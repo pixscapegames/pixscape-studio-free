@@ -12,7 +12,10 @@ java {
 
 configurations {
   gwt
-  gwtSources
+  gwtSources {
+    // Match source classifiers to the binary versions selected through Runtime.
+    shouldResolveConsistentlyWith(configurations.runtimeClasspath)
+  }
 }
 
 def gwtVersion = "2.11.0"
@@ -57,8 +60,8 @@ dependencies {
   }
   gwt "net.onedaybeard.artemis:artemis-odb-serializer:${artemisOdbVersion}:sources@jar"
   gwt "net.onedaybeard.artemis:artemis-odb-serializer-json-libgdx:${artemisOdbVersion}:sources@jar"
-  gwt "com.github.tommyettinger:textratypist:2.5.0:sources@jar"
-  gwt "com.github.tommyettinger:regexodus:0.1.21:sources@jar"
+  gwtSources "com.github.tommyettinger:textratypist::sources"
+  gwtSources "com.github.tommyettinger:regexodus::sources"
 }
 
 tasks.register('compileGwt', JavaExec) {
