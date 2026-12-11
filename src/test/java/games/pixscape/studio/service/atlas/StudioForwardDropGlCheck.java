@@ -29,7 +29,6 @@ import games.pixscape.studio.ui.main.StudioApplicationAdapter;
 import games.pixscape.studio.ui.main.WorldCanvas;
 
 import java.lang.reflect.Field;
-import java.lang.reflect.InvocationTargetException;
 import java.nio.file.Files;
 
 import static org.junit.Assert.*;
@@ -42,24 +41,42 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
     private final ProjectConfig previous = ProjectConfig.getInstance();
     private final StudioGlTestScope globals = new StudioGlTestScope();
     private StudioApplicationAdapter app;
+    private final java.util.concurrent.atomic.AtomicLong clock = new java.util.concurrent.atomic.AtomicLong();
+    private games.pixscape.runtime.service.AtlasRuntimeService.TextureArrayBundle protectedBundle;
+    private long protectedRebuildCount;
+    private final String previousDiagnostics = System.getProperty(games.pixscape.studio.service.GpuSnapshotManager.PROPERTY_DIAGNOSTICS);
 
     public StudioForwardDropGlCheck() throws Exception {
+        System.setProperty(games.pixscape.studio.service.GpuSnapshotManager.PROPERTY_DIAGNOSTICS, "true");
     }
 
     public void run() throws Exception {
+        run(1);
+    }
+
+    public void run(int pages) throws Exception {
         FileHandle root = new FileHandle(Files.createTempDirectory("studio-forward-drop-").toFile());
         System.setProperty("user.home", root.path());
         ProjectConfig cfg = new ProjectConfig();
         cfg.projectDirectoryPath = root.path();
         cfg.projectFileName = "test.pixscape";
+        cfg.projectTitle = "DnD regression fixture";
+        cfg.exportRootPathDir = root.child("export").path();
         ProjectConfig.setInstance(cfg);
         AssetMetaDatabase db = assets(root);
+        for (int page = 1; page < pages; page++) {
+            var asset = db.registerIfAbsent(AssetType.IMAGE, "page-" + page, null, AssetMeta.AssetScope.USER);
+            String path = "orig/images/page-" + page + "__a" + asset.id() + ".png";
+            db.updateSourceRelPath(asset.id(), path);
+            png(root.child(path), new Color(page / 12f, .25f, .5f, 1), 2040);
+        }
         db.save(root.child("assets.json"));
         app = new StudioApplicationAdapter();
         app.create();
         // Studio startup may replace the singleton while restoring its empty workspace.
         ProjectConfig.setInstance(cfg);
         field(SceneService.class, "assetMetaDatabase").set(app.getSceneService(), db);
+        field(SceneService.class, "tileAnimationsMetaDatabase").set(app.getSceneService(), new TileAnimationsMetaDatabase());
         cfg.createSceneMeta("Preview");
         var meta = cfg.getCurrentSceneMeta();
         meta.lightingEnabled = true;
@@ -80,24 +97,30 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         var atlas = canvas.getAtlasService();
         ControlledAtlasExecutor executor = new ControlledAtlasExecutor();
         var coordinatorField = field(AtlasStudioService.class, "repackCoordinator");
-        ((AsyncAtlasRepackCoordinator<?>) coordinatorField.get(atlas)).dispose();
-        var pack = AtlasStudioService.class.getDeclaredMethod("packAsyncToTemp", String.class, long.class, AsyncAtlasRepackCoordinator.RepackReason.class);
-        pack.setAccessible(true);
-        coordinatorField.set(atlas, new AsyncAtlasRepackCoordinator<AtlasStudioService.ScenePrepared>((target, generation, reason) -> {
-            try {
-                return (AtlasStudioService.ScenePrepared) pack.invoke(atlas, target, generation, reason);
-            } catch (InvocationTargetException ex) {
-                throw (RuntimeException) ex.getCause();
-            }
-        }, executor, () -> 0L, 0));
+        var original = (AsyncAtlasRepackCoordinator<?>) coordinatorField.get(atlas);
+        var runnerField = field(AsyncAtlasRepackCoordinator.class, "packRunner");
+        @SuppressWarnings("unchecked")
+        var runner = (AsyncAtlasRepackCoordinator.PackRunner<AtlasStudioService.ScenePrepared>) runnerField.get(original);
+        original.dispose();
+        coordinatorField.set(atlas, new AsyncAtlasRepackCoordinator<>(runner, executor, clock::get,
+                AsyncAtlasRepackCoordinator.PACK_DEBOUNCE_MS));
         var ops = canvas.getEditorOps();
         // Establish an already published scene before adding anything under test.
         int background = ops.createStandaloneSprite(imageName(db, "background"), -80, 0);
+        for (int page = 1; page < pages; page++) {
+            assertTrue(ops.createStandaloneSprite(imageName(db, "page-" + page), -10000, -10000) >= 0);
+        }
         frame(canvas);
         publish(executor, atlas);
         frame(canvas);
         assertPacked(canvas, background);
+        if (pages == 1) {
+            undoSavePreviewRedo(canvas, executor, root, db, tag);
+        }
         var active = ((TextureArrayMeshBatchStudio) canvas.getMetricsBatch()).getBundle();
+        assertEquals("Real multipage atlas", pages, atlas.getAtlas(tag).getTextures().size);
+        benchmarkDrops(canvas, db, pages);
+        protect(canvas);
 
         int image = ops.createStandaloneSprite(imageName(db, "image"), 0, 0);
         frame(canvas);
@@ -105,6 +128,16 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         assertSame(active, bundle(canvas));
         assertTrue("The dropped image has red pixels on the canvas before packing", (pixel(canvas, image) >>> 24) > 100);
         assertTrue(atlas.hasAsyncPackQueuedOrRunningFor(tag));
+        assertTrue("Pack requested during production debounce", atlas.isPackRequested());
+        assertFalse(atlas.isPackInProgress());
+        assertEquals("No worker before debounce expires", 0, executor.queued());
+        clock.addAndGet(AsyncAtlasRepackCoordinator.PACK_DEBOUNCE_MS - 1);
+        frame(canvas);
+        assertTrue(atlas.isPackRequested());
+        assertEquals(0, executor.queued());
+        clock.incrementAndGet();
+        frame(canvas);
+        assertTrue("Worker is blocked", atlas.isPackInProgress());
         assertTrue(executor.queued() > 0);
         float x = canvas.getEcsWorld().getMapper(TransformComponent.class).get(image).x;
         ops.applyTransform(IntArray.with(image), null, null, 12f, 0f, null, null, null, null, null);
@@ -115,6 +148,11 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         assertTrue(animation >= 0);
         frame(canvas);
         assertPending(canvas, animation);
+        assertTrue("Animation restarts debounce", atlas.isPackRequested());
+        assertFalse(atlas.isPackInProgress());
+        clock.addAndGet(AsyncAtlasRepackCoordinator.PACK_DEBOUNCE_MS);
+        frame(canvas);
+        assertTrue(atlas.isPackInProgress());
         var handles = new java.util.HashSet<Integer>();
         var framePixels = new java.util.HashSet<Integer>();
         for (int i = 0; i < 12; i++) {
@@ -162,6 +200,113 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         assertPacked(canvas, background);
         assertPending(canvas, image);
         assertPending(canvas, animation);
+        clock.addAndGet(AsyncAtlasRepackCoordinator.PACK_DEBOUNCE_MS);
+        frame(canvas);
+        assertTrue(atlas.isPackInProgress());
+        assertDomain(canvas, FrameRenderQueue.SOURCE_VFX, false);
+
+        // A real composite and successive drops share the same old multipage bundle.
+        int composite = ops.createGameObject(150, -90);
+        frame(canvas);
+        int nested = ops.createGameObjectInGameObject(composite);
+        frame(canvas);
+        IntArray loadEntities = new IntArray();
+        for (int drop = 0; drop < 6; drop++) {
+            int sprite = ops.createStandaloneSpriteInGameObject(nested, imageName(db, "image"), "sprite-" + drop);
+            int clip = ops.createAnimationSpriteInGameObject(composite, "walk", "animation-" + drop);
+            loadEntities.add(sprite);
+            loadEntities.add(clip);
+            frame(canvas);
+            assertPending(canvas, sprite);
+            assertPending(canvas, clip);
+            clock.addAndGet(AsyncAtlasRepackCoordinator.PACK_DEBOUNCE_MS);
+            frame(canvas);
+            assertTrue(atlas.isPackInProgress());
+        }
+        // Exercise the real asset-library drop entry point, including non-active animation dependencies.
+        FileHandle objectFile = root.child("gameobjects/drop.gameobject");
+        var objectService = canvas.getGameObjectAssetService();
+        objectService.saveGameObject(objectFile,
+                new games.pixscape.studio.service.entitygraph.EntityGraphCaptureService(canvas.getEcsWorld())
+                        .captureForGameObject(IntArray.with(composite)));
+        var objectAsset = objectService.loadGameObjectAsset(objectFile);
+        int objectAnimationId = db.findByLogicalPath("object-walk").id();
+        for (var entry : objectAsset.entities) {
+            if (entry.animation != null) {
+                entry.assetRef.assetId = objectAnimationId;
+                entry.animation.animationAssetIds.clear();
+                entry.animation.animationAssetIds.add(objectAnimationId);
+                entry.animation.animationAssetIds.add(db.findByLogicalPath("object-idle").id());
+            }
+        }
+        new games.pixscape.runtime.gameobject.GameObjectAssetLoader().save(objectFile, objectAsset);
+        var payload = new games.pixscape.studio.ui.asset.dnd.DragPayload();
+        payload.type = "gameObject";
+        payload.path = objectFile.path();
+        IntArray objectVisuals = new IntArray();
+        for (int drop = 0; drop < 2; drop++) {
+            long beforeDrop = atlas.currentPackGeneration();
+            canvas.handleGameObjectDrop(payload, 150 + drop * 60, 180);
+            frame(canvas);
+            assertTrue("Game Object animations request a pack", atlas.currentPackGeneration() > beforeDrop
+                    || atlas.hasAsyncPackQueuedOrRunningFor(tag));
+            assertEquals(6 * (drop + 1), entitiesForAsset(canvas, objectAnimationId).size);
+        }
+        objectVisuals.addAll(entitiesForAsset(canvas, objectAnimationId));
+        for (int i = 0; i < objectVisuals.size; i++) {
+            assertPending(canvas, objectVisuals.get(i));
+        }
+        assertFalse("Game Object drops must not copy animation inputs on the render thread",
+                root.child("atlases/input/" + tag).child(root.child("orig/animations/object-walk").list("png")[0].name()).exists());
+        history.undo();
+        frame(canvas);
+        assertEquals(6, entitiesForAsset(canvas, objectAnimationId).size);
+        history.redo();
+        frame(canvas);
+        objectVisuals = entitiesForAsset(canvas, objectAnimationId);
+        assertEquals(12, objectVisuals.size);
+        for (int i = 0; i < objectVisuals.size; i++) {
+            assertPending(canvas, objectVisuals.get(i));
+            loadEntities.add(objectVisuals.get(i));
+        }
+        int texturesBefore = games.pixscape.studio.service.StandaloneTextureCache.all().size;
+        int bulkAnimation;
+        com.badlogic.gdx.Files originalFiles = Gdx.files;
+        boolean[] duringDrop = {true};
+        Gdx.files = (com.badlogic.gdx.Files) java.lang.reflect.Proxy.newProxyInstance(
+                com.badlogic.gdx.Files.class.getClassLoader(), new Class<?>[]{com.badlogic.gdx.Files.class},
+                (proxy, method, arguments) -> {
+                    Object result = method.invoke(originalFiles, arguments);
+                    return result instanceof FileHandle handle ? new ManifestOnlyFileHandle(handle, duringDrop) : result;
+                });
+        long bulkStart = System.nanoTime();
+        try {
+            bulkAnimation = ops.createAnimationSprite("bulk", -140, 90);
+        } finally {
+            duringDrop[0] = false;
+            Gdx.files = originalFiles;
+        }
+        long bulkCreated = System.nanoTime();
+        assertTrue(bulkAnimation >= 0);
+        FileHandle bulkSource = root.child("orig/animations/bulk").list("png")[0];
+        assertFalse("Animation frame copies must be deferred until the worker runs",
+                root.child("atlases/input/" + tag).child(bulkSource.name()).exists());
+        assertEquals("A 128-frame drop loads only its first texture", texturesBefore + 1,
+                games.pixscape.studio.service.StandaloneTextureCache.all().size);
+        var bulkTransform = canvas.getEcsWorld().getMapper(TransformComponent.class).get(bulkAnimation);
+        assertEquals(-140, bulkTransform.x, .001f);
+        assertEquals(90, bulkTransform.y, .001f);
+        assertEquals(16, bulkTransform.originX, .001f);
+        assertEquals(16, bulkTransform.originY, .001f);
+        var bulkPlayback = canvas.getEcsWorld().getMapper(games.pixscape.runtime.component.AnimationComponent.class).get(bulkAnimation);
+        assertEquals(8, bulkPlayback.fps, .001f);
+        assertEquals("all", bulkPlayback.currentClip);
+        assertTrue(bulkPlayback.playing);
+        assertTrue(bulkPlayback.loop);
+        frame(canvas);
+        assertPending(canvas, bulkAnimation);
+        System.out.printf(java.util.Locale.ROOT, "DND_BULK pages=%d frames=128 createMs=%.3f visibleMs=%.3f%n",
+                pages, (bulkCreated - bulkStart) / 1e6, (System.nanoTime() - bulkStart) / 1e6);
         int light = ops.createPointLight(-25, 45);
         // New orthographic lights start with shadows off. Exercise the shared shadow pass explicitly.
         history.execute(new EditLightingCommand(canvas.getEcsWorld(), history.historyIds(), light,
@@ -181,6 +326,10 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         assertPending(canvas, image);
         assertDomain(canvas, FrameRenderQueue.SOURCE_TILED, false);
         assertDomain(canvas, FrameRenderQueue.SOURCE_VFX, false);
+        meta.lightingEnabled = false;
+        frame(canvas);
+        assertPending(canvas, image);
+        assertPending(canvas, animation);
         meta.lightingEnabled = true;
         meta.forwardLighting = true;
         meta.useNormalMaps = true;
@@ -219,6 +368,13 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         assertNotSame(active, bundle(canvas));
         assertPacked(canvas, image);
         assertPacked(canvas, animation);
+        assertPacked(canvas, bulkAnimation);
+        assertNotNull("Non-active Game Object animations must also be packed",
+                atlas.resolveBinding(db.findByLogicalPath("object-idle").id(), tag));
+        for (int i = 0; i < loadEntities.size; i++) {
+            assertPacked(canvas, loadEntities.get(i));
+        }
+        protect(canvas);
         assertDomain(canvas, FrameRenderQueue.SOURCE_TILED, true);
         assertDomain(canvas, FrameRenderQueue.SOURCE_VFX, true);
         assertFalse(canvas.getEcsWorld().getEntityManager().isActive(deleted));
@@ -235,17 +391,156 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         assertPending(canvas, failed);
         var coherentAtlas = atlas.getAtlas(tag);
         int coherentRevision = atlas.publicationRevision(tag);
+        var coherentBundle = bundle(canvas);
+        long coherentRebuildCount = rebuilds(canvas);
+        int retryAnimationId = db.findByLogicalPath("retry").id();
+        for (var entry : objectAsset.entities) {
+            if (entry.animation != null) {
+                entry.assetRef.assetId = retryAnimationId;
+                entry.animation.animationAssetIds.clear();
+                entry.animation.animationAssetIds.add(retryAnimationId);
+            }
+        }
+        new games.pixscape.runtime.gameobject.GameObjectAssetLoader().save(objectFile, objectAsset);
+        canvas.handleGameObjectDrop(payload, 210, 220);
+        frame(canvas);
         root.child("atlases/input/" + tag + "/broken.png").writeString("invalid image", false);
         publish(executor, atlas, false);
         frame(canvas);
         assertNotNull(atlas.lastPackCompletion().failure());
         assertSame(coherentAtlas, atlas.getAtlas(tag));
         assertEquals(coherentRevision, atlas.publicationRevision(tag));
+        assertSame(coherentBundle, bundle(canvas));
+        assertEquals(coherentRebuildCount, rebuilds(canvas));
+        protect(canvas);
+        for (int i = 0; i < 5; i++) {
+            frame(canvas);
+        }
         assertPending(canvas, failed);
         assertPacked(canvas, image);
         assertFalse(atlas.hasAsyncPackQueuedOrRunningFor(tag));
         capture(root, "failed-pack.png");
+        root.child("atlases/input/" + tag + "/broken.png").delete();
+        canvas.handleGameObjectDrop(payload, 250, 220);
+        frame(canvas);
+        assertTrue("A new Game Object drop retries an unpublished animation after pack failure",
+                atlas.hasAsyncPackQueuedOrRunningFor(tag));
+        long retryGeneration = atlas.currentPackGeneration();
+        canvas.handleGameObjectDrop(payload, 290, 220);
+        frame(canvas);
+        assertEquals("An identical drop does not restart an already queued retry",
+                retryGeneration, atlas.currentPackGeneration());
+        publish(executor, atlas);
+        frame(canvas);
+        assertPacked(canvas, failed);
+        assertNotNull(atlas.resolveBinding(retryAnimationId, tag));
+        IntArray retriedVisuals = entitiesForAsset(canvas, retryAnimationId);
+        assertEquals(18, retriedVisuals.size);
+        for (int i = 0; i < retriedVisuals.size; i++) {
+            assertPacked(canvas, retriedVisuals.get(i));
+        }
+        canvas.handleGameObjectDrop(payload, 330, 220);
+        frame(canvas);
+        assertEquals("An already published Game Object needs no new pack", retryGeneration, atlas.currentPackGeneration());
+        assertFalse(atlas.hasAsyncPackQueuedOrRunningFor(tag));
+        assertNotSame(coherentBundle, bundle(canvas));
+        measureInputPreparation(pages, db);
         System.out.println("Studio Forward blocked-pack validation: image, animated frames, static and animated Tiled frames, additive particles, transform, deletion/undo, superseded requests, publication, failure, Legacy. Captures: " + root.path());
+    }
+
+    private void undoSavePreviewRedo(WorldCanvas canvas, ControlledAtlasExecutor executor,
+                                    FileHandle root, AssetMetaDatabase db, String tag) throws Exception {
+        var history = canvas.getHistoryManager();
+        var scene = app.getSceneService();
+        int assetId = db.findByLogicalPath("history-walk").id();
+        String frameName = "history-walk__a" + assetId + "_0.png";
+        int created = canvas.getEditorOps().createAnimationSprite("history-walk", 100, -80);
+        frame(canvas);
+        long historyId = history.historyIds().historyIdOfEntity(created);
+        assertTrue(historyId > 0);
+        assertPending(canvas, created);
+        // First pass cancels an unpublished drop; the second removes a published animation.
+        for (int cycle = 0; cycle < 2; cycle++) {
+            history.undo();
+            frame(canvas);
+            assertEquals(0, entitiesForAsset(canvas, assetId).size);
+            saveForPreview(canvas, executor);
+            assertTrue("Save preserves the redo stack", history.canRedo());
+            assertFalse(root.child("atlases/input/" + tag + "/" + frameName).exists());
+            assertNull(canvas.getAtlasService().resolveBinding(assetId, tag));
+            assertExportedAnimation(root, assetId, false);
+            assertFalse(scene.requiresSaveBeforePreview());
+            var oldBundle = bundle(canvas);
+            long oldRebuilds = rebuilds(canvas);
+            history.redo();
+            frame(canvas);
+            int restored = history.historyIds().entityOfHistoryId(historyId);
+            assertTrue(restored >= 0);
+            assertEquals(1, entitiesForAsset(canvas, assetId).size);
+            assertPending(canvas, restored);
+            var transform = canvas.getEcsWorld().getMapper(TransformComponent.class).get(restored);
+            assertEquals(100, transform.x, .001f);
+            assertEquals(-80, transform.y, .001f);
+            assertSame("Redo renders immediately using the saved GPU snapshot", oldBundle, bundle(canvas));
+            assertEquals(oldRebuilds, rebuilds(canvas));
+            assertTrue("Redo makes the scene require Save before Preview", scene.requiresSaveBeforePreview());
+            saveForPreview(canvas, executor);
+            assertPacked(canvas, restored);
+            assertTrue(root.child("atlases/input/" + tag + "/" + frameName).exists());
+            assertExportedAnimation(root, assetId, true);
+            assertFalse(scene.requiresSaveBeforePreview());
+        }
+    }
+
+    private static void assertExportedAnimation(FileHandle root, int assetId, boolean expected) {
+        var definitions = new com.badlogic.gdx.utils.JsonReader()
+                .parse(root.child("export/pixscape-project/animations.json")).get("animations");
+        boolean found = false;
+        for (var definition : definitions) {
+            found |= definition.getInt("assetId") == assetId;
+        }
+        assertEquals("Preview metadata follows the saved scene's animation membership", expected, found);
+    }
+
+    /** Use Preview's actual Save entry point; control only event-loop and worker scheduling. */
+    private void saveForPreview(WorldCanvas canvas, ControlledAtlasExecutor executor) throws Exception {
+        var originalApp = Gdx.app;
+        var callbacks = new java.util.concurrent.ConcurrentLinkedQueue<Runnable>();
+        boolean[] completed = {false};
+        Throwable[] failure = {null};
+        Gdx.app = (com.badlogic.gdx.Application) java.lang.reflect.Proxy.newProxyInstance(
+                com.badlogic.gdx.Application.class.getClassLoader(), new Class<?>[]{com.badlogic.gdx.Application.class},
+                (proxy, method, arguments) -> {
+                    if (method.getName().equals("postRunnable")) {
+                        callbacks.add((Runnable) arguments[0]);
+                        return null;
+                    }
+                    return method.invoke(originalApp, arguments);
+                });
+        protectedBundle = null; // Save publication legitimately replaces the snapshot.
+        try {
+            app.getSceneService().saveProjectAndCurrentSceneWithProgress(app.getUiStage(),
+                    () -> completed[0] = true, error -> failure[0] = error);
+            for (int turn = 0; turn < 200 && !completed[0] && failure[0] == null; turn++) {
+                int pending = callbacks.size();
+                for (int i = 0; i < pending; i++) {
+                    callbacks.remove().run();
+                }
+                clock.addAndGet(AsyncAtlasRepackCoordinator.PACK_DEBOUNCE_MS);
+                canvas.getAtlasService().updateAsyncPack();
+                while (executor.queued() > 0) {
+                    ControlledAtlasExecutor.join(executor.startNext(), 120000);
+                }
+            }
+            if (failure[0] != null) {
+                throw new AssertionError("Save before Preview failed", failure[0]);
+            }
+            assertTrue("Save/Preview continuation completes after publication and export", completed[0]);
+        } finally {
+            Gdx.app = originalApp;
+        }
+        frame(canvas);
+        protect(canvas);
     }
 
     @Override
@@ -256,13 +551,56 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
             globals.close();
             System.setProperty("user.home", home);
             ProjectConfig.setInstance(previous);
+            if (previousDiagnostics == null) {
+                System.clearProperty(games.pixscape.studio.service.GpuSnapshotManager.PROPERTY_DIAGNOSTICS);
+            } else {
+                System.setProperty(games.pixscape.studio.service.GpuSnapshotManager.PROPERTY_DIAGNOSTICS, previousDiagnostics);
+            }
+        }
+    }
+
+    private static IntArray entitiesForAsset(WorldCanvas canvas, int assetId) {
+        var world = canvas.getEcsWorld();
+        var refs = world.getMapper(games.pixscape.runtime.component.AssetRefComponent.class);
+        var entities = world.getAspectSubscriptionManager().get(com.artemis.Aspect.all(
+                games.pixscape.runtime.component.AssetRefComponent.class)).getEntities();
+        IntArray result = new IntArray();
+        for (int i = 0; i < entities.size(); i++) {
+            int id = entities.get(i);
+            if (refs.get(id).assetId == assetId) {
+                result.add(id);
+            }
+        }
+        return result;
+    }
+
+    /** Guards the real drop entry point against reintroducing its old per-frame filesystem loop. */
+    private static final class ManifestOnlyFileHandle extends FileHandle {
+        private final boolean[] duringDrop;
+
+        ManifestOnlyFileHandle(FileHandle source, boolean[] duringDrop) {
+            super(source.file(), source.type());
+            this.duringDrop = duringDrop;
+        }
+
+        @Override
+        public FileHandle child(String name) {
+            return new ManifestOnlyFileHandle(super.child(name), duringDrop);
+        }
+
+        @Override
+        public FileHandle[] list() {
+            if (duringDrop[0] && path().replace('\\', '/').endsWith("/orig/animations/bulk")) {
+                throw new AssertionError("Animation drop must reuse the resolver manifest, not FileHandle.list");
+            }
+            return super.list();
         }
     }
 
     private static AssetMetaDatabase assets(FileHandle root) throws Exception {
         AssetMetaDatabase db = new AssetMetaDatabase();
-        String[] names = {"background", "image", "later", "spark"};
-        Color[] colors = {Color.BLUE, Color.RED, Color.MAGENTA, Color.YELLOW};
+        String[] names = {"background", "image", "later", "spark", "benchmark"};
+        Color[] colors = {Color.BLUE, Color.RED, Color.MAGENTA, Color.YELLOW, Color.RED};
         for (int i = 0; i < names.length; i++) {
             var asset = db.registerIfAbsent(AssetType.IMAGE, names[i], null, AssetMeta.AssetScope.USER);
             String path = "orig/images/" + names[i] + "__a" + asset.id() + ".png";
@@ -276,6 +614,39 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         anim.fps = 8;
         anim.currentClip = "all";
         anim.clips.put("all", new AnimationClipMeta(0, 1));
+        var objectAnim = (AnimationAssetMeta) db.registerIfAbsent(AssetType.ANIMATION, "object-walk", "orig/animations/object-walk", AssetMeta.AssetScope.USER);
+        png(root.child("orig/animations/object-walk/object-walk__a" + objectAnim.id() + "_0.png"), Color.GREEN);
+        png(root.child("orig/animations/object-walk/object-walk__a" + objectAnim.id() + "_1.png"), Color.CYAN);
+        objectAnim.frameCount = 2;
+        objectAnim.fps = 8;
+        objectAnim.currentClip = "all";
+        objectAnim.clips.put("all", new AnimationClipMeta(0, 1));
+        var idle = (AnimationAssetMeta) db.registerIfAbsent(AssetType.ANIMATION, "object-idle", "orig/animations/object-idle", AssetMeta.AssetScope.USER);
+        png(root.child("orig/animations/object-idle/object-idle__a" + idle.id() + "_0.png"), Color.PINK);
+        png(root.child("orig/animations/object-idle/object-idle__a" + idle.id() + "_1.png"), Color.WHITE);
+        idle.frameCount = 2;
+        idle.fps = 8;
+        idle.currentClip = "all";
+        idle.clips.put("all", new AnimationClipMeta(0, 1));
+        for (String name : new String[]{"retry", "history-walk"}) {
+            var clip = (AnimationAssetMeta) db.registerIfAbsent(AssetType.ANIMATION, name,
+                    "orig/animations/" + name, AssetMeta.AssetScope.USER);
+            png(root.child(clip.sourceRelPath() + "/" + name + "__a" + clip.id() + "_0.png"), Color.GREEN);
+            png(root.child(clip.sourceRelPath() + "/" + name + "__a" + clip.id() + "_1.png"), Color.CYAN);
+            clip.frameCount = 2;
+            clip.fps = 8;
+            clip.currentClip = "all";
+            clip.clips.put("all", new AnimationClipMeta(0, 1));
+        }
+        var bulk = (AnimationAssetMeta) db.registerIfAbsent(AssetType.ANIMATION, "bulk", "orig/animations/bulk", AssetMeta.AssetScope.USER);
+        for (int frame = 0; frame < 128; frame++) {
+            png(root.child(String.format(java.util.Locale.ROOT, "orig/animations/bulk/bulk__a%d_%03d.png", bulk.id(), frame)),
+                    new Color(frame / 128f, 1, .5f, 1));
+        }
+        bulk.frameCount = 128;
+        bulk.fps = 8;
+        bulk.currentClip = "all";
+        bulk.clips.put("all", new AnimationClipMeta(0, 127));
         var set = (TilesetAssetMeta) db.registerIfAbsent(AssetType.TILESET, "set", null, AssetMeta.AssetScope.USER);
         set.tileWidth = set.tileHeight = set.referenceCellWidth = set.referenceCellHeight = 32;
         set.columns = 2;
@@ -307,7 +678,7 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         emitter.getLife().setHigh(1000);
         emitter.getXScale().setHigh(16);
         emitter.getTransparency().setHigh(1);
-        emitter.setImagePaths(Array.with(imageName(db, "spark")));
+        emitter.setImagePaths(Array.with(imageName(db, "spark"), imageName(db, "image")));
         FileHandle effect = root.child("orig/effects/spark.p");
         effect.parent().mkdirs();
         try (var writer = effect.writer(false)) {
@@ -318,8 +689,12 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
     }
 
     private static void png(FileHandle file, Color color) {
+        png(file, color, 32);
+    }
+
+    private static void png(FileHandle file, Color color, int size) {
         file.parent().mkdirs();
-        Pixmap p = new Pixmap(32, 32, Pixmap.Format.RGBA8888);
+        Pixmap p = new Pixmap(size, size, Pixmap.Format.RGBA8888);
         p.setColor(color);
         p.fill();
         PixmapIO.writePNG(file, p);
@@ -344,11 +719,15 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         return ((TextureArrayMeshBatchStudio) c.getMetricsBatch()).getBundle();
     }
 
-    private static void frame(WorldCanvas c) throws Exception {
+    private void frame(WorldCanvas c) throws Exception {
         c.act(.1f);
         Gdx.gl.glClearColor(.07f, .07f, .07f, 1);
         Gdx.gl.glClear(com.badlogic.gdx.graphics.GL20.GL_COLOR_BUFFER_BIT);
         c.draw();
+        if (protectedBundle != null) {
+            assertEquals("Zero unnecessary rebuilds before publication", protectedRebuildCount, rebuilds(c));
+            assertSame("Keep the GPU bundle until publication", protectedBundle, bundle(c));
+        }
         var submit = c.getEcsWorld().getSystem(StudioRenderSubmitSystem.class);
         if (submit.forwardRenderer() != null)
             assertEquals("Canvas must present every frame", 1, submit.forwardRenderer().presentationDraws);
@@ -403,7 +782,7 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         assertTrue("Visible domain " + domain, count > 0);
     }
 
-    private static void assertTilePlayback(WorldCanvas canvas, TiledLayerComponent layer, boolean packed) throws Exception {
+    private void assertTilePlayback(WorldCanvas canvas, TiledLayerComponent layer, boolean packed) throws Exception {
         var chunk = layer.data.getChunk(0, 0);
         var camera = (OrthographicCamera) field(WorldCanvas.class, "camera").get(canvas);
         Color previous = null;
@@ -433,16 +812,94 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         throw new AssertionError("Missing tiled ref on canvas: " + ref);
     }
 
-    private static void publish(ControlledAtlasExecutor executor, AtlasStudioService service) throws Exception {
+    private void publish(ControlledAtlasExecutor executor, AtlasStudioService service) throws Exception {
         publish(executor, service, true);
     }
 
-    private static void publish(ControlledAtlasExecutor executor, AtlasStudioService service, boolean success) throws Exception {
+    private void publish(ControlledAtlasExecutor executor, AtlasStudioService service, boolean success) throws Exception {
+        long before = rebuilds(app.getCanvas());
+        protectedBundle = null;
+        clock.addAndGet(AsyncAtlasRepackCoordinator.PACK_DEBOUNCE_MS);
         service.updateAsyncPack();
-        while (executor.queued() > 0) executor.runNext();
+        long workerStart = System.nanoTime();
+        while (executor.queued() > 0) {
+            // Ten real 2048px pages require more than the small-fixture watchdog on software GL.
+            ControlledAtlasExecutor.join(executor.startNext(), 120000);
+        }
+        long applyStart = System.nanoTime();
         service.applyIfPackReady();
+        System.out.printf(java.util.Locale.ROOT, "DND_PACK success=%s workerMs=%.3f publicationMs=%.3f%n",
+                success, (applyStart - workerStart) / 1e6, (System.nanoTime() - applyStart) / 1e6);
         assertNotNull(service.lastPackCompletion());
         if (success) assertNull(service.lastPackCompletion().failure());
+        assertEquals("Only a successful publication builds a new snapshot", before + (success ? 1 : 0),
+                rebuilds(app.getCanvas()));
+        protect(app.getCanvas());
+    }
+
+    private static long rebuilds(WorldCanvas canvas) throws Exception {
+        var method = games.pixscape.studio.service.GpuSnapshotManager.class.getDeclaredMethod("rebuildCount");
+        method.setAccessible(true);
+        return (long) method.invoke(canvas.getGpuSnapshotManager());
+    }
+
+    private void protect(WorldCanvas canvas) throws Exception {
+        protectedBundle = bundle(canvas);
+        protectedRebuildCount = rebuilds(canvas);
+    }
+
+    private void benchmarkDrops(WorldCanvas canvas, AssetMetaDatabase db, int pages) throws Exception {
+        protectedBundle = null;
+        long before = rebuilds(canvas);
+        var previousBundle = bundle(canvas);
+        long[] create = new long[7];
+        long[] visible = new long[7];
+        long[] gpu = new long[7];
+        for (int sample = 0; sample < create.length; sample++) {
+            long rebuildBefore = rebuilds(canvas);
+            long start = System.nanoTime();
+            int entity = canvas.getEditorOps().createStandaloneSprite(imageName(db, "benchmark"), -160, -100);
+            create[sample] = System.nanoTime() - start;
+            frame(canvas);
+            assertPending(canvas, entity);
+            assertTrue("Benchmark sample is visibly red", (pixel(canvas, entity) >>> 24) > 100);
+            visible[sample] = System.nanoTime() - start;
+            gpu[sample] = rebuilds(canvas) == rebuildBefore ? 0
+                    : field(games.pixscape.studio.service.GpuSnapshotManager.class, "lastRebuildNs")
+                            .getLong(canvas.getGpuSnapshotManager());
+            canvas.getEditorOps().deleteEntities(IntArray.with(entity));
+            frame(canvas);
+        }
+        System.out.println("DND_BENCH pages=" + pages + " unnecessaryRebuilds=" + (rebuilds(canvas) - before));
+        printTimings(pages, "create", create);
+        printTimings(pages, "firstVisible", visible);
+        printTimings(pages, "gpuRebuild", gpu);
+        assertEquals("Zero unnecessary rebuilds for seven successive drops", before, rebuilds(canvas));
+        assertSame(previousBundle, bundle(canvas));
+    }
+
+    private static void printTimings(int pages, String phase, long[] samples) {
+        long[] warm = java.util.Arrays.copyOfRange(samples, 1, samples.length);
+        java.util.Arrays.sort(warm);
+        System.out.printf(java.util.Locale.ROOT,
+                "DND_BENCH pages=%d phase=%s coldMs=%.3f warmN=%d minMs=%.3f medianMs=%.3f maxMs=%.3f%n",
+                pages, phase, samples[0] / 1e6, warm.length, warm[0] / 1e6,
+                (warm[2] + warm[3]) / 2e6, warm[warm.length - 1] / 1e6);
+    }
+
+    private void measureInputPreparation(int pages, AssetMetaDatabase db) {
+        long[] images = new long[7];
+        long[] animation = new long[7];
+        for (int sample = 0; sample < images.length; sample++) {
+            long start = System.nanoTime();
+            app.getSceneService().ensureImageInAtlasInput("input-cost-audit", db.findByLogicalPath("image").sourceRelPath());
+            images[sample] = System.nanoTime() - start;
+            start = System.nanoTime();
+            app.getSceneService().ensureAnimationDirInAtlasInput("input-cost-audit", "orig/animations/bulk");
+            animation[sample] = System.nanoTime() - start;
+        }
+        printTimings(pages, "imageInputPreparation", images);
+        printTimings(pages, "animation128DeferredInputRegistration", animation);
     }
 
     private static void capture(FileHandle root, String name) {

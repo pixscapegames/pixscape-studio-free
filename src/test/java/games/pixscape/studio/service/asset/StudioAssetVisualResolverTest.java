@@ -329,6 +329,85 @@ public class StudioAssetVisualResolverTest {
     }
 
     @Test
+    public void animationCountAndPlaybackShareOneManifestWithoutPreloadingFrames() {
+        AssetMetaDatabase db = new AssetMetaDatabase();
+        var animation = register(db, AssetType.ANIMATION, "walk", "orig/animations/walk");
+        var empty = register(db, AssetType.ANIMATION, "empty", "orig/animations/empty");
+        var image = register(db, AssetType.IMAGE, "image", "orig/images/image.png");
+        TrackingStandaloneAccess access = new TrackingStandaloneAccess();
+        String[] frames = new String[128];
+        for (int i = 0; i < frames.length; i++) {
+            frames[i] = animation.sourceRelPath() + "/frame" + i + ".png";
+        }
+        access.frames.put(animation.sourceRelPath(), frames);
+        access.textures.put(frames[0], texture(32, 48));
+        var resolver = new StudioAssetVisualResolver(
+                new VisualResolverTestSupport.TrackingAtlasService("main"), db::findById, access);
+        for (int i = 0; i < 1000; i++) {
+            assertEquals(128, resolver.standaloneAnimationFrameCount(animation.id()));
+            assertEquals(0, resolver.standaloneAnimationFrameCount(empty.id()));
+            assertEquals(0, resolver.standaloneAnimationFrameCount(image.id()));
+            assertEquals(0, resolver.standaloneAnimationFrameCount(-1));
+            assertEquals(0, resolver.standaloneAnimationFrameCount(99999));
+        }
+        assertEquals(2, access.listAttempts);
+        assertEquals("Counting never loads textures", 0, access.textureAttempts);
+        var first = resolver.resolveFirst(animation.id(), null);
+        for (int i = 0; i < 1000; i++) {
+            assertSame(first, resolver.resolveFirst(animation.id(), "main"));
+        }
+        assertEquals("Creation and history rebind reuse the same manifest", 2, access.listAttempts);
+        assertEquals("Only the first visible frame is loaded", 1, access.textureAttempts);
+    }
+
+    @Test
+    public void animationManifestFollowsSourceMetadataAndExplicitInvalidations() {
+        AssetMetaDatabase db = new AssetMetaDatabase();
+        var animation = register(db, AssetType.ANIMATION, "walk", "orig/animations/walk");
+        TrackingStandaloneAccess access = new TrackingStandaloneAccess();
+        var resolver = new StudioAssetVisualResolver(
+                new VisualResolverTestSupport.TrackingAtlasService("main"), db::findById, access);
+        assertEquals(0, resolver.standaloneAnimationFrameCount(animation.id()));
+        access.frames.put(animation.sourceRelPath(), new String[]{"walk/0.png", "walk/1.png"});
+        assertEquals("Negative entries stay cached until invalidation", 0,
+                resolver.standaloneAnimationFrameCount(animation.id()));
+        resolver.invalidateStandalone();
+        assertEquals(2, resolver.standaloneAnimationFrameCount(animation.id()));
+        access.frames.put("orig/animations/run", new String[]{"run/0.png"});
+        db.updateSourceRelPath(animation.id(), "orig/animations/run");
+        assertEquals(1, resolver.standaloneAnimationFrameCount(animation.id()));
+        resolver.invalidateMetadata();
+        assertEquals(1, resolver.standaloneAnimationFrameCount(animation.id()));
+        resolver.invalidateImportedPixels(java.util.Set.of(animation.id()));
+        assertEquals(1, resolver.standaloneAnimationFrameCount(animation.id()));
+        resolver.setAssetMetaLookup(id -> null);
+        assertEquals(0, resolver.standaloneAnimationFrameCount(animation.id()));
+        assertEquals(5, access.listAttempts);
+        assertEquals(0, access.textureAttempts);
+    }
+
+    @Test
+    public void animationListingUsesDirectoryAttributesInsteadOfPerFrameFileHandleQueries() throws Exception {
+        Path directory = Files.createTempDirectory("animation-directory-attributes");
+        for (int i = 0; i < 128; i++) {
+            Files.createFile(directory.resolve(String.format(java.util.Locale.ROOT, "frame%03d.PNG", i)));
+        }
+        Files.createDirectory(directory.resolve("nested.png"));
+        Files.createFile(directory.resolve("nested.png/hidden.png"));
+        Files.createFile(directory.resolve("ignored.txt"));
+        FileHandle handle = new FileHandle(directory.toFile()) {
+            @Override
+            public FileHandle[] list() {
+                throw new AssertionError("Use directory attributes, not per-frame FileHandle queries");
+            }
+        };
+        String[] frames = StudioAssetVisualResolver.listProjectPngFramePaths(handle, "orig/animations/walk");
+        assertEquals(128, frames.length);
+        assertEquals("orig/animations/walk/frame000.PNG", frames[0]);
+        assertEquals("orig/animations/walk/frame127.PNG", frames[127]);
+    }
+
+    @Test
     public void importedPixelsInvalidateOnlyChangedAssetsUntilAtlasReplacement() {
         AssetMetaDatabase db = new AssetMetaDatabase();
         AssetMeta first = register(db, AssetType.TILE, "tiles/terrain/0", "orig/tiles/terrain/0.png");

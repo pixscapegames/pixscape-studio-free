@@ -26,6 +26,11 @@ import java.util.function.LongSupplier;
 public final class AtlasStudioService extends AtlasRuntimeService {
 
     private final WorldCanvas canvas;
+    private final SceneAtlasInputService inputService = new SceneAtlasInputService();
+
+    public SceneAtlasInputService inputService() {
+        return inputService;
+    }
 
     private final AsyncAtlasRepackCoordinator<ScenePrepared> repackCoordinator;
     private final PreparedPublisher preparedPublisher;
@@ -275,6 +280,8 @@ public final class AtlasStudioService extends AtlasRuntimeService {
         private final SceneAtlasCoverage.Validation validation;
         private final boolean inputsChangedDuringPack;
         private PreparedAtlasPublication preparedPublication;
+        private SceneAtlasInputService.PreparedInputs inputs;
+        private FileHandle projectDirectory;
 
         ScenePrepared(String sceneTag, FileHandle outputDir, FileHandle atlasFile,
                       SceneAtlasCoverage.Validation validation,
@@ -312,6 +319,10 @@ public final class AtlasStudioService extends AtlasRuntimeService {
                 preparedPublication.close();
                 preparedPublication = null;
             }
+            if (inputs != null) {
+                inputs.close();
+                inputs = null;
+            }
             try {
                 if (outputDir.exists()) outputDir.deleteDirectory();
             } catch (RuntimeException ignored) {
@@ -321,7 +332,20 @@ public final class AtlasStudioService extends AtlasRuntimeService {
 
     public AtlasStudioService(WorldCanvas canvas) {
         this.canvas = canvas;
-        this.repackCoordinator = new AsyncAtlasRepackCoordinator(this::packAsyncToTemp);
+        this.repackCoordinator = new AsyncAtlasRepackCoordinator<>(new AsyncAtlasRepackCoordinator.PackRunner<ScenePrepared>() {
+            @Override
+            public AsyncAtlasRepackCoordinator.PackRunner<ScenePrepared> capture(String tag) {
+                FileHandle project = StudioFs.requireStudioProjectDir(ProjectConfig.getInstance());
+                var inputs = inputService.capture(project, tag);
+                boolean normals = usesNormalMaps(tag);
+                return (target, generation, reason) -> packAsyncToTemp(inputs, generation, normals);
+            }
+
+            @Override
+            public ScenePrepared pack(String tag, long generation, AsyncAtlasRepackCoordinator.RepackReason reason) {
+                throw new IllegalStateException("Scene inputs must be captured before scheduling");
+            }
+        });
         this.preparedPublisher = null;
     }
 
@@ -449,12 +473,12 @@ public final class AtlasStudioService extends AtlasRuntimeService {
     }
 
     private ScenePrepared packAsyncToTemp(
-            String sceneTag,
+            SceneAtlasInputService.InputRequest request,
             long generation,
-            AsyncAtlasRepackCoordinator.RepackReason reason
+            boolean normalMaps
     ) {
-        ProjectConfig cfg = ProjectConfig.getInstance();
-        FileHandle projectDir = StudioFs.requireStudioProjectDir(cfg);
+        String sceneTag = request.tag();
+        FileHandle projectDir = request.project();
 
         FileHandle atlasesDir = projectDir.child(StudioFs.DIR_ATLASES);
         FileHandle tmpRoot = atlasesDir.child(".tmp");
@@ -466,21 +490,19 @@ public final class AtlasStudioService extends AtlasRuntimeService {
         outputDir.mkdirs();
 
         PreparedAtlasPublication preparedPublication = null;
+        SceneAtlasInputService.PreparedInputs inputs = null;
         try {
-            SceneAtlasCoverage.Validation validation = SceneAtlasLoaderService.packSceneAtlasToDirectory(
-                    cfg,
-                    sceneTag,
-                    projectDir,
-                    outputDir
-            );
+            inputs = SceneAtlasInputService.prepare(request);
+            SceneAtlasCoverage.Validation validation = SceneAtlasLoaderService.packPreparedInputs(
+                    inputs.candidate, sceneTag, outputDir);
 
             FileHandle atlasFile = outputDir.child(sceneTag + ".atlas");
             FileHandle pngFile = outputDir.child(sceneTag + ".png");
 
             waitForAtlasFiles(atlasFile, pngFile);
-            preparedPublication = PreparedAtlasPublication.prepare(sceneTag, generation, atlasFile, usesNormalMaps(sceneTag));
+            preparedPublication = PreparedAtlasPublication.prepare(sceneTag, generation, atlasFile, normalMaps);
 
-            return new ScenePrepared(
+            ScenePrepared result = new ScenePrepared(
                     sceneTag,
                     outputDir,
                     atlasFile,
@@ -488,10 +510,21 @@ public final class AtlasStudioService extends AtlasRuntimeService {
                     preparedPublication,
                     false
             );
+            result.inputs = inputs;
+            result.projectDirectory = projectDir;
+            return result;
         } catch (SceneAtlasLoaderService.InputsChangedDuringPackException changed) {
-            return new ScenePrepared(sceneTag, outputDir, outputDir.child(sceneTag + ".atlas"),
+            if (inputs != null) {
+                inputs.close();
+            }
+            ScenePrepared result = new ScenePrepared(sceneTag, outputDir, outputDir.child(sceneTag + ".atlas"),
                     null, null, true);
-        } catch (RuntimeException failure) {
+            result.projectDirectory = projectDir;
+            return result;
+        } catch (RuntimeException | Error failure) {
+            if (inputs != null) {
+                inputs.close();
+            }
             if (preparedPublication != null) preparedPublication.close();
             outputDir.deleteDirectory();
             throw failure;
@@ -548,6 +581,7 @@ public final class AtlasStudioService extends AtlasRuntimeService {
         com.badlogic.gdx.utils.Array<ProjectFileCleanupService.FileSnapshotEntry> previousPageFiles = null;
         FileHandle replacementRoot = null;
         boolean replacingFiles = false, runtimePublished = false;
+        games.pixscape.studio.io.AtomicDirectoryPublication.Published inputPublication = null;
         long applyStarted = System.nanoTime();
         long deleteAndCopyNs = 0L;
         long atlasPublicationNs = 0L;
@@ -559,6 +593,10 @@ public final class AtlasStudioService extends AtlasRuntimeService {
         long textureArrayUploadNs = 0L;
         long atlasAssemblyNs = 0L;
         try {
+            if (artifact.projectDirectory != null && !artifact.projectDirectory.equals(
+                    StudioFs.requireStudioProjectDir(ProjectConfig.getInstance()))) {
+                throw new IllegalStateException("Atlas project changed before publication: " + tag);
+            }
             if (artifact.inputsChangedDuringPack) {
                 Gdx.app.log(TAG, "Discarding obsolete atlas inputs scene=" + tag + " gen=" + generation);
                 requestAsyncPack(tag, AsyncAtlasRepackCoordinator.RepackReason.GENERIC);
@@ -571,16 +609,25 @@ public final class AtlasStudioService extends AtlasRuntimeService {
             FileHandle projectDir = StudioFs.requireStudioProjectDir(cfg);
             FileHandle atlasesDir = projectDir.child(StudioFs.DIR_ATLASES);
             FileHandle currentInput = atlasesDir.child(StudioFs.DIR_INPUT).child(tag);
-            if (!artifact.validation.input().sameFiles(
-                    SceneAtlasCoverage.snapshot(currentInput))) {
+            boolean inputsCurrent = artifact.inputs != null
+                    ? inputService.isCurrent(artifact.inputs.request) && artifact.inputs.filesCurrent()
+                    : artifact.validation.input().sameFiles(SceneAtlasCoverage.snapshot(currentInput));
+            if (!inputsCurrent) {
                 Gdx.app.log(TAG, "Discarding obsolete atlas inputs scene=" + tag + " gen=" + generation);
                 requestAsyncPack(tag, AsyncAtlasRepackCoordinator.RepackReason.GENERIC);
                 return;
             }
             if (preparedPublisher != null) {
+                if (artifact.inputs != null) {
+                    inputPublication = artifact.inputs.publish();
+                }
                 preparedPublisher.publish(artifact, atlasesDir);
-                completePublishedPack(tag, generation, artifact.validation.at(
+                completePublishedPack(tag, generation, publishedValidation(artifact, currentInput,
                         atlasesDir.child(tag + ".atlas")), projectDir);
+                if (inputPublication != null) {
+                    inputPublication.commit();
+                    inputService.published(artifact.inputs.request);
+                }
                 return;
             }
             GpuSnapshotManager snapshotManager = canvas.getGpuSnapshotManager();
@@ -616,10 +663,13 @@ public final class AtlasStudioService extends AtlasRuntimeService {
             replacementRoot = atlasesDir;
             previousPageFiles = ProjectFileCleanupService.snapshotAtlasPages(atlasesDir, tag);
             replacingFiles = true;
+            if (artifact.inputs != null) {
+                inputPublication = artifact.inputs.publish();
+            }
             ProjectFileCleanupService.deleteSceneAtlasFiles(projectDir, tag);
             copyAtlasArtifactToFinalDir(artifact, atlasesDir);
             deleteAndCopyNs = System.nanoTime() - phaseStarted;
-            SceneAtlasCoverage.Validation publishedValidation = artifact.validation.at(
+            SceneAtlasCoverage.Validation publishedValidation = publishedValidation(artifact, currentInput,
                     atlasesDir.child(tag + ".atlas"));
 
             phaseStarted = System.nanoTime();
@@ -632,6 +682,10 @@ public final class AtlasStudioService extends AtlasRuntimeService {
             publishPreparedAtlas(tag, uploaded.takeAtlas(), uploadedNormals);
             uploadedNormals = null;
             runtimePublished = true;
+            if (inputPublication != null) {
+                inputPublication.commit();
+                inputService.published(artifact.inputs.request);
+            }
             atlasPublicationNs = System.nanoTime() - phaseStarted;
 
             phaseStarted = System.nanoTime();
@@ -670,6 +724,9 @@ public final class AtlasStudioService extends AtlasRuntimeService {
             if (Gdx.app != null) Gdx.app.error(TAG,
                     "Atlas publication failed scene=" + tag + " gen=" + generation, failure);
         } finally {
+            if (inputPublication != null) {
+                inputPublication.close();
+            }
             if (uploaded != null) uploaded.close();
             if (uploadedNormals != null) uploadedNormals.dispose();
             artifact.close();
@@ -689,6 +746,13 @@ public final class AtlasStudioService extends AtlasRuntimeService {
                                 + " totalMs=" + ms(System.nanoTime() - applyStarted));
             }
         }
+    }
+
+    private static SceneAtlasCoverage.Validation publishedValidation(ScenePrepared artifact,
+                                                                     FileHandle input, FileHandle atlas) {
+        var validation = artifact.validation.at(atlas);
+        return artifact.inputs == null ? validation : new SceneAtlasCoverage.Validation(
+                SceneAtlasCoverage.snapshot(input), validation.atlas(), validation.pages());
     }
 
     private void completePublishedPack(String tag, long generation,

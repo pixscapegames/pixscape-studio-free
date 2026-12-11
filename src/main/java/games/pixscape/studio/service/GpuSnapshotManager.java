@@ -328,15 +328,24 @@ public final class GpuSnapshotManager {
     }
 
     /**
+     * O(1) check that this scene's published snapshot is the one currently bound for rendering.
+     * Standalone assets render immediately alongside it: a targeted drop/rebind must not rebuild
+     * the old TextureArray or wait for atlas preparation/publication. Failed packs keep this bundle.
+     */
+    public boolean hasBoundSnapshot(String sceneTag) {
+        if (sceneTag == null || sceneTag.isBlank()) {
+            return false;
+        }
+        AtlasRuntimeService.TextureArrayBundle sceneSnapshot = activeSnapshots.get(sceneTag);
+        return sceneSnapshot != null && sceneSnapshot == boundSnapshot && sceneTag.equals(boundSceneTag);
+    }
+
+    /**
      * Returns whether the scene's active snapshot is also bound for rendering and contains the handle.
      */
     public boolean isHandlePublishedInCurrentBundle(String sceneTag, int textureHandle) {
-        if (sceneTag == null || sceneTag.isEmpty() || textureHandle == 0) return false;
-        AtlasRuntimeService.TextureArrayBundle sceneSnapshot = activeSnapshots.get(sceneTag);
-        return sceneSnapshot != null
-                && sceneSnapshot == boundSnapshot
-                && sceneTag.equals(boundSceneTag)
-                && sceneSnapshot.handle2layer.containsKey(textureHandle);
+        return textureHandle != 0 && hasBoundSnapshot(sceneTag)
+                && boundSnapshot.handle2layer.containsKey(textureHandle);
     }
 
     private void bindSnapshot(String sceneTag, AtlasRuntimeService.TextureArrayBundle snapshot) {

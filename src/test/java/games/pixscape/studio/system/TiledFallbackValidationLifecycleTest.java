@@ -255,6 +255,7 @@ public class TiledFallbackValidationLifecycleTest {
                                       TileAnimationRegistry registry)
             throws Exception {
         WorldCanvas canvas = allocate(WorldCanvas.class);
+        setField(canvas, WorldCanvas.class, "atlasStudioService", new games.pixscape.studio.service.atlas.AtlasStudioService(null));
         setField(canvas, WorldCanvas.class, "sceneBindings", new java.util.IdentityHashMap<>());
         setField(
                 canvas,

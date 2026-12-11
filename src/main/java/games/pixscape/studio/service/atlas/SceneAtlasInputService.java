@@ -34,6 +34,147 @@ public final class SceneAtlasInputService {
 
     private static final String TAG = "SceneAtlasInputService";
 
+    // Caller-thread requests, not a second membership registry. An authoritative Save/Preview sync
+    // supersedes them, including requests whose entities have since been undone or deleted.
+    private final java.util.Map<String, Set<String>> deferredAnimations = new java.util.HashMap<>();
+    private final java.util.Map<String, Long> inputRevisions = new java.util.HashMap<>();
+
+    private static String scope(FileHandle project, String tag) {
+        return project.file().toPath().toAbsolutePath().normalize() + "::" + tag;
+    }
+
+    public boolean deferAnimationInput(FileHandle project, String tag, String relativeDirectory) {
+        if (tag == null || tag.isBlank() || relativeDirectory == null || relativeDirectory.isBlank()) {
+            return false;
+        }
+        return deferredAnimations.computeIfAbsent(scope(project, tag), ignored -> new HashSet<>())
+                .add(relativeDirectory);
+    }
+
+    record InputRequest(FileHandle project, String tag, Set<String> animations, long revision) {
+    }
+
+    InputRequest capture(FileHandle project, String tag) {
+        String key = scope(project, tag);
+        return new InputRequest(project, tag, Set.copyOf(deferredAnimations.getOrDefault(key, Set.of())),
+                inputRevisions.getOrDefault(key, 0L));
+    }
+
+    boolean isCurrent(InputRequest request) {
+        return request.revision() == inputRevisions.getOrDefault(scope(request.project(), request.tag()), 0L);
+    }
+
+    void published(InputRequest request) {
+        String key = scope(request.project(), request.tag());
+        Set<String> pending = deferredAnimations.get(key);
+        if (isCurrent(request) && pending != null) {
+            pending.removeAll(request.animations());
+            if (pending.isEmpty()) {
+                deferredAnimations.remove(key);
+            }
+        }
+    }
+
+    /** Worker-only preparation. No World, mutable ProjectConfig, GL, or live input writes. */
+    static PreparedInputs prepare(InputRequest request) {
+        FileHandle live = inputDir(request.project(), request.tag());
+        FileHandle candidate = games.pixscape.studio.io.AtomicDirectoryPublication.createCandidate(live);
+        PreparedInputs prepared = new PreparedInputs(request, candidate);
+        try {
+            prepared.baseline = SceneAtlasCoverage.snapshot(live);
+            copyDirectory(live, candidate);
+            FileHandle normals = NormalAtlasPackingService.input(live);
+            if (normals.exists()) {
+                copyDirectory(normals, NormalAtlasPackingService.input(candidate));
+            }
+            for (String relative : request.animations()) {
+                FileHandle directory = request.project().child(relative);
+                SceneAtlasCoverage.InputSnapshot sources = animationSnapshot(directory);
+                prepared.sources.add(sources);
+                for (SceneAtlasCoverage.InputFile frame : sources.files()) {
+                    checkInterrupted();
+                    directory.child(frame.relativePath()).copyTo(candidate.child(frame.relativePath()));
+                }
+            }
+            AtlasInputFileSync.ensureInternalWhitePixel(candidate);
+            if (!prepared.filesCurrent()) {
+                throw new SceneAtlasLoaderService.InputsChangedDuringPackException(request.tag());
+            }
+            return prepared;
+        } catch (RuntimeException | Error failure) {
+            prepared.close();
+            throw failure;
+        }
+    }
+
+    /** Animation playback and Save/Preview use direct PNG children, never nested backup frames. */
+    private static SceneAtlasCoverage.InputSnapshot animationSnapshot(FileHandle directory) {
+        if (!directory.exists() || !directory.isDirectory()) {
+            throw new IllegalStateException("Animation directory is missing: " + directory.path());
+        }
+        var frames = new java.util.ArrayList<SceneAtlasCoverage.InputFile>();
+        for (FileHandle frame : directory.list()) {
+            if (!frame.isDirectory() && "png".equalsIgnoreCase(frame.extension())) {
+                frames.add(new SceneAtlasCoverage.InputFile(frame.name(), SceneAtlasCoverage.FileStamp.of(frame)));
+            }
+        }
+        frames.sort(java.util.Comparator.comparing(SceneAtlasCoverage.InputFile::relativePath));
+        return new SceneAtlasCoverage.InputSnapshot(directory, java.util.List.copyOf(frames));
+    }
+
+    private static void copyDirectory(FileHandle source, FileHandle target) {
+        target.mkdirs();
+        for (FileHandle child : source.list()) {
+            checkInterrupted();
+            if (child.isDirectory()) {
+                copyDirectory(child, target.child(child.name()));
+            } else {
+                child.copyTo(target.child(child.name()));
+            }
+        }
+    }
+
+    private static void checkInterrupted() {
+        if (Thread.currentThread().isInterrupted()) {
+            throw new IllegalStateException("Atlas input preparation interrupted");
+        }
+    }
+
+    static final class PreparedInputs implements AutoCloseable {
+        final InputRequest request;
+        final FileHandle candidate;
+        SceneAtlasCoverage.InputSnapshot baseline;
+        final java.util.List<SceneAtlasCoverage.InputSnapshot> sources = new java.util.ArrayList<>();
+
+        PreparedInputs(InputRequest request, FileHandle candidate) {
+            this.request = request;
+            this.candidate = candidate;
+        }
+
+        boolean filesCurrent() {
+            if (!baseline.sameFiles(SceneAtlasCoverage.snapshot(baseline.directory()))) {
+                return false;
+            }
+            for (var source : sources) {
+                if (!source.sameFiles(animationSnapshot(source.directory()))) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        games.pixscape.studio.io.AtomicDirectoryPublication.Published publish() {
+            return games.pixscape.studio.io.AtomicDirectoryPublication.publish(candidate,
+                    inputDir(request.project(), request.tag()));
+        }
+
+        @Override
+        public void close() {
+            games.pixscape.studio.io.AtomicDirectoryPublication.discardCandidate(NormalAtlasPackingService.input(candidate));
+            games.pixscape.studio.io.AtomicDirectoryPublication.discardCandidate(candidate);
+        }
+    }
+
     public boolean containsImportedColorInput(FileHandle project, String tag, java.util.Set<String> previousPaths) {
         FileHandle input = inputDir(project, tag);
         for (String path : previousPaths) if (input.child(new FileHandle(path).name()).exists()) return true;
@@ -85,6 +226,12 @@ public final class SceneAtlasInputService {
                 projectDir, inputDir(projectDir, sceneTag), required, false, true);
         AtlasInputSyncResult normals = NormalAtlasPackingService.sync(projectDir, inputDir(projectDir, sceneTag), assetDb, required);
         result = new AtlasInputSyncResult(result.changed() || normals.changed(), result.copiedCount() + normals.copiedCount(), result.deletedCount() + normals.deletedCount());
+        String key = scope(projectDir, sceneTag);
+        inputRevisions.merge(key, 1L, Long::sum);
+        Set<String> superseded = deferredAnimations.remove(key);
+        if (superseded != null && !superseded.isEmpty()) {
+            result = new AtlasInputSyncResult(true, result.copiedCount(), result.deletedCount());
+        }
         Gdx.app.log(TAG,
                 "Atlas input synced: scene=" + sceneTag
                         + " changed=" + result.changed()

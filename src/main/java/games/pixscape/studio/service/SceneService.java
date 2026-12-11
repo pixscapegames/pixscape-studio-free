@@ -122,7 +122,7 @@ public final class SceneService {
         this.app = app;
         this.canvas = canvas;
         this.atlasStudioService = canvas.getAtlasService();
-        this.sceneAtlasInputService = new SceneAtlasInputService();
+        this.sceneAtlasInputService = atlasStudioService.inputService();
         this.runtimeAvailabilityService = new RuntimeAvailabilityService();
         this.sceneMetaBridge = new ProjectConfigSceneMetaBridge();
         this.recentProjectsService = new RecentProjectsService();
@@ -1543,6 +1543,10 @@ public final class SceneService {
             return false;
         }
 
+        if (meta.type() == AssetType.ANIMATION) {
+            return ensureAnimationDirInAtlasInput(sceneTag, meta.sourceRelPath());
+        }
+
         return sceneAtlasInputService.ensureAssetInInput(
                 ProjectConfig.getInstance(),
                 sceneTag,
@@ -1558,40 +1562,10 @@ public final class SceneService {
         );
     }
 
+    /** Register work only: standalone animation rendering must not wait for frame input copies. */
     public boolean ensureAnimationDirInAtlasInput(String sceneTag, String animationRelativeDir) {
-
-        if (sceneTag == null || sceneTag.isEmpty()) {
-            throw new IllegalStateException("Scene tag must not be null");
-        }
-
-        ProjectConfig cfg = ProjectConfig.getInstance();
-        FileHandle projectDir = StudioFs.requireStudioProjectDir(cfg);
-
-        FileHandle animationDir = projectDir.child(animationRelativeDir);
-        if (!animationDir.exists() || !animationDir.isDirectory()) {
-            throw new IllegalStateException("Animation dir not found: " + animationDir.path());
-        }
-
-        FileHandle inputDir = projectDir
-                .child(StudioFs.DIR_ATLASES)
-                .child(StudioFs.DIR_INPUT)
-                .child(sceneTag);
-
-        inputDir.mkdirs();
-
-        boolean changed = false;
-        for (FileHandle frame : animationDir.list()) {
-            if (frame == null || frame.isDirectory()) continue;
-            String ext = frame.extension() != null ? frame.extension().toLowerCase(Locale.ROOT) : "";
-            if (!StudioFs.EXT_PNG.substring(1).equals(ext)) continue;
-
-            FileHandle dest = inputDir.child(frame.name());
-            if (!dest.exists() || dest.length() != frame.length()) {
-                frame.copyTo(dest);
-                changed = true;
-            }
-        }
-        return changed;
+        return sceneAtlasInputService.deferAnimationInput(
+                StudioFs.requireStudioProjectDir(ProjectConfig.getInstance()), sceneTag, animationRelativeDir);
     }
 
     public boolean addRuntimeAvailableGameObject(String gameObjectId) {

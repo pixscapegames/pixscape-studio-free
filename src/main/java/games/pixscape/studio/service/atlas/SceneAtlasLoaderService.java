@@ -86,6 +86,14 @@ public final class SceneAtlasLoaderService {
         return SceneAtlasCoverage.validate(before, atlasFile);
     }
 
+    /** Generation-local inputs are already complete; this worker never reads mutable project state. */
+    static SceneAtlasCoverage.Validation packPreparedInputs(FileHandle input, String tag, FileHandle output) {
+        return packWithInputSnapshot(input, output.child(tag + ".atlas"), tag, () -> {
+            AtlasPackingService.packScene(input, output, tag);
+            NormalAtlasPackingService.pack(input, output, tag);
+        });
+    }
+
     /**
      * Loads the scene atlas into AtlasService (load-only + rebind).
      * <p>

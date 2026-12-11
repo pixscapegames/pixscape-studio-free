@@ -114,7 +114,7 @@ tasks.named('test', Test).configure {
   exclude '**/StudioShaderParameterGlSmokeTest.class'
   exclude '**/StudioLightCompositionGlSmokeTest.class'
   exclude '**/StudioForwardFallbackGlSmokeTest.class'
-  exclude '**/StudioForwardDropGlSmokeTest.class'
+  exclude '**/StudioForwardDrop*GlSmokeTest.class'
 }
 
 tasks.register('studioLightCompositionGlSmoke', Test) {
@@ -134,10 +134,11 @@ tasks.register('studioForwardFallbackGlSmoke', Test) {
   classpath = sourceSets.test.runtimeClasspath
   useJUnit()
   include '**/StudioForwardFallbackGlSmokeTest.class'
-  include '**/StudioForwardDropGlSmokeTest.class'
+  include '**/StudioForwardDrop*GlSmokeTest.class'
   // Each native application owns GLFW and process-global Studio/GL registries.
   forkEvery = 1
   maxParallelForks = 1
+  maxHeapSize = '2g'
   shouldRunAfter tasks.named('test')
 }
 
@@ -718,4 +719,71 @@ tasks.register('testHtmlPlayerLibreJsLicenseWrapping') {
 tasks.named('check') {
   dependsOn 'checkHtmlPlayerLibreJsLicenses'
   dependsOn 'testHtmlPlayerLibreJsLicenseWrapping'
+  dependsOn 'studioForwardFallbackGlSmoke', 'studioLightCompositionGlSmoke', 'studioShaderParameterGlSmoke'
+}
+
+// `test` remains headless. A release must freshly execute every required suite,
+// including real GL contexts; -x, onlyIf, disabled tasks and JUnit skips cannot certify it.
+def releaseSuites = ['test', 'studioForwardFallbackGlSmoke',
+                     'studioLightCompositionGlSmoke', 'studioShaderParameterGlSmoke']
+def releaseResults = [:]
+def releaseClasses = [:].withDefault { [] as Set }
+releaseSuites.each { suiteName ->
+  tasks.named(suiteName, Test).configure {
+    afterSuite { descriptor, result ->
+      if (descriptor.className != null && result.testCount > 0
+          && result.failedTestCount == 0 && result.skippedTestCount == 0) {
+        releaseClasses[suiteName].add(descriptor.className.tokenize('.').last())
+      }
+      if (descriptor.parent == null) {
+        releaseResults[suiteName] = [count: result.testCount,
+                                    failures: result.failedTestCount, skipped: result.skippedTestCount]
+      }
+    }
+  }
+}
+
+def releaseValidation = tasks.register('releaseValidation') {
+  group = 'verification'
+  description = 'Certifies fresh JVM and mandatory desktop OpenGL tests; skipped suites fail validation.'
+  dependsOn tasks.named('check')
+  dependsOn ':html-player:check'
+  doLast {
+    releaseSuites.each { suiteName ->
+      def result = releaseResults[suiteName]
+      if (result == null || result.count == 0 || result.failures != 0
+          || (suiteName != 'test' && result.skipped != 0)) {
+        throw new GradleException("Release validation requires executed, successful, unskipped tests: ${suiteName}")
+      }
+    }
+    def expectedClasses = [
+      test: ['DndSnapshotContractTest', 'StandaloneTextureCacheTest', 'AsyncAnimationInputsTest'],
+      studioForwardFallbackGlSmoke: ['StudioForwardFallbackGlSmokeTest', 'StudioForwardDropGlSmokeTest',
+                                    'StudioForwardDropFivePagesGlSmokeTest', 'StudioForwardDropTenPagesGlSmokeTest'],
+      studioLightCompositionGlSmoke: ['StudioLightCompositionGlSmokeTest'],
+      studioShaderParameterGlSmoke: ['StudioShaderParameterGlSmokeTest']
+    ]
+    expectedClasses.each { suiteName, classes ->
+      if (!releaseClasses[suiteName].containsAll(classes)) {
+        throw new GradleException("Mandatory release test classes were not executed: ${suiteName} ${classes}")
+      }
+    }
+  }
+}
+
+gradle.taskGraph.whenReady { graph ->
+  if (graph.hasTask(releaseValidation.get())) {
+    releaseSuites.each { suiteName ->
+      def suite = tasks.named(suiteName, Test).get()
+      if (!graph.hasTask(suite) || !suite.enabled) {
+        throw new GradleException("Mandatory release suite excluded or disabled: ${suiteName}")
+      }
+      suite.outputs.upToDateWhen { false }
+      suite.outputs.doNotCacheIf('Release requires fresh test execution') { true }
+      if (!suite.filter.includePatterns.empty || !suite.filter.commandLineIncludePatterns.empty
+          || !suite.filter.excludePatterns.empty) {
+        throw new GradleException("Release validation cannot filter mandatory tests: ${suiteName}")
+      }
+    }
+  }
 }

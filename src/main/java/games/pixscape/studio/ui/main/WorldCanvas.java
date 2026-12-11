@@ -2332,7 +2332,6 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
         }
 
         String sceneTag = currentSceneTag();
-        boolean atlasInputChanged = ensureGameObjectRenderAssetsInSceneAtlas(asset, sceneTag);
 
         EntityGraphInstantiationResult result;
         try {
@@ -2349,6 +2348,9 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
         }
 
         if (sceneTag != null && !sceneTag.isBlank()) {
+            // Register derived inputs only after the history transaction accepted the hierarchy.
+            boolean atlasPackRequired = !result.createdIds().isEmpty()
+                    && ensureGameObjectRenderAssetsInSceneAtlas(asset, sceneTag);
             forceCreatedEntitiesSceneAtlasTag(result.createdIds(), sceneTag);
             RenderRebindHelper.rebindEntitiesAfterAtlasChange(
                     this,
@@ -2358,7 +2360,7 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
                     "game-object-render-assets-rebound"
             );
 
-            if (atlasInputChanged) {
+            if (atlasPackRequired) {
                 atlasStudioService.requestAsyncPack(sceneTag);
             }
         }
@@ -2370,7 +2372,8 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
         if (sceneService == null || sceneTag == null || sceneTag.isBlank()) {
             return false;
         }
-        boolean changed = false;
+        boolean packRequired = false;
+        boolean packIdle = !atlasStudioService.hasAsyncPackQueuedOrRunningFor(sceneTag);
         IntSet assetIds = new IntSet();
         for (GameObjectAsset.GameObjectEntityData data : asset.entities) {
             if (data.assetRef != null && data.assetRef.assetId > 0) {
@@ -2386,9 +2389,12 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
 
         for (IntSet.IntSetIterator it = assetIds.iterator(); it.hasNext; ) {
             int assetId = it.next();
-            changed |= sceneService.ensureSceneAtlasInputHasAsset(sceneTag, assetId);
+            packRequired |= sceneService.ensureSceneAtlasInputHasAsset(sceneTag, assetId);
+            // Failed packs keep their inputs/requests. A new drop must retry missing bindings,
+            // while repeated drops during debounce/packing must not restart identical work.
+            packRequired |= packIdle && atlasStudioService.resolveBinding(assetId, sceneTag) == null;
         }
-        return changed;
+        return packRequired;
     }
 
     private void forceCreatedEntitiesSceneAtlasTag(IntArray createdIds, String sceneTag) {

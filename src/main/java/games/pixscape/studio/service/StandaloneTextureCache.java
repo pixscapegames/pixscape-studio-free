@@ -22,28 +22,11 @@ public final class StandaloneTextureCache {
     }
 
     public static Texture get(String relPath) {
-        if (relPath == null || relPath.isEmpty()) return null;
-
-        Texture tex = path2tex.get(relPath);
-        if (tex != null) return tex;
-
-        ProjectConfig cfg = ProjectConfig.getInstance();
-        if (cfg == null || cfg.projectFileName == null || StudioFs.DIR_ORIG_IMAGES == null) {
+        if (relPath == null || relPath.isBlank() || StudioFs.DIR_ORIG_IMAGES == null) {
             return null;
         }
-
-        FileHandle projectDir = StudioFs.requireStudioProjectDir(cfg);
-        FileHandle rootImages = projectDir.child(StudioFs.DIR_ORIG_IMAGES);
-        FileHandle file = rootImages.child(relPath);
-
-        if (!file.exists()) {
-            Gdx.app.error("StandaloneTextureCache", "Texture file not found: " + file.path());
-            return null;
-        }
-
-        tex = new Texture(file);
-        path2tex.put(relPath, tex);
-        return tex;
+        // Both editor creation and visual rebind borrow the same project-relative entry.
+        return getOrLoadProjectRelative(StudioFs.DIR_ORIG_IMAGES + "/" + relPath);
     }
 
     public static Texture getOrLoadProjectRelative(String projectRelPath) {
@@ -53,10 +36,15 @@ public final class StandaloneTextureCache {
         if (t != null) return t;
 
         ProjectConfig cfg = ProjectConfig.getInstance();
-        if (cfg.projectFileName == null || cfg.projectFileName.isBlank()) return null;
+        if (cfg == null || cfg.projectFileName == null || cfg.projectFileName.isBlank()) return null;
 
         FileHandle file = StudioFs.requireStudioProjectDir(cfg).child(projectRelPath);
-        if (!file.exists()) return null;
+        if (!file.exists()) {
+            if (Gdx.app != null) {
+                Gdx.app.error("StandaloneTextureCache", "Texture file not found: " + file.path());
+            }
+            return null;
+        }
         if (file.isDirectory()) return null;
 
         t = new Texture(file);

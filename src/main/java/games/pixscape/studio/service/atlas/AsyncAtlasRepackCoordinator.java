@@ -21,6 +21,11 @@ public final class AsyncAtlasRepackCoordinator<T extends AutoCloseable> {
     @FunctionalInterface
     public interface PackRunner<T extends AutoCloseable> {
         T pack(String targetKey, long generation, RepackReason reason) throws Exception;
+
+        /** Capture immutable request inputs on the caller thread, before scheduling worker work. */
+        default PackRunner<T> capture(String targetKey) {
+            return this;
+        }
     }
 
     public record PackFailure(String targetKey, long generation, Exception cause) {
@@ -73,7 +78,7 @@ public final class AsyncAtlasRepackCoordinator<T extends AutoCloseable> {
     }
 
     private static final String TAG = "AtlasRepackCoordinator";
-    private static final long PACK_DEBOUNCE_MS = 400L;
+    public static final long PACK_DEBOUNCE_MS = 400L;
 
     private final PackRunner<T> packRunner;
 
@@ -103,6 +108,7 @@ public final class AsyncAtlasRepackCoordinator<T extends AutoCloseable> {
     private long runningGeneration;
 
     private RepackReason requestedReason = RepackReason.GENERIC;
+    private PackRunner<T> requestedRunner;
     private long lastRequestMs;
 
     private Prepared<T> readyPrepared;
@@ -130,7 +136,9 @@ public final class AsyncAtlasRepackCoordinator<T extends AutoCloseable> {
             throw new IllegalArgumentException("targetKey is blank");
         }
 
+        PackRunner<T> captured = packRunner.capture(targetKey);
         requestedGeneration++;
+        requestedRunner = captured;
         requestedTargetKey = targetKey;
         requestedReason = reason != null ? reason : RepackReason.GENERIC;
         asyncPackRequested = true;
@@ -224,6 +232,7 @@ public final class AsyncAtlasRepackCoordinator<T extends AutoCloseable> {
         final String targetKey = requestedTargetKey;
         final long generation = requestedGeneration;
         final RepackReason reason = requestedReason;
+        final PackRunner<T> runner = requestedRunner;
 
         asyncPackRequested = false;
         asyncPackRunning = true;
@@ -236,7 +245,7 @@ public final class AsyncAtlasRepackCoordinator<T extends AutoCloseable> {
             try {
                 log("Async pack started target=" + targetKey + " gen=" + generation + " reason=" + reason);
 
-                payload = packRunner.pack(targetKey, generation, reason);
+                payload = runner.pack(targetKey, generation, reason);
 
                 if (Thread.currentThread().isInterrupted()) {
                     discardPayload(payload);

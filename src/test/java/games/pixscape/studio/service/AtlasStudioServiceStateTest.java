@@ -15,6 +15,9 @@ import games.pixscape.studio.service.atlas.AtlasStudioService;
 import games.pixscape.studio.system.TiledFallbackSystem;
 import games.pixscape.studio.ui.main.WorldCanvas;
 import org.junit.BeforeClass;
+import org.junit.Before;
+import org.junit.After;
+import games.pixscape.studio.configuration.ProjectConfig;
 import org.junit.Test;
 import sun.misc.Unsafe;
 
@@ -26,6 +29,20 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 public class AtlasStudioServiceStateTest {
+    private ProjectConfig previous;
+
+    @Before
+    public void projectScope() throws Exception {
+        previous = ProjectConfig.getInstance();
+        ProjectConfig config = new ProjectConfig();
+        config.projectDirectoryPath = Files.createTempDirectory("atlas-request-scope").toString();
+        ProjectConfig.setInstance(config);
+    }
+
+    @After
+    public void restoreScope() {
+        ProjectConfig.setInstance(previous);
+    }
 
     @BeforeClass
     public static void ensureHeadlessApplication() {
