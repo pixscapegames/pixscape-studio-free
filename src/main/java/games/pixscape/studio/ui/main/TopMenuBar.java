@@ -71,7 +71,7 @@ public class TopMenuBar extends MenuBar {
     private final PopupMenu recentProjectsMenu;
 
     private final Menu editMenu;
-    private final Menu resourcesMenu;
+    private final Menu shaderMenu;
     private final MenuItem cut;
     private final MenuItem copy;
     private final MenuItem paste;
@@ -152,6 +152,7 @@ public class TopMenuBar extends MenuBar {
         importMenu.addItem(importTmxItem);
 
         save = new MenuItem("Save");
+        save.setShortcut("Ctrl+S");
         onClick(save, () -> runSaveWithProgress(null));
 
         saveAs = new MenuItem("Save As...");
@@ -172,17 +173,22 @@ public class TopMenuBar extends MenuBar {
         // --------------------------------------------------------------------
         editMenu = new Menu("Edit");
 
-        cut = new MenuItem("Cut            ctrl+X");
+        cut = new MenuItem("Cut");
+        cut.setShortcut("Ctrl+X");
         onClick(cut, () -> app.getCanvas().getClipboardService().cutSelection());
-        copy = new MenuItem("Copy         ctrl+C");
+        copy = new MenuItem("Copy");
+        copy.setShortcut("Ctrl+C");
         onClick(copy, () -> app.getCanvas().getClipboardService().copySelection());
-        paste = new MenuItem("Paste         ctrl+V");
+        paste = new MenuItem("Paste");
+        paste.setShortcut("Ctrl+V");
         onClick(paste, () -> app.getCanvas().getClipboardService().paste());
 
-        undo = new MenuItem("Undo         ctrl+Z");
+        undo = new MenuItem("Undo");
+        undo.setShortcut("Ctrl+Z");
         onClick(undo, app::undoActiveDocument);
 
-        redo = new MenuItem("Redo          ctrl+Y");
+        redo = new MenuItem("Redo");
+        redo.setShortcut("Ctrl+Y");
         onClick(redo, () -> {
             app.redoActiveDocument();
         });
@@ -210,9 +216,9 @@ public class TopMenuBar extends MenuBar {
         });
 
         // --------------------------------------------------------------------
-        // RESOURCES
+        // SHADER
         // --------------------------------------------------------------------
-        resourcesMenu = new Menu("Resources");
+        shaderMenu = new Menu("Shader");
 
         MenuItem handleShadersItem = new MenuItem("Shader manager");
         onClick(handleShadersItem, this::onHandleShadersClicked);
@@ -328,8 +334,8 @@ public class TopMenuBar extends MenuBar {
         });
         addMenu(editMenu);
 
-        resourcesMenu.addItem(handleShadersItem);
-        addMenu(resourcesMenu);
+        shaderMenu.addItem(handleShadersItem);
+        addMenu(shaderMenu);
 
         addMenu(viewMenu);
         addMenu(helpMenu);
@@ -673,7 +679,7 @@ public class TopMenuBar extends MenuBar {
         save.setDisabled(false);
         saveAs.setDisabled(false);
         refreshWorldEditingAvailability();
-        resourcesMenu.openButton.setDisabled(false);
+        shaderMenu.openButton.setDisabled(false);
     }
 
     public void onStart() {
@@ -683,7 +689,7 @@ public class TopMenuBar extends MenuBar {
         save.setDisabled(true);
         saveAs.setDisabled(true);
         refreshWorldEditingAvailability();
-        resourcesMenu.openButton.setDisabled(true);
+        shaderMenu.openButton.setDisabled(true);
     }
 
     private void refreshWorldEditingAvailability() {
