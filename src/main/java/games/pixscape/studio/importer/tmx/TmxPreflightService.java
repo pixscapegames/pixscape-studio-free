@@ -89,6 +89,7 @@ public final class TmxPreflightService {
         }
         readTilesets(map, tmxFile, mapInfo, state);
         state.tilesets.sort(Comparator.comparingInt(TmxTilesetInfo::firstGid));
+        validateTilesetGidRanges(state);
 
         LayerContext rootContext = new LayerContext("", true, 1f, 0f, 0f, 1f, 1f);
         readLayers(map, rootContext, state);
@@ -150,6 +151,40 @@ public final class TmxPreflightService {
                 state.tilesets.add(readTilesetElement(firstGid, null, false, child, tmxFile, mapInfo, state));
             }
         }
+    }
+
+    private void validateTilesetGidRanges(AnalysisState state) {
+        TmxTilesetInfo previous = null;
+        TmxTilesetInfo furthestTileset = null;
+        long maxEndExclusive = 0;
+        // The tilesets are sorted by firstgid. Retain the furthest end, including nested ranges.
+        for (TmxTilesetInfo tileset : state.tilesets) {
+            int firstGid = tileset.firstGid();
+            long endExclusive = (long) firstGid + tileset.tileCount();
+            if (previous != null && previous.firstGid() == firstGid) {
+                state.blocking("TMX_DUPLICATE_TILESET_FIRSTGID",
+                        "Tilesets declare the same firstgid " + firstGid + ": "
+                                + tilesetGidRange(previous) + " and " + tilesetGidRange(tileset) + ".",
+                        "tilesets");
+            } else if (firstGid > 0 && tileset.tileCount() > 0
+                    && furthestTileset != null && firstGid < maxEndExclusive) {
+                state.blocking("TMX_TILESET_GID_RANGE_OVERLAP",
+                        "Tileset GID ranges overlap: " + tilesetGidRange(furthestTileset)
+                                + " and " + tilesetGidRange(tileset) + ".",
+                        "tilesets");
+            }
+            if (firstGid > 0 && tileset.tileCount() > 0 && endExclusive > maxEndExclusive) {
+                maxEndExclusive = endExclusive;
+                furthestTileset = tileset;
+            }
+            previous = tileset;
+        }
+    }
+
+    private static String tilesetGidRange(TmxTilesetInfo tileset) {
+        String source = tileset.external() ? " (" + tileset.sourcePath() + ")" : "";
+        return "tileset '" + tileset.name() + "'" + source + " [" + tileset.firstGid() + ", "
+                + ((long) tileset.firstGid() + tileset.tileCount()) + ")";
     }
 
     private void readExternalTileset(int firstGid,

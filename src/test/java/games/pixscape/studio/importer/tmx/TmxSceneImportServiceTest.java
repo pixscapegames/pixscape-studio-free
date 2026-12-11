@@ -2088,6 +2088,58 @@ public class TmxSceneImportServiceTest {
     }
 
     @Test
+    public void overlappingGidRangesAreRejectedBeforeAnyProjectAssetOrSceneMutation() throws Exception {
+        Harness h = harness("tmx-import-overlapping-ranges");
+        TmxSceneImportResult existing = h.importer().importScene(
+                request(simpleTmx(h, "existing.tmx", "1,2,3,4"), "Existing"));
+        assertTrue(String.valueOf(existing.failure()), existing.imported());
+        FileHandle tmx = writeTmx(h.root.resolve("overlap.tmx"), """
+                <map orientation="orthogonal" width="1" height="1" tilewidth="16" tileheight="16">
+                  <tileset firstgid="1" name="terrain" tilewidth="16" tileheight="16" tilecount="4" columns="2">
+                    <image source="terrain.png" width="32" height="32"/>
+                  </tileset>
+                  <tileset firstgid="3" name="objects" tilewidth="16" tileheight="16" tilecount="4" columns="2">
+                    <image source="terrain.png" width="32" height="32"/>
+                  </tileset>
+                  <layer name="Ground" width="1" height="1"><data encoding="csv">3</data></layer>
+                </map>
+                """);
+        String catalogBefore = h.db.toSnapshotJson();
+        int nextAssetIdBefore = h.db.nextId();
+        String currentSceneBefore = h.cfg.getCurrentSceneName();
+        var scenesBefore = new com.badlogic.gdx.utils.ObjectMap<>(h.cfg.getScenesMap());
+        var filesBefore = new java.util.TreeMap<Path, byte[]>();
+        List<Path> pathsBefore;
+        try (var paths = Files.walk(h.root)) {
+            pathsBefore = paths.sorted().toList();
+        }
+        for (Path path : pathsBefore) {
+            if (Files.isRegularFile(path)) {
+                filesBefore.put(path, Files.readAllBytes(path));
+            }
+        }
+
+        TmxSceneImportResult result = h.importer().importScene(request(tmx, "Overlap"));
+
+        assertEquals(TmxSceneImportStatus.PREFLIGHT_FAILED, result.status());
+        assertFalse(result.planResult().hasPlan());
+        assertTrue(result.planResult().preflightReport().diagnostics().stream().anyMatch(d ->
+                d.severity() == TmxDiagnosticSeverity.BLOCKING
+                        && d.code().equals("TMX_TILESET_GID_RANGE_OVERLAP")));
+        assertFalse(result.rollbackAttempted());
+        assertEquals(scenesBefore, h.cfg.getScenesMap());
+        assertEquals(currentSceneBefore, h.cfg.getCurrentSceneName());
+        assertEquals(catalogBefore, h.db.toSnapshotJson());
+        assertEquals(nextAssetIdBefore, h.db.nextId());
+        try (var paths = Files.walk(h.root)) {
+            assertEquals(pathsBefore, paths.sorted().toList());
+        }
+        for (var entry : filesBefore.entrySet()) {
+            assertArrayEquals(entry.getKey().toString(), entry.getValue(), Files.readAllBytes(entry.getKey()));
+        }
+    }
+
+    @Test
     public void importSceneRollsBackSceneProjectAndAssetsWhenMutationFails() throws Exception {
         Harness h = harness("tmx-import-rollback");
         h.projectDir.child("broken.png").writeString("not a png", false, "UTF-8");

@@ -19,6 +19,178 @@ import static org.junit.Assert.*;
 public class TmxPreflightServiceTest {
 
     @Test
+    public void duplicateFirstGidsProduceOnlyOneBlockingDuplicateDiagnostic() throws Exception {
+        TmxPreflightReport report = analyzeRanges(
+                atlasTileset("terrain", 1, 4), atlasTileset("objects", 1, 2));
+
+        assertRangeDiagnostics(report, "TMX_DUPLICATE_TILESET_FIRSTGID", 1);
+        assertTrue(report.diagnostics().get(0).message().contains("tileset 'terrain' [1, 5)"));
+        assertTrue(report.diagnostics().get(0).message().contains("tileset 'objects' [1, 3)"));
+    }
+
+    @Test
+    public void partialOverlapProducesBlockingDiagnosticAfterSorting() throws Exception {
+        TmxPreflightReport report = analyzeRanges(
+                atlasTileset("objects", 4, 4), atlasTileset("terrain", 1, 4));
+
+        assertRangeDiagnostics(report, "TMX_TILESET_GID_RANGE_OVERLAP", 1);
+        assertTrue(report.diagnostics().get(0).message().contains("tileset 'terrain' [1, 5)"));
+        assertTrue(report.diagnostics().get(0).message().contains("tileset 'objects' [4, 8)"));
+    }
+
+    @Test
+    public void nestedOverlapsKeepTheFurthestUpperBound() throws Exception {
+        TmxPreflightReport report = analyzeRanges(atlasTileset("outer", 1, 20),
+                atlasTileset("inner", 3, 2), atlasTileset("later", 10, 2));
+
+        assertRangeDiagnostics(report, "TMX_TILESET_GID_RANGE_OVERLAP", 2);
+        assertTrue(report.diagnostics().get(1).message().contains("tileset 'outer' [1, 21)"));
+        assertTrue(report.diagnostics().get(1).message().contains("tileset 'later' [10, 12)"));
+    }
+
+    @Test
+    public void duplicateFirstGidsStillExtendTheUpperBoundForFollowingTilesets() throws Exception {
+        TmxPreflightReport report = analyzeRanges(atlasTileset("short", 1, 2),
+                atlasTileset("long", 1, 20), atlasTileset("later", 10, 2));
+
+        assertFalse(report.isImportableCandidate());
+        assertEquals(2, report.diagnostics().size());
+        assertTrue(hasDiagnostic(report, TmxDiagnosticSeverity.BLOCKING, "TMX_DUPLICATE_TILESET_FIRSTGID"));
+        assertTrue(hasDiagnostic(report, TmxDiagnosticSeverity.BLOCKING, "TMX_TILESET_GID_RANGE_OVERLAP"));
+        assertTrue(report.diagnostics().get(1).message().contains("tileset 'long' [1, 21)"));
+    }
+
+    @Test
+    public void gidRangeUpperBoundDoesNotOverflowAnInt() throws Exception {
+        TmxPreflightReport report = analyzeRanges(atlasTileset("large", 1, Integer.MAX_VALUE),
+                atlasTileset("later", Integer.MAX_VALUE, 1));
+
+        assertRangeDiagnostics(report, "TMX_TILESET_GID_RANGE_OVERLAP", 1);
+        assertTrue(report.diagnostics().get(0).message().contains("[1, 2147483648)"));
+        assertTrue(report.diagnostics().get(0).message().contains("[2147483647, 2147483648)"));
+    }
+
+    @Test
+    public void adjacentGidRangesRemainImportable() throws Exception {
+        TmxPreflightReport report = analyzeRanges(
+                atlasTileset("terrain", 1, 4), atlasTileset("objects", 5, 2));
+
+        assertTrue(report.diagnostics().toString(), report.isImportableCandidate());
+    }
+
+    @Test
+    public void gapsBetweenGidRangesRemainImportable() throws Exception {
+        TmxPreflightReport report = analyzeRanges(
+                atlasTileset("terrain", 1, 4), atlasTileset("objects", 10, 2));
+
+        assertTrue(report.diagnostics().toString(), report.isImportableCandidate());
+    }
+
+    @Test
+    public void sparseImageCollectionUsesHighestLocalIdForOverlapValidation() throws Exception {
+        TmxPreflightReport report = analyzeRanges("""
+                <tileset firstgid="1" name="collection" tilewidth="16" tileheight="16" tilecount="2" columns="0">
+                  <tile id="0"><image source="terrain.png" width="16" height="16"/></tile>
+                  <tile id="9"><image source="terrain.png" width="16" height="16"/></tile>
+                </tileset>
+                """, atlasTileset("objects", 10, 2));
+
+        assertEquals(10, report.tilesets().get(0).tileCount());
+        assertRangeDiagnostics(report, "TMX_TILESET_GID_RANGE_OVERLAP", 1);
+        assertTrue(report.diagnostics().get(0).message().contains("tileset 'collection' [1, 11)"));
+    }
+
+    @Test
+    public void externalTsxGrowthWithoutUpdatingNextFirstGidBlocksImport() throws Exception {
+        Path dir = Files.createTempDirectory("tmx-preflight-tsx-growth");
+        FileHandle tmx = externalRangeMap(dir, 5, 4);
+        TmxPreflightService service = new TmxPreflightService();
+        assertTrue(service.analyze(new TmxPreflightRequest(tmx)).isImportableCandidate());
+
+        writeExternalRangeTileset(dir, 8);
+        TmxPreflightReport report = service.analyze(new TmxPreflightRequest(tmx));
+
+        assertRangeDiagnostics(report, "TMX_TILESET_GID_RANGE_OVERLAP", 1);
+        assertTrue(report.diagnostics().get(0).message().contains("terrain.tsx"));
+        assertTrue(report.diagnostics().get(0).message().contains("[1, 9)"));
+        assertEquals(5, report.tilesets().get(1).firstGid());
+        assertEquals(List.of(1, 5, 6), ((TmxTileLayerInfo) report.layers().get(0)).cells().stream()
+                .map(TmxTileCellInfo::rawGid).toList());
+    }
+
+    @Test
+    public void externalTsxGrowthWithUpdatedFirstGidsAndReferencesRemainsImportable() throws Exception {
+        Path dir = Files.createTempDirectory("tmx-preflight-tsx-growth-updated");
+        FileHandle tmx = externalRangeMap(dir, 5, 4);
+        TmxPreflightService service = new TmxPreflightService();
+        assertTrue(service.analyze(new TmxPreflightRequest(tmx)).isImportableCandidate());
+
+        tmx = externalRangeMap(dir, 9, 8);
+        TmxPreflightReport report = service.analyze(new TmxPreflightRequest(tmx));
+
+        assertTrue(report.diagnostics().toString(), report.isImportableCandidate());
+        assertEquals(8, report.tilesets().get(0).tileCount());
+        assertEquals(9, report.tilesets().get(1).firstGid());
+        TmxTileLayerInfo layer = (TmxTileLayerInfo) report.layers().get(0);
+        assertEquals(List.of(1, 9, 10), layer.cells().stream().map(TmxTileCellInfo::rawGid).toList());
+        assertEquals(List.of(1, 9, 9), layer.cells().stream().map(TmxTileCellInfo::tilesetFirstGid).toList());
+        assertEquals(List.of(0, 0, 1), layer.cells().stream().map(TmxTileCellInfo::localTileId).toList());
+        TmxObjectLayerInfo objects = (TmxObjectLayerInfo) report.layers().get(1);
+        assertEquals(Long.valueOf(10), objects.objects().get(0).gid());
+    }
+
+    private static TmxPreflightReport analyzeRanges(String... tilesets) throws Exception {
+        Path dir = Files.createTempDirectory("tmx-preflight-gid-ranges");
+        writeFile(dir.resolve("terrain.png"), "preflight image witness");
+        FileHandle tmx = writeFile(dir.resolve("map.tmx"), """
+                <map orientation="orthogonal" width="1" height="1" tilewidth="16" tileheight="16">
+                  %s
+                  <layer name="Ground" width="1" height="1"><data encoding="csv">1</data></layer>
+                </map>
+                """.formatted(String.join("\n", tilesets)));
+        return new TmxPreflightService().analyze(new TmxPreflightRequest(tmx));
+    }
+
+    private static String atlasTileset(String name, int firstGid, int tileCount) {
+        return """
+                <tileset firstgid="%d" name="%s" tilewidth="16" tileheight="16" tilecount="%d" columns="2">
+                  <image source="terrain.png" width="32" height="32"/>
+                </tileset>
+                """.formatted(firstGid, name, tileCount);
+    }
+
+    private static void assertRangeDiagnostics(TmxPreflightReport report, String code, int count) {
+        assertFalse(report.isImportableCandidate());
+        assertEquals(report.diagnostics().toString(), count, report.diagnostics().size());
+        for (TmxDiagnostic diagnostic : report.diagnostics()) {
+            assertEquals(code, diagnostic.code());
+            assertEquals(TmxDiagnosticSeverity.BLOCKING, diagnostic.severity());
+        }
+    }
+
+    private static FileHandle externalRangeMap(Path dir, int nextFirstGid, int tileCount) throws Exception {
+        writeFile(dir.resolve("terrain.png"), "preflight image witness");
+        writeExternalRangeTileset(dir, tileCount);
+        return writeFile(dir.resolve("map.tmx"), """
+                <map orientation="orthogonal" width="3" height="1" tilewidth="16" tileheight="16">
+                  <tileset firstgid="1" source="terrain.tsx"/>
+                  %s
+                  <layer name="Ground" width="3" height="1"><data encoding="csv">1,%d,%d</data></layer>
+                  <objectgroup name="Objects"><object id="1" gid="%d" x="0" y="16" width="16" height="16"/></objectgroup>
+                </map>
+                """.formatted(atlasTileset("objects", nextFirstGid, 2),
+                nextFirstGid, nextFirstGid + 1, nextFirstGid + 1));
+    }
+
+    private static void writeExternalRangeTileset(Path dir, int tileCount) throws Exception {
+        writeFile(dir.resolve("terrain.tsx"), """
+                <tileset name="terrain" tilewidth="16" tileheight="16" tilecount="%d" columns="2">
+                  <image source="terrain.png" width="32" height="%d"/>
+                </tileset>
+                """.formatted(tileCount, tileCount / 2 * 16));
+    }
+
+    @Test
     public void tilesetPropertiesStayOnTheirOwnerAndExcludedGroupsKeepWarnings() throws Exception {
         Path dir = Files.createTempDirectory("tmx-excluded-owner-properties");
         writeFile(dir.resolve("image.png"), "preflight image witness");

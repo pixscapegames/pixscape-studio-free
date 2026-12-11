@@ -210,6 +210,10 @@ public final class TiledFallbackSystem extends IteratingSystem implements Profil
         int fallbackVisibleRefCount = tiledState.getVisibleRefCount()
                 - fallbackVisibleRefStart;
         if (publishMap && fallbackVisibleRefCount > 0) {
+            if (tiledState.visibleLayerForEntity(e) >= 0) {
+                tiledState.appendVisibleTileLayerRefs(e, fallbackVisibleRefStart, fallbackVisibleRefCount);
+                return;
+            }
             long compositionKey = SortKey64.packForBlend(
                     0,
                     BlendMode.ALPHA.id,
