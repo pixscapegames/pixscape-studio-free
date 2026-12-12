@@ -271,6 +271,7 @@ public final class SceneService {
 
         StudioAnimationAssets.validate(animation);
         reloadedDatabase.save(assetsFile);
+        EventFlow.i().publish(new EventFlow.AssetVisualsChanged(java.util.Set.of(animation.id())));
         assetMetaDatabase = reloadedDatabase;
         canvas.publishAssetMetaDatabase(assetMetaDatabase);
         AnimationAssetEntityReconciler.reconcile(

@@ -984,6 +984,7 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
     }
 
     public void importedAssetPixelsChanged(java.util.Set<Integer> changedIds) {
+        EventFlow.i().publish(new EventFlow.AssetVisualsChanged(changedIds));
         assetVisualResolver.invalidateImportedPixels(changedIds);
         requestTiledFallbackValidation();
         for (SceneBinding binding : sceneBindings.values())

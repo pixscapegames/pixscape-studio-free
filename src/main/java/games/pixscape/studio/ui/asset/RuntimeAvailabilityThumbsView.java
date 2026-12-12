@@ -40,7 +40,7 @@ public final class RuntimeAvailabilityThumbsView extends VisTable {
     private final VisTable grid = new VisTable();
     private final VisScrollPane scroll;
     private final Array<RuntimeAvailabilityItem> items = new Array<>();
-    private final Array<Texture> ownedTextures = new Array<>();
+    private final Array<GameObjectThumbnail> ownedGameObjectThumbnails = new Array<>();
 
     private RuntimeAvailabilityCategory category = RuntimeAvailabilityCategory.GAME_OBJECTS;
     private PopupMenu activeContextMenu;
@@ -224,18 +224,9 @@ public final class RuntimeAvailabilityThumbsView extends VisTable {
     }
 
     private Actor buildGameObjectThumb(RuntimeAvailabilityItem item) {
-        if (item.previewFile != null && item.previewFile.exists()) {
-            Texture texture = new Texture(item.previewFile);
-            ownedTextures.add(texture);
-            VisImage image = new VisImage(new TextureRegion(texture));
-            image.setScaling(Scaling.fit);
-            return image;
-        }
-
-        VisLabel label = new VisLabel(item.label);
-        label.setWrap(true);
-        label.setAlignment(Align.center);
-        return label;
+        GameObjectThumbnail image = new GameObjectThumbnail(app.getGameObjectThumbnails(), item.gameObjectFile, item.previewFile);
+        ownedGameObjectThumbnails.add(image);
+        return image;
     }
 
     private Actor buildAssetImageThumb(RuntimeAvailabilityItem item) {
@@ -381,6 +372,16 @@ public final class RuntimeAvailabilityThumbsView extends VisTable {
         }
 
         PopupMenu menu = new PopupMenu();
+        if (item.category == RuntimeAvailabilityCategory.GAME_OBJECTS && app.getGameObjectThumbnails() != null) {
+            MenuItem regenerate = new MenuItem("Regenerate thumbnail");
+            regenerate.addListener(new ChangeListener() {
+                @Override
+                public void changed(ChangeEvent event, Actor actor) {
+                    app.getGameObjectThumbnails().regenerate(item.gameObjectFile, item.previewFile);
+                }
+            });
+            menu.addItem(regenerate);
+        }
         MenuItem remove = new MenuItem("Remove from Runtime Availability");
         remove.addListener(new ChangeListener() {
             @Override
@@ -453,13 +454,16 @@ public final class RuntimeAvailabilityThumbsView extends VisTable {
         return "Asset " + meta.id();
     }
 
+    public void dispose() {
+        disposeOwnedTextures();
+        grid.clear();
+    }
+
     private void disposeOwnedTextures() {
-        for (Texture texture : ownedTextures) {
-            if (texture != null) {
-                texture.dispose();
-            }
+        for (GameObjectThumbnail thumbnail : ownedGameObjectThumbnails) {
+            thumbnail.dispose();
         }
-        ownedTextures.clear();
+        ownedGameObjectThumbnails.clear();
     }
 
     private static final class RuntimeAvailabilityItem {

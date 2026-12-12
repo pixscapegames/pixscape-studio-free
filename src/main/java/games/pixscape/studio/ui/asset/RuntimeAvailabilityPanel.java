@@ -18,6 +18,9 @@ import games.pixscape.studio.ui.asset.dnd.DragPayload;
 import games.pixscape.studio.ui.main.StudioApplicationAdapter;
 
 public final class RuntimeAvailabilityPanel extends VisTable {
+    public void dispose() {
+        thumbsView.dispose();
+    }
 
     private final StudioApplicationAdapter app;
     private final RuntimeAvailabilityTreeView treeView;

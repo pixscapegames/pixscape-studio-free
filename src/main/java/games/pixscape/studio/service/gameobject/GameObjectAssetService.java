@@ -42,7 +42,6 @@ import games.pixscape.studio.service.spatial.SpatialActorAdmission;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.BooleanSupplier;
-import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 
 /**
@@ -145,6 +144,7 @@ public final class GameObjectAssetService {
         }
         GameObjectAsset asset = createAsset(graph);
         loader.save(file, asset);
+        notifySaved(file);
     }
 
     public GameObjectAsset loadGameObjectAsset(FileHandle file) {
@@ -204,20 +204,10 @@ public final class GameObjectAssetService {
      */
     public void convertSelectionToGameObject(
             FileHandle gameObjectFile, FileHandle previewFile, String logicalAssetId) {
-        convertSelectionToGameObject(gameObjectFile, previewFile, logicalAssetId,
-                GameObjectPreviewWriter::writePlaceholder);
-    }
-
-    /**
-     * Package-visible preview writer seam keeps conversion publication testable without a native Pixmap backend.
-     */
-    void convertSelectionToGameObject(
-            FileHandle gameObjectFile, FileHandle previewFile, String logicalAssetId,
-            Consumer<FileHandle> previewWriter) {
         if (historyManager == null || identityRegistry == null || selectionService == null) {
             throw new IllegalStateException("Game Object conversion dependencies are not configured.");
         }
-        if (gameObjectFile == null || previewFile == null || previewWriter == null) {
+        if (gameObjectFile == null || previewFile == null) {
             throw new IllegalArgumentException("Game Object asset and preview paths are required.");
         }
         if (gameObjectFile.exists()) {
@@ -236,13 +226,12 @@ public final class GameObjectAssetService {
                 plan.rootOriginX, plan.rootOriginY, canonicalId);
         try {
             loader.save(gameObjectFile, asset);
-            previewWriter.accept(previewFile);
             historyManager.execute(command);
         } catch (RuntimeException | Error failure) {
-            if (previewFile.exists()) previewFile.delete();
             if (gameObjectFile.exists()) gameObjectFile.delete();
             throw failure;
         }
+        notifySaved(gameObjectFile);
     }
 
     /**
@@ -251,20 +240,10 @@ public final class GameObjectAssetService {
      */
     public void saveExistingGameObjectAsAsset(
             FileHandle gameObjectFile, FileHandle previewFile, String logicalAssetId) {
-        saveExistingGameObjectAsAsset(gameObjectFile, previewFile, logicalAssetId,
-                GameObjectPreviewWriter::writePlaceholder);
-    }
-
-    /**
-     * Package-visible writer seam keeps publication semantics testable without a native Pixmap backend.
-     */
-    void saveExistingGameObjectAsAsset(
-            FileHandle gameObjectFile, FileHandle previewFile, String logicalAssetId,
-            Consumer<FileHandle> previewWriter) {
         if (selectionService == null) {
             throw new IllegalStateException("Game Object save dependencies are not configured.");
         }
-        if (gameObjectFile == null || previewFile == null || previewWriter == null) {
+        if (gameObjectFile == null || previewFile == null) {
             throw new IllegalArgumentException("Game Object asset and preview paths are required.");
         }
         if (gameObjectFile.exists()) {
@@ -282,12 +261,15 @@ public final class GameObjectAssetService {
         }
         try {
             saveGameObject(gameObjectFile, graph);
-            previewWriter.accept(previewFile);
         } catch (RuntimeException | Error failure) {
-            if (previewFile.exists()) previewFile.delete();
             if (gameObjectFile.exists()) gameObjectFile.delete();
             throw failure;
         }
+    }
+
+    private static void notifySaved(FileHandle file) {
+        games.pixscape.studio.event.EventFlow.i().publish(
+                new games.pixscape.studio.event.EventFlow.GameObjectSaved(file));
     }
 
     /**

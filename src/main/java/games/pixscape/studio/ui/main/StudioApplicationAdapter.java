@@ -87,6 +87,7 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
     private ItemTreePanel itemTreePanel;
     private AssetsPanel assetsPanel;
     private SceneService sceneService;
+    private games.pixscape.studio.service.gameobject.GameObjectThumbnailService gameObjectThumbnails;
     private AnimationAssetAuthoringService animationAssetAuthoringService;
     private HudEditorSession hudEditorSession;
     private HudCanvasInputHost hudCanvasInputHost;
@@ -263,6 +264,7 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
                 dockManager.getCenterStack(), studioEditingModeService);
         bindEditorDocumentLifecycle();
         sceneService = new SceneService(this, canvas);
+        gameObjectThumbnails = new games.pixscape.studio.service.gameobject.GameObjectThumbnailService(canvas::getAtlasService);
         editorCommandRouter = new ActiveDocumentCommandRouter(
                 editorDocumentManager,
                 new ActiveDocumentCommandRouter.SceneCommands() {
@@ -960,6 +962,10 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
         return sceneService;
     }
 
+    public games.pixscape.studio.service.gameobject.GameObjectThumbnailService getGameObjectThumbnails() {
+        return gameObjectThumbnails;
+    }
+
     public AnimationAssetAuthoringService getAnimationAssetAuthoringService() {
         return animationAssetAuthoringService;
     }
@@ -983,6 +989,9 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
      * Project lifecycle boundary for Scene-local HUD Runtime preparation.
      */
     public void onHudRuntimeProjectChanging() {
+        if (gameObjectThumbnails != null) {
+            gameObjectThumbnails.bindProject(null);
+        }
         if (studioEditingModeService != null) studioEditingModeService.setHudTestMode(false);
         if (sceneHudCompositionRenderer != null) sceneHudCompositionRenderer.onProjectChanging();
         if (sceneHudRuntimePreparationService != null) sceneHudRuntimePreparationService.onProjectChanging();
@@ -992,6 +1001,9 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
      * Binds future HUD Runtime requests after the new project is authoritative; no eager builds.
      */
     public void bindHudRuntimeProject(FileHandle projectDir) {
+        if (gameObjectThumbnails != null) {
+            gameObjectThumbnails.bindProject(projectDir);
+        }
         if (sceneHudRuntimePreparationService != null) sceneHudRuntimePreparationService.bindProject(projectDir);
     }
 
@@ -1012,6 +1024,9 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
         Gdx.gl.glClear(com.badlogic.gdx.graphics.GL20.GL_COLOR_BUFFER_BIT);
 
         uiStage.act(dt);
+        if (gameObjectThumbnails != null && !sceneService.isOpeningProject()) {
+            gameObjectThumbnails.update();
+        }
 
         OpenEditorDocument activeDocument = editorDocumentManager.activeDocument();
         boolean sceneReady = sceneService.isProjectSceneReadyForRendering();
@@ -1222,6 +1237,9 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
     public void dispose() {
         if (disposing) return;
         disposing = true;
+        if (gameObjectThumbnails != null) {
+            gameObjectThumbnails.close();
+        }
         afterFrame.clear();
         afterSceneFrame = null;
         if (sceneService != null) sceneService.disposeProjectOpening();

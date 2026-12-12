@@ -109,6 +109,7 @@ public final class AssetsPanel extends DockablePanel {
 
     public void dispose() {
         thumbsView.clear();
+        runtimeAvailabilityPanel.dispose();
     }
 
     public void reloadFromProject(ProjectConfig cfg) {

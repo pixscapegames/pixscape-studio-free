@@ -121,6 +121,22 @@ tasks.named('test', Test).configure {
   exclude '**/RecentProjectLifecycleGlTest.class'
   exclude '**/StudioProjectOpeningGlTest.class'
   exclude '**/StudioProjectOpeningPixelsGlTest.class'
+  exclude '**/GameObjectThumbnailGlTest.class'
+}
+
+tasks.register('studioGameObjectThumbnailGl', Test) {
+  description = 'Checks saved Game Object thumbnails, real PNG pixels, queue cost and Inspector isolation.'
+  group = 'verification'
+  testClassesDirs = sourceSets.test.output.classesDirs
+  classpath = sourceSets.test.runtimeClasspath
+  useJUnit()
+  include '**/GameObjectThumbnailGlTest.class'
+  include '**/ResourceAssetInspectorGlTest.class'
+  environment 'PIXSCAPE_DOCUMENT_GL_TEST', '1'
+  forkEvery = 1
+  maxParallelForks = 1
+  maxHeapSize = '2g'
+  shouldRunAfter tasks.named('test')
 }
 
 tasks.register('studioLightCompositionGlSmoke', Test) {
@@ -743,12 +759,14 @@ tasks.named('check') {
   dependsOn 'checkHtmlPlayerLibreJsLicenses'
   dependsOn 'testHtmlPlayerLibreJsLicenseWrapping'
   dependsOn 'studioForwardFallbackGlSmoke', 'studioLightCompositionGlSmoke', 'studioShaderParameterGlSmoke', 'studioProjectOpeningGlSmoke'
+  dependsOn 'studioGameObjectThumbnailGl'
 }
 
 // `test` remains headless. A release must freshly execute every required suite,
 // including real GL contexts; -x, onlyIf, disabled tasks and JUnit skips cannot certify it.
 def releaseSuites = ['test', 'studioForwardFallbackGlSmoke',
-                     'studioLightCompositionGlSmoke', 'studioShaderParameterGlSmoke', 'studioProjectOpeningGlSmoke']
+                     'studioLightCompositionGlSmoke', 'studioShaderParameterGlSmoke', 'studioProjectOpeningGlSmoke',
+                     'studioGameObjectThumbnailGl']
 def releaseResults = [:]
 def releaseClasses = [:].withDefault { [] as Set }
 releaseSuites.each { suiteName ->
@@ -796,7 +814,8 @@ def releaseValidation = tasks.register('releaseValidation') {
                                     'GameObjectDocumentGlSmokeTest', 'RecentProjectLifecycleGlTest'],
       studioLightCompositionGlSmoke: ['StudioLightCompositionGlSmokeTest'],
       studioShaderParameterGlSmoke: ['StudioShaderParameterGlSmokeTest'],
-      studioProjectOpeningGlSmoke: ['StudioProjectOpeningGlTest', 'StudioProjectOpeningPixelsGlTest']
+      studioProjectOpeningGlSmoke: ['StudioProjectOpeningGlTest', 'StudioProjectOpeningPixelsGlTest'],
+      studioGameObjectThumbnailGl: ['GameObjectThumbnailGlTest', 'ResourceAssetInspectorGlTest']
     ]
     expectedClasses.each { suiteName, classes ->
       if (!releaseClasses[suiteName].containsAll(classes)) {

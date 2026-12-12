@@ -3108,9 +3108,13 @@ public class ResourceAssetInspectorGlTest {
         var root = directory.file().toPath();
         var result = new java.util.TreeMap<String, String>();
         try (var paths = Files.walk(root)) {
-            // Background HUD rendering owns these transient atlas files and may remove them at any time.
+            // Derived HUD atlases and queued Game Object thumbnails may change independently of inspection.
             for (var path : paths.filter(path -> !root.relativize(path).toString().replace('\\', '/')
-                    .startsWith("atlases/.tmp/")).filter(Files::isRegularFile).toList())
+                    .startsWith("atlases/.tmp/"))
+                    .filter(path -> !(root.relativize(path).toString().replace('\\', '/').startsWith("gameobjects/")
+                            && (path.getFileName().toString().endsWith(".preview.png")
+                            || path.getFileName().toString().startsWith(".thumbnail-"))))
+                    .filter(Files::isRegularFile).toList())
                 result.put(root.relativize(path).toString(), java.util.Base64.getEncoder().encodeToString(Files.readAllBytes(path)));
         }
         return result;

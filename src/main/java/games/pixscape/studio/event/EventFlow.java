@@ -401,6 +401,17 @@ public final class EventFlow {
     ) {
     }
 
+    /** A committed saved asset; derived preview work must never participate in its transaction. */
+    public record GameObjectSaved(com.badlogic.gdx.files.FileHandle file) {
+    }
+
+    /** Explicit visual publication, independent of atlas repacks and Scene saves. */
+    public record AssetVisualsChanged(java.util.Set<Integer> assetIds) {
+        public AssetVisualsChanged {
+            assetIds = java.util.Set.copyOf(assetIds);
+        }
+    }
+
     public record LogMessage(
             String text
     ) {
