@@ -5,6 +5,7 @@ import com.artemis.World;
 import com.artemis.utils.IntBag;
 import com.badlogic.gdx.utils.IntArray;
 import games.pixscape.runtime.component.AssetRefComponent;
+import games.pixscape.runtime.component.AnimationComponent;
 import games.pixscape.runtime.component.RenderMaterialComponent;
 import games.pixscape.runtime.component.TextureRegionComponent;
 import games.pixscape.runtime.loading.SceneLoader;
@@ -121,7 +122,8 @@ public final class RenderRebindHelper {
                         mSrc,
                         mTR,
                         mMat,
-                        dirty
+                        dirty,
+                        world.getMapper(AnimationComponent.class).getSafe(data[i], null)
                 );
             }
         } else {
@@ -134,7 +136,8 @@ public final class RenderRebindHelper {
                         mSrc,
                         mTR,
                         mMat,
-                        dirty
+                        dirty,
+                        world.getMapper(AnimationComponent.class).getSafe(entityId, null)
                 );
                 snapshotInvalidationRequired |= requiresSnapshotInvalidation(
                         snapshotManager, sceneTag, result, mMat.getSafe(entityId, null));
@@ -191,7 +194,8 @@ public final class RenderRebindHelper {
                 mSrc,
                 mTR,
                 mMat,
-                dirty
+                dirty,
+                world.getMapper(AnimationComponent.class).getSafe(entityId, null)
         );
 
         if ("skipped".equals(result)) {
@@ -254,7 +258,8 @@ public final class RenderRebindHelper {
             com.artemis.ComponentMapper<AssetRefComponent> mSrc,
             com.artemis.ComponentMapper<TextureRegionComponent> mTR,
             com.artemis.ComponentMapper<RenderMaterialComponent> mMat,
-            DirtyTrackerSystem dirty
+            DirtyTrackerSystem dirty,
+            AnimationComponent animation
     ) {
         AssetRefComponent src = mSrc.getSafe(e, null);
         TextureRegionComponent tr = mTR.getSafe(e, null);
@@ -265,7 +270,9 @@ public final class RenderRebindHelper {
 
         String atlasTag = (src.atlasTag != null && !src.atlasTag.isEmpty()) ? src.atlasTag : sceneTag;
         StudioAssetVisual visual = visualResolver != null
-                ? visualResolver.resolveFirst(src.assetId, atlasTag)
+                ? (animation != null && animation.frame >= 0
+                    ? visualResolver.resolveFrame(src.assetId, atlasTag, animation.frame)
+                    : visualResolver.resolveFirst(src.assetId, atlasTag))
                 : null;
         if (visual == null) {
             mat.textureHandle = 0;

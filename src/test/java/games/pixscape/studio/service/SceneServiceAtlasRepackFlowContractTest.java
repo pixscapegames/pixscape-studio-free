@@ -117,46 +117,6 @@ public class SceneServiceAtlasRepackFlowContractTest {
     }
 
     @Test
-    public void completedGenerationPublication_rebuildsParticleAvailabilityOnce() throws Exception {
-        String source = Files.readString(
-                Path.of("src/main/java/games/pixscape/studio/service/atlas/AtlasStudioService.java"),
-                StandardCharsets.UTF_8
-        );
-        String applyBody = methodBody(source, "public void applyIfPackReady()");
-
-        assertTrue(applyBody.contains("publishPreparedAtlas(tag, uploaded.takeAtlas(), uploadedNormals)"));
-        assertFalse(applyBody.contains("load(tag, finalAtlasFile);"));
-        assertTrue(applyBody.contains("snapshotManager.publishPreparedSnapshot("));
-        assertTrue(applyBody.contains("RenderRebindHelper.rebindAfterPreparedSnapshot("));
-        assertTrue(applyBody.indexOf("canvas.refreshParticleRuntimeAvailability();")
-                > applyBody.indexOf("snapshotManager.publishPreparedSnapshot("));
-        assertFalse(applyBody.contains("canvas.requestParticleRuntimeAvailabilityRefresh();"));
-        assertFalse(applyBody.contains("RenderRebindHelper.rebindAfterAtlasChange("));
-        assertTrue(occurrences(applyBody, "RenderRebindHelper.rebindAfterPreparedSnapshot(") == 1);
-        assertTrue(occurrences(applyBody, "canvas.refreshParticleRuntimeAvailability();") == 1);
-    }
-
-    @Test
-    public void particleAvailabilityRefresh_invalidatesThenPreparesAuthoredAndDeclaredResources()
-            throws Exception {
-        String source = Files.readString(
-                Path.of("src/main/java/games/pixscape/studio/ui/main/WorldCanvas.java"),
-                StandardCharsets.UTF_8
-        );
-        String refreshBody = methodBody(
-                source, "public void refreshParticleRuntimeAvailability()"
-        );
-
-        int invalidate = refreshBody.indexOf("runtimeParticleSystem.invalidateAllEffects();");
-        int prepare = refreshBody.indexOf("runtimeParticleSystem.prepareRuntimeAvailability(");
-        assertTrue(invalidate >= 0);
-        assertTrue(prepare > invalidate);
-        assertTrue(refreshBody.contains("sceneEditorContext.sceneMeta()"));
-        assertTrue(refreshBody.contains("sceneMeta.runtimeAvailability.particleEffectPaths"));
-        assertTrue(refreshBody.contains("studioParticleFallbackSystem.invalidateAll();"));
-    }
-
-    @Test
     public void particleRefreshConsumptionUsesCurrentSceneAtlasStabilityGate()
             throws Exception {
         String source = Files.readString(

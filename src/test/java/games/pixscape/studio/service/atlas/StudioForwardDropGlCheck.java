@@ -55,55 +55,16 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
     }
 
     public void run(int pages) throws Exception {
-        FileHandle root = new FileHandle(Files.createTempDirectory("studio-forward-drop-").toFile());
-        System.setProperty("user.home", root.path());
-        ProjectConfig cfg = new ProjectConfig();
-        cfg.projectDirectoryPath = root.path();
-        cfg.projectFileName = "test.pixscape";
-        cfg.projectTitle = "DnD regression fixture";
-        cfg.exportRootPathDir = root.child("export").path();
-        ProjectConfig.setInstance(cfg);
-        AssetMetaDatabase db = assets(root);
-        for (int page = 1; page < pages; page++) {
-            var asset = db.registerIfAbsent(AssetType.IMAGE, "page-" + page, null, AssetMeta.AssetScope.USER);
-            String path = "orig/images/page-" + page + "__a" + asset.id() + ".png";
-            db.updateSourceRelPath(asset.id(), path);
-            png(root.child(path), new Color(page / 12f, .25f, .5f, 1), 2040);
-        }
-        db.save(root.child("assets.json"));
-        app = new StudioApplicationAdapter();
-        app.create();
-        // Studio startup may replace the singleton while restoring its empty workspace.
-        ProjectConfig.setInstance(cfg);
-        field(SceneService.class, "assetMetaDatabase").set(app.getSceneService(), db);
-        field(SceneService.class, "tileAnimationsMetaDatabase").set(app.getSceneService(), new TileAnimationsMetaDatabase());
-        cfg.createSceneMeta("Preview");
+        var fixture = initialize(pages);
+        var root = fixture.root();
+        var cfg = ProjectConfig.getInstance();
         var meta = cfg.getCurrentSceneMeta();
-        meta.lightingEnabled = true;
-        meta.forwardLighting = true;
-        meta.ambientMulR = .6f;
-        meta.ambientMulG = .7f;
-        meta.ambientMulB = .8f;
-        String tag = cfg.canonicalSceneTagCurrent();
-        WorldCanvas canvas = app.getCanvas();
-        var context = canvas.createSceneContext(tag, meta);
-        canvas.attach(context);
-        app.getEditorDocumentManager().openScene(tag, "Preview", context);
-        int index = canvas.getLayerService().addLayerTop("Assets");
-        int layer = canvas.getLayerService().getLayerEntity(index);
-        canvas.getSelectionService().setActivelayerId(layer);
-        canvas.refreshProjectBoundServices();
-        canvas.getGpuSnapshotManager().syncIfDirty(tag);
+        var db = fixture.db();
+        var canvas = app.getCanvas();
+        var tag = canvas.getAttachedSceneContext().sceneIdentity();
         var atlas = canvas.getAtlasService();
-        ControlledAtlasExecutor executor = new ControlledAtlasExecutor();
-        var coordinatorField = field(AtlasStudioService.class, "repackCoordinator");
-        var original = (AsyncAtlasRepackCoordinator<?>) coordinatorField.get(atlas);
-        var runnerField = field(AsyncAtlasRepackCoordinator.class, "packRunner");
-        @SuppressWarnings("unchecked")
-        var runner = (AsyncAtlasRepackCoordinator.PackRunner<AtlasStudioService.ScenePrepared>) runnerField.get(original);
-        original.dispose();
-        coordinatorField.set(atlas, new AsyncAtlasRepackCoordinator<>(runner, executor, clock::get,
-                AsyncAtlasRepackCoordinator.PACK_DEBOUNCE_MS));
+        var executor = fixture.executor();
+        int layer = canvas.getLayerService().getLayerEntity(0);
         var ops = canvas.getEditorOps();
         // Establish an already published scene before adding anything under test.
         int background = ops.createStandaloneSprite(imageName(db, "background"), -80, 0);
@@ -363,7 +324,29 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         assertFalse(canvas.getEcsWorld().getEntityManager().isActive(undone));
         assertFalse(canvas.getEcsWorld().getEntityManager().isActive(undoneAnimation));
         assertFalse(canvas.getEcsWorld().getEntityManager().isActive(deletedParticle));
+        var fallbackSystem = canvas.getEcsWorld().getSystem(games.pixscape.studio.system.StudioParticleFallbackSystem.class);
+        var fallbackEffects = (com.badlogic.gdx.utils.IntMap<?>) field(fallbackSystem.getClass(), "effects").get(fallbackSystem);
+        Object standaloneSimulation = fallbackEffects.get(particle);
+        assertNotNull(standaloneSimulation);
+        // The fixture authors tile inputs directly; prepare their matching normal input too.
+        NormalAtlasPackingService.sync(root, root.child("atlases/input/" + tag), db,
+                java.util.Set.of(db.findByLogicalPath("tile").sourceRelPath()));
         publish(executor, atlas);
+        assertSame("Standalone particle simulation transfers intact to the atlas",
+                standaloneSimulation, canvas.getEcsWorld().getSystem(games.pixscape.runtime.system.RenderParticleSyncSystem.class).prepareEffect(particle));
+        frame(canvas);
+        assertSame("No queued refresh may restart the transferred simulation", standaloneSimulation,
+                canvas.getEcsWorld().getSystem(games.pixscape.runtime.system.RenderParticleSyncSystem.class).prepareEffect(particle));
+        var publishedParticleSystem = canvas.getEcsWorld().getSystem(games.pixscape.runtime.system.RenderParticleSyncSystem.class);
+        Object runningSimulation = publishedParticleSystem.prepareEffect(particle);
+        long generationBeforeReuse = atlas.currentPackGeneration();
+        int reusedParticle = ops.createParticleEffect("spark.p", -125, 55);
+        frame(canvas);
+        assertSame("Creating another emitter does not reset existing simulation", runningSimulation,
+                publishedParticleSystem.prepareEffect(particle));
+        assertNotNull("New emitter is prepared after aspect insertion", publishedParticleSystem.prepareEffect(reusedParticle));
+        assertEquals("Reusing published particle textures needs no pack", generationBeforeReuse, atlas.currentPackGeneration());
+        ops.deleteEntities(IntArray.with(reusedParticle));
         frame(canvas);
         assertNotSame(active, bundle(canvas));
         assertPacked(canvas, image);
@@ -384,6 +367,50 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         assertEquals("No tile resurrected by publication", 0, component.data.getTile(1, 0));
         assertTilePlayback(canvas, component, true);
         capture(root, "published.png");
+
+        if (pages == 1) {
+            var owner = canvas.getAttachedSceneContext();
+            var sceneDocument = app.getEditorDocumentManager().activeDocument();
+            var playback = owner.world().getMapper(games.pixscape.runtime.component.AnimationComponent.class).get(animation);
+            playback.playing = false;
+            frame(canvas);
+            double stateTime = playback.stateTime;
+            int animationPixel = pixel(canvas, animation);
+            var particleSystem = owner.world().getSystem(games.pixscape.runtime.system.RenderParticleSyncSystem.class);
+            var normalBefore = atlas.resolveNormal(db.findByLogicalPath("tile").id(), tag);
+            assertNotNull("Normal pages are published with the color atlas", normalBefore);
+            int oldNormalGlHandle = TextureRegistry.getByHandle(normalBefore.textureHandle).getTextureObjectHandle();
+            var liveEffect = particleSystem.prepareEffect(particle);
+            var liveEmitter = liveEffect.getEmitters().first();
+            var particles = liveEmitter.getParticles();
+            int[] life = new int[particles.length];
+            for (int i = 0; i < particles.length; i++) {
+                life[i] = particles[i] != null ? field(ParticleEmitter.Particle.class, "currentLife").getInt(particles[i]) : -1;
+            }
+            protectedBundle = null;
+            openObject(root);
+            atlas.requestAsyncPack(tag);
+            publish(executor, atlas);
+            protectedBundle = null;
+            app.getEditorDocumentManager().activate(sceneDocument.key());
+            assertSame("Atlas rebind preserves live particle simulation", liveEffect, particleSystem.prepareEffect(particle));
+            assertEquals(stateTime, playback.stateTime, 0f);
+            var normalAfter = atlas.resolveNormal(db.findByLogicalPath("tile").id(), tag);
+            assertNotNull(normalAfter);
+            assertNotSame(normalBefore, normalAfter);
+            assertFalse("Replaced normal pages are freed", Gdx.gl.glIsTexture(oldNormalGlHandle));
+            assertTrue("New normal pages are live before first render",
+                    Gdx.gl.glIsTexture(TextureRegistry.getByHandle(normalAfter.textureHandle).getTextureObjectHandle()));
+            for (int i = 0; i < particles.length; i++) {
+                assertEquals("Rebind does not advance/restart particle life", life[i], particles[i] != null ? field(ParticleEmitter.Particle.class, "currentLife").getInt(particles[i]) : -1);
+            }
+            frame(canvas);
+            assertEquals("Paused animation keeps its exact frame pixels", animationPixel, pixel(canvas, animation));
+            assertDomain(canvas, FrameRenderQueue.SOURCE_VFX, true);
+            assertTilePlayback(canvas, component, true);
+            playback.playing = true;
+            protect(canvas);
+        }
 
         // Real pack failure: corrupt an input after the previous valid publication.
         int failed = ops.createStandaloneSprite(imageName(db, "later"), -40, -40);
@@ -446,6 +473,304 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         assertNotSame(coherentBundle, bundle(canvas));
         measureInputPreparation(pages, db);
         System.out.println("Studio Forward blocked-pack validation: image, animated frames, static and animated Tiled frames, additive particles, transform, deletion/undo, superseded requests, publication, failure, Legacy. Captures: " + root.path());
+    }
+
+    private record Fixture(FileHandle root, AssetMetaDatabase db, ControlledAtlasExecutor executor) {
+    }
+
+    private Fixture initialize(int pages) throws Exception {
+        FileHandle root = new FileHandle(Files.createTempDirectory("studio-forward-drop-").toFile());
+        System.setProperty("user.home", root.path());
+        ProjectConfig cfg = new ProjectConfig();
+        cfg.projectDirectoryPath = root.path();
+        cfg.projectFileName = "test.pixscape";
+        cfg.projectTitle = "DnD regression fixture";
+        cfg.exportRootPathDir = root.child("export").path();
+        ProjectConfig.setInstance(cfg);
+        AssetMetaDatabase db = assets(root);
+        for (int page = 1; page < pages; page++) {
+            var asset = db.registerIfAbsent(AssetType.IMAGE, "page-" + page, null, AssetMeta.AssetScope.USER);
+            String path = "orig/images/page-" + page + "__a" + asset.id() + ".png";
+            db.updateSourceRelPath(asset.id(), path);
+            png(root.child(path), new Color(page / 12f, .25f, .5f, 1), 2040);
+        }
+        db.save(root.child("assets.json"));
+        app = new StudioApplicationAdapter();
+        app.create();
+        // Studio startup may replace the singleton while restoring its empty workspace.
+        ProjectConfig.setInstance(cfg);
+        field(SceneService.class, "assetMetaDatabase").set(app.getSceneService(), db);
+        field(SceneService.class, "tileAnimationsMetaDatabase").set(app.getSceneService(), new TileAnimationsMetaDatabase());
+        cfg.createSceneMeta("Preview");
+        var meta = cfg.getCurrentSceneMeta();
+        meta.lightingEnabled = true;
+        meta.forwardLighting = true;
+        meta.ambientMulR = .6f;
+        meta.ambientMulG = .7f;
+        meta.ambientMulB = .8f;
+        String tag = cfg.canonicalSceneTagCurrent();
+        WorldCanvas canvas = app.getCanvas();
+        var context = canvas.createSceneContext(tag, meta);
+        canvas.attach(context);
+        app.getEditorDocumentManager().openScene(tag, "Preview", context);
+        int index = canvas.getLayerService().addLayerTop("Background");
+        int layer = canvas.getLayerService().getLayerEntity(index);
+        canvas.getSelectionService().setActivelayerId(layer);
+        canvas.refreshProjectBoundServices();
+        canvas.getGpuSnapshotManager().syncIfDirty(tag);
+        var atlas = canvas.getAtlasService();
+        ControlledAtlasExecutor executor = new ControlledAtlasExecutor();
+        var coordinatorField = field(AtlasStudioService.class, "repackCoordinator");
+        var original = (AsyncAtlasRepackCoordinator<?>) coordinatorField.get(atlas);
+        var runnerField = field(AsyncAtlasRepackCoordinator.class, "packRunner");
+        @SuppressWarnings("unchecked")
+        var runner = (AsyncAtlasRepackCoordinator.PackRunner<AtlasStudioService.ScenePrepared>) runnerField.get(original);
+        original.dispose();
+        coordinatorField.set(atlas, new AsyncAtlasRepackCoordinator<>(runner, executor, clock::get,
+                AsyncAtlasRepackCoordinator.PACK_DEBOUNCE_MS));
+        return new Fixture(root, db, executor);
+    }
+
+    public void documentSwitch(String route, boolean save, boolean earlyReturn) throws Exception {
+        var fixture = initialize(1);
+        var canvas = app.getCanvas();
+        var atlas = canvas.getAtlasService();
+        var manager = app.getEditorDocumentManager();
+        var scene = manager.activeDocument();
+        var owner = canvas.getAttachedSceneContext();
+        var db = fixture.db();
+        int blue = canvas.getEditorOps().createStandaloneSprite(imageName(db, "background"), -90, -50);
+        int purple = canvas.getEditorOps().createStandaloneSprite(imageName(db, "later"), 0, -50);
+        frame(canvas);
+        publish(fixture.executor(), atlas);
+        frame(canvas);
+        int bluePixel = pixel(canvas, blue);
+        int purplePixel = pixel(canvas, purple);
+        assertTrue("Blue background is visible", (bluePixel >>> 8 & 255) > 100);
+        assertTrue("Magenta background is visible", (purplePixel >>> 24) > 100);
+        assertPacked(canvas, blue);
+        assertPacked(canvas, purple);
+        games.pixscape.studio.document.OpenEditorDocument second = null;
+        int secondSprite = -1;
+        int secondPixel = 0;
+        if (route.equals("SCENE")) {
+            protectedBundle = null;
+            var cfg = ProjectConfig.getInstance();
+            cfg.createSceneMeta("Second");
+            var secondContext = canvas.createSceneContext(cfg.canonicalSceneTagCurrent(), cfg.getCurrentSceneMeta());
+            second = manager.openScene(secondContext.sceneIdentity(), "Second", secondContext);
+            int index = canvas.getLayerService().addLayerTop("Other background");
+            canvas.getSelectionService().setActivelayerId(canvas.getLayerService().getLayerEntity(index));
+            canvas.refreshProjectBoundServices();
+            secondSprite = canvas.getEditorOps().createStandaloneSprite(imageName(db, "spark"), -90, -50);
+            frame(canvas);
+            publish(fixture.executor(), atlas);
+            frame(canvas);
+            secondPixel = pixel(canvas, secondSprite);
+            assertTrue("Second scene has yellow pixels", (secondPixel >>> 24) > 100 && (secondPixel >>> 16 & 255) > 100);
+            protectedBundle = null;
+            manager.activate(scene.key());
+            frame(canvas);
+        }
+        int foreground = canvas.getLayerService().addLayerTop("Foreground");
+        canvas.getSelectionService().setActivelayerId(canvas.getLayerService().getLayerEntity(foreground));
+        int red = canvas.getEditorOps().createStandaloneSprite(imageName(db, "image"), 90, -50);
+        frame(canvas);
+        int redPixel = pixel(canvas, red);
+        assertTrue("Standalone foreground is visible", (redPixel >>> 24) > 100);
+        assertPending(canvas, red);
+        clock.addAndGet(AsyncAtlasRepackCoordinator.PACK_DEBOUNCE_MS);
+        frame(canvas);
+        assertTrue(atlas.isPackInProgress());
+        SceneService.saveScene(owner.world(), fixture.root().child("scenes").child(owner.sceneMeta().file), false);
+        long generation = atlas.currentPackGeneration();
+        protectedBundle = null;
+        games.pixscape.studio.document.GameObjectEditorDocument objectDocument = null;
+        int objectSprite = -1;
+        int objectHandle = 0;
+        int objectPixel = 0;
+        for (String document : route.split("-")) {
+            if (document.equals("GO")) {
+                objectDocument = openObject(fixture.root());
+                objectSprite = canvas.getEditorOps().createStandaloneSpriteInGameObject(
+                        objectDocument.rootEntityId(), imageName(db, "background"), "Object sprite");
+                frame(canvas);
+                objectHandle = texture(canvas, objectSprite);
+                objectPixel = pixel(canvas, objectSprite);
+                assertTrue("Game Object owns a visible blue standalone sprite", (objectPixel >>> 8 & 255) > 100);
+            } else if (document.equals("SCENE")) {
+                manager.activate(second.key());
+            } else {
+                new games.pixscape.studio.service.hud.HudScreenAssetAuthoringService().create(fixture.root(), "Screen");
+                assertNotNull(app.openHudScreen("hud/Screen"));
+            }
+        }
+        var foreign = manager.activeDocument();
+        var foreignBundle = bundle(canvas);
+        if (earlyReturn) {
+            manager.activate(scene.key());
+        }
+        while (fixture.executor().queued() > 0) {
+            fixture.executor().runNext();
+        }
+        // Exercise the real application render loop while the world canvas is suspended for HUD.
+        if (manager.activeDocument() instanceof games.pixscape.studio.document.HudScreenEditorDocument) {
+            app.render();
+        } else {
+            canvas.act(.1f);
+        }
+        assertNotNull("Publication must complete while another document is active", atlas.lastPackCompletion());
+        assertEquals(generation, atlas.lastPackCompletion().generation());
+        assertNull(atlas.lastPackCompletion().failure());
+        if (!earlyReturn) {
+            assertSame("Foreign document GPU binding is preserved", foreignBundle, bundle(canvas));
+        }
+        if (objectDocument != null) {
+            assertEquals("Foreign publication never rewrites Game Object materials", objectHandle,
+                    objectDocument.context().world().getMapper(games.pixscape.runtime.component.RenderMaterialComponent.class)
+                            .get(objectSprite).textureHandle);
+            assertTrue(Gdx.gl.glIsTexture(TextureRegistry.getByHandle(objectHandle).getTextureObjectHandle()));
+        }
+        if (second != null) {
+            assertSame("Inactive publication cannot replace the visible scene bundle", foreignBundle, bundle(canvas));
+            frame(canvas);
+            assertEquals("Visible scene pixels remain unchanged", secondPixel, pixel(canvas, secondSprite));
+        }
+        if (save && !earlyReturn) {
+            boolean[] saved = {false};
+            app.saveActiveDocumentWithProgress(() -> saved[0] = true, failure -> { throw new AssertionError(failure); });
+            assertTrue("Save routes to the active document", saved[0]);
+        }
+        manager.activate(scene.key());
+        frame(canvas);
+        assertEquals("Blue background pixels on FIRST return frame", bluePixel, pixel(canvas, blue));
+        assertEquals("Magenta background pixels on FIRST return frame", purplePixel, pixel(canvas, purple));
+        assertEquals("Foreground pixels on FIRST return frame", redPixel, pixel(canvas, red));
+        for (int entity : new int[]{blue, purple, red}) {
+            assertTrue(owner.world().getEntityManager().isActive(entity));
+            assertTrue("Live GL texture on first return frame: " + entity, Gdx.gl.glIsTexture(TextureRegistry.getByHandle(texture(canvas, entity)).getTextureObjectHandle()));
+            assertPacked(canvas, entity);
+        }
+        assertEquals("Return must not request another pack", generation, atlas.currentPackGeneration());
+        for (int i = 0; i < 3; i++) {
+            frame(canvas);
+            assertEquals(bluePixel, pixel(canvas, blue));
+            assertEquals(purplePixel, pixel(canvas, purple));
+        }
+        long stableRebuilds = rebuilds(canvas);
+        int stableRevision = owner.appliedAtlasPublicationRevision();
+        long stableRebinds = owner.atlasSynchronizationCount();
+        var stableBundle = bundle(canvas);
+        var snapshotCount = canvas.getGpuSnapshotManager().getClass().getDeclaredMethod("activeSnapshotCount");
+        snapshotCount.setAccessible(true);
+        int stableSnapshots = (int) snapshotCount.invoke(canvas.getGpuSnapshotManager());
+        for (int i = 0; i < 40; i++) {
+            manager.activate(foreign.key());
+            if (canvas.getAttachedSceneContext() != null) {
+                frame(canvas);
+            }
+            manager.activate(scene.key());
+            frame(canvas);
+            assertSame(stableBundle, bundle(canvas));
+            assertEquals(bluePixel, pixel(canvas, blue));
+            assertEquals(purplePixel, pixel(canvas, purple));
+            assertEquals(stableRevision, owner.appliedAtlasPublicationRevision());
+        }
+        assertEquals("No GPU snapshot accumulation", stableSnapshots, snapshotCount.invoke(canvas.getGpuSnapshotManager()));
+        var deferredCount = canvas.getGpuSnapshotManager().getClass().getDeclaredMethod("deferredDisposalCount");
+        deferredCount.setAccessible(true);
+        assertEquals(0, deferredCount.invoke(canvas.getGpuSnapshotManager()));
+        assertEquals("Tab changes do not rebind", stableRebinds, owner.atlasSynchronizationCount());
+        assertEquals("Tab changes do not rebuild GPU resources", stableRebuilds, rebuilds(canvas));
+        assertEquals("Tab changes do not pack", generation, atlas.currentPackGeneration());
+    }
+
+    public void publicationLifecycle(String scenario) throws Exception {
+        var fixture = initialize(1);
+        var canvas = app.getCanvas();
+        var atlas = canvas.getAtlasService();
+        var manager = app.getEditorDocumentManager();
+        var owner = canvas.getAttachedSceneContext();
+        var scene = manager.activeDocument();
+        String tag = owner.sceneIdentity();
+        int sprite = canvas.getEditorOps().createStandaloneSprite(imageName(fixture.db(), "background"), -90, -50);
+        frame(canvas);
+        publish(fixture.executor(), atlas);
+        frame(canvas);
+        int expectedPixel = pixel(canvas, sprite);
+        var oldAtlas = atlas.getAtlas(tag);
+        int oldRevision = atlas.publicationRevision(tag);
+        long oldRebinds = owner.atlasSynchronizationCount();
+        protectedBundle = null;
+        atlas.requestAsyncPack(tag);
+        clock.addAndGet(AsyncAtlasRepackCoordinator.PACK_DEBOUNCE_MS);
+        canvas.act(.1f);
+        openObject(fixture.root());
+        if (scenario.equals("successive")) {
+            // Supersede a scheduled worker, publish two generations while the owner is suspended.
+            atlas.requestAsyncPack(tag);
+            publish(fixture.executor(), atlas);
+            protectedBundle = null;
+            int replacedHandle = atlas.getAtlas(tag).getTextures().first().getTextureObjectHandle();
+            atlas.requestAsyncPack(tag);
+            publish(fixture.executor(), atlas);
+            protectedBundle = null;
+            assertFalse("Replaced pages are released", Gdx.gl.glIsTexture(replacedHandle));
+            assertEquals("Inactive owner is not rebound", oldRebinds, owner.atlasSynchronizationCount());
+            manager.activate(scene.key());
+            assertEquals("Only latest publication is applied", oldRebinds + 1, owner.atlasSynchronizationCount());
+            assertEquals(atlas.publicationRevision(tag), owner.appliedAtlasPublicationRevision());
+            frame(canvas);
+            assertEquals(expectedPixel, pixel(canvas, sprite));
+            assertPacked(canvas, sprite);
+        } else {
+            long before = rebuilds(canvas);
+            var previousConfig = ProjectConfig.getInstance();
+            if (scenario.equals("project")) {
+                var replacement = new ProjectConfig();
+                replacement.projectDirectoryPath = previousConfig.projectDirectoryPath;
+                replacement.projectFileName = previousConfig.projectFileName;
+                replacement.createSceneMeta("Preview");
+                assertEquals(tag, replacement.canonicalSceneTagCurrent());
+                ProjectConfig.setInstance(replacement);
+            } else {
+                manager.closeNow(scene.key());
+                assertTrue(owner.isDisposed());
+                var reopened = canvas.createSceneContext(tag, previousConfig.getCurrentSceneMeta());
+                manager.openScene(tag, "Reopened", reopened);
+                assertNotSame(owner, reopened);
+            }
+            while (fixture.executor().queued() > 0) {
+                fixture.executor().runNext();
+            }
+            atlas.applyIfPackReady();
+            assertNotNull("Stale owner is explicitly rejected", atlas.lastPackCompletion().failure());
+            assertSame("Late result does not replace project resources", oldAtlas, atlas.getAtlas(tag));
+            assertEquals(oldRevision, atlas.publicationRevision(tag));
+            assertEquals(before, rebuilds(canvas));
+            assertFalse(atlas.hasAsyncPackQueuedOrRunningFor(tag));
+            assertFalse("Prepared files are discarded", fixture.root().child("atlases/.tmp/" + tag + "-gen" + atlas.currentPackGeneration()).exists());
+            ProjectConfig.setInstance(previousConfig);
+        }
+    }
+
+    private games.pixscape.studio.document.GameObjectEditorDocument openObject(FileHandle root) {
+        var asset = new games.pixscape.runtime.gameobject.GameObjectAsset();
+        asset.rootSourceEntityId = 1;
+        var data = new games.pixscape.runtime.gameobject.GameObjectAsset.GameObjectEntityData();
+        data.sourceEntityId = 1;
+        data.transform = new games.pixscape.runtime.gameobject.GameObjectAsset.TransformData();
+        data.transform.scaleX = data.transform.scaleY = 1;
+        data.entityIndex = new games.pixscape.runtime.gameobject.GameObjectAsset.EntityIndexData();
+        data.meta = new games.pixscape.runtime.gameobject.GameObjectAsset.MetaData();
+        data.meta.kind = "GAME_OBJECT";
+        data.gameObject = new games.pixscape.runtime.gameobject.GameObjectAsset.GameObjectData();
+        asset.entities.add(data);
+        var file = root.child("object.gameobject");
+        new games.pixscape.runtime.gameobject.GameObjectAssetLoader().save(file, asset);
+        var document = app.openGameObject(file.path());
+        assertNotNull(document);
+        return document;
     }
 
     private void undoSavePreviewRedo(WorldCanvas canvas, ControlledAtlasExecutor executor,
@@ -657,6 +982,8 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         String tilePath = "orig/tiles/tile__a" + tile.id() + ".png";
         db.updateSourceRelPath(tile.id(), tilePath);
         png(root.child(tilePath), Color.ORANGE);
+        tile.normalSourceRelPath = "orig/tiles/tile__a" + tile.id() + "_normal.png";
+        png(root.child(tile.normalSourceRelPath), new Color(.5f, .5f, 1, 1));
         tile.tilesetId = set.id();
         tile.sheetIndex = 0;
         tile.cellX = tile.cellY = 0;
@@ -731,6 +1058,14 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         var submit = c.getEcsWorld().getSystem(StudioRenderSubmitSystem.class);
         if (submit.forwardRenderer() != null)
             assertEquals("Canvas must present every frame", 1, submit.forwardRenderer().presentationDraws);
+        var rendered = queue(c);
+        for (int i = 0; i < rendered.size; i++) {
+            if (rendered.textureHandle[i] > 0) {
+                var texture = TextureRegistry.getByHandle(rendered.textureHandle[i]);
+                assertNotNull("Every submitted handle resolves to a texture", texture);
+                assertTrue("No submitted domain references a freed GL texture", Gdx.gl.glIsTexture(texture.getTextureObjectHandle()));
+            }
+        }
         Object boundary = field(WorldCanvas.class, "spatialInvariantBoundary").get(c);
         assertFalse("The canvas never pauses", field(boundary.getClass(), "blocked").getBoolean(boundary));
     }

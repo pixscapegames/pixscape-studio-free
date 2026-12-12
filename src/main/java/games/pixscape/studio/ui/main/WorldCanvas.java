@@ -1,6 +1,7 @@
 package games.pixscape.studio.ui.main;
 
 import com.artemis.BaseSystem;
+import com.artemis.Aspect;
 import com.artemis.ComponentMapper;
 import com.artemis.World;
 import com.badlogic.gdx.Gdx;
@@ -374,11 +375,13 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
         SceneBinding.apply(this, binding);
         sceneEditorContext = context;
         if (contextMenu != null) contextMenu.bindSceneContext(this);
-        if (gpuSnapshotManager != null && context.sceneIdentity() != null) {
+        if (gpuSnapshotManager != null && context.documentType() == EditorDocumentType.SCENE
+                && context.sceneIdentity() != null) {
             gpuSnapshotManager.bindActiveSnapshot(context.sceneIdentity());
         }
         restoreView(context);
         context.attached();
+        synchronizeAtlasPublication(context);
         if (importedRebindPending.remove(context))
             RenderRebindHelper.rebindAfterAtlasChange(this, context.sceneIdentity(), assetVisualResolver);
         configureViewForAttachedSelection();
@@ -410,6 +413,9 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
         }
         cancelPointerInteraction();
         sceneEditorContext = null;
+        if (gpuSnapshotManager != null) {
+            gpuSnapshotManager.unbindActiveSnapshot();
+        }
         return detached;
     }
 
@@ -425,7 +431,8 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
             binding.box2dWorldService.dispose();
             binding.box2dWorldService = null;
         }
-        if (gpuSnapshotManager != null && context.sceneIdentity() != null) {
+        if (gpuSnapshotManager != null && context.documentType() == EditorDocumentType.SCENE
+                && context.sceneIdentity() != null) {
             gpuSnapshotManager.releaseScene(context.sceneIdentity());
         }
     }
@@ -437,6 +444,51 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
 
     public boolean isAttached(SceneEditorContext context) {
         return context != null && context == getAttachedSceneContext();
+    }
+
+    /** Cold request-time ownership lookup. Asset documents never own a Scene publication. */
+    public SceneEditorContext findAtlasOwner(String sceneTag) {
+        SceneEditorContext owner = null;
+        for (SceneEditorContext context : sceneBindings.keySet()) {
+            if (!context.isDisposed() && context.documentType() == EditorDocumentType.SCENE
+                    && Objects.equals(sceneTag, context.sceneIdentity())) {
+                if (owner != null) {
+                    throw new IllegalStateException("Multiple Scene contexts own atlas: " + sceneTag);
+                }
+                owner = context;
+            }
+        }
+        return owner;
+    }
+
+    public boolean ownsSceneContext(SceneEditorContext context) {
+        return context != null && !context.isDisposed() && sceneBindings.containsKey(context);
+    }
+
+    /** Publication/activation boundary only; an unchanged tab costs one revision comparison. */
+    public void synchronizeAtlasPublication(SceneEditorContext context) {
+        if (!isAttached(context) || context.documentType() != EditorDocumentType.SCENE) {
+            return;
+        }
+        String tag = context.sceneIdentity();
+        int revision = atlasStudioService.publicationRevision(tag);
+        if (revision <= context.appliedAtlasPublicationRevision()) {
+            return;
+        }
+        context.synchronizeAtlasPublication(revision, () -> {
+            RenderRebindHelper.rebindAfterPreparedSnapshot(this, tag, assetVisualResolver);
+            var tiled = context.world().getMapper(TiledLayerComponent.class);
+            var entities = context.world().getAspectSubscriptionManager()
+                    .get(Aspect.all(TiledLayerComponent.class)).getEntities();
+            for (int i = 0; i < entities.size(); i++) {
+                var layer = tiled.get(entities.get(i));
+                if (layer.data != null) {
+                    layer.data.markAllChunksContentDirty();
+                }
+            }
+            requestTiledFallbackValidation();
+            rebindParticleAtlas(tag);
+        });
     }
 
     private void captureView(SceneEditorContext context) {
@@ -799,6 +851,35 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
             studioParticleFallbackSystem.invalidateAll();
         }
 
+        prepareParticleRuntimeAvailability(runtimeParticleSystem, false);
+    }
+
+    private void rebindParticleAtlas(String tag) {
+        var runtime = world().getSystem(RenderParticleSyncSystem.class);
+        if (runtime == null) {
+            return;
+        }
+        prepareParticleRuntimeAvailability(runtime, true);
+        if (studioParticleFallbackSystem != null) {
+            studioParticleFallbackSystem.publishAtlas(tag, runtime);
+        }
+    }
+
+    /** New/history-restored emitters may enter the subscription after the publication barrier. */
+    private void prepareCreatedParticleResources() {
+        var runtime = world().getSystem(RenderParticleSyncSystem.class);
+        if (runtime == null) {
+            return;
+        }
+        prepareParticleRuntimeAvailability(runtime, false);
+        String tag = currentSceneTag();
+        if (studioParticleFallbackSystem != null && tag != null && atlasStudioService.getAtlas(tag) != null) {
+            studioParticleFallbackSystem.publishAtlas(tag, runtime);
+        }
+    }
+
+    private void prepareParticleRuntimeAvailability(RenderParticleSyncSystem runtimeParticleSystem,
+                                                    boolean atlasPublication) {
         SceneMeta sceneMeta = sceneEditorContext != null ? sceneEditorContext.sceneMeta() : null;
         if (sceneMeta == null) return;
 
@@ -810,6 +891,9 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
             }
         }
         String sceneTag = sceneEditorContext.sceneIdentity();
+        if (atlasPublication) {
+            runtimeParticleSystem.rebindAtlas(sceneTag, declaredEffectPaths);
+        }
         runtimeParticleSystem.prepareRuntimeAvailability(
                 sceneTag, declaredEffectPaths);
     }
@@ -2414,7 +2498,12 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
 
     public void act(float dt) {
         if (resourceImportBusy) return;
-        if (getAttachedSceneContext() == null) return;
+        if (getAttachedSceneContext() == null) {
+            atlasStudioService.updateAsyncPack();
+            atlasStudioService.applyIfPackReady();
+            gpuSnapshotManager.flushDeferredDisposals();
+            return;
+        }
         if (frameProfiler.isEnabled()) {
             actProfiled(dt);
             return;
@@ -2461,6 +2550,8 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
     public void draw() {
         if (resourceImportBusy) return;
         if (getAttachedSceneContext() == null) return;
+        // A failed consumer must retry successfully before any stale handles reach submission.
+        synchronizeAtlasPublication(getAttachedSceneContext());
         // Deliver applied preview/restoration notifications even while drawing is paused.
         long eventStart = frameProfiler.begin(StudioFrameProfiler.EVENT_FLOW_FLUSH);
         EventFlow.i().flush();
@@ -2875,13 +2966,14 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
         }
         particleAvailabilityRefresh.consumeIf(
                 canConsumeParticleAvailabilityRefresh(),
-                this::refreshParticleRuntimeAvailability);
+                this::prepareCreatedParticleResources);
     }
 
     private boolean canConsumeParticleAvailabilityRefresh() {
         String sceneTag = currentSceneTag();
         if (sceneTag == null || sceneTag.isBlank()) return true;
-        return !atlasStudioService.hasAsyncPackQueuedOrRunningFor(sceneTag);
+        return !atlasStudioService.hasAsyncPackQueuedOrRunningFor(sceneTag)
+                && !atlasStudioService.isPublicationPending(sceneTag);
     }
 
     /**

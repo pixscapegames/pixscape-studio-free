@@ -979,6 +979,9 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
         uiStage.act(dt);
 
         OpenEditorDocument activeDocument = editorDocumentManager.activeDocument();
+        if (!isWorldDocument(activeDocument)) {
+            canvas.act(dt);
+        }
         sceneHudAssetDropController.observeActiveDocument();
         hudAssetDropController.observeActiveDocument();
         if (isWorldDocument(activeDocument)) {

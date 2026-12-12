@@ -141,6 +141,39 @@ public final class StudioParticleFallbackSystem extends BaseSystem implements Pr
         lastTexHandle = 0;
     }
 
+    /** Cold publication boundary: move existing simulations to the prepared atlas consumer. */
+    public void publishAtlas(String tag, games.pixscape.runtime.system.RenderParticleSyncSystem runtime) {
+        atlasReadiness.clear();
+        var iterator = effects.entries();
+        while (iterator.hasNext()) {
+            var entry = iterator.next();
+            var emitter = mEmitter.getSafe(entry.key, null);
+            if (emitter != null && tag.equals(emitter.atlasTag)
+                    && runtime.isPrepared(tag, emitter.effectPath)) {
+                runtime.adoptAtlasEffect(entry.key, entry.value);
+                entityPoolKeys.remove(entry.key);
+                loggedFailures.remove(entry.key);
+                iterator.remove();
+            }
+        }
+        // Retired pools may still own transferred instances, but no longer own their pixels.
+        // Those instances return to the retired pool when the runtime releases them.
+        var retained = new com.badlogic.gdx.utils.ObjectSet<String>();
+        for (var entry : entityPoolKeys) {
+            retained.add(entry.value);
+        }
+        var poolIterator = pools.entries();
+        while (poolIterator.hasNext()) {
+            var entry = poolIterator.next();
+            if (!retained.contains(entry.key)) {
+                entry.value.dispose();
+                poolIterator.remove();
+            }
+        }
+        lastTex = null;
+        lastTexHandle = 0;
+    }
+
     @Override
     protected void initialize() {
         subscription = world.getAspectSubscriptionManager().get(

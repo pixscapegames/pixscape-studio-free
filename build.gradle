@@ -115,6 +115,8 @@ tasks.named('test', Test).configure {
   exclude '**/StudioLightCompositionGlSmokeTest.class'
   exclude '**/StudioForwardFallbackGlSmokeTest.class'
   exclude '**/StudioForwardDrop*GlSmokeTest.class'
+  exclude '**/GameObjectDocumentGlSmokeTest.class'
+  exclude '**/RecentProjectLifecycleGlTest.class'
 }
 
 tasks.register('studioLightCompositionGlSmoke', Test) {
@@ -135,6 +137,9 @@ tasks.register('studioForwardFallbackGlSmoke', Test) {
   useJUnit()
   include '**/StudioForwardFallbackGlSmokeTest.class'
   include '**/StudioForwardDrop*GlSmokeTest.class'
+  include '**/GameObjectDocumentGlSmokeTest.class'
+  include '**/RecentProjectLifecycleGlTest.class'
+  environment 'PIXSCAPE_DOCUMENT_GL_TEST', '1'
   // Each native application owns GLFW and process-global Studio/GL registries.
   forkEvery = 1
   maxParallelForks = 1
@@ -757,9 +762,20 @@ def releaseValidation = tasks.register('releaseValidation') {
       }
     }
     def expectedClasses = [
-      test: ['DndSnapshotContractTest', 'StandaloneTextureCacheTest', 'AsyncAnimationInputsTest'],
+      test: ['DndSnapshotContractTest', 'StandaloneTextureCacheTest', 'AsyncAnimationInputsTest', 'SceneAtlasPublicationTest'],
       studioForwardFallbackGlSmoke: ['StudioForwardFallbackGlSmokeTest', 'StudioForwardDropGlSmokeTest',
-                                    'StudioForwardDropFivePagesGlSmokeTest', 'StudioForwardDropTenPagesGlSmokeTest'],
+                                    'StudioForwardDropFivePagesGlSmokeTest', 'StudioForwardDropTenPagesGlSmokeTest',
+                                    'StudioForwardDropDocumentClosedGlSmokeTest',
+                                    'StudioForwardDropDocumentEarlyReturnGlSmokeTest',
+                                    'StudioForwardDropDocumentGameObjectHudGlSmokeTest',
+                                    'StudioForwardDropDocumentGlSmokeTest',
+                                    'StudioForwardDropDocumentHudGameObjectGlSmokeTest',
+                                    'StudioForwardDropDocumentHudGlSmokeTest',
+                                    'StudioForwardDropDocumentNoSaveGlSmokeTest',
+                                    'StudioForwardDropDocumentProjectGlSmokeTest',
+                                    'StudioForwardDropDocumentScenesGlSmokeTest',
+                                    'StudioForwardDropDocumentSuccessiveGlSmokeTest',
+                                    'GameObjectDocumentGlSmokeTest', 'RecentProjectLifecycleGlTest'],
       studioLightCompositionGlSmoke: ['StudioLightCompositionGlSmokeTest'],
       studioShaderParameterGlSmoke: ['StudioShaderParameterGlSmokeTest']
     ]

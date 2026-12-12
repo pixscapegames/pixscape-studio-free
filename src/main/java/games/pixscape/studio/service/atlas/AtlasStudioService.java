@@ -1,16 +1,12 @@
 package games.pixscape.studio.service.atlas;
 
-import com.artemis.Aspect;
-import com.artemis.ComponentMapper;
 import com.artemis.World;
-import com.artemis.utils.IntBag;
 import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.files.FileHandle;
 import com.badlogic.gdx.graphics.g2d.TextureAtlas;
-import games.pixscape.runtime.component.TiledLayerComponent;
 import games.pixscape.runtime.service.AtlasRuntimeService;
 import games.pixscape.studio.configuration.ProjectConfig;
-import games.pixscape.studio.helper.RenderRebindHelper;
+import games.pixscape.studio.scene.SceneEditorContext;
 import games.pixscape.studio.io.StudioFs;
 import games.pixscape.studio.service.GpuSnapshotManager;
 import games.pixscape.studio.service.PreparedAtlasPublication;
@@ -282,6 +278,9 @@ public final class AtlasStudioService extends AtlasRuntimeService {
         private PreparedAtlasPublication preparedPublication;
         private SceneAtlasInputService.PreparedInputs inputs;
         private FileHandle projectDirectory;
+        private ProjectConfig projectOwner;
+        private SceneEditorContext contextOwner;
+        private long contextGeneration;
 
         ScenePrepared(String sceneTag, FileHandle outputDir, FileHandle atlasFile,
                       SceneAtlasCoverage.Validation validation,
@@ -338,7 +337,19 @@ public final class AtlasStudioService extends AtlasRuntimeService {
                 FileHandle project = StudioFs.requireStudioProjectDir(ProjectConfig.getInstance());
                 var inputs = inputService.capture(project, tag);
                 boolean normals = usesNormalMaps(tag);
-                return (target, generation, reason) -> packAsyncToTemp(inputs, generation, normals);
+                ProjectConfig projectOwner = ProjectConfig.getInstance();
+                SceneEditorContext owner = canvas != null ? canvas.findAtlasOwner(tag) : null;
+                if (owner == null) {
+                    throw new IllegalStateException("No live Scene owns atlas publication: " + tag);
+                }
+                long contextGeneration = owner.generation();
+                return (target, generation, reason) -> {
+                    ScenePrepared prepared = packAsyncToTemp(inputs, generation, normals);
+                    prepared.projectOwner = projectOwner;
+                    prepared.contextOwner = owner;
+                    prepared.contextGeneration = contextGeneration;
+                    return prepared;
+                };
             }
 
             @Override
@@ -593,6 +604,12 @@ public final class AtlasStudioService extends AtlasRuntimeService {
         long textureArrayUploadNs = 0L;
         long atlasAssemblyNs = 0L;
         try {
+            if (artifact.contextOwner != null && (artifact.projectOwner != ProjectConfig.getInstance()
+                    || !canvas.ownsSceneContext(artifact.contextOwner)
+                    || artifact.contextOwner.generation() != artifact.contextGeneration
+                    || !tag.equals(artifact.contextOwner.sceneIdentity()))) {
+                throw new IllegalStateException("Atlas owner was closed or replaced before publication: " + tag);
+            }
             if (artifact.projectDirectory != null && !artifact.projectDirectory.equals(
                     StudioFs.requireStudioProjectDir(ProjectConfig.getInstance()))) {
                 throw new IllegalStateException("Atlas project changed before publication: " + tag);
@@ -701,16 +718,9 @@ public final class AtlasStudioService extends AtlasRuntimeService {
                 throw new IllegalStateException("Prepared GPU snapshot became stale during publication.");
             }
 
-            RenderRebindHelper.rebindAfterPreparedSnapshot(
-                    canvas,
-                    tag,
-                    assetVisualResolver
-            );
-            rebindTiles();
-
-            // Rebind particle pools before the next ECS/render step consumes the new bundle.
-            // Deferring until after that step submits particles with the replaced atlas handles.
-            canvas.refreshParticleRuntimeAvailability();
+            // Inactive owners catch up during attach, before their first render. Never touch
+            // the World currently displayed merely because it shares this render surface.
+            canvas.synchronizeAtlasPublication(artifact.contextOwner);
             completePublishedPack(tag, generation, publishedValidation, projectDir);
         } catch (RuntimeException | Error failure) {
             if (replacingFiles && !runtimePublished) try {
@@ -768,7 +778,6 @@ public final class AtlasStudioService extends AtlasRuntimeService {
         if (assetVisualResolver != null) {
             assetVisualResolver.invalidateAtlasTag(tag);
         }
-        requestTiledFallbackValidation();
     }
 
     private static float ms(long ns) {
@@ -784,25 +793,6 @@ public final class AtlasStudioService extends AtlasRuntimeService {
             String name = child.name();
             if (ProjectFileCleanupService.isSceneAtlasFile(tag, name)) {
                 child.copyTo(atlasesDir.child(name));
-            }
-        }
-    }
-
-    private void rebindTiles() {
-        World world = canvas.getEcsWorld();
-        ComponentMapper<TiledLayerComponent> mTiled =
-                world.getMapper(TiledLayerComponent.class);
-
-        IntBag bag = world.getAspectSubscriptionManager()
-                .get(Aspect.all(TiledLayerComponent.class))
-                .getEntities();
-
-        int[] data = bag.getData();
-
-        for (int i = 0; i < bag.size(); i++) {
-            TiledLayerComponent tiled = mTiled.get(data[i]);
-            if (tiled != null && tiled.data != null) {
-                tiled.data.markAllChunksContentDirty();
             }
         }
     }

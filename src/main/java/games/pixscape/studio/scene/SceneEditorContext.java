@@ -61,6 +61,8 @@ public final class SceneEditorContext implements Disposable {
     private int resetCount;
     private int disposeCount;
     private boolean disposed;
+    private int appliedAtlasPublicationRevision;
+    private long atlasSynchronizationCount;
 
     public SceneEditorContext(String initialSceneIdentity,
                               StudioEditingModeService editingModeService) {
@@ -128,6 +130,7 @@ public final class SceneEditorContext implements Disposable {
         historyManager.clear();
         historyManager.historyIds().clear();
         sceneIdentity = null;
+        appliedAtlasPublicationRevision = 0;
         if (replacingMaterializedScene) {
             generation++;
             resetCount++;
@@ -153,6 +156,26 @@ public final class SceneEditorContext implements Disposable {
 
     public long generation() {
         return generation;
+    }
+
+    public int appliedAtlasPublicationRevision() {
+        return appliedAtlasPublicationRevision;
+    }
+
+    public long atlasSynchronizationCount() {
+        return atlasSynchronizationCount;
+    }
+
+    /** Applies a newer publication once, acknowledging it only after every consumer succeeds. */
+    public void synchronizeAtlasPublication(int revision, Runnable rebind) {
+        ensureInitialized();
+        if (!isActive() || documentType != EditorDocumentType.SCENE
+                || revision <= appliedAtlasPublicationRevision) {
+            return;
+        }
+        rebind.run();
+        appliedAtlasPublicationRevision = revision;
+        atlasSynchronizationCount++;
     }
 
     public int resetCount() {

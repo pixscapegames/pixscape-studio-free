@@ -460,7 +460,8 @@ public class RenderRebindHelperTest {
                 fixture.world.getMapper(AssetRefComponent.class),
                 fixture.world.getMapper(TextureRegionComponent.class),
                 fixture.world.getMapper(RenderMaterialComponent.class),
-                null
+                null,
+                fixture.world.getMapper(games.pixscape.runtime.component.AnimationComponent.class).getSafe(fixture.entityId, null)
         );
     }
 

@@ -152,7 +152,9 @@ public final class GpuSnapshotManager {
         AtlasRuntimeService.TextureArrayBundle next = null;
         try {
             next = uploaded.buildBundle();
-            bindSnapshot(sceneTag, next);
+            if (sceneTag.equals(boundSceneTag)) {
+                bindSnapshot(sceneTag, next);
+            }
             ReplacementResult replacement = replaceActiveSnapshot(sceneTag, next, diagnosticsEnabled);
             next = null;
 
@@ -239,6 +241,11 @@ public final class GpuSnapshotManager {
     public void bindActiveSnapshot(String sceneTag) {
         verifyTag(sceneTag);
         bindSnapshot(sceneTag, activeSnapshots.get(sceneTag));
+    }
+
+    /** A detached canvas or standalone document has no Scene GPU binding. */
+    public void unbindActiveSnapshot() {
+        bindSnapshot(null, null);
     }
 
     /**
