@@ -5,7 +5,6 @@ import com.artemis.World;
 import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.scenes.scene2d.Actor;
 import com.badlogic.gdx.scenes.scene2d.utils.ChangeListener;
-import com.badlogic.gdx.utils.Align;
 import com.kotcrab.vis.ui.widget.VisCheckBox;
 import com.kotcrab.vis.ui.widget.VisLabel;
 import com.kotcrab.vis.ui.widget.VisTable;
@@ -44,9 +43,9 @@ public class LayerProperties extends VisTable {
     private final VisCheckBox parallaxCheckBox;
     private final VisCheckBox spatialCheckBox;
 
-    private final CollapsibleVisTable parallaxSection = new CollapsibleVisTable(true, true);
+    private final CollapsibleVisTable layerOptions = new CollapsibleVisTable(true, true);
+    private final CollapsibleVisTable spatialRow = new CollapsibleVisTable(false, true);
     private final CollapsibleVisTable parallaxBlock = new CollapsibleVisTable(true, true);
-    private final CollapsibleVisTable spatialSection = new CollapsibleVisTable(true, true);
 
     private final int MY_TAG = EventFlow.tag(this);
     private boolean internalParallaxRefresh = false;
@@ -210,26 +209,12 @@ public class LayerProperties extends VisTable {
         add(indexLabel).left();
         add(indexValueLabel).left().row();
 
-        parallaxSection.content().addSeparator().growX().row();
-        parallaxSection.content().add(parallaxCheckBox).left().growX().row();
-        parallaxSection.content().add(parallaxBlock).padLeft(55).left().growX().row();
-        parallaxSection.show(false);
-
-        VisLabel spatialTitle = new VisLabel("SPATIAL");
-        spatialTitle.setAlignment(Align.center);
-
-        spatialSection.content().addSeparator().growX().row();
-        spatialSection.content().add(spatialTitle)
-                .colspan(2)
-                .center()
-                .padBottom(CommonLayout.PROPERTY_SECTION_TITLE_BOTTOM_PAD)
-                .expandX()
-                .row();
-        spatialSection.content().add(spatialCheckBox).left().growX().row();
-        spatialSection.show(false);
-
-        add(parallaxSection).colspan(2).left().growX().row();
-        add(spatialSection).colspan(2).left().growX().row();
+        spatialRow.content().add(spatialCheckBox).left().growX().row();
+        layerOptions.content().addSeparator().growX().row();
+        layerOptions.content().add(parallaxCheckBox).left().growX().row();
+        layerOptions.content().add(parallaxBlock).padLeft(55).left().growX().row();
+        layerOptions.content().add(spatialRow).left().growX().row();
+        add(layerOptions).colspan(2).left().growX().row();
     }
 
     private void flagPreviewSaveRequired() {
@@ -260,15 +245,13 @@ public class LayerProperties extends VisTable {
         boolean ordinarySpatialVisible = shouldShowOrdinarySpatialProperty(
                 lic.spatialEnabled,
                 layerService.hasOtherSpatialActorLayer(layerEntityId));
-        boolean spatialSupported = ordinarySpatialVisible;
-        boolean spatialActive = lic.spatialEnabled;
         boolean supportsParallax = supportsEditableParallax(lic);
         boolean hasParallax = mParallax.has(layerEntityId);
 
         internalParallaxRefresh = true;
         try {
             parallaxCheckBox.setChecked(hasParallax);
-            parallaxSection.show(supportsParallax);
+            layerOptions.show(supportsParallax);
             parallaxBlock.show(supportsParallax && hasParallax);
         } finally {
             internalParallaxRefresh = false;
@@ -284,9 +267,8 @@ public class LayerProperties extends VisTable {
 
         internalSpatialRefresh = true;
         try {
-            spatialCheckBox.setText("Spatial");
-            spatialCheckBox.setChecked(spatialActive);
-            spatialSection.show(spatialSupported);
+            spatialCheckBox.setChecked(lic.spatialEnabled);
+            spatialRow.show(ordinarySpatialVisible);
         } finally {
             internalSpatialRefresh = false;
         }
