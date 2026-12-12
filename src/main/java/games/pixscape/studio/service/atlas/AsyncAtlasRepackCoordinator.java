@@ -210,21 +210,27 @@ public final class AsyncAtlasRepackCoordinator<T extends AutoCloseable> {
         return requestedTargetKey;
     }
 
-    public synchronized void dispose() {
-        if (disposed) return;
-        disposed = true;
-
-        asyncPackRequested = false;
-        cancelRunning("dispose");
-
-        if (readyPrepared != null) {
-            readyPrepared.discard();
-            readyPrepared = null;
+    /** Invalidate captured work without shutting down the executor shared across projects. */
+    synchronized void cancelPending() {
+        if (requestedTargetKey == null) {
+            return;
         }
-
-        asyncPackReady = false;
+        // Even a worker that consumes the interrupt must discard its result.
+        requestedGeneration++;
+        asyncPackRequested = false;
+        requestedTargetKey = null;
+        requestedRunner = null;
         readyFailure = null;
+        cancelRunning("cancel pending work");
+        discardReadyIfStale();
+    }
 
+    public synchronized void dispose() {
+        if (disposed) {
+            return;
+        }
+        disposed = true;
+        cancelPending();
         executor.shutdownNow();
     }
 

@@ -472,7 +472,8 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
         }
         String tag = context.sceneIdentity();
         int revision = atlasStudioService.publicationRevision(tag);
-        if (revision <= context.appliedAtlasPublicationRevision()) {
+        // Revisions survive unload, including when a new project reuses this tag.
+        if (revision <= context.appliedAtlasPublicationRevision() || atlasStudioService.getAtlas(tag) == null) {
             return;
         }
         context.synchronizeAtlasPublication(revision, () -> {

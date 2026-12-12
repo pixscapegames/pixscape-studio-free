@@ -39,6 +39,11 @@ public final class SceneAtlasInputService {
     private final java.util.Map<String, Set<String>> deferredAnimations = new java.util.HashMap<>();
     private final java.util.Map<String, Long> inputRevisions = new java.util.HashMap<>();
 
+    void clearProject() {
+        deferredAnimations.clear();
+        inputRevisions.clear();
+    }
+
     private static String scope(FileHandle project, String tag) {
         return project.file().toPath().toAbsolutePath().normalize() + "::" + tag;
     }

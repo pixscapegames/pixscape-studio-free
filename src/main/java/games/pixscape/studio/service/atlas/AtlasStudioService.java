@@ -834,6 +834,9 @@ public final class AtlasStudioService extends AtlasRuntimeService {
 
     @Override
     public void unloadAll() {
+        repackCoordinator.cancelPending();
+        lastCompletion = null;
+        inputService.clearProject();
         validatedAtlases.clear();
         super.unloadAll();
         if (assetVisualResolver != null) {

@@ -10,6 +10,9 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
 import static org.junit.Assert.*;
 
 public class AtlasStudioServiceCompletionTest {
@@ -21,6 +24,54 @@ public class AtlasStudioServiceCompletionTest {
         if (Gdx.app == null) new HeadlessApplication(new ApplicationAdapter() {
         },
                 new HeadlessApplicationConfiguration());
+    }
+
+    @Test
+    public void unloadingRejectsLatePacksAndReleasesUnclaimedResultsWithoutStoppingTheExecutor() throws Exception {
+        ControlledAtlasExecutor executor = new ControlledAtlasExecutor();
+        FileHandle root = new FileHandle(temporaryFolder.newFolder("packs"));
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch finish = new CountDownLatch(1);
+        AtlasStudioService service = new AtlasStudioService(null, (tag, generation, reason) -> {
+            FileHandle output = root.child("gen" + generation);
+            output.mkdirs();
+            if (generation == 1) {
+                started.countDown();
+                try {
+                    finish.await();
+                } catch (InterruptedException ignored) {
+                    // A packer may consume the interrupt and still return a result.
+                }
+            }
+            return new AtlasStudioService.ScenePrepared(tag, output, output.child("scene.atlas"), null, null, false);
+        }, executor, () -> 0L);
+        try {
+            service.inputService().deferAnimationInput(root, "scene1", "walk");
+            service.requestAsyncPack("scene1");
+            service.updateAsyncPack();
+            Thread worker = executor.startNext();
+            assertTrue(started.await(10, TimeUnit.SECONDS));
+            service.unloadAll();
+            finish.countDown();
+            ControlledAtlasExecutor.join(worker);
+            assertFalse(root.child("gen1").exists());
+            assertFalse(service.hasAsyncPackQueuedOrRunningFor(null));
+            assertFalse(service.isPublicationPending("scene1"));
+            assertTrue(service.inputService().capture(root, "scene1").animations().isEmpty());
+
+            service.requestAsyncPack("scene1");
+            service.updateAsyncPack();
+            executor.runNext();
+            FileHandle ready = root.child("gen" + service.currentPackGeneration());
+            assertTrue(ready.exists());
+            service.unloadAll();
+            assertFalse(ready.exists());
+            assertFalse(service.hasAsyncPackQueuedOrRunningFor(null));
+            assertNull(service.currentPackSceneTag());
+        } finally {
+            finish.countDown();
+            service.disposeAsyncPack();
+        }
     }
 
     @Test

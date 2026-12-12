@@ -724,8 +724,7 @@ public final class SceneService {
         boolean projectDirExistedBeforeAttempt = false;
         ProjectConfig cfg = new ProjectConfig();
         try {
-            app.onHudRuntimeProjectChanging();
-            app.getEditorDocumentManager().clear();
+            releaseProjectResources();
 
             cfg.projectTitle = projectTitle;
             cfg.projectFileName = projectFileName;
@@ -1044,6 +1043,7 @@ public final class SceneService {
     private void openProjectStrict(FileHandle projectFile) {
         long diagnosticStarted = StartupDiagnostics.start();
         OpenProjectContext context = loadOpenContextOrThrow(projectFile);
+        releaseProjectResources();
         bindOpenedProject(context, null);
         try {
             loadScene(context.config(), context.sceneName(), context.projectDir());
@@ -1059,10 +1059,6 @@ public final class SceneService {
         ProjectConfig cfg = context.config();
         FileHandle projectDir = context.projectDir();
 
-        app.onHudRuntimeProjectChanging();
-        app.getEditorDocumentManager().clear();
-        app.clearProjectInspection();
-        StandaloneTextureCache.clear(true);
         ProjectConfig.setInstance(cfg);
         assetMetaDatabase = prepared != null
                 ? prepared.assets : AssetMetaDatabase.load(context.assetsMetaFile());
@@ -1126,16 +1122,23 @@ public final class SceneService {
 
     }
 
-    public void unloadProjectToEmptyEditor() {
-        SceneEditorContext previous = canvas.getAttachedSceneContext();
+    /** Release document owners before their textures. Scene tags are local to a project. */
+    private void releaseProjectResources() {
         app.onHudRuntimeProjectChanging();
         app.getEditorDocumentManager().clear();
+        app.clearProjectInspection();
+        atlasStudioService.unloadAll();
+        StandaloneTextureCache.clear(true);
+    }
+
+    public void unloadProjectToEmptyEditor() {
+        SceneEditorContext previous = canvas.getAttachedSceneContext();
+        releaseProjectResources();
         resetProjectConfigToEmptyState();
         assetMetaDatabase = null;
         tileAnimationsMetaDatabase = TileAnimationsIO.createEmpty();
         tileAnimationHistory().clear();
         tileAnimationsById.clear();
-        app.clearProjectInspection();
         SceneEditorContext empty = canvas.createSceneContext(null, null);
         canvas.attach(empty);
         if (previous != null && !previous.isDisposed()) {
@@ -1144,7 +1147,6 @@ public final class SceneService {
         }
         bindSceneIdentityAuthorities(null);
         refreshAssetsPanel();
-        StandaloneTextureCache.clear(true);
         sceneMetaBridge.pushCurrentSceneMetaToUI();
         app.getBottomBar().refreshSelectBox();
         clearCurrentSceneSaveRequired();
