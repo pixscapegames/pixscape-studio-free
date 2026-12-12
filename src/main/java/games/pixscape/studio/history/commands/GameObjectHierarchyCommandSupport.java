@@ -14,6 +14,7 @@ import games.pixscape.runtime.hierarchy.GameObjectTransformMath;
 import games.pixscape.runtime.service.IdentityRegistry;
 import games.pixscape.runtime.system.GameObjectHierarchySystem;
 import games.pixscape.studio.service.entitygraph.CurrentGameObjectRelations;
+import games.pixscape.studio.service.spatial.SpatialActorAdmission;
 
 public final class GameObjectHierarchyCommandSupport {
     private static final int MAX_DEPTH = 1024;
@@ -65,6 +66,8 @@ public final class GameObjectHierarchyCommandSupport {
         GameObjectTransformMath.requirePositiveUniformParentScale(
                 world.getMapper(TransformComponent.class).get(parentEntityId));
         rejectCycle(world, identities, childEntityId, parentEntityId);
+        SpatialActorAdmission.requireLightingSubtree(world, childEntityId,
+                SpatialActorAdmission.authoredOwner(world, parentEntityId), children);
         requireProspectivePhysicsAncestry(world, identities, childEntityId, parentEntityId, children);
     }
 

@@ -5,6 +5,20 @@ import org.junit.Assert;
 import org.junit.Test;
 
 public class HistoryManagerOutcomeTest {
+    @org.junit.Ignore("Known HistoryManager defect: savedCursor cannot distinguish divergent branches")
+    @Test
+    public void differentEditAtTheSavedCursorMustStillBeDirty() {
+        HistoryManager history = new HistoryManager(8);
+        history.execute(new TestCommand("First edit"));
+        history.markSaved();
+        history.undo();
+        Assert.assertTrue(history.isDirty());
+        history.execute(new TestCommand("Divergent edit"));
+        Assert.assertEquals(history.getSavedCursor(), history.getCursor());
+        Assert.assertFalse(history.canRedo());
+        Assert.assertTrue("The saved state was discarded when the redo branch was replaced", history.isDirty());
+    }
+
     @Test
     public void rejectedAndNoChangeExecutePreserveExistingRedo() {
         HistoryManager history = new HistoryManager(8);

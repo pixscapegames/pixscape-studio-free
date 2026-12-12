@@ -12,7 +12,9 @@ import games.pixscape.runtime.render.SortKey64;
 import games.pixscape.runtime.service.IdentityRegistry;
 import games.pixscape.runtime.system.DirtyTrackerSystem;
 import games.pixscape.studio.history.HistoryIdRegistry;
+import games.pixscape.studio.history.initializer.GenericEntityInitializer;
 import games.pixscape.studio.history.initializer.Initializer;
+import games.pixscape.studio.service.spatial.SpatialActorAdmission;
 
 import java.util.function.Consumer;
 
@@ -44,8 +46,11 @@ public final class CreateGameObjectChildCommand implements Command {
                     "World, identity registries and child initializer are required.");
         }
         requireParent(world, parentEntityId);
+        if (initializer instanceof GenericEntityInitializer candidate) {
+            SpatialActorAdmission.requireChildLighting(world, parentEntityId, candidate);
+        }
         if (initializer instanceof games.pixscape.studio.history.initializer.TiledMapInitializer
-                || initializer instanceof games.pixscape.studio.history.initializer.GenericEntityInitializer generic
+                || initializer instanceof GenericEntityInitializer generic
                 && generic.isTiledStructure()) {
             throw new IllegalArgumentException("Tiled structures require dedicated creation and restoration operations.");
         }
@@ -89,6 +94,9 @@ public final class CreateGameObjectChildCommand implements Command {
         requireParent(world, parent);
         if (world.getMapper(PixscapeIdentityComponent.class).get(parent).stableId != parentStableId) {
             throw new IllegalStateException("Game Object parent stable identity changed.");
+        }
+        if (childInitializer.delegate instanceof GenericEntityInitializer candidate) {
+            SpatialActorAdmission.requireChildLighting(world, parent, candidate);
         }
         childInitializer.setCurrentParent(parent);
         if (promoteParent) {

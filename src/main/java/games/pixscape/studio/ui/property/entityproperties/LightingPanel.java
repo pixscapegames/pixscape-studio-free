@@ -1,6 +1,8 @@
 package games.pixscape.studio.ui.property.entityproperties;
 
+import com.badlogic.gdx.graphics.Color;
 import com.badlogic.gdx.scenes.scene2d.Actor;
+import com.badlogic.gdx.scenes.scene2d.ui.SelectBox.SelectBoxStyle;
 import com.badlogic.gdx.scenes.scene2d.utils.ChangeListener;
 import com.badlogic.gdx.utils.Array;
 import com.kotcrab.vis.ui.widget.Tooltip;
@@ -8,7 +10,11 @@ import com.kotcrab.vis.ui.widget.VisCheckBox;
 import com.kotcrab.vis.ui.widget.VisLabel;
 import com.kotcrab.vis.ui.widget.VisTable;
 import games.pixscape.runtime.component.SurfaceLightingComponent;
+import games.pixscape.runtime.component.SurfaceLightingComponent.Surface;
 import games.pixscape.runtime.system.DirtyTrackerSystem;
+import games.pixscape.runtime.system.GameObjectCompositionSystem;
+import games.pixscape.studio.history.commands.EditLightingSurfaceCommand;
+import games.pixscape.studio.service.spatial.SpatialActorAdmission;
 import games.pixscape.studio.history.commands.EditLightingCommand;
 import games.pixscape.studio.history.commands.EditLightingCommand.Property;
 import games.pixscape.studio.ui.config.CommonLayout;
@@ -31,6 +37,14 @@ public final class LightingPanel extends VisTable {
     private final Array<Property> checkProperties = new Array<>();
     private SimpleSelectBox<String> quality;
     private SimpleSelectBox<Integer> resolution;
+    private CollapsibleVisTable surfaceRow, altitudeRow;
+    private SimpleSelectBox<String> surface;
+    private FloatField altitude;
+    private VisCheckBox cast;
+    private Tooltip surfaceTip, castTip;
+    private boolean ground;
+    private long revision;
+    private int owner = -1;
     private CollapsibleVisTable casterFields;
     private SimpleFloatSlider threshold;
     private VisLabel thresholdValue;
@@ -62,8 +76,14 @@ public final class LightingPanel extends VisTable {
             add(new VisLabel("Resolution:")).width(120);
             add(resolution).width(120).left().row();
         } else {
-            check("Receive light", Property.RECEIVE);
-            check("Cast shadow", Property.CAST);
+            buildSurfaceRows();
+            check("Receive light", Property.RECEIVE).setName("lighting-receive-light");
+            cast = check("Cast shadow", Property.CAST);
+            // Preserve the skin's disabled icons while keeping the locked values readable.
+            var castStyle = new VisCheckBox.VisCheckBoxStyle((VisCheckBox.VisCheckBoxStyle) cast.getStyle());
+            castStyle.disabledFontColor = Color.LIGHT_GRAY;
+            cast.setStyle(castStyle);
+            castTip = new Tooltip.Builder("Cast shadows from opaque pixels.").target(cast).build();
             casterFields = new CollapsibleVisTable(false, true);
             casterFields.setName("actor-caster-fields");
             casterFields.content().defaults().left().pad(5);
@@ -89,6 +109,103 @@ public final class LightingPanel extends VisTable {
             add(casterFields).colspan(2).pad(0).padLeft(games.pixscape.studio.ui.config.CommonLayout.PAD_LEFT_SUBMENU).growX().row();
             // Legacy receiver support values remain stored, but are not actor authoring controls.
         }
+    }
+
+    private void buildSurfaceRows() {
+        surfaceRow = new CollapsibleVisTable(false, true);
+        surfaceRow.content().left().defaults().left().pad(5);
+        var label = new VisLabel("Surface:");
+        new Tooltip.Builder("Defines how the image receives lighting in pseudo-3D space.").target(label).build();
+        surface = new SimpleSelectBox<>();
+        var style = new SelectBoxStyle(surface.getStyle());
+        style.disabledFontColor = Color.LIGHT_GRAY;
+        surface.setStyle(style);
+        surface.setName("lighting-surface");
+        surface.setItems("Sprite", "Ground");
+        surface.bind(() -> ground ? "Ground" : "Sprite", this::changeSurface);
+        surfaceTip = new Tooltip.Builder("").target(surface).build();
+        surfaceRow.content().add(label).width(CommonLayout.LABEL_WIDTH);
+        surfaceRow.content().add(surface).width(CommonLayout.FIELD_WIDTH);
+        add(surfaceRow).colspan(2).pad(0).growX().row();
+
+        altitudeRow = new CollapsibleVisTable(false, true);
+        altitudeRow.content().left().defaults().left().pad(5);
+        altitude = new FloatField(ctx.world, e -> EditLightingCommand.read(ctx.world, e, Property.ALTITUDE),
+                e -> ground && e == entity, FloatField.finiteValidator(false), (field, c) -> true) {
+            @Override
+            protected String formatValue(Float value) {
+                // A focus change must never round the authored altitude.
+                return Float.toString(value);
+            }
+        };
+        altitude.setName("lighting-altitude");
+        altitude.setKeepInvalidInput(true);
+        altitude.setApplier((e, v) -> edit(Property.ALTITUDE, v));
+        altitude.addListener(new com.badlogic.gdx.scenes.scene2d.InputListener() {
+            @Override
+            public boolean keyDown(com.badlogic.gdx.scenes.scene2d.InputEvent event, int key) {
+                if (key == com.badlogic.gdx.Input.Keys.ESCAPE) {
+                    altitude.refreshFromModel();
+                    event.stop();
+                    return true;
+                }
+                return false;
+            }
+        });
+        new Tooltip.Builder("Height of the horizontal lighting surface in world pixels.\nDoes not move the image.")
+                .target(altitude).build();
+        altitudeRow.content().add(new VisLabel("Altitude:")).width(CommonLayout.LABEL_WIDTH);
+        altitudeRow.content().add(altitude).width(CommonLayout.FIELD_WIDTH);
+        add(altitudeRow).colspan(2).pad(0).growX().row();
+    }
+
+    private void changeSurface(String mode) {
+        if (refresh || entity < 0 || surface.isDisabled()) {
+            return;
+        }
+        cancelThresholdPreview();
+        Surface target = "Ground".equals(mode) ? Surface.GROUND : Surface.SPRITE;
+        ctx.history.execute(new EditLightingSurfaceCommand(ctx.world, ctx.history.historyIds(), entity, target));
+        setEntityId(entity);
+    }
+
+    private int currentOwner() {
+        var composition = ctx.world.getSystem(GameObjectCompositionSystem.class);
+        return composition == null ? SpatialActorAdmission.authoredOwner(ctx.world, entity)
+                : composition.spatialOwner(entity);
+    }
+
+    private void refreshSurface() {
+        boolean classic = EditLightingSurfaceCommand.supportsSelection(ctx.world, entity);
+        owner = classic ? currentOwner() : -1;
+        var lighting = entity < 0 ? null : ctx.world.getMapper(SurfaceLightingComponent.class).getSafe(entity, null);
+        ground = classic && owner < 0 && lighting != null && lighting.surface == Surface.GROUND;
+        surfaceRow.show(classic);
+        surface.setDisabled(!classic || owner >= 0);
+        surface.refresh();
+        surfaceTip.setText(owner >= 0 ? "Surface and altitude are controlled by Spatial."
+                : ground ? "Horizontal surface for floors, painted backgrounds and ground effects."
+                : "Vertical surface for characters, trees and upright objects.");
+        altitudeRow.show(ground);
+        altitude.setEntityId(ground ? entity : -1);
+        if (!ground && getStage() != null && getStage().getKeyboardFocus() == altitude) {
+            getStage().setKeyboardFocus(null);
+        }
+        cast.setDisabled(ground);
+        castTip.setText(ground ? "Ground surfaces can receive shadows but cannot cast them."
+                : "Cast shadows from opaque pixels.");
+    }
+
+    @Override
+    public void act(float delta) {
+        if (surface != null && entity >= 0 && ctx.world.getEntityManager().isActive(entity)) {
+            var composition = ctx.world.getSystem(GameObjectCompositionSystem.class);
+            if (revision != ctx.history.getMutationRevision()
+                    || (composition != null && !surfaceRow.isCollapsed() && composition.spatialOwner(entity) != owner)) {
+                setEntityId(entity);
+            }
+        }
+        super.act(delta);
     }
 
     private float read(Property p) {
@@ -120,26 +237,32 @@ public final class LightingPanel extends VisTable {
         target.add(f).width(120).left().row();
     }
 
-    private void check(String label, Property p) {
+    private VisCheckBox check(String label, Property p) {
         // Native checkbox has no ECS wrapper; command owns every authored mutation.
         VisCheckBox c = new VisCheckBox(label);
-        if (p == Property.CAST) c.setName("lighting-cast-shadow");
+        if (p == Property.CAST) {
+            c.setName("lighting-cast-shadow");
+        }
         checks.add(c);
         checkProperties.add(p);
         add(c).colspan(2).left().row();
         c.addListener(new ChangeListener() {
             @Override
             public void changed(ChangeEvent event, Actor actor) {
-                edit(p, c.isChecked() ? 1 : 0);
+                if (!c.isDisabled()) {
+                    edit(p, c.isChecked() ? 1 : 0);
+                }
             }
         });
+        return c;
     }
 
     private void refreshCasterFields() {
         if (casterFields != null) {
-            casterFields.show(read(Property.CAST) != 0);
+            boolean casting = !ground && read(Property.CAST) != 0;
+            casterFields.show(casting);
             if (!thresholdPreview) {
-                threshold.setDisabled(entity < 0 || read(Property.CAST) == 0);
+                threshold.setDisabled(entity < 0 || !casting);
                 threshold.refresh();
                 updateThresholdValue();
             }
@@ -168,6 +291,9 @@ public final class LightingPanel extends VisTable {
 
     private void changeThreshold(float value) {
         if (refresh || entity < 0 || !ctx.world.getEntityManager().isActive(entity)) return;
+        if (threshold.isDisabled()) {
+            return;
+        }
         if (thresholdCancelled) {
             thresholdCancelled = false;
             cancelThresholdPreview();
@@ -194,7 +320,14 @@ public final class LightingPanel extends VisTable {
         try {
             if (normalMaps != null) normalMaps.refresh();
             for (FloatField f : fields) f.setEntityId(e);
-            for (int i = 0; i < checks.size; i++) checks.get(i).setChecked(read(checkProperties.get(i)) != 0);
+            if (surface != null) {
+                revision = ctx.history.getMutationRevision();
+                refreshSurface();
+            }
+            for (int i = 0; i < checks.size; i++) {
+                var check = checks.get(i);
+                check.setChecked(!check.isDisabled() && read(checkProperties.get(i)) != 0);
+            }
             if (quality != null) quality.refresh();
             if (resolution != null) resolution.refresh();
             refreshCasterFields();

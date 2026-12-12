@@ -1,5 +1,6 @@
 package games.pixscape.studio.history.commands;
 
+import games.pixscape.runtime.component.SurfaceLightingComponent;
 import games.pixscape.runtime.component.spatial.SpatialFootprintComponent;
 
 import com.artemis.World;
@@ -216,6 +217,30 @@ public class MoveItemsCommandTest {
                 assertEquals(f.stable(from), f.parent(second));
                 f.context.historyManager().redo();
             }
+        }
+    }
+
+    @Test
+    public void movingGroundBelowAnInheritedOwnerRejectsTheWholeBatchEvenAfterPreparation() {
+        try (F f = new F()) {
+            int owner = f.root(0, 0), parent = f.root(1, 0), group = f.root(0, 1);
+            int child = f.sprite(0, 0), other = f.sprite(0, 3);
+            f.attach(parent, owner, 0);
+            f.attach(child, group, 0);
+            f.world.getMapper(SpatialFootprintComponent.class).create(owner);
+            f.world.getMapper(LayerComponent.class).get(f.context.layerService().getLayerEntity(0)).spatialEnabled = true;
+            f.publish();
+            var prepared = f.prepare(0, parent, 0, group, other);
+            f.world.getMapper(SurfaceLightingComponent.class).create(child).surface = SurfaceLightingComponent.Surface.GROUND;
+            var refusal = f.result(0, parent, 0, group, other);
+            assertFalse(refusal.accepted());
+            assertTrue(refusal.refusal(), refusal.refusal().contains("Ground"));
+            assertFalse(prepared.validateExecution());
+            f.execute(prepared);
+            assertEquals(0, f.parent(group));
+            assertEquals(0, f.parent(other));
+            assertFalse(f.world.getMapper(SpatialRepresentationComponent.class).has(child));
+            assertEquals(0, f.context.historyManager().getCursor());
         }
     }
 

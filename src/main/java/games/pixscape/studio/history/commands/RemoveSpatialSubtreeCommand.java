@@ -8,6 +8,7 @@ import games.pixscape.studio.event.EventFlow;
 import games.pixscape.studio.history.HistoryIdRegistry;
 import games.pixscape.studio.history.HistoryManager;
 import games.pixscape.studio.service.SpatialActorShapeSupport;
+import games.pixscape.studio.service.spatial.SpatialActorAdmission;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -61,6 +62,9 @@ public final class RemoveSpatialSubtreeCommand implements Command, HistoryManage
             throw new IllegalStateException("Spatial root is unavailable.");
         }
         int[] entities = new int[footprints.size()];
+        if (restore) {
+            SpatialActorAdmission.requireFootprintLighting(world, rootEntity);
+        }
         for (int i = 0; i < entities.length; i++) {
             entities[i] = ids.entityOfHistoryId(footprints.get(i).id());
             if (entities[i] < 0 || !world.getEntityManager().isActive(entities[i])) {

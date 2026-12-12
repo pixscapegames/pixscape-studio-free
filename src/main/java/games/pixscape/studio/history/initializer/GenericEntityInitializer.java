@@ -739,7 +739,7 @@ public class GenericEntityInitializer extends AbstractCommonInitializer {
 
         if (surfaceLighting != null) {
             SurfaceLightingComponent target = world.getMapper(SurfaceLightingComponent.class).create(e);
-            copySurface(surfaceLighting, target);
+            target.set(surfaceLighting);
         }
         // --- PointLight ---
         if (hasPointLight) {
@@ -1982,16 +1982,13 @@ public class GenericEntityInitializer extends AbstractCommonInitializer {
         return data;
     }
 
-    public static void copySurface(SurfaceLightingComponent source, SurfaceLightingComponent target) {
-        target.receiveLight = source.receiveLight;
-        target.shadowCaster = source.shadowCaster;
-        target.altitude = source.altitude;
-        target.anchorU = source.anchorU;
-        target.anchorV = source.anchorV;
-        target.directionX = source.directionX;
-        target.directionY = source.directionY;
-        target.alphaThreshold = source.alphaThreshold;
-        target.description = source.description == null ? null : source.description.copy();
+    /** Read-only checks on detached creation/clipboard candidates, without copying unrelated geometry. */
+    public boolean hasFootprint() {
+        return spatialFootprint != null;
+    }
+
+    public String lightingIncompatibility(int owner) {
+        return surfaceLighting == null ? null : surfaceLighting.incompatibility(owner);
     }
 
     public static final class PreviewVisualData {

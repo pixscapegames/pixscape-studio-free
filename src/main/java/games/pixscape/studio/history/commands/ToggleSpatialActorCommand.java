@@ -104,6 +104,7 @@ public final class ToggleSpatialActorCommand implements Command, HistoryManager.
             return "Object is unavailable.";
         }
         try {
+            SpatialActorAdmission.requireFootprintLighting(world, entity);
             if (documentType == EditorDocumentType.GAME_OBJECT) {
                 return null;
             }
@@ -118,6 +119,9 @@ public final class ToggleSpatialActorCommand implements Command, HistoryManager.
         int entity = noop ? -1 : ids.entityOfHistoryId(id);
         if (entity < 0 || !world.getEntityManager().isActive(entity)) {
             return CommandOutcome.NO_CHANGE;
+        }
+        if (!enable && footprint != null) {
+            SpatialActorAdmission.requireFootprintLighting(world, entity);
         }
         var hierarchy = world.getSystem(games.pixscape.runtime.system.GameObjectHierarchySystem.class);
         if (hierarchy != null) {

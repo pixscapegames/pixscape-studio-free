@@ -235,7 +235,7 @@ public final class SpatialActorPanel extends CollapsibleWidget {
         refreshFromModel(entityId);
     }
 
-    public String activationRejection() {
+    String activationTargetRejection() {
         if (entityId < 0 || !ctx.world.getEntityManager().isActive(entityId) || !ctx.mTransform.has(entityId)) {
             return "A footprint requires an object with a transform.";
         }
@@ -249,7 +249,13 @@ public final class SpatialActorPanel extends CollapsibleWidget {
                 != games.pixscape.runtime.tiled.TiledEntityRole.NONE) {
             return "Tiled structures do not own actor footprints.";
         }
-        return ToggleSpatialActorCommand.activationRejection(ctx.world, entityId, ctx.layerService.documentType());
+        return null;
+    }
+
+    public String activationRejection() {
+        String rejection = activationTargetRejection();
+        return rejection != null ? rejection
+                : ToggleSpatialActorCommand.activationRejection(ctx.world, entityId, ctx.layerService.documentType());
     }
 
     public void addFootprint() {

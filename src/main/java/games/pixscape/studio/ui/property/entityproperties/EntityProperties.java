@@ -387,7 +387,10 @@ public class EntityProperties extends VisTable {
             tiledGridPanel.refresh(map);
         }
         textureSection.setApplicable(texturePanel.isApplicable(currentEntityId));
-        lightingSection.setApplicable(ctx.sceneMeta != null && ctx.sceneMeta.lightingEnabled
+        // Standalone Game Objects have no scene light rig, but still author their visual surfaces.
+        boolean lightingAvailable = ctx.sceneMeta != null && ctx.sceneMeta.lightingEnabled
+                || ctx.layerService.documentType() == games.pixscape.studio.document.EditorDocumentType.GAME_OBJECT;
+        lightingSection.setApplicable(lightingAvailable
                 && currentEntityId >= 0 && ctx.mMat.has(currentEntityId)
                 && !ctx.world.getMapper(ParticleEmitterComponent.class).has(currentEntityId));
         if (currentEntityId < 0) return;
@@ -455,6 +458,7 @@ public class EntityProperties extends VisTable {
             sectionsRefreshRequired = false;
             if (currentEntityId >= 0 && ctx.world.getEntityManager().isActive(currentEntityId)) {
                 spatialPanel.setEntityId(currentEntityId);
+                lightingPanel.setEntityId(currentEntityId);
                 updateSectionsVisibility();
             }
         }
@@ -521,7 +525,8 @@ public class EntityProperties extends VisTable {
             }
         };
         if (spatialLayer && !games.pixscape.studio.service.SpatialActorShapeSupport.hasActorState(ctx.world, target)) {
-            addCapabilityItem(componentMenu, "Spatial", spatialPanel.activationRejection(),
+            // Validate the full subtree on click so the existing dialog can explain a refusal.
+            addCapabilityItem(componentMenu, "Spatial", spatialPanel.activationTargetRejection(),
                     spatialPanel::activationRejection, spatialPanel::addFootprint);
         }
         if (!ctx.mPhysBody.has(target)) {

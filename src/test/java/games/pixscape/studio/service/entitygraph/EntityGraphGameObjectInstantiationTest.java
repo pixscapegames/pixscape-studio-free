@@ -22,6 +22,66 @@ import static org.junit.Assert.*;
 
 public class EntityGraphGameObjectInstantiationTest {
     @Test
+    public void groundSurvivesIndependentPastesAndHistory() {
+        assertAuthoredClipboardState(3);
+    }
+
+    @Test
+    public void duplicateInitializerAndSnapshotKeepIndependentGroundSettings() {
+        Fixture f = new Fixture();
+        try {
+            int id = f.root(100, -1, 0, 0, 0, 1, 0, 0, 0, "");
+            setAuthoredState(f.world, id, 1, 3);
+            f.process();
+            var initializer = new GenericEntityInitializer(f.world);
+            initializer.syncFrom(id);
+            var duplicate = initializer.duplicate();
+            setAuthoredState(f.world, id, 9, 3);
+            initializer.syncFrom(id);
+            var snapshot = duplicate.toSnapshotData(id);
+            assertEquals(SurfaceLightingComponent.Surface.GROUND, snapshot.surfaceLighting.surface);
+            assertTrue(snapshot.surfaceLighting.receiveLight);
+            assertEquals(.375f, snapshot.surfaceLighting.altitude, 0);
+            snapshot.surfaceLighting.altitude = 35;
+            assertEquals(.375f, duplicate.toSnapshotData(id).surfaceLighting.altitude, 0);
+        } finally {
+            f.dispose();
+        }
+    }
+
+    @Test
+    public void incompatibleClipboardIsRejectedBeforeAllocationEvenForAnAutonomousDocument() {
+        Fixture f = new Fixture();
+        try {
+            int root = f.root(100, -1, 0, 0, 0, 1, 0, 0, 0, "");
+            int child = f.member(200, 100, 0, 0, 0, 1, 0, 0, 1);
+            f.process();
+            var footprints = f.world.getMapper(games.pixscape.runtime.component.spatial.SpatialFootprintComponent.class);
+            footprints.create(root);
+            var surfaces = f.world.getMapper(SurfaceLightingComponent.class);
+            surfaces.create(child).surface = SurfaceLightingComponent.Surface.GROUND;
+            EntityGraph graph = f.capture(root);
+            footprints.remove(root);
+            int next = f.sceneMeta.nextEntityStableId;
+            var all = f.world.getAspectSubscriptionManager().get(Aspect.all()).getEntities();
+            int count = all.size();
+            var failure = assertThrows(IllegalArgumentException.class, () -> f.instantiate(graph, 1, 0, 0));
+            assertTrue(failure.getMessage(), failure.getMessage().contains("Ground"));
+            assertThrows(IllegalArgumentException.class,
+                    () -> games.pixscape.studio.service.spatial.SpatialActorAdmission.requireGraphDestination(
+                            f.world, graph, -1, games.pixscape.studio.document.EditorDocumentType.GAME_OBJECT));
+            f.process();
+            assertEquals(count, all.size());
+            assertEquals(next, f.sceneMeta.nextEntityStableId);
+            assertFalse(f.history.canUndo());
+            assertFalse(footprints.has(root));
+            assertEquals(SurfaceLightingComponent.Surface.GROUND, surfaces.get(child).surface);
+        } finally {
+            f.dispose();
+        }
+    }
+
+    @Test
     public void clipboardPreservesRepeatAcrossIndependentPastesAndHistory() {
         assertAuthoredClipboardState(0);
     }
@@ -110,6 +170,16 @@ public class EntityGraphGameObjectInstantiationTest {
             tags.tags.clear();
             tags.tags.add("tag-" + value);
             tags.tags.add("shared");
+        } else if (field == 3) {
+            var s = world.getMapper(SurfaceLightingComponent.class).create(entity);
+            s.surface = SurfaceLightingComponent.Surface.GROUND;
+            s.receiveLight = value == 1;
+            s.altitude = value - .625f;
+            s.alphaThreshold = .31f;
+            s.anchorU = .42f;
+            s.anchorV = .25f;
+            s.directionX = 7;
+            s.directionY = -4;
         } else {
             world.getMapper(EntityMetaComponent.class).create(entity).note = "note-" + value;
         }
@@ -127,6 +197,17 @@ public class EntityGraphGameObjectInstantiationTest {
             assertEquals(2, tags.tags.size);
             assertEquals("tag-" + value, tags.tags.get(0));
             assertEquals("shared", tags.tags.get(1));
+        } else if (field == 3) {
+            var s = world.getMapper(SurfaceLightingComponent.class).get(entity);
+            assertEquals(SurfaceLightingComponent.Surface.GROUND, s.surface);
+            assertEquals(value == 1, s.receiveLight);
+            assertFalse(s.shadowCaster);
+            assertEquals(value - .625f, s.altitude, 0);
+            assertEquals(.31f, s.alphaThreshold, 0);
+            assertEquals(.42f, s.anchorU, 0);
+            assertEquals(.25f, s.anchorV, 0);
+            assertEquals(7, s.directionX, 0);
+            assertEquals(-4, s.directionY, 0);
         } else {
             assertEquals("note-" + value, world.getMapper(EntityMetaComponent.class).get(entity).note);
         }

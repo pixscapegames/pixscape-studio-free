@@ -295,6 +295,7 @@ public class StudioLightCompositionGlSmokeTest {
                 try {
                     games.pixscape.runtime.component.spatial.SpatialBlocksComponent linkedSnapshot = SpatialLinkGlChecks.run();
                     SpatialGestureGlChecks.run();
+                    games.pixscape.studio.ui.property.entityproperties.LightingSurfaceGlCheck.run();
                     ShaderRegistry.initDefaults();
                     games.pixscape.studio.configuration.ProjectConfig project = new games.pixscape.studio.configuration.ProjectConfig();
                     games.pixscape.studio.configuration.SceneMeta meta = new games.pixscape.studio.configuration.SceneMeta("test", "test.json");

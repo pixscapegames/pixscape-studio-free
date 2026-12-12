@@ -36,6 +36,219 @@ public class EntityActionsInspectorTest {
     private static com.badlogic.gdx.graphics.GL20 originalGl;
 
     @Test
+    public void lightingSelectionIsPassiveAndOneSurfaceCommandRestoresAllSpriteData() throws Exception {
+        try (Harness h = new Harness()) {
+            h.meta.lightingEnabled = true;
+            int id = h.sprite();
+            var surfaces = h.world.getMapper(SurfaceLightingComponent.class);
+            h.select(id);
+            var mode = h.panel.<games.pixscape.studio.ui.widget.SimpleSelectBox<String>>findActor("lighting-surface");
+            VisCheckBox cast = h.panel.findActor("lighting-cast-shadow");
+            VisCheckBox receive = h.panel.findActor("lighting-receive-light");
+            var lighting = field(h.panel, "lightingPanel", LightingPanel.class);
+            var threshold = field(lighting, "casterFields", games.pixscape.studio.ui.widget.CollapsibleVisTable.class);
+            var altitude = field(lighting, "altitudeRow", games.pixscape.studio.ui.widget.CollapsibleVisTable.class);
+            assertEquals("Sprite", mode.getSelected());
+            assertFalse(mode.isDisabled());
+            assertTrue(altitude.isCollapsed());
+            assertTrue(receive.isChecked());
+            assertTrue(threshold.isCollapsed());
+            mode.setSelected("Sprite");
+            h.panel.setEntityId(id);
+            assertFalse(surfaces.has(id));
+            assertFalse(h.history.isDirty());
+            mode.setSelected("Ground");
+            assertEquals(1, h.history.getCursor());
+            assertEquals(0, surfaces.get(id).altitude, 0);
+            h.history.undo();
+            h.panel.act(0);
+            assertFalse(surfaces.has(id));
+            assertEquals("Sprite", mode.getSelected());
+            assertFalse(h.history.isDirty());
+            cast.setChecked(true);
+            receive.setChecked(false);
+            assertFalse(threshold.isCollapsed());
+            var s = surfaces.get(id);
+            s.altitude = -7.125f;
+            s.anchorU = .23f;
+            s.anchorV = .41f;
+            s.directionX = 4;
+            s.directionY = -2;
+            s.alphaThreshold = .67f;
+            h.history.markSaved();
+            int cursor = h.history.getCursor();
+            mode.setSelected("Ground");
+            assertEquals(cursor + 1, h.history.getCursor());
+            assertTrue(h.history.isDirty());
+            assertTrue(cast.isDisabled());
+            assertFalse(cast.isChecked());
+            assertFalse(receive.isDisabled());
+            assertFalse(receive.isChecked());
+            assertTrue(threshold.isCollapsed());
+            assertFalse(altitude.isCollapsed());
+            assertEquals(-7.125f, s.altitude, 0);
+            for (int i = 0; i < 3; i++) {
+                h.history.undo();
+                h.panel.act(0);
+                assertEquals("Sprite", mode.getSelected());
+                assertTrue(s.shadowCaster);
+                assertTrue(cast.isChecked());
+                assertFalse(cast.isDisabled());
+                assertFalse(threshold.isCollapsed());
+                assertFalse(h.history.isDirty());
+                h.history.redo();
+                h.panel.act(0);
+                assertEquals("Ground", mode.getSelected());
+                assertFalse(s.shadowCaster);
+                assertFalse(s.receiveLight);
+                assertEquals(.67f, s.alphaThreshold, 0);
+                assertEquals(.23f, s.anchorU, 0);
+                assertEquals(.41f, s.anchorV, 0);
+                assertEquals(4, s.directionX, 0);
+                assertEquals(-2, s.directionY, 0);
+            }
+            receive.setChecked(true);
+            mode.setSelected("Sprite");
+            assertTrue(s.receiveLight);
+            assertFalse(s.shadowCaster);
+            assertTrue(altitude.isCollapsed());
+            assertTrue(threshold.isCollapsed());
+        }
+    }
+
+    @Test
+    public void historicalSpriteAndGroundRebindWithoutWritingAcrossSelectionsAndDocuments() throws Exception {
+        try (Harness scene = new Harness()) {
+            scene.meta.lightingEnabled = true;
+            int first = scene.sprite(), second = scene.sprite();
+            var surfaces = scene.world.getMapper(SurfaceLightingComponent.class);
+            var old = new com.badlogic.gdx.utils.Json().fromJson(SurfaceLightingComponent.class,
+                    "{\"shadowCaster\":true,\"alphaThreshold\":0.25}");
+            surfaces.create(first).set(old);
+            surfaces.create(second).surface = SurfaceLightingComponent.Surface.GROUND;
+            scene.select(first);
+            var mode = scene.panel.<games.pixscape.studio.ui.widget.SimpleSelectBox<String>>findActor("lighting-surface");
+            assertEquals("Sprite", mode.getSelected());
+            assertTrue(scene.panel.<VisCheckBox>findActor("lighting-cast-shadow").isChecked());
+            scene.select(second);
+            assertEquals("Ground", mode.getSelected());
+            try (Harness asset = new Harness(games.pixscape.studio.document.EditorDocumentType.GAME_OBJECT)) {
+                int id = asset.sprite();
+                assertEquals(first, id);
+                asset.select(id);
+                var other = asset.panel.<games.pixscape.studio.ui.widget.SimpleSelectBox<String>>findActor("lighting-surface");
+                assertEquals("Sprite", other.getSelected());
+                assertFalse(asset.world.getMapper(SurfaceLightingComponent.class).has(id));
+                other.setSelected("Ground");
+                assertTrue(asset.history.isDirty());
+            }
+            scene.select(first);
+            assertEquals("Sprite", mode.getSelected());
+            assertEquals(.25f, surfaces.get(first).alphaThreshold, 0);
+            assertFalse(scene.history.isDirty());
+            assertFalse(scene.history.canUndo());
+        }
+    }
+
+    @Test
+    public void standaloneAnimationAcceptsOnlyFiniteAltitudeAndKeepsItsExactPose() throws Exception {
+        try (Harness h = new Harness(games.pixscape.studio.document.EditorDocumentType.GAME_OBJECT)) {
+            h.meta.lightingEnabled = false;
+            int id = h.sprite();
+            h.world.getMapper(EntityMetaComponent.class).get(id).kind = EntityKind.ANIMATION;
+            var animation = h.world.getMapper(AnimationComponent.class).create(id);
+            h.world.getMapper(VisibilityComponent.class).get(id).visible = false;
+            h.world.getMapper(LayerComponent.class).get(h.layer).spatialEnabled = true;
+            h.world.getMapper(PhysicsBodyComponent.class).create(id);
+            h.representation(id);
+            var t = h.world.getMapper(TransformComponent.class).get(id);
+            t.x = 37;
+            t.y = 46;
+            t.originX = 12;
+            t.originY = 9;
+            h.select(id);
+            assertTrue(field(h.panel, "lightingSection", ToggleSection.class).isVisible());
+            var mode = h.panel.<games.pixscape.studio.ui.widget.SimpleSelectBox<String>>findActor("lighting-surface");
+            assertFalse(mode.isDisabled());
+            mode.setSelected("Ground");
+            var field = h.panel.<games.pixscape.studio.ui.widget.FloatField>findActor("lighting-altitude");
+            var s = h.world.getMapper(SurfaceLightingComponent.class).get(id);
+            for (float value : new float[]{12, 0, -.125f, 1.2345678f, Float.MAX_VALUE, Float.MIN_VALUE, -47.5f}) {
+                h.history.markSaved();
+                int cursor = h.history.getCursor();
+                float before = s.altitude;
+                field.setText(Float.toString(value));
+                field.commit();
+                field.commit();
+                assertEquals(cursor + 1, h.history.getCursor());
+                assertEquals(value, s.altitude, 0);
+                h.history.undo();
+                h.panel.act(0);
+                assertEquals(before, Float.parseFloat(field.getText()), 0);
+                assertFalse(h.history.isDirty());
+                h.history.redo();
+                h.panel.act(0);
+                assertEquals(value, Float.parseFloat(field.getText()), 0);
+            }
+            animation.currentClip = "walk";
+            h.panel.setEntityId(id);
+            h.history.markSaved();
+            long revision = h.history.getMutationRevision();
+            for (String invalid : new String[]{"", "-", "2..1", "bad", "NaN", "Infinity", "-Infinity", "1e90"}) {
+                field.setText(invalid);
+                field.commit();
+                assertFalse(invalid, field.isInputValid());
+                assertEquals(invalid, field.getText());
+                assertEquals(-47.5f, s.altitude, 0);
+                assertEquals(revision, h.history.getMutationRevision());
+                assertFalse(h.history.isDirty());
+            }
+            assertEquals(37, t.x, 0);
+            assertEquals(46, t.y, 0);
+            assertEquals(12, t.originX, 0);
+            assertEquals(9, t.originY, 0);
+            assertEquals("Ground", mode.getSelected());
+        }
+    }
+
+    @Test
+    public void ancestorSpatialChangesLockAndUnlockWithoutReselecting() throws Exception {
+        try (Harness h = new Harness()) {
+            h.meta.lightingEnabled = true;
+            h.world.getMapper(LayerComponent.class).get(h.layer).spatialEnabled = true;
+            int root = h.sprite(), group = h.sprite(), child = h.sprite();
+            h.world.getMapper(GameObjectComponent.class).create(root);
+            h.world.getMapper(GameObjectComponent.class).create(group);
+            h.world.getMapper(GameObjectMemberComponent.class).create(group).parentStableId = h.identities.getStableId(root);
+            h.world.getMapper(GameObjectMemberComponent.class).create(child).parentStableId = h.identities.getStableId(group);
+            h.select(child);
+            var mode = h.panel.<games.pixscape.studio.ui.widget.SimpleSelectBox<String>>findActor("lighting-surface");
+            assertFalse(mode.isDisabled());
+            var toggle = new games.pixscape.studio.history.commands.ToggleSpatialActorCommand(h.world,
+                    h.history.historyIds(), root, true, true, new SpatialFootprintComponent());
+            h.history.execute(toggle);
+            h.panel.act(0);
+            assertTrue(mode.isDisabled());
+            mode.setSelected("Ground");
+            assertEquals("Sprite", mode.getSelected());
+            assertFalse(h.panel.<VisCheckBox>findActor("lighting-cast-shadow").isDisabled());
+            assertFalse(h.panel.<VisCheckBox>findActor("lighting-receive-light").isDisabled());
+            assertFalse(h.world.getMapper(SurfaceLightingComponent.class).has(child));
+            h.history.undo();
+            h.panel.act(0);
+            assertFalse(mode.isDisabled());
+            mode.setSelected("Ground");
+            int cursor = h.history.getCursor();
+            var failure = games.pixscape.studio.history.commands.ToggleSpatialActorCommand.activationRejection(h.world, root);
+            assertTrue(failure, failure.contains("Ground"));
+            h.history.execute(toggle);
+            assertEquals(cursor, h.history.getCursor());
+            assertFalse(h.world.getMapper(SpatialFootprintComponent.class).has(root));
+            assertEquals("Ground", mode.getSelected());
+        }
+    }
+
+    @Test
     public void hierarchyCommandsRefreshSelectedFieldsWithoutEditingOrReselecting() throws Exception {
         try (Harness h = new Harness()) {
             int parent = h.sprite(), child = h.sprite();
@@ -602,13 +815,13 @@ public class EntityActionsInspectorTest {
         }
     }
 
-    private static <T> T field(Object target, String name, Class<T> type) throws Exception {
+    static <T> T field(Object target, String name, Class<T> type) throws Exception {
         var field = target.getClass().getDeclaredField(name);
         field.setAccessible(true);
         return type.cast(field.get(target));
     }
 
-    private static final class Harness implements AutoCloseable {
+    static final class Harness implements AutoCloseable {
         final games.pixscape.studio.service.StudioGlTestScope globals;
         final World world = new World(new com.artemis.WorldConfigurationBuilder().with(
                 new games.pixscape.runtime.system.DirtyTrackerSystem(32),
@@ -622,10 +835,14 @@ public class EntityActionsInspectorTest {
         int layer;
 
         Harness() throws Exception {
+            this(games.pixscape.studio.document.EditorDocumentType.SCENE);
+        }
+
+        Harness(games.pixscape.studio.document.EditorDocumentType type) throws Exception {
             globals = new games.pixscape.studio.service.StudioGlTestScope();
             meta.physicsEnabled = true;
             identities.bind(world, meta);
-            LayerService layers = new LayerService(world, null, history.historyIds(), identities);
+            LayerService layers = new LayerService(world, null, history.historyIds(), identities, type);
             layer = world.create();
             world.getMapper(LayerComponent.class).create(layer).layerIndex = 0;
             world.getMapper(games.pixscape.studio.component.LayerMetaComponent.class).create(layer).name = "Layer";

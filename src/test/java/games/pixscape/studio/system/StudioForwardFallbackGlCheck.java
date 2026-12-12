@@ -8,6 +8,11 @@ import com.badlogic.gdx.graphics.g2d.TextureAtlas;
 import com.badlogic.gdx.utils.Array;
 import com.badlogic.gdx.utils.BufferUtils;
 import games.pixscape.runtime.component.RenderMaterialComponent;
+import games.pixscape.runtime.component.SurfaceLightingComponent.Surface;
+import games.pixscape.runtime.component.TextureRegionComponent;
+import games.pixscape.runtime.render.DynamicEntityRenderState;
+import games.pixscape.runtime.render.TiledRenderState;
+import games.pixscape.runtime.system.LightingGeometrySystem;
 import games.pixscape.runtime.render.FrameRenderQueue;
 import games.pixscape.runtime.render.LayerStateSOA;
 import games.pixscape.runtime.render.ShaderMode;
@@ -21,6 +26,11 @@ import games.pixscape.runtime.service.ShaderRegistry;
 import games.pixscape.runtime.service.TextureRegistry;
 import games.pixscape.studio.batch.TextureArrayMeshBatchStudio;
 import games.pixscape.studio.configuration.SceneMeta;
+import games.pixscape.studio.component.EntityMetaComponent;
+import games.pixscape.studio.history.HistoryManager;
+import games.pixscape.studio.history.commands.EditLightingCommand;
+import games.pixscape.studio.history.commands.EditLightingSurfaceCommand;
+import games.pixscape.studio.model.EntityKind;
 import org.junit.Assert;
 
 /**
@@ -122,6 +132,7 @@ final class StudioForwardFallbackGlCheck {
                         if (forward) Assert.assertThrows(LightingAdmissionException.class, () -> f.render(old));
                         f.q.textureHandle[1] = TextureRegistry.handleOf(first);
                         f.render(old); // Rejection does not poison the next valid frame.
+                        checkSurfaceEdits(f, old, packed, binding);
                         // Cold toggling must also admit live previews (not only already admitted worlds).
                         f.meta.forwardLighting = false;
                         f.submit.prepareComposition();
@@ -192,6 +203,53 @@ final class StudioForwardFallbackGlCheck {
             TextureRegistry.release(image);
             image.dispose();
             ShaderRegistry.disposeAll();
+        }
+    }
+
+    /** Publish the authored quad on the next ECS tick, then compare both Studio texture paths. */
+    private static void checkSurfaceEdits(Fixture f, AtlasRuntimeService.TextureArrayBundle preview,
+                                          AtlasRuntimeService.TextureArrayBundle packed, NormalMapBinding normal) {
+        var dynamic = new DynamicEntityRenderState(4);
+        var queue = new FrameRenderQueue(4);
+        var geometry = new LightingGeometrySystem(dynamic, new TiledRenderState(4), queue, new LayerStateSOA(1));
+        var world = new World(new WorldConfigurationBuilder().with(geometry).build());
+        try {
+            int id = world.create();
+            world.getMapper(EntityMetaComponent.class).create(id).kind = EntityKind.SPRITE;
+            world.getMapper(RenderMaterialComponent.class).create(id);
+            world.getMapper(TextureRegionComponent.class).create(id);
+            int slot = dynamic.acquireSlotForEntity(id);
+            dynamic.enabled[slot] = true;
+            dynamic.x1[slot] = dynamic.x2[slot] = 8;
+            dynamic.x3[slot] = dynamic.x4[slot] = 56;
+            dynamic.y2[slot] = dynamic.y3[slot] = 32;
+            var history = new HistoryManager(10);
+            java.util.function.Supplier<byte[]> frame = () -> {
+                world.process();
+                var surface = queue.lighting.entities.get(id);
+                surface.normalMap = normal;
+                f.q.lighting.entities.put(f.entity, surface);
+                byte[] pixels = f.render(preview);
+                equal("Lighting edit before and after packing", pixels, f.render(packed));
+                return pixels;
+            };
+            byte[] sprite = frame.get();
+            history.execute(new EditLightingSurfaceCommand(world, history.historyIds(), id, Surface.GROUND));
+            byte[] ground = frame.get();
+            Assert.assertFalse("Switching to Ground must change lighting", java.util.Arrays.equals(sprite, ground));
+            history.execute(new EditLightingCommand(world, history.historyIds(), id, EditLightingCommand.Property.ALTITUDE, -96.5f));
+            byte[] raised = frame.get();
+            Assert.assertFalse("Altitude must change lighting", java.util.Arrays.equals(ground, raised));
+            history.undo();
+            equal("Undo altitude", ground, frame.get());
+            history.undo();
+            equal("Remove the optional component", sprite, frame.get());
+            history.redo();
+            equal("Redo Ground", ground, frame.get());
+            history.execute(new EditLightingSurfaceCommand(world, history.historyIds(), id, Surface.SPRITE));
+            equal("Manual return to Sprite", sprite, frame.get());
+        } finally {
+            world.dispose();
         }
     }
 

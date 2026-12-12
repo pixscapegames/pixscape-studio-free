@@ -405,6 +405,70 @@ public class GameObjectAssetServiceTest {
     }
 
     @Test
+    public void groundAndCustomSurfaceSurviveGameObjectSaveReopeningAndInstantiation() throws Exception {
+        World source = new World(new WorldConfiguration());
+        World target = new World(new WorldConfiguration());
+        IdentityRegistry identities = new IdentityRegistry();
+        try {
+            int root = entity(source, 10, -1, true, 0, 0);
+            int child = entity(source, 11, 10, false, 4, 0);
+            source.getMapper(games.pixscape.studio.component.EntityMetaComponent.class).create(child).kind =
+                    games.pixscape.studio.model.EntityKind.SPRITE;
+            source.getMapper(AssetRefComponent.class).create(child).assetId = 7;
+            source.getMapper(TextureRegionComponent.class).create(child);
+            source.getMapper(RenderMaterialComponent.class).create(child);
+            var surfaces = source.getMapper(SurfaceLightingComponent.class);
+            var ground = surfaces.create(child);
+            ground.surface = SurfaceLightingComponent.Surface.GROUND;
+            ground.altitude = -13.625f;
+            ground.receiveLight = false;
+            ground.alphaThreshold = .2f;
+            var custom = surfaces.create(root);
+            custom.description = new games.pixscape.runtime.render.lighting.LocalSurfaceDescription();
+            custom.description.xyz = new float[]{1, 2, 3};
+            source.process();
+            var graph = new EntityGraphCaptureService(source).captureForGameObject(IntArray.with(root));
+            ground.altitude = 80;
+            custom.description.xyz[0] = 99;
+            var file = new FileHandle(temp.getRoot()).child("lighting.gameobject");
+            new GameObjectAssetService(source).saveGameObject(file, graph);
+            var asset = new GameObjectAssetLoader().load(file);
+            Assert.assertEquals(-13.625f, asset.entities.get(1).surfaceLighting.altitude, 0);
+            Assert.assertEquals(1, asset.entities.first().surfaceLighting.description.xyz[0], 0);
+            int layer = target.create();
+            target.getMapper(LayerComponent.class).create(layer).layerIndex = 0;
+            target.getMapper(LayerMetaComponent.class).create(layer);
+            target.process();
+            var meta = new SceneMetaRuntime();
+            meta.nextEntityStableId = 100;
+            identities.bind(target, meta);
+            identities.rebuild();
+            HistoryManager history = new HistoryManager(16);
+            var service = new GameObjectAssetService(target, history, identities, null, null);
+            var mapper = target.getMapper(SurfaceLightingComponent.class);
+            for (int i = 0; i < 2; i++) {
+                var placed = service.instantiateGameObject(file, "lighting", 0, 10, 20);
+                target.process();
+                int sprite = placed.sourceToCreated().get(2, -1);
+                Assert.assertTrue(games.pixscape.studio.history.commands.EditLightingSurfaceCommand.supportsSelection(target, sprite));
+                var light = mapper.get(sprite);
+                Assert.assertEquals(SurfaceLightingComponent.Surface.GROUND, light.surface);
+                Assert.assertEquals(-13.625f, light.altitude, 0);
+                Assert.assertFalse(light.receiveLight);
+                Assert.assertEquals(.2f, light.alphaThreshold, 0);
+                var local = mapper.get(placed.sourceToCreated().get(1, -1)).description;
+                Assert.assertEquals(1, local.xyz[0], 0);
+                local.xyz[0] = 200;
+                light.altitude = 42;
+            }
+        } finally {
+            identities.bind(null, null);
+            target.dispose();
+            source.dispose();
+        }
+    }
+
+    @Test
     public void contoursSurviveGameObjectCaptureSaveLoadAndIndependentInstances() throws Exception {
         World source = new World(new WorldConfiguration());
         World target = new World(new WorldConfiguration());

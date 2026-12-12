@@ -1,6 +1,13 @@
 package games.pixscape.studio.configuration;
 
 import com.badlogic.gdx.files.FileHandle;
+import com.artemis.World;
+import com.artemis.WorldConfiguration;
+import com.artemis.managers.WorldSerializationManager;
+import games.pixscape.runtime.component.PixscapeIdentityComponent;
+import games.pixscape.runtime.component.SurfaceLightingComponent;
+import games.pixscape.runtime.loading.SceneLoader;
+import games.pixscape.studio.service.SceneService;
 import games.pixscape.runtime.gameobject.GameObjectAsset;
 import games.pixscape.runtime.gameobject.GameObjectAssetLoader;
 import games.pixscape.runtime.spatial.ActorSpatialRectangleData;
@@ -19,6 +26,42 @@ import java.util.TreeMap;
 import static org.junit.Assert.*;
 
 public class GameObjectCompositionExportTest {
+    @Test
+    public void studioSceneRoundTripAndRuntimeExportPreserveGround() throws Exception {
+        Fixture fixture = new Fixture();
+        var meta = fixture.config.getCurrentSceneMeta();
+        meta.nextEntityStableId = 2;
+        var scene = fixture.source.child("scenes/scene1.json");
+        World source = new World(new WorldConfiguration().setSystem(new WorldSerializationManager()));
+        try {
+            int id = source.create();
+            source.getMapper(PixscapeIdentityComponent.class).create(id).stableId = 1;
+            var light = source.getMapper(SurfaceLightingComponent.class).create(id);
+            light.surface = SurfaceLightingComponent.Surface.GROUND;
+            light.altitude = -2.25f;
+            light.receiveLight = false;
+            light.anchorV = .32f;
+            source.process();
+            SceneService.saveScene(source, scene, false);
+        } finally {
+            source.dispose();
+        }
+        fixture.export();
+        for (FileHandle file : new FileHandle[]{scene, fixture.output.child("scenes/scene1.json")}) {
+            World loaded = new World(new WorldConfiguration().setSystem(new WorldSerializationManager()));
+            try {
+                var ids = SceneLoader.loadScene(loaded, file, true, meta).entities;
+                var result = loaded.getMapper(SurfaceLightingComponent.class).get(ids.get(0));
+                assertEquals(SurfaceLightingComponent.Surface.GROUND, result.surface);
+                assertEquals(-2.25f, result.altitude, 0);
+                assertFalse(result.receiveLight);
+                assertEquals(.32f, result.anchorV, 0);
+            } finally {
+                loaded.dispose();
+            }
+        }
+    }
+
     @Test
     public void availableDormantSettingsSurviveAndInvalidOrphansAreNotExported() throws Exception {
         Fixture fixture = new Fixture();

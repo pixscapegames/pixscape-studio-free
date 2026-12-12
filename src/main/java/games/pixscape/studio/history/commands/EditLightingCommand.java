@@ -8,12 +8,12 @@ import games.pixscape.runtime.render.GeometryDirty;
 import games.pixscape.runtime.system.DirtyTrackerSystem;
 import games.pixscape.studio.event.EventFlow;
 import games.pixscape.studio.history.HistoryIdRegistry;
-import games.pixscape.studio.history.HistoryManager;
+import games.pixscape.studio.service.spatial.SpatialActorAdmission;
 
 /**
  * One authored lighting property, with stable history identity and optional-component restoration.
  */
-public final class EditLightingCommand implements Command, HistoryManager.SupportsNoop {
+public final class EditLightingCommand implements Command, PreExecutionNoopCommand {
     public enum Property {
         HEIGHT, INTENSITY, INCLINATION, QUALITY, RESOLUTION, ALTITUDE, ANCHOR_U, ANCHOR_V,
         DIRECTION_X, DIRECTION_Y, RECEIVE, CAST, ALPHA_THRESHOLD
@@ -91,11 +91,18 @@ public final class EditLightingCommand implements Command, HistoryManager.Suppor
         } else if (property == Property.RESOLUTION) {
             if (p != null) p.shadowResolution = (int) value;
             if (c != null) c.shadowResolution = (int) value;
-        } else if (undo && !hadSurface) world.getMapper(SurfaceLightingComponent.class).remove(e);
-        else {
-            SurfaceLightingComponent s = world.getMapper(SurfaceLightingComponent.class).create(e);
+        } else if (undo && !hadSurface) {
+            world.getMapper(SurfaceLightingComponent.class).remove(e);
+        } else {
+            var mapper = world.getMapper(SurfaceLightingComponent.class);
+            var current = mapper.getSafe(e, null);
+            SurfaceLightingComponent s = current == null ? new SurfaceLightingComponent() : current.copy();
             switch (property) {
                 case ALTITUDE:
+                    if (s.surface != SurfaceLightingComponent.Surface.GROUND
+                            || !EditLightingSurfaceCommand.supportsSelection(world, e)) {
+                        throw new IllegalArgumentException("Lighting altitude requires a Ground image or animation.");
+                    }
                     s.altitude = value;
                     break;
                 case ANCHOR_U:
@@ -122,7 +129,16 @@ public final class EditLightingCommand implements Command, HistoryManager.Suppor
                 default:
                     throw new IllegalStateException("Unsupported lighting property");
             }
+            String error = s.incompatibility(SpatialActorAdmission.authoredOwner(world, e));
+            if (error != null) {
+                throw new IllegalArgumentException(error);
+            }
+            mapper.create(e).set(s);
         }
+        changed(world, e, tag);
+    }
+
+    static void changed(World world, int e, int tag) {
         DirtyTrackerSystem dirty = world.getSystem(DirtyTrackerSystem.class);
         if (dirty != null) {
             dirty.geometry(e, GeometryDirty.ALL);

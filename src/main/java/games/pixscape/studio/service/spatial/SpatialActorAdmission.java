@@ -4,16 +4,23 @@ import com.artemis.Aspect;
 import com.artemis.World;
 import com.badlogic.gdx.utils.IntArray;
 import com.badlogic.gdx.utils.IntMap;
+import com.badlogic.gdx.utils.IntIntMap;
 import com.badlogic.gdx.utils.IntSet;
+import games.pixscape.runtime.component.GameObjectComponent;
 import games.pixscape.runtime.component.GameObjectMemberComponent;
 import games.pixscape.runtime.component.LayerComponent;
 import games.pixscape.runtime.component.PixscapeIdentityComponent;
+import games.pixscape.runtime.component.SurfaceLightingComponent;
 import games.pixscape.runtime.component.spatial.SpatialFootprintComponent;
+import games.pixscape.runtime.hierarchy.GameObjectCompositionState;
 import games.pixscape.runtime.gameobject.GameObjectAsset;
 import games.pixscape.runtime.service.IdentityRegistry;
 import games.pixscape.runtime.service.SpatialScenePolicy;
 import games.pixscape.studio.document.EditorDocumentType;
+import games.pixscape.studio.history.initializer.GenericEntityInitializer;
 import games.pixscape.studio.service.entitygraph.EntityGraph;
+import games.pixscape.studio.service.entitygraph.EntityGraphEntry;
+import games.pixscape.studio.service.entitygraph.CurrentGameObjectRelations;
 
 /** Cold editing admission. Dormant representations do not make spatial actors. */
 public final class SpatialActorAdmission {
@@ -35,14 +42,35 @@ public final class SpatialActorAdmission {
     }
 
     public static void requireGraphDestination(World world, EntityGraph graph, int layer, EditorDocumentType documentType) {
-        if (documentType == EditorDocumentType.GAME_OBJECT) {
-            return;
+        // Clipboard IDs may include zero. Resolve each path once, regardless of entry order.
+        IntMap<EntityGraphEntry> entries = new IntMap<>();
+        IntIntMap owners = new IntIntMap();
+        IntArray path = new IntArray();
+        boolean spatial = false;
+        for (var entry : graph.entries()) {
+            entries.put(entry.sourceEntityId(), entry);
         }
         for (var entry : graph.entries()) {
-            if (entry.initializer().toSnapshotData(entry.sourceEntityId()).spatialFootprint != null) {
-                requireLayer(world, layer);
-                return;
+            int id = entry.sourceEntityId();
+            while (id >= 0 && !owners.containsKey(id)) {
+                if (path.size >= graph.size()) {
+                    throw new IllegalArgumentException("Clipboard hierarchy contains a cycle.");
+                }
+                path.add(id);
+                id = entries.get(id).parentSourceEntityId();
             }
+            int owner = owners.get(id, -1);
+            while (!path.isEmpty()) {
+                id = path.pop();
+                var initializer = entries.get(id).initializer();
+                owner = GameObjectCompositionState.resolveSpatialOwner(id, initializer.hasFootprint(), owner);
+                requireCompatible(initializer.lightingIncompatibility(owner), owner);
+                owners.put(id, owner);
+                spatial |= owner >= 0;
+            }
+        }
+        if (spatial && documentType != EditorDocumentType.GAME_OBJECT) {
+            requireLayer(world, layer);
         }
     }
 
@@ -59,20 +87,86 @@ public final class SpatialActorAdmission {
     }
 
     public static boolean hasFootprintOwner(World world, int entity) {
+        return authoredOwner(world, entity) >= 0;
+    }
+
+    /** Command boundary. Includes pending authored links before the next Artemis publication. */
+    public static int authoredOwner(World world, int entity) {
         var footprints = world.getMapper(SpatialFootprintComponent.class);
         var members = world.getMapper(GameObjectMemberComponent.class);
         var identities = IdentityRegistry.boundTo(world);
-        for (int depth = 0; entity >= 0 && depth < 1024; depth++) {
-            if (footprints.has(entity)) {
-                return true;
-            }
+        IntSet visited = null;
+        while (entity >= 0) {
+            int owner = GameObjectCompositionState.resolveSpatialOwner(entity, footprints.has(entity), -1);
             var member = members.getSafe(entity, null);
-            if (member == null) {
-                return false;
+            if (owner >= 0 || member == null) {
+                return owner;
+            }
+            if (visited == null) {
+                visited = new IntSet();
+            }
+            if (!visited.add(entity)) {
+                throw new IllegalArgumentException("Game Object hierarchy contains a cycle.");
             }
             entity = identities == null ? -1 : identities.findByStableId(member.parentStableId);
+            if (entity < 0) {
+                throw new IllegalArgumentException("Game Object parent is unavailable.");
+            }
         }
-        return false;
+        return -1;
+    }
+
+    private static void requireCompatible(String error, int owner) {
+        if (error != null) {
+            throw new IllegalArgumentException(owner >= 0
+                    ? "Ground lighting is incompatible with Spatial ownership. Change the affected images to Sprite first."
+                    : error);
+        }
+    }
+
+    /** Every descendant of the proposed actor has an owner, including nested actors. */
+    public static void requireLightingSubtree(World world, int root, int owner, IntMap<IntArray> children) {
+        if (owner < 0) {
+            return;
+        }
+        var surfaces = world.getMapper(SurfaceLightingComponent.class);
+        var identities = world.getMapper(PixscapeIdentityComponent.class);
+        var footprints = world.getMapper(SpatialFootprintComponent.class);
+        IntArray pending = IntArray.with(root, owner);
+        IntSet visited = new IntSet();
+        while (!pending.isEmpty()) {
+            int inherited = pending.pop();
+            int entity = pending.pop();
+            int effective = GameObjectCompositionState.resolveSpatialOwner(entity, footprints.has(entity), inherited);
+            if (!visited.add(entity)) {
+                throw new IllegalArgumentException("Game Object hierarchy contains a cycle.");
+            }
+            var surface = surfaces.getSafe(entity, null);
+            if (surface != null) {
+                requireCompatible(surface.incompatibility(effective), effective);
+            }
+            var identity = identities.getSafe(entity, null);
+            var descendants = identity == null || children == null ? null : children.get(identity.stableId);
+            if (descendants != null) {
+                for (int i = 0; i < descendants.size; i++) {
+                    pending.add(descendants.get(i), effective);
+                }
+            }
+        }
+    }
+
+    public static void requireFootprintLighting(World world, int root) {
+        var identities = IdentityRegistry.boundTo(world);
+        var children = identities == null || !world.getMapper(GameObjectComponent.class).has(root)
+                ? null : CurrentGameObjectRelations.collectCurrentChildrenByParentStableId(world, identities);
+        requireLightingSubtree(world, root, root, children);
+    }
+
+    public static void requireChildLighting(World world, int parent,
+            GenericEntityInitializer child) {
+        // The detached child has no ECS ID yet. Zero is a valid candidate owner.
+        int owner = GameObjectCompositionState.resolveSpatialOwner(0, child.hasFootprint(), authoredOwner(world, parent));
+        requireCompatible(child.lightingIncompatibility(owner), owner);
     }
 
     /** Evaluate ownership after reparenting: the old parent's footprint is irrelevant. */
