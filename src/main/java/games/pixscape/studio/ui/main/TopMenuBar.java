@@ -553,14 +553,12 @@ public class TopMenuBar extends MenuBar {
             new OssEntry("libgdx-textureunpacker", BuildInfo.TEXTUREUNPACKER_VERSION, "Apache-2.0")
     };
 
-    private boolean isProjectDirty() {
-        return sceneService.requiresSaveBeforePreview() || app.hasDirtyEditorDocuments();
-    }
-
     private void runWithSaveIfDirty(Runnable next) {
-        if (next == null) return;
+        if (next == null) {
+            return;
+        }
 
-        if (!isProjectDirty()) {
+        if (!app.hasDirtyEditorDocuments()) {
             next.run();
             return;
         }

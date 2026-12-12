@@ -11,7 +11,6 @@ import com.badlogic.gdx.utils.BufferUtils;
 import com.kotcrab.vis.ui.widget.VisProgressBar;
 import games.pixscape.studio.configuration.EditorSettings;
 import games.pixscape.studio.configuration.ProjectConfig;
-import games.pixscape.studio.service.SceneService;
 import games.pixscape.studio.service.StartupDiagnostics;
 import games.pixscape.studio.service.StudioGlTestScope;
 import games.pixscape.studio.service.atlas.ControlledAtlasExecutor;
@@ -135,25 +134,15 @@ public class StudioProjectOpeningGlTest {
                             }
                             if (++settled == 8) {
                                 // Exercise Recent Projects through its actual menu continuation.
+                                assertFalse("Startup must leave all documents clean", hasDirtyEditorDocuments());
+                                assertTrue("The fixture has no runtime export", getSceneService().requiresSaveBeforePreview());
                                 lastProgress = 0;
                                 Object menu = get(this, "topMenuBar");
                                 var method = TopMenuBar.class.getDeclaredMethod("openRecentProject", String.class);
                                 method.setAccessible(true);
                                 method.invoke(menu, project.path());
-                                for (Actor actor : getUiStage().getActors()) {
-                                    if (actor instanceof com.badlogic.gdx.scenes.scene2d.ui.Dialog dialog
-                                            && "Unsaved changes".contentEquals(dialog.getTitleLabel().getText())) {
-                                        for (Actor child : dialog.getButtonTable().getChildren()) {
-                                            if (child instanceof com.badlogic.gdx.scenes.scene2d.ui.TextButton button
-                                                    && "No".contentEquals(button.getText())) {
-                                                button.fire(new com.badlogic.gdx.scenes.scene2d.utils.ChangeListener.ChangeEvent());
-                                                dialog.remove();
-                                                break;
-                                            }
-                                        }
-                                        break;
-                                    }
-                                }
+                                assertTrue("A missing preview export must not block switching clean projects",
+                                        getSceneService().isOpeningProject());
                                 state = 2;
                             }
                         } else if (state == 2 && executor.queued() > 0) {
