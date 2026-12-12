@@ -10,6 +10,34 @@ import java.util.List;
 
 public class CompositeCommandAtomicityTest {
     @Test
+    public void onlyAnAppliedTransactionCanReplaceTheSavedRedoBranch() {
+        HistoryManager history = new HistoryManager(8);
+        int[] state = {0};
+        history.execute(new CompositeCommand("Saved", List.of(increment(state, 1), increment(state, 2))));
+        history.markSaved();
+        Assert.assertEquals(1, history.getCursor());
+        history.undo();
+        Assert.assertEquals(0, state[0]);
+        Assert.assertTrue(history.isDirty());
+
+        Assert.assertThrows(IllegalStateException.class, () -> history.execute(
+                new CompositeCommand("Failed", List.of(increment(state, 5), failing("second")))));
+        Assert.assertEquals(0, state[0]);
+        Assert.assertEquals("Saved", history.peekRedoLabel());
+        history.execute(new CompositeCommand("Empty", List.of()));
+        history.redo();
+        Assert.assertEquals(3, state[0]);
+        Assert.assertFalse(history.isDirty());
+
+        history.undo();
+        history.execute(new CompositeCommand("Replacement", List.of(increment(state, 4), increment(state, 5))));
+        Assert.assertEquals(9, state[0]);
+        Assert.assertEquals(1, history.getCursor());
+        Assert.assertFalse(history.canRedo());
+        Assert.assertTrue(history.isDirty());
+    }
+
+    @Test
     public void secondCommandFailureRollsBackFirstAndDoesNotEnterHistory() {
         HistoryManager history = new HistoryManager(8);
         int[] state = {0};

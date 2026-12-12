@@ -1,8 +1,18 @@
 package games.pixscape.studio.document;
 
+import com.artemis.World;
 import com.badlogic.gdx.files.FileHandle;
+import games.pixscape.runtime.component.RenderMaterialComponent;
+import games.pixscape.runtime.component.SurfaceLightingComponent;
+import games.pixscape.runtime.component.TextureRegionComponent;
+import games.pixscape.studio.component.EntityMetaComponent;
+import games.pixscape.studio.configuration.SceneMeta;
+import games.pixscape.studio.history.commands.EditLightingCommand;
+import games.pixscape.studio.history.commands.EditLightingSurfaceCommand;
+import games.pixscape.studio.model.EntityKind;
 import games.pixscape.studio.scene.SceneEditorContext;
 import games.pixscape.studio.service.StudioEditingModeService;
+import games.pixscape.studio.service.tiled.TiledAllocatorService;
 import org.junit.Test;
 
 import java.util.ArrayList;
@@ -153,6 +163,92 @@ public class EditorDocumentManagerTest {
         assertSame(hud, manager.find(hud.key()));
         assertTrue(hud.isDirty());
         assertTrue(hud.editSession().canUndo());
+    }
+
+    @Test
+    public void returningToSavedHistoryDoesNotClearAnExplicitSaveRequest() {
+        SceneEditorContext scene = context();
+        try {
+            int id = addSprite(scene);
+            var history = scene.historyManager();
+            history.execute(new EditLightingSurfaceCommand(scene.world(), history.historyIds(), id,
+                    SurfaceLightingComponent.Surface.GROUND));
+            scene.markExplicitSaveRequired();
+            history.undo();
+            assertFalse(history.isDirty());
+            assertTrue(scene.isDirty());
+            scene.markSaved();
+            assertFalse(scene.isDirty());
+        } finally {
+            scene.dispose();
+        }
+    }
+
+    @Test
+    public void divergentLightingEditsRequireSavingOnlyTheAffectedDocument() {
+        EditorDocumentManager manager = new EditorDocumentManager();
+        SceneEditorContext scene = context();
+        SceneEditorContext asset = new SceneEditorContext(null, new StudioEditingModeService(), EditorDocumentType.GAME_OBJECT);
+        int image = addSprite(scene);
+        int root = addSprite(asset);
+        var sceneTab = manager.openScene("scene0", "Scene", scene);
+        var assetTab = manager.openGameObject(new GameObjectEditorDocument("enemy", "Enemy",
+                new FileHandle("build/test-gameobjects/enemy.gameobject"), asset, root));
+        try {
+            var commands = asset.historyManager();
+            commands.execute(new EditLightingSurfaceCommand(asset.world(), commands.historyIds(), root,
+                    SurfaceLightingComponent.Surface.GROUND));
+            asset.markSaved();
+            commands.undo();
+            commands.execute(new EditLightingCommand(asset.world(), commands.historyIds(), root,
+                    EditLightingCommand.Property.CAST, 1));
+            assertTrue(asset.world().getMapper(SurfaceLightingComponent.class).get(root).shadowCaster);
+            assertTrue(assetTab.isDirty());
+            assertFalse(sceneTab.isDirty());
+
+            manager.activate(sceneTab.key());
+            scene.selectionService().selectOnly(image);
+            var history = scene.historyManager();
+            history.execute(new EditLightingSurfaceCommand(scene.world(), history.historyIds(), image,
+                    SurfaceLightingComponent.Surface.GROUND));
+            history.execute(new EditLightingCommand(scene.world(), history.historyIds(), image,
+                    EditLightingCommand.Property.ALTITUDE, 4));
+            scene.markSaved();
+            assertFalse(sceneTab.isDirty());
+            assertTrue(assetTab.isDirty());
+            history.undo();
+            history.execute(new EditLightingCommand(scene.world(), history.historyIds(), image,
+                    EditLightingCommand.Property.ALTITUDE, -2.5f));
+            scene.selectionService().clearSelection();
+            assertTrue(sceneTab.isDirty());
+            assertEquals(-2.5f, scene.world().getMapper(SurfaceLightingComponent.class).get(image).altitude, 0);
+
+            AtomicReference<GameObjectEditorDocument> pending = new AtomicReference<>();
+            manager.setDirtyGameObjectCloseHandler(pending::set);
+            assertFalse(manager.requestClose(assetTab.key()));
+            assertSame(assetTab, pending.get());
+            asset.markSaved();
+            assertTrue(manager.requestClose(assetTab.key()));
+            assertTrue(asset.isDisposed());
+            assertSame(sceneTab, manager.activeDocument());
+            assertTrue(sceneTab.isDirty());
+            assertFalse(manager.requestClose(sceneTab.key()));
+            scene.markSaved();
+            assertTrue(manager.requestClose(sceneTab.key()));
+        } finally {
+            manager.clearForTeardown();
+        }
+    }
+
+    private static int addSprite(SceneEditorContext context) {
+        World world = new World();
+        context.initializeWorld(world, new TiledAllocatorService(), new SceneMeta());
+        int id = world.create();
+        world.getMapper(EntityMetaComponent.class).create(id).kind = EntityKind.SPRITE;
+        world.getMapper(RenderMaterialComponent.class).create(id);
+        world.getMapper(TextureRegionComponent.class).create(id);
+        world.process();
+        return id;
     }
 
     @Test

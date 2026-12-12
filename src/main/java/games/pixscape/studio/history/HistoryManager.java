@@ -87,6 +87,9 @@ public final class HistoryManager {
     private int opDepth = 0;
     private int cursor = 0;
     private int savedCursor = 0;
+    // The same absolute position can be reached on a different branch.
+    private boolean savedCursorValid = true;
+    private boolean groupHasChanges;
     private long mutationRevision;
 
     /**
@@ -129,8 +132,10 @@ public final class HistoryManager {
             redo.clear();
             capturing = null;
             groupStack.clear();
+            groupHasChanges = false;
             cursor = 0;
             savedCursor = 0;
+            savedCursorValid = true;
         } finally {
             exitOp();
             fireChanged();
@@ -144,8 +149,10 @@ public final class HistoryManager {
             redo.clear();
             capturing = null;
             groupStack.clear();
+            groupHasChanges = false;
             cursor = 1;
             savedCursor = 0;
+            savedCursorValid = false;
             mutationRevision++;
         } finally {
             exitOp();
@@ -154,7 +161,7 @@ public final class HistoryManager {
     }
 
     public boolean canUndo() {
-        return !undo.isEmpty();
+        return groupHasChanges || !undo.isEmpty();
     }
 
     public boolean canRedo() {
@@ -162,24 +169,31 @@ public final class HistoryManager {
     }
 
     public boolean isDirty() {
-        return cursor != savedCursor;
+        return !savedCursorValid || cursor != savedCursor || groupHasChanges;
     }
 
     public int getCursor() {
         return cursor;
     }
 
+    /** Last saved position, even if discarded. Use isDirty() to check the current state. */
     public int getSavedCursor() {
         return savedCursor;
     }
 
     public void markSaved() {
         ensureNotInOp("markSaved");
+        // Later edits in an open group must remain undoable back to this exact prefix.
+        flushPendingGroups();
         savedCursor = cursor;
+        savedCursorValid = true;
         fireChanged();
     }
 
     public String peekUndoLabel() {
+        if (groupHasChanges) {
+            return groupStack.getLast().label;
+        }
         return undo.isEmpty() ? null : safeLabel(undo.peek());
     }
 
@@ -234,14 +248,16 @@ public final class HistoryManager {
             mutationRevision++;
             if (!redo.isEmpty()) {
                 debug("redo.clear reason=execute label=" + safeLabel(c) + " redoBefore=" + redo.size());
+                if (savedCursor > cursor) {
+                    savedCursorValid = false;
+                }
+                redo.clear();
             }
-            redo.clear();
             if (groupStack.isEmpty()) {
-                undo.push(c);
-                trim();
-                cursor++;
+                pushUndo(c);
             } else {
                 groupStack.peek().commands.add(c);
+                groupHasChanges = true;
             }
         } catch (Throwable t) {
             fire = true;
@@ -278,10 +294,7 @@ public final class HistoryManager {
             return;
         }
 
-        undo.push(grouped);
-        redo.clear();
-        trim();
-        cursor++;
+        pushUndo(grouped);
         fireChanged();
         debug("endGroup label=" + frame.label + " count=" + frame.commands.size());
     }
@@ -309,6 +322,8 @@ public final class HistoryManager {
         boolean fire = false;
         Command c = null;
         try {
+            // Never undo a preceding entry underneath already applied group edits.
+            flushPendingGroups();
             if (undo.isEmpty()) {
                 debug("undo boundary no-op");
                 return;
@@ -372,8 +387,35 @@ public final class HistoryManager {
         }
     }
 
-    private void trim() {
-        while (undo.size() > maxSize) undo.removeLast();
+    private void pushUndo(Command command) {
+        undo.push(command);
+        cursor++;
+        groupHasChanges = false;
+        if (undo.size() > maxSize) {
+            undo.removeLast();
+            // The state before the oldest retained command is still reachable.
+            if (savedCursor < cursor - undo.size()) {
+                savedCursorValid = false;
+            }
+        }
+    }
+
+    private void flushPendingGroups() {
+        if (!groupHasChanges) {
+            return;
+        }
+        // Drain inner groups first, leaving each scope open for subsequent edits.
+        Command pending = null;
+        for (GroupFrame frame : groupStack) {
+            if (pending != null) {
+                frame.commands.add(pending);
+            }
+            if (!frame.commands.isEmpty()) {
+                pending = new CompositeCommand(frame.label, frame.commands);
+                frame.commands.clear();
+            }
+        }
+        pushUndo(pending);
     }
 
     // --- capture for drags (coalescing) ---

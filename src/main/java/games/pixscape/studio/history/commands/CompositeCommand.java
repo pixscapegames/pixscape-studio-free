@@ -1,7 +1,5 @@
 package games.pixscape.studio.history.commands;
 
-import games.pixscape.studio.history.HistoryManager;
-
 import java.util.ArrayList;
 import java.util.List;
 
@@ -12,7 +10,7 @@ import java.util.List;
  * succeeds completely or restores its own partial state before throwing. The composite never
  * advances the ECS world to finish a rollback.</p>
  */
-public final class CompositeCommand implements Command, HistoryManager.SupportsNoop {
+public final class CompositeCommand implements Command, PreExecutionNoopCommand {
 
     private final String label;
     private final List<Command> commands;
