@@ -17,7 +17,10 @@ public class PixscapeStudioApplication {
     public static String PIXSCAPE_ICON = "icons/pixscape_icon.png";
 
     public static void main(String[] args) {
-        if (StartupHelper.startNewJvmIfRequired()) return;
+        games.pixscape.studio.service.StartupDiagnostics.mark("main-entry");
+        try (var timing = games.pixscape.studio.service.StartupDiagnostics.measure("StartupHelper/natives")) {
+            if (StartupHelper.startNewJvmIfRequired()) return;
+        }
 
         Thread.setDefaultUncaughtExceptionHandler((thread, throwable) -> {
             CrashDialog.show("Unhandled exception in thread: " + thread.getName(), throwable);
@@ -38,11 +41,31 @@ public class PixscapeStudioApplication {
                 && display != null && !display.isBlank()) {
             GLFW.glfwInitHint(GLFW.GLFW_PLATFORM, GLFW.GLFW_PLATFORM_X11);
         }
-        new Lwjgl3Application(new StudioApplicationAdapter(), getDefaultConfiguration());
+        games.pixscape.studio.service.StartupDiagnostics.mark("LWJGL-start");
+        new DiagnosticApplication(new StudioApplicationAdapter(), getDefaultConfiguration());
+    }
+
+    public static final class DiagnosticApplication extends Lwjgl3Application {
+        public DiagnosticApplication(com.badlogic.gdx.ApplicationListener listener, Lwjgl3ApplicationConfiguration configuration) {
+            super(listener, configuration);
+        }
+
+        @Override
+        public com.badlogic.gdx.backends.lwjgl3.audio.Lwjgl3Audio createAudio(Lwjgl3ApplicationConfiguration configuration) {
+            try (var timing = games.pixscape.studio.service.StartupDiagnostics.measure("audio")) {
+                return super.createAudio(configuration);
+            }
+        }
     }
 
     private static Lwjgl3ApplicationConfiguration getDefaultConfiguration() {
         Lwjgl3ApplicationConfiguration configuration = new Lwjgl3ApplicationConfiguration();
+        configuration.setWindowListener(new com.badlogic.gdx.backends.lwjgl3.Lwjgl3WindowAdapter() {
+            @Override
+            public void created(com.badlogic.gdx.backends.lwjgl3.Lwjgl3Window window) {
+                games.pixscape.studio.service.StartupDiagnostics.mark("window-created/GL-ready");
+            }
+        });
         configuration.setTitle(STUDIO_TITLE);
         configuration.setWindowIcon(PIXSCAPE_ICON);
         configuration.setWindowedMode(EDITOR_WIDTH, EDITOR_HEIGHT);

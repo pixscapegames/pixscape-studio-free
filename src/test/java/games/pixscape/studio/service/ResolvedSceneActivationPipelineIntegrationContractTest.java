@@ -20,9 +20,14 @@ public class ResolvedSceneActivationPipelineIntegrationContractTest {
         String switchBody = methodBody(source, "public void changeSceneNow(");
         String loadBody = methodBody(source, "void loadScene(");
 
-        assertTrue(openBody.contains("loadScene(cfg, sceneName, projectDir);"));
+        assertTrue(openBody.contains("loadScene(context.config(), context.sceneName(), context.projectDir());"));
         assertTrue(switchBody.contains("loadScene(cfg, sceneName, projectDir);"));
-        assertTrue(loadBody.contains("pipeline.activate("));
+        assertTrue(loadBody.contains("new SceneActivation(cfg, sceneName, projectDir, null)"));
+        String asyncBody = methodBody(source, "public void openProjectWithProgress(");
+        assertTrue(asyncBody.contains("new SceneActivation(context.config(), context.sceneName(),"));
+        assertOrdered(asyncBody, "request.activation.initialize()", "request.activation.load()",
+                "request.activation.compile()", "request.activation.reconcile()",
+                "request.activation.publishDocument()", "request.activation.refreshPanels()");
     }
 
     @Test
@@ -50,14 +55,21 @@ public class ResolvedSceneActivationPipelineIntegrationContractTest {
         String body = methodBody(source, "void loadScene(");
 
         assertOrdered(body,
-                "SceneMeta meta = cfg.getSceneMeta(sceneName);",
-                "String canonicalTag = cfg.canonicalSceneTagFor(meta);",
-                "canvas.createSceneContext(canonicalTag, meta);",
-                "pipeline.activate(",
+                "activation.initialize();",
+                "activation.load();",
+                "activation.compile();",
+                "activation.reconcile();",
+                "activation.publishDocument();",
+                "activation.refreshPanels();"
+        );
+        assertTrue(methodBody(source, "private void initialize()").contains("canvas.createSceneContext(canonicalTag, meta);"));
+        assertTrue(methodBody(source, "private void load()").contains("pipeline.deserialize(target)"));
+        assertTrue(methodBody(source, "private void compile()").contains("pipeline.compile(target)"));
+        assertOrdered(methodBody(source, "private void publishDocument()"),
                 "openScene(canonicalTag, sceneName, candidate);",
                 "EventFlow.i().publish(new EventFlow.LayerOrderChanged(MY_TAG));"
         );
-        assertTrue(body.contains("canvas.releaseSceneContext(candidate);"));
+        assertTrue(methodBody(source, "public void close()").contains("canvas.releaseSceneContext(candidate);"));
         assertFalse(body.contains("clearWorldAndRenderState();"));
     }
 
@@ -115,7 +127,8 @@ public class ResolvedSceneActivationPipelineIntegrationContractTest {
                 "reloadTileAnimationsFromProject(projectDir);",
                 "loadScene(cfg, previousSceneName, projectDir);"
         );
-        assertTrue(openBody.contains("reloadTileAnimationsFromProject(projectDir);"));
+        assertOrdered(openBody, "bindOpenedProject(context, null)", "loadScene(");
+        assertTrue(methodBody(source, "private void bindOpenedProject(").contains("reloadTileAnimationsFromProject(projectDir);"));
         assertFalse(openBody.contains("TileAnimationsIO.load("));
     }
 
@@ -127,7 +140,8 @@ public class ResolvedSceneActivationPipelineIntegrationContractTest {
                         + "ResolvedSceneActivationPipeline.java"),
                 StandardCharsets.UTF_8
         );
-        String body = methodBody(source, "void activate(");
+        assertOrdered(methodBody(source, "void activate("), "deserialize(target)", "compile(target)");
+        String body = methodBody(source, "void deserialize(") + methodBody(source, "void compile(");
 
         assertOrdered(body,
                 "sceneLoader.load(",

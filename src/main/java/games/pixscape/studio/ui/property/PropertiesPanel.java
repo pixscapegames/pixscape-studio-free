@@ -98,6 +98,7 @@ public class PropertiesPanel extends DockablePanel {
             new IdentityHashMap<>();
 
     private boolean dirty = true;
+    private SceneEditorContext boundSceneContext;
     private boolean transformTitleDirty;
     private boolean spatialPreviewDirty;
     private final TileAssetProperties tileAssetProperties;
@@ -136,7 +137,10 @@ public class PropertiesPanel extends DockablePanel {
 
         this.app = app;
         var sceneContext = app.getSceneEditorContext();
-        initializeContextEditors(sceneContext);
+        // An empty editor has no scene inspector to display. Bind at document activation.
+        if (sceneContext.sceneIdentity() != null) {
+            initializeContextEditors(sceneContext);
+        }
 
         contentHolder = new VisTable(true);
         contentHolder.top().left().pad(8);
@@ -392,6 +396,7 @@ public class PropertiesPanel extends DockablePanel {
         clearBindings();
         clearPhysicsContext();
         clearTiledMapContext();
+        boundSceneContext = null;
         world = null;
         selectionService = null;
         layerService = null;
@@ -408,7 +413,7 @@ public class PropertiesPanel extends DockablePanel {
     }
 
     private void initializeContextEditors(SceneEditorContext sceneContext) {
-        var canvas = app.getCanvas();
+        boundSceneContext = sceneContext;
         world = sceneContext.world();
         selectionService = sceneContext.selectionService();
         layerService = sceneContext.layerService();
@@ -425,11 +430,30 @@ public class PropertiesPanel extends DockablePanel {
             cached.apply(this);
             return;
         }
-        sceneContext.collectActiveUiSubscriptions(() -> createContextEditors(sceneContext));
-        editorsByContext.put(sceneContext, ContextEditors.capture(this));
+        new ContextEditors().apply(this);
+        ensureContextEditors(PendingView.SCENE);
+        ensureContextEditors(PendingView.LAYER);
     }
 
-    private void createContextEditors(SceneEditorContext sceneContext) {
+    private void ensureContextEditors(PendingView view) {
+        boolean ready = switch (view) {
+            case SCENE -> sceneProperties != null;
+            case LAYER -> layerProperties != null;
+            case SELECTION -> entityProperties != null;
+            case BODY -> bodyProperties != null;
+            case FIXTURE -> fixtureProperties != null;
+            case SPATIAL_BLOCK -> spatialBlockProperties != null;
+            case TILED_MAP -> tiledMapProperties != null;
+            default -> true;
+        };
+        if (ready || boundSceneContext == null) {
+            return;
+        }
+        boundSceneContext.collectActiveUiSubscriptions(() -> createContextEditors(boundSceneContext, view));
+        editorsByContext.put(boundSceneContext, ContextEditors.capture(this));
+    }
+
+    private void createContextEditors(SceneEditorContext sceneContext, PendingView view) {
         var canvas = app.getCanvas();
 
         EntityPropertiesContext ctx = new EntityPropertiesContext(
@@ -448,46 +472,69 @@ public class PropertiesPanel extends DockablePanel {
                 app.getSceneService()::getAnimationAssetMetas,
                 app.getAnimationAssetAuthoringService(),
                 MY_TAG, sceneContext.sceneMeta());
-        entityProperties = new EntityProperties(ctx, canvas.getAssetVisualResolver(),
-                app.getSceneService()::getImageAssetMetas, entity -> {
-                    var snapshot = canvas.getGpuSnapshotManager();
-                    String tag = sceneContext.sceneIdentity();
-                    if (snapshot != null && tag != null && !tag.isBlank()) {
-                        snapshot.markDirty(tag, "sprite-texture-replacement");
-                    }
-                    app.getSceneService().refreshSceneTextureAtlas(ctx.world, sceneContext.sceneMeta(), tag);
-                });
-        bodyProperties = new BodyProperties(ctx);
-        fixtureProperties = new FixturesPanel(ctx);
-        pointLightProperties = new PointLightProperties(ctx);
-        coneLightProperties = new ConeLightProperties(ctx);
-        jointProperties = new JointProperties(
-                world, sceneContext.historyManager(), canvas.getEditorOps(), selectionService,
-                sceneContext.sceneMeta());
-        spatialBlockProperties = new SpatialBlockProperties(
-                world,
-                sceneContext.historyManager(),
-                sceneContext.spatialBlockSelectionService(),
-                canvas.getPhysicsService(),
-                sceneContext.sceneMeta(),
-                sceneContext::markExplicitSaveRequired);
+        if (view == PendingView.SELECTION) {
+            entityProperties = new EntityProperties(ctx, canvas.getAssetVisualResolver(),
+                    app.getSceneService()::getImageAssetMetas, entity -> {
+                        var snapshot = canvas.getGpuSnapshotManager();
+                        String tag = sceneContext.sceneIdentity();
+                        if (snapshot != null && tag != null && !tag.isBlank()) {
+                            snapshot.markDirty(tag, "sprite-texture-replacement");
+                        }
+                        app.getSceneService().refreshSceneTextureAtlas(ctx.world, sceneContext.sceneMeta(), tag);
+                    });
+        }
+        if (view == PendingView.BODY) {
+            bodyProperties = new BodyProperties(ctx);
+        }
+        if (view == PendingView.FIXTURE) {
+            fixtureProperties = new FixturesPanel(ctx);
+        }
+        if (view == PendingView.SELECTION) {
+            pointLightProperties = new PointLightProperties(ctx);
+        }
+        if (view == PendingView.SELECTION) {
+            coneLightProperties = new ConeLightProperties(ctx);
+        }
+        if (view == PendingView.SELECTION) {
+            jointProperties = new JointProperties(
+                    world, sceneContext.historyManager(), canvas.getEditorOps(), selectionService,
+                    sceneContext.sceneMeta());
+        }
+        if (view == PendingView.SPATIAL_BLOCK) {
+            spatialBlockProperties = new SpatialBlockProperties(
+                    world,
+                    sceneContext.historyManager(),
+                    sceneContext.spatialBlockSelectionService(),
+                    canvas.getPhysicsService(),
+                    sceneContext.sceneMeta(),
+                    sceneContext::markExplicitSaveRequired);
+        }
         Runnable markSaveRequired = sceneContext::markExplicitSaveRequired;
-        layerProperties = new LayerProperties(
-                world, sceneContext.historyManager(), layerService, markSaveRequired);
-        sceneProperties = new SceneProperties(
-                world, sceneContext.historyManager(), canvas.getPhysicsService(),
-                selectionService, layerService, sceneContext.physicsSelectionReconciler(),
-                canvas::disposeBox2dAfterPhysicsPurge, markSaveRequired);
-        sceneProperties.bindLighting(sceneContext.sceneMeta(), enabled -> {
-            if (enabled && sceneContext.sceneMeta().useNormalMaps) {
-                if (sceneContext.sceneIdentity() == null)
-                    app.getSceneService().prepareGameObjectNormals(ctx.world, sceneContext.sceneMeta(), true);
-                else ctx.atlasStudioService.prepareSceneNormalMaps(sceneContext.sceneMeta(), true);
-            }
-            ctx.world.getSystem(games.pixscape.studio.system.StudioRenderSubmitSystem.class).setLightingEnabled(enabled);
-        });
-        tiledMapProperties = new TiledMapProperties(
-                world, sceneContext.historyManager(), canvas.getPhysicsService(), markSaveRequired);
+        if (view == PendingView.LAYER) {
+            layerProperties = new LayerProperties(
+                    world, sceneContext.historyManager(), layerService, markSaveRequired);
+        }
+        if (view == PendingView.SCENE) {
+            sceneProperties = new SceneProperties(
+                    world, sceneContext.historyManager(), canvas.getPhysicsService(),
+                    selectionService, layerService, sceneContext.physicsSelectionReconciler(),
+                    canvas::disposeBox2dAfterPhysicsPurge, markSaveRequired);
+            sceneProperties.bindLighting(sceneContext.sceneMeta(), enabled -> {
+                if (enabled && sceneContext.sceneMeta().useNormalMaps) {
+                    if (sceneContext.sceneIdentity() == null) {
+                        app.getSceneService().prepareGameObjectNormals(ctx.world, sceneContext.sceneMeta(), true);
+                    } else {
+                        ctx.atlasStudioService.prepareSceneNormalMaps(sceneContext.sceneMeta(), true);
+                    }
+                }
+                ctx.world.getSystem(games.pixscape.studio.system.StudioRenderSubmitSystem.class).setLightingEnabled(enabled);
+            });
+        }
+        if (view == PendingView.TILED_MAP) {
+            tiledMapProperties = new TiledMapProperties(
+                    world, sceneContext.historyManager(), canvas.getPhysicsService(), markSaveRequired);
+        }
+
     }
 
     private static final class ContextEditors {
@@ -518,9 +565,15 @@ public class PropertiesPanel extends DockablePanel {
         }
 
         void dispose() {
-            entityProperties.dispose();
-            pointLightProperties.dispose();
-            coneLightProperties.dispose();
+            if (entityProperties != null) {
+                entityProperties.dispose();
+            }
+            if (pointLightProperties != null) {
+                pointLightProperties.dispose();
+            }
+            if (coneLightProperties != null) {
+                coneLightProperties.dispose();
+            }
         }
 
         void apply(PropertiesPanel panel) {
@@ -567,7 +620,9 @@ public class PropertiesPanel extends DockablePanel {
             return;
         }
         clearContent();
-        contentHolder.add(sceneProperties).growX().top().left().row();
+        if (sceneProperties != null) {
+            contentHolder.add(sceneProperties).growX().top().left().row();
+        }
         clearBindings();
         clearPhysicsContext();
         clearTiledMapContext();
@@ -637,6 +692,7 @@ public class PropertiesPanel extends DockablePanel {
     }
 
     private void showEntityProperties(int entityId) {
+        ensureContextEditors(PendingView.SELECTION);
         clearContent();
         entityProperties.setEntityId(entityId);
         contentHolder.add(entityProperties).growX().top().left().row();
@@ -647,6 +703,7 @@ public class PropertiesPanel extends DockablePanel {
     }
 
     private void showBodyProperties(int bodyEntityId) {
+        ensureContextEditors(PendingView.BODY);
         clearContent();
         bodyProperties.setEntityId(bodyEntityId);
         contentHolder.add(bodyProperties).growX().top().left().row();
@@ -657,6 +714,7 @@ public class PropertiesPanel extends DockablePanel {
     }
 
     private void showFixtureProperties(int bodyEntityId, int physicsShapeId) {
+        ensureContextEditors(PendingView.FIXTURE);
         clearContent();
         fixtureProperties.setEntityId(bodyEntityId);
         fixtureProperties.refreshNow();
@@ -669,6 +727,7 @@ public class PropertiesPanel extends DockablePanel {
     }
 
     private void showLightPointProperties(int entityId) {
+        ensureContextEditors(PendingView.SELECTION);
         clearContent();
         pointLightProperties.setEntityId(entityId);
         contentHolder.add(pointLightProperties).growX().top().left().row();
@@ -679,6 +738,7 @@ public class PropertiesPanel extends DockablePanel {
     }
 
     private void showLightConeProperties(int entityId) {
+        ensureContextEditors(PendingView.SELECTION);
         clearContent();
         coneLightProperties.setEntityId(entityId);
         contentHolder.add(coneLightProperties).growX().top().left().row();
@@ -689,6 +749,7 @@ public class PropertiesPanel extends DockablePanel {
     }
 
     private void showJointProperties(int jointEid) {
+        ensureContextEditors(PendingView.SELECTION);
         clearContent();
         jointProperties.setJointEntityId(jointEid);
         contentHolder.add(jointProperties).growX().top().left().row();
@@ -698,6 +759,7 @@ public class PropertiesPanel extends DockablePanel {
     }
 
     private void showSpatialBlockProperties(int mapEntityId, int blockId) {
+        ensureContextEditors(PendingView.SPATIAL_BLOCK);
         clearContent();
         spatialBlockProperties.setSpatialBlock(mapEntityId, blockId);
         contentHolder.add(spatialBlockProperties).growX().top().left().row();
@@ -718,6 +780,7 @@ public class PropertiesPanel extends DockablePanel {
     }
 
     private void showTiledMapProperties(int mapEntityId) {
+        ensureContextEditors(PendingView.TILED_MAP);
         clearContent();
         tiledMapProperties.setMapEntityId(mapEntityId);
         contentHolder.add(tiledMapProperties).growX().top().left().row();

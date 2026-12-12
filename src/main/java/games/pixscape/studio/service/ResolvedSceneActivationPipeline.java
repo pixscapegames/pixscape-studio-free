@@ -67,17 +67,33 @@ final class ResolvedSceneActivationPipeline {
     }
 
     void activate(ResolvedSceneTarget target) {
+        deserialize(target);
+        compile(target);
+    }
+
+    void deserialize(ResolvedSceneTarget target) {
         Box2dSyncSystem box2dSync = world.getSystem(Box2dSyncSystem.class);
         if (box2dSync != null) {
             box2dSync.setEnabled(false);
             box2dSync.setStepEnabled(false);
         }
-        sceneLoader.load(world, target.sceneFile(), false, target.meta());
+        try (var loading = StartupDiagnostics.measure("scene-deserialization")) {
+            sceneLoader.load(world, target.sceneFile(), false, target.meta());
+        }
         normalizeSceneAtlasTags(target.canonicalTag());
-        world.process();
-        if (target.meta().forwardLighting) games.pixscape.runtime.render.lighting.ActiveLights.validateForward(world);
+    }
+
+    void compile(ResolvedSceneTarget target) {
+        long diagnosticStarted = StartupDiagnostics.start();
+        try (var timing = StartupDiagnostics.measure("scene-first-ECS-process")) {
+            world.process();
+        }
+        if (target.meta().forwardLighting) {
+            games.pixscape.runtime.render.lighting.ActiveLights.validateForward(world);
+        }
         // Populate all persisted bounds through the normal dirty-driven geometry system.
         SceneLoader.forceFullRenderDirty(world);
+        long spatialStarted = StartupDiagnostics.start();
         resolveTiledLayersForActivation(
                 world,
                 tileAnimationLookup,
@@ -87,14 +103,20 @@ final class ResolvedSceneActivationPipeline {
         );
         validateAndCompileSpatialBlocksForActivation(
                 world, target.projectTitle(), target.sceneName());
+        StartupDiagnostics.record("scene-tiled-and-spatial", spatialStarted);
+        long physicsStarted = StartupDiagnostics.start();
         PhysicsService.rebuildPreparedBodyCaches(
                 world,
                 target.meta().pixelsPerMeter);
         rebuildHistoryIdsFromWorld();
         assertDrawablesHaveEntityIndex("loadScene(" + target.sceneName() + ")");
+        StartupDiagnostics.record("scene-physics-and-history", physicsStarted);
         renderRuntimeRebuilder.rebuild(
                 target.config(), target.canonicalTag(), target.projectDir());
-        world.process();
+        try (var timing = StartupDiagnostics.measure("scene-final-ECS-process")) {
+            world.process();
+        }
+        StartupDiagnostics.record("scene-runtime-preparation", diagnosticStarted);
     }
 
     static void resolveTiledLayersForActivation(World world,

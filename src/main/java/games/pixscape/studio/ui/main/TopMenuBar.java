@@ -92,30 +92,19 @@ public class TopMenuBar extends MenuBar {
         final MenuItem newScene = new MenuItem("New");
         onClick(newScene, () -> runWithSaveIfDirty(this::newProject));
 
-        // --- Shared FileChooser for Open ---
-        final FileChooser chooser = getChooser();
-        chooser.setListener(new StreamingFileChooserListener() {
-            @Override
-            public void selected(FileHandle file) {
-                Optional<ProjectOpenFailure> failure = sceneService.tryOpenProject(file, "open project");
-                if (failure.isEmpty()) {
-                    refreshRecentProjectsMenu();
-                    beginProject();
-                } else {
-                    Gdx.app.error("TopMenuBar", "Project open failed: " + file, failure.get().cause());
-                    onStart();
-                    Dialogs.showOKDialog(
-                            app.getUiStage(),
-                            "Project not loaded",
-                            failure.get().message()
-                    );
-                }
-            }
-        });
-
         // --- Open Project ---
         final MenuItem open = new MenuItem("Open...");
         onClick(open, () -> runWithSaveIfDirty(() -> {
+            FileChooser chooser;
+            try (var timing = games.pixscape.studio.service.StartupDiagnostics.measure("open-file-chooser-construction")) {
+                chooser = getChooser();
+            }
+            chooser.setListener(new StreamingFileChooserListener() {
+                @Override
+                public void selected(FileHandle file) {
+                    openProjectWithProgress(file, "open project");
+                }
+            });
             chooser.setMode(FileChooser.Mode.OPEN);
             chooser.setSelectionMode(FileChooser.SelectionMode.FILES);
             chooser.setPrefsName(FILE_PREF_NAME);
@@ -933,6 +922,18 @@ public class TopMenuBar extends MenuBar {
         );
     }
 
+    private void openProjectWithProgress(FileHandle file, String flow) {
+        sceneService.openProjectWithProgress(file, flow, () -> {
+            refreshRecentProjectsMenu();
+            beginProject();
+        }, failure -> {
+            refreshRecentProjectsMenu();
+            onStart();
+            Gdx.app.error("TopMenuBar", "Project open failed: " + file, failure.cause());
+            Dialogs.showOKDialog(app.getUiStage(), "Project not loaded", failure.message());
+        });
+    }
+
     private void openRecentProject(String path) {
         FileHandle projectFile = Gdx.files.absolute(path);
         if (!projectFile.exists() || projectFile.isDirectory()) {
@@ -946,21 +947,7 @@ public class TopMenuBar extends MenuBar {
             return;
         }
 
-        runWithSaveIfDirty(() -> {
-            Optional<ProjectOpenFailure> failure = sceneService.tryOpenProject(projectFile, "open recent project");
-            refreshRecentProjectsMenu();
-            if (failure.isEmpty()) {
-                beginProject();
-            } else {
-                Gdx.app.error("TopMenuBar", "Recent project open failed: " + projectFile, failure.get().cause());
-                onStart();
-                Dialogs.showOKDialog(
-                        app.getUiStage(),
-                        "Project not loaded",
-                        failure.get().message()
-                );
-            }
-        });
+        runWithSaveIfDirty(() -> openProjectWithProgress(projectFile, "open recent project"));
     }
 
     private void refreshRecentProjectsMenu() {

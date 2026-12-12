@@ -107,6 +107,8 @@ tasks.named('processResources', Copy).configure {
 tasks.named('run', JavaExec).configure {
   workingDir = file("${projectDir}/assets")
   jvmArgs '--enable-native-access=ALL-UNNAMED'
+  systemProperty 'pixscape.studio.startupDiagnostics',
+      System.getProperty('pixscape.studio.startupDiagnostics', 'false')
 }
 
 tasks.named('test', Test).configure {
@@ -117,6 +119,8 @@ tasks.named('test', Test).configure {
   exclude '**/StudioForwardDrop*GlSmokeTest.class'
   exclude '**/GameObjectDocumentGlSmokeTest.class'
   exclude '**/RecentProjectLifecycleGlTest.class'
+  exclude '**/StudioProjectOpeningGlTest.class'
+  exclude '**/StudioProjectOpeningPixelsGlTest.class'
 }
 
 tasks.register('studioLightCompositionGlSmoke', Test) {
@@ -141,6 +145,20 @@ tasks.register('studioForwardFallbackGlSmoke', Test) {
   include '**/RecentProjectLifecycleGlTest.class'
   environment 'PIXSCAPE_DOCUMENT_GL_TEST', '1'
   // Each native application owns GLFW and process-global Studio/GL registries.
+  forkEvery = 1
+  maxParallelForks = 1
+  maxHeapSize = '2g'
+  shouldRunAfter tasks.named('test')
+}
+
+tasks.register('studioProjectOpeningGlSmoke', Test) {
+  description = 'Checks real Studio startup frames, asynchronous opening, GPU publication and cancellation.'
+  group = 'verification'
+  testClassesDirs = sourceSets.test.output.classesDirs
+  classpath = sourceSets.test.runtimeClasspath
+  useJUnit()
+  include '**/StudioProjectOpeningGlTest.class'
+  include '**/StudioProjectOpeningPixelsGlTest.class'
   forkEvery = 1
   maxParallelForks = 1
   maxHeapSize = '2g'
@@ -724,13 +742,13 @@ tasks.register('testHtmlPlayerLibreJsLicenseWrapping') {
 tasks.named('check') {
   dependsOn 'checkHtmlPlayerLibreJsLicenses'
   dependsOn 'testHtmlPlayerLibreJsLicenseWrapping'
-  dependsOn 'studioForwardFallbackGlSmoke', 'studioLightCompositionGlSmoke', 'studioShaderParameterGlSmoke'
+  dependsOn 'studioForwardFallbackGlSmoke', 'studioLightCompositionGlSmoke', 'studioShaderParameterGlSmoke', 'studioProjectOpeningGlSmoke'
 }
 
 // `test` remains headless. A release must freshly execute every required suite,
 // including real GL contexts; -x, onlyIf, disabled tasks and JUnit skips cannot certify it.
 def releaseSuites = ['test', 'studioForwardFallbackGlSmoke',
-                     'studioLightCompositionGlSmoke', 'studioShaderParameterGlSmoke']
+                     'studioLightCompositionGlSmoke', 'studioShaderParameterGlSmoke', 'studioProjectOpeningGlSmoke']
 def releaseResults = [:]
 def releaseClasses = [:].withDefault { [] as Set }
 releaseSuites.each { suiteName ->
@@ -777,7 +795,8 @@ def releaseValidation = tasks.register('releaseValidation') {
                                     'StudioForwardDropDocumentSuccessiveGlSmokeTest',
                                     'GameObjectDocumentGlSmokeTest', 'RecentProjectLifecycleGlTest'],
       studioLightCompositionGlSmoke: ['StudioLightCompositionGlSmokeTest'],
-      studioShaderParameterGlSmoke: ['StudioShaderParameterGlSmokeTest']
+      studioShaderParameterGlSmoke: ['StudioShaderParameterGlSmokeTest'],
+      studioProjectOpeningGlSmoke: ['StudioProjectOpeningGlTest', 'StudioProjectOpeningPixelsGlTest']
     ]
     expectedClasses.each { suiteName, classes ->
       if (!releaseClasses[suiteName].containsAll(classes)) {

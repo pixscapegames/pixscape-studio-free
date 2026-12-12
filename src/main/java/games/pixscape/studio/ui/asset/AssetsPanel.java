@@ -112,6 +112,9 @@ public final class AssetsPanel extends DockablePanel {
     }
 
     public void reloadFromProject(ProjectConfig cfg) {
+        games.pixscape.studio.service.StartupDiagnostics.count(cfg != null && cfg.projectFileName != null
+                ? "asset-browser-rebuild" : "asset-browser-clear");
+        long diagnosticStarted = games.pixscape.studio.service.StartupDiagnostics.start();
         if (cfg == null || cfg.projectFileName == null || cfg.projectFileName.isBlank()) {
             thumbsView.clear();
             treeView.reloadFromProject(null);
@@ -133,6 +136,8 @@ public final class AssetsPanel extends DockablePanel {
             reloadingAssetSelection = false;
         }
         if (app != null) app.reloadAssetInspection();
+        games.pixscape.studio.service.StartupDiagnostics.record("asset-browser", diagnosticStarted);
+
     }
 
     private void reloadBrowser(ProjectConfig cfg, AssetNode selected) {

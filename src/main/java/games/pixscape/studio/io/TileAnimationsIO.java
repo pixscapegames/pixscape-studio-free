@@ -11,12 +11,12 @@ public final class TileAnimationsIO {
 
     public static final String SUPPORTED_VERSION = "1";
 
-    private static final Json JSON = new Json();
-
-    static {
-        JSON.setUsePrototypes(false);
-        JSON.setOutputType(JsonWriter.OutputType.json);
-        JSON.setIgnoreUnknownFields(true);
+    private static Json newJson() {
+        Json json = new Json();
+        json.setUsePrototypes(false);
+        json.setOutputType(JsonWriter.OutputType.json);
+        json.setIgnoreUnknownFields(true);
+        return json;
     }
 
     private TileAnimationsIO() {
@@ -32,7 +32,7 @@ public final class TileAnimationsIO {
         }
 
         TileAnimationsMetaDatabase db =
-                JSON.fromJson(TileAnimationsMetaDatabase.class, StudioIO.readUtf8(file));
+                newJson().fromJson(TileAnimationsMetaDatabase.class, StudioIO.readUtf8(file));
 
         if (db == null) {
             throw new RuntimeException("Invalid tile animations file (null): " + file.path());
@@ -54,7 +54,7 @@ public final class TileAnimationsIO {
         applyDefaults(db);
         validateOrThrow(db, file.path());
 
-        String pretty = JSON.prettyPrint(db);
+        String pretty = newJson().prettyPrint(db);
         StudioIO.writeUtf8Atomic(file, pretty);
     }
 

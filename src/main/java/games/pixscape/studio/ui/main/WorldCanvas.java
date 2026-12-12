@@ -814,6 +814,11 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
     }
 
     public void refreshProjectBoundServices() {
+        refreshProjectBoundServices(false);
+    }
+
+    /** A newly published complete snapshot already covers the refreshed project roots. */
+    public void refreshProjectBoundServices(boolean preparedSnapshotPublished) {
         ProjectConfig cfg = ProjectConfig.getInstance();
 
         FileHandle effectsRoot = resolveEffectsRoot(cfg);
@@ -833,7 +838,7 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
 
         refreshParticleRuntimeAvailability();
 
-        if (gpuSnapshotManager != null) {
+        if (gpuSnapshotManager != null && !preparedSnapshotPublished) {
             markSnapshotDirtyIfSceneLoaded("project-bound-services-refreshed");
         }
     }
@@ -1412,6 +1417,10 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
         app.getUiStage().addCaptureListener(new InputListener() {
             @Override
             public boolean keyDown(InputEvent event, int keycode) {
+                if (app.getSceneService() != null && app.getSceneService().isOpeningProject()) {
+                    event.stop();
+                    return true;
+                }
 
                 // Detect whether the user is editing text (custom widgets included)
                 Actor focus = event.getStage() != null ? event.getStage().getKeyboardFocus()
@@ -2769,6 +2778,7 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
 
     private boolean worldInputAllowed() {
         return getAttachedSceneContext() != null
+                && (app.getSceneService() == null || !app.getSceneService().isOpeningProject())
                 && !app.isPreviewActive()
                 && studioEditingModeService.allowsWorldEditingActions();
     }

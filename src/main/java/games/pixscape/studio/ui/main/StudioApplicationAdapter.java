@@ -73,7 +73,6 @@ import games.pixscape.studio.ui.widget.CanvasModeControls;
 import games.pixscape.studio.ui.widget.CanvasModeIndicator;
 import space.earlygrey.shapedrawer.ShapeDrawer;
 
-import java.util.Optional;
 import java.util.function.Consumer;
 
 
@@ -133,17 +132,37 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
 
     private final Array<OsFilesDropTarget> osDropTargets = new Array<>();
     private String preloadLastProjectWarning;
+    private final java.util.ArrayList<Runnable> afterFrame = new java.util.ArrayList<>();
+    private Runnable afterSceneFrame;
+
+    /** The callback runs in the next backend iteration, after this frame's swapBuffers. */
+    public void afterPresentedFrame(Runnable action) {
+        if (!disposing) {
+            afterFrame.add(action);
+        }
+    }
+
+    public void afterPresentedSceneFrame(Runnable action) {
+        afterSceneFrame = action;
+    }
+
 
     @Override
     public void create() {
+        long diagnosticStarted = games.pixscape.studio.service.StartupDiagnostics.start();
+        games.pixscape.studio.service.StartupDiagnostics.mark("adapter-create/window-ready");
         StudioLogCapture.install();
         StudioLogLevel.applyCurrentToGdx();
         StudioHomeBootstrap.ensureExists();
         refreshDisplayMetrics();
 
-        Skin skin = new Skin(Gdx.files.internal("assets/ui/skin/uiskin.json"));
-        VisUI.load(skin);
+
+        try (var timing = games.pixscape.studio.service.StartupDiagnostics.measure("VisUI-skin")) {
+            Skin skin = new Skin(Gdx.files.internal("assets/ui/skin/uiskin.json"));
+            VisUI.load(skin);
+        }
         BitmapFont font = VisUI.getSkin().getFont("default-font");
+        games.pixscape.studio.service.StartupDiagnostics.mark("skin-ready");
 
         EditorSettings.load();
 
@@ -162,11 +181,13 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
 
         if (projectDir != null)
             games.pixscape.studio.helper.BundledMaterialUpgrade.upgrade(projectDir.child(StudioFs.DIR_ORIG_SHADERS));
-        ShaderRegistry.reloadForProject(
-                projectDir,
-                StudioFs.DIR_ORIG_SHADERS
-        );
-        ShaderRegistry.saveProjectIndices();
+        try (var timing = games.pixscape.studio.service.StartupDiagnostics.measure("shaders")) {
+            ShaderRegistry.reloadForProject(
+                    projectDir,
+                    StudioFs.DIR_ORIG_SHADERS
+            );
+            ShaderRegistry.saveProjectIndices();
+        }
 
         CursorDrawHelper.init();
 
@@ -175,7 +196,9 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
                 cfg != null ? cfg.canonicalSceneTagCurrent() : null,
                 studioEditingModeService);
         mostRecentSceneEditorContext = sceneEditorContext;
-        canvas = new WorldCanvas(this, drawer, sceneEditorContext, studioEditingModeService);
+        try (var timing = games.pixscape.studio.service.StartupDiagnostics.measure("WorldCanvas/ECS")) {
+            canvas = new WorldCanvas(this, drawer, sceneEditorContext, studioEditingModeService);
+        }
         hudEditorSession = new HudEditorSession(
                 () -> sceneService != null ? sceneService.getAssetMetaDatabase() : null,
                 () -> uiStage != null ? uiStage.getBatch() : null,
@@ -288,11 +311,15 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
         canvas.bindAssetMetaLookup(sceneService::getAssetMeta);
         canvas.getEditorOps().setSceneService(sceneService);
 
-        itemTreePanel = new ItemTreePanel(this);
+        try (var timing = games.pixscape.studio.service.StartupDiagnostics.measure("items-panel")) {
+            itemTreePanel = new ItemTreePanel(this);
+        }
         itemTreePanel.setPreferredWindowSize(362, 600);
         dockManager.register(itemTreePanel, DockSlot.LEFT, true);
 
-        propertiesPanel = new PropertiesPanel(this);
+        try (var timing = games.pixscape.studio.service.StartupDiagnostics.measure("properties-panel")) {
+            propertiesPanel = new PropertiesPanel(this);
+        }
         itemTreePanel.bindPropertiesPanel(propertiesPanel);
         propertiesPanel.setPreferredWindowSize(362, 600);
         dockManager.register(propertiesPanel, DockSlot.RIGHT_TOP, true);
@@ -307,7 +334,9 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
         documentDockPanelCoordinator = new DocumentDockPanelCoordinator(
                 editorDocumentManager, dockManager, layersPanel, hudWidgetsPanel, () -> uiStage);
 
-        assetsPanel = new AssetsPanel(this);
+        try (var timing = games.pixscape.studio.service.StartupDiagnostics.measure("assets-panel")) {
+            assetsPanel = new AssetsPanel(this);
+        }
         assetsPanel.addAssetSelectionListener(propertiesPanel::inspectAsset);
         assetsPanel.setPreferredWindowSize(900, 500);
         assetsPanel.reloadFromProject(cfg);
@@ -350,7 +379,9 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
         frame.setTouchable(Touchable.childrenOnly);
         frame.add(dockManager.getRoot()).grow();
 
-        topMenuBar = new TopMenuBar(this, dockManager, sceneService);
+        try (var timing = games.pixscape.studio.service.StartupDiagnostics.measure("menus")) {
+            topMenuBar = new TopMenuBar(this, dockManager, sceneService);
+        }
         topMenuBar.getTable().pad(3, 3, 3, 3);
 
         toolBar = new ToolBar(this);
@@ -400,17 +431,14 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
         // 2) Actually open the project AFTER SceneService + UI exist
         if (lastProjectFile != null) {
             final FileHandle f = lastProjectFile;
-            Gdx.app.postRunnable(() -> {
+            afterPresentedFrame(() -> {
                 Gdx.app.log("Studio", "Auto-opening last project: " + f.path());
-                Optional<ProjectOpenFailure> failure = sceneService.tryOpenProject(f, "auto-open last project");
-                if (failure.isEmpty()) {
-                    topMenuBar.beginProject();
-                } else {
-                    Gdx.app.error("Studio", "Auto-open failed: " + f.path(), failure.get().cause());
+                sceneService.openProjectWithProgress(f, "auto-open last project", topMenuBar::beginProject, failure -> {
+                    Gdx.app.error("Studio", "Auto-open failed: " + f.path(), failure.cause());
                     topMenuBar.onStart();
-                    Dialogs.showOKDialog(uiStage, "Project not loaded", failure.get().message());
+                    Dialogs.showOKDialog(uiStage, "Project not loaded", failure.message());
                     clearLastProjectPath();
-                }
+                });
             });
         } else if (preloadLastProjectWarning != null && !preloadLastProjectWarning.isBlank()) {
             final String warning = preloadLastProjectWarning;
@@ -420,6 +448,8 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
                     warning
             ));
         }
+        games.pixscape.studio.service.StartupDiagnostics.record("adapter-create", diagnosticStarted);
+
     }
 
 
@@ -471,7 +501,7 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
     }
 
     public void onFilesDropped(String[] files) {
-        if (files == null || files.length == 0) return;
+        if (files == null || files.length == 0 || (sceneService != null && sceneService.isOpeningProject())) return;
 
         // 1) topmost target wins
         for (int i = osDropTargets.size - 1; i >= 0; i--) {
@@ -484,6 +514,11 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
 
     public boolean closeRequested() {
         dumpLiveNonDaemonThreads("closeRequested");
+        if (sceneService != null && sceneService.isOpeningProject()) {
+            sceneService.cancelProjectOpening();
+            Gdx.app.exit();
+            return true;
+        }
         runAfterCurrentSceneSaveDecision(
                 "Unsaved Project",
                 "Do you want to save before quitting?",
@@ -979,7 +1014,8 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
         uiStage.act(dt);
 
         OpenEditorDocument activeDocument = editorDocumentManager.activeDocument();
-        if (!isWorldDocument(activeDocument)) {
+        boolean sceneReady = sceneService.isProjectSceneReadyForRendering();
+        if (!isWorldDocument(activeDocument) && sceneReady) {
             canvas.act(dt);
         }
         sceneHudAssetDropController.observeActiveDocument();
@@ -996,7 +1032,7 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
                 hudEditorSession.act(dt);
                 hudEditorSession.draw(centerBoundsLogical);
                 EventFlow.i().flush();
-            } else if (isWorldDocument(activeDocument)) {
+            } else if (isWorldDocument(activeDocument) && sceneReady) {
                 canvas.resize(
                         Math.round(centerBoundsLogical.x),
                         Math.round(centerBoundsLogical.y),
@@ -1004,7 +1040,18 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
                         Math.round(centerBoundsLogical.height));
                 canvas.getGridStage().getViewport().apply(false);
                 canvas.act(dt);
-                canvas.draw();
+                long drawStarted = sceneService.isOpeningProject()
+                        ? games.pixscape.studio.service.StartupDiagnostics.start() : 0L;
+                try {
+                    canvas.draw();
+                } catch (RuntimeException failure) {
+                    if (sceneService.isOpeningProject()) {
+                        sceneService.failProjectRendering(failure);
+                        return;
+                    }
+                    throw failure;
+                }
+                games.pixscape.studio.service.StartupDiagnostics.record("opening-canvas-draw", drawStarted);
                 if (activeDocument instanceof SceneEditorDocument
                         && sceneHudCompositionRenderer != null) {
                     try {
@@ -1035,6 +1082,25 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
         if (!isWorldDocument(activeDocument)) propertiesPanel.updateIfDirty();
         uiStage.getViewport().apply(false);
         uiStage.draw();
+        games.pixscape.studio.service.StartupDiagnostics.frame();
+        if (activeDocument instanceof SceneEditorDocument && centerResolved && sceneReady) {
+            games.pixscape.studio.service.StartupDiagnostics.projectReady();
+            if (afterSceneFrame != null) {
+                afterFrame.add(afterSceneFrame);
+                afterSceneFrame = null;
+            }
+        }
+        if (!afterFrame.isEmpty()) {
+            var callbacks = new java.util.ArrayList<>(afterFrame);
+            afterFrame.clear();
+            for (Runnable action : callbacks) {
+                Gdx.app.postRunnable(() -> {
+                    if (!disposing) {
+                        action.run();
+                    }
+                });
+            }
+        }
     }
 
     @Override
@@ -1156,6 +1222,9 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
     public void dispose() {
         if (disposing) return;
         disposing = true;
+        afterFrame.clear();
+        afterSceneFrame = null;
+        if (sceneService != null) sceneService.disposeProjectOpening();
         dumpLiveNonDaemonThreads("dispose:start");
         if (propertiesPanel != null) propertiesPanel.clearProject();
         if (assetsPanel != null) assetsPanel.dispose();

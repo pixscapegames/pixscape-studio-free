@@ -39,6 +39,9 @@ public final class SaveProgressRunner {
     private final SaveProgressDialog dialog;
     private final String initialMessage;
     private boolean finished;
+    private java.util.function.Consumer<Runnable> schedule = action -> Gdx.app.postRunnable(action);
+    private float completedProgress;
+    private boolean monotone;
 
     public SaveProgressRunner(Stage uiStage) {
         this(uiStage, new SaveProgressDialog(), "Preparing save...");
@@ -47,6 +50,29 @@ public final class SaveProgressRunner {
     public SaveProgressRunner(Stage uiStage, String dialogTitle, String initialMessage) {
         this(uiStage, new SaveProgressDialog(dialogTitle, initialMessage), initialMessage);
         dialog.preventUserClose();
+    }
+
+    public SaveProgressRunner(Stage uiStage, String title, String message,
+                              java.util.function.Consumer<Runnable> afterFrame) {
+        this(uiStage, title, message);
+        this.schedule = afterFrame;
+        this.monotone = true;
+    }
+
+    public void cancel() {
+        finished = true;
+        dialog.remove();
+    }
+
+    private void updateProgress(float value, String message) {
+        if (finished) {
+            return;
+        }
+        if (monotone && Float.isFinite(value)) {
+            completedProgress = Math.max(completedProgress, Math.min(1f, value));
+            value = completedProgress;
+        }
+        dialog.updateProgress(value, message);
     }
 
     private SaveProgressRunner(Stage uiStage, SaveProgressDialog dialog, String initialMessage) {
@@ -75,7 +101,7 @@ public final class SaveProgressRunner {
         dialog.updateProgress(0f, initialMessage);
         dialog.show(uiStage);
 
-        Gdx.app.postRunnable(() -> runStep(
+        schedule.accept(() -> runStep(
                 steps, 0, onSuccess, onError, finishAfterCurrentStep
         ));
     }
@@ -94,13 +120,19 @@ public final class SaveProgressRunner {
         }
 
         Step step = steps.get(index);
-        dialog.updateProgress(step.progress(), step.message());
+        updateProgress(step.progress(), step.message());
 
         // leave one frame for the UI to show the step before launching the action
-        Gdx.app.postRunnable(() -> {
+        schedule.accept(() -> {
+            if (finished) {
+                return;
+            }
             try {
-                step.action().run(dialog::updateProgress, () ->
-                                Gdx.app.postRunnable(() -> {
+                step.action().run((value, message) -> Gdx.app.postRunnable(() -> updateProgress(value, message)), () ->
+                                schedule.accept(() -> {
+                                    if (finished) {
+                                        return;
+                                    }
                                     if (finishAfterCurrentStep.getAsBoolean()) {
                                         finishSuccessfully(onSuccess);
                                     } else {
@@ -117,7 +149,11 @@ public final class SaveProgressRunner {
     private void finishSuccessfully(Runnable onSuccess) {
         if (finished) return;
         finished = true;
-        dialog.hide();
+        if (monotone) {
+            dialog.remove();
+        } else {
+            dialog.hide();
+        }
         if (onSuccess != null) {
             onSuccess.run();
         }
@@ -127,7 +163,11 @@ public final class SaveProgressRunner {
                                  java.util.function.Consumer<Throwable> onError) {
         if (finished) return;
         finished = true;
-        dialog.hide();
+        if (monotone) {
+            dialog.remove();
+        } else {
+            dialog.hide();
+        }
         if (onError != null) {
             onError.accept(failure);
         }

@@ -41,7 +41,7 @@ public class SceneServiceCreateNewSceneContractTest {
         assertOrdered(methodBody(source, "public void createNewScene("),
                 "canvas.createSceneContext(canonicalTag, meta);", "bindSceneIdentityAuthorities(meta);",
                 "candidate.layerService().addLayerTop");
-        assertTrue(methodBody(source, "void loadScene(").contains("bindSceneIdentityAuthorities(meta);"));
+        assertTrue(methodBody(source, "private void initialize()").contains("bindSceneIdentityAuthorities(meta);"));
         assertTrue(methodBody(source, "public void unloadProjectToEmptyEditor()")
                 .contains("bindSceneIdentityAuthorities(null);"));
     }

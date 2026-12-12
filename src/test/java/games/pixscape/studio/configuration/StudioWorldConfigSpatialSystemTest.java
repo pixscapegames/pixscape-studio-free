@@ -156,7 +156,7 @@ public class StudioWorldConfigSpatialSystemTest {
 
         int refresh = method.indexOf("publishStudioAssetMetadata(projectDir);");
         int loadAtlas = method.indexOf("SceneAtlasLoaderService.loadSceneAtlas(");
-        int rebind = method.indexOf("rebindTiles();");
+        int rebind = method.lastIndexOf("rebindTiles();");
 
         assertTrue(refresh >= 0);
         assertTrue(refresh < loadAtlas);

@@ -136,6 +136,19 @@ public final class GpuSnapshotManager {
         }
     }
 
+    public PreparedAtlasPublication.UploadWork beginPreparedUpload(String sceneTag, long generation,
+                                                                  FileHandle directory) {
+        PreparedAtlasPublication candidate = preparedPublications.remove(sceneTag);
+        if (candidate == null) {
+            throw new IllegalStateException("No prepared atlas for " + sceneTag);
+        }
+        if (candidate.generation() != generation) {
+            candidate.close();
+            throw new IllegalStateException("Stale project atlas preparation");
+        }
+        return candidate.beginUpload(directory);
+    }
+
     public boolean publishPreparedSnapshot(String sceneTag,
                                            long generation,
                                            long currentGeneration,
@@ -160,6 +173,7 @@ public final class GpuSnapshotManager {
 
             dirtyTags.remove(sceneTag);
             dirtyInfos.remove(sceneTag);
+            StartupDiagnostics.count("prepared-snapshot-publication");
             rebuildCount++;
             rebuildCountByScene.put(sceneTag, rebuildCountByScene.get(sceneTag, 0) + 1);
             if (diagnosticsEnabled) {
@@ -173,6 +187,7 @@ public final class GpuSnapshotManager {
     }
 
     public void syncIfDirty(String sceneTag) {
+        long diagnosticStarted = games.pixscape.studio.service.StartupDiagnostics.start();
         verifyTag(sceneTag);
         totalSyncAttempts++;
 
@@ -194,6 +209,7 @@ public final class GpuSnapshotManager {
         long setupNs = diagnosticsEnabled ? System.nanoTime() - setupStartNs : 0L;
 
         long buildStartNs = diagnosticsEnabled ? System.nanoTime() : 0L;
+        StartupDiagnostics.count("snapshot-rebuild");
         SnapshotBuilder.BuildResult result =
                 snapshotSource.buildSnapshot(sceneTag, diagnosticsEnabled);
         long buildSnapshotNs = diagnosticsEnabled ? System.nanoTime() - buildStartNs : 0L;
@@ -233,6 +249,8 @@ public final class GpuSnapshotManager {
                     sinceLastSyncNs
             );
         }
+        games.pixscape.studio.service.StartupDiagnostics.record("snapshot-sync", diagnosticStarted);
+
     }
 
     /**

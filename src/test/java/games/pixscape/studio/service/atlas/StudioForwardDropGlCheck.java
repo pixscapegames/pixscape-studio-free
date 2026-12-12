@@ -475,6 +475,110 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         System.out.println("Studio Forward blocked-pack validation: image, animated frames, static and animated Tiled frames, additive particles, transform, deletion/undo, superseded requests, publication, failure, Legacy. Captures: " + root.path());
     }
 
+    public StudioApplicationAdapter application() {
+        return app;
+    }
+
+    /** Authors and saves a mixed scene before the measured asynchronous open. */
+    public FileHandle prepareProjectOpeningFixture() throws Exception {
+        Fixture fixture = initialize(1);
+        var canvas = app.getCanvas();
+        var db = fixture.db();
+        var scene = app.getSceneService();
+        var cfg = ProjectConfig.getInstance();
+        cfg.getCurrentSceneMeta().useNormalMaps = true;
+        int layer = canvas.getLayerService().getLayerEntity(0);
+        var ops = canvas.getEditorOps();
+        ops.createStandaloneSprite(imageName(db, "image"), -90, -50);
+        ops.createAnimationSprite("walk", 90, -50);
+        ops.createParticleEffect("spark.p", -90, 60);
+        int animation = scene.createEmptyTileAnimation("Opening animation");
+        scene.addTileToTileAnimation(animation, db.findByLogicalPath("tile").id());
+        scene.addTileToTileAnimation(animation, db.findByLogicalPath("tile-frame").id());
+        scene.updateTileAnimationFrameDuration(animation, 0, 100);
+        scene.updateTileAnimationFrameDuration(animation, 1, 100);
+        int map = ops.addTiledMap(layer, 2, 2, TiledProjection.ORTHO, 32, 32, 2);
+        var component = canvas.getEcsWorld().getMapper(TiledLayerComponent.class).get(map);
+        var brush = new games.pixscape.studio.service.tiled.TiledBrushSession(map);
+        brush.apply(component, 0, 0, db.findByLogicalPath("tile").id());
+        brush.apply(component, 1, 1, animation);
+        var history = canvas.getHistoryManager();
+        history.execute(new games.pixscape.studio.history.commands.TiledBrushCommand(canvas.getEcsWorld(), scene,
+                history.historyIds(), history.historyIds().ensureForEntity(map), brush.toPlan(),
+                new games.pixscape.studio.service.tiled.TiledSpatialMutationPlanner()));
+        frame(canvas);
+        scene.ensureSceneAtlasInputHasAsset(cfg.canonicalSceneTagCurrent(), db.findByLogicalPath("tile").id());
+        scene.ensureSceneAtlasInputHasAsset(cfg.canonicalSceneTagCurrent(), db.findByLogicalPath("tile-frame").id());
+        NormalAtlasPackingService.sync(fixture.root(), fixture.root().child("atlases/input/" + cfg.canonicalSceneTagCurrent()),
+                db, java.util.Set.of(db.findByLogicalPath("tile").sourceRelPath()));
+        publish(fixture.executor(), canvas.getAtlasService());
+        frame(canvas);
+        assertDomain(canvas, FrameRenderQueue.SOURCE_TILED, true);
+        SceneService.saveScene(canvas.getEcsWorld(), fixture.root().child("scenes/scene1.json"), false);
+        FileHandle file = fixture.root().child("project.json");
+        ProjectConfig.ProjectIO.saveProject(cfg, file);
+        protectedBundle = null;
+        scene.unloadProjectToEmptyEditor();
+        return file;
+    }
+
+    public void verifyOpenedScenePixels() throws Exception {
+        var canvas = app.getCanvas();
+        var db = app.getSceneService().getAssetMetaDatabase();
+        frame(canvas);
+        int image = entitiesForAsset(canvas, db.findByLogicalPath("image").id()).first();
+        int animation = entitiesForAsset(canvas, db.findByLogicalPath("walk").id()).first();
+        assertPacked(canvas, image);
+        assertPacked(canvas, animation);
+        assertTrue("First opened scene contains red image pixels", (pixel(canvas, image) >>> 24) > 100);
+        int animatedPixel = pixel(canvas, animation);
+        assertTrue("First opened scene contains green/cyan animation pixels", ((animatedPixel >>> 16) & 255) > 100);
+        assertDomain(canvas, FrameRenderQueue.SOURCE_TILED, true);
+        assertDomain(canvas, FrameRenderQueue.SOURCE_VFX, true);
+        var camera = (OrthographicCamera) field(WorldCanvas.class, "camera").get(canvas);
+        FrameRenderQueue submitted = queue(canvas);
+        for (int i = 0; i < submitted.size; i++) {
+            if (submitted.sourceDomain[i] == FrameRenderQueue.SOURCE_VFX) {
+                int rgba = readPixel(camera.project(new Vector3(
+                        (submitted.x1[i] + submitted.x3[i]) * .5f,
+                        (submitted.y1[i] + submitted.y3[i]) * .5f, 0)));
+                assertTrue("Particle pixels are visible after opening", (rgba >>> 24) > 100
+                        && (rgba >>> 24) > ((rgba >>> 8) & 255) + 32);
+                break;
+            }
+        }
+        var normal = canvas.getAtlasService().resolveNormal(db.findByLogicalPath("tile").id(), "scene1");
+        assertNotNull("Normal map is available before first rendering", normal);
+        assertTrue(Gdx.gl.glIsTexture(TextureRegistry.getByHandle(normal.textureHandle).getTextureObjectHandle()));
+        var normalTarget = new com.badlogic.gdx.graphics.glutils.FrameBuffer(Pixmap.Format.RGBA8888, 4, 4, false);
+        var normalBatch = new com.badlogic.gdx.graphics.g2d.SpriteBatch();
+        try {
+            normalTarget.begin();
+            normalBatch.setProjectionMatrix(new com.badlogic.gdx.math.Matrix4().setToOrtho2D(0, 0, 4, 4));
+            normalBatch.begin();
+            float u = normal.u0 + .5f * (normal.ux + normal.uy);
+            float v = normal.v0 + .5f * (normal.vx + normal.vy);
+            normalBatch.draw(TextureRegistry.getByHandle(normal.textureHandle), 0, 0, 4, 4, u, v, u, v);
+            normalBatch.end();
+            int rgba = readPixel(new Vector3(1, 1, 0));
+            assertEquals("Uploaded normal X", 127, rgba >>> 24, 1);
+            assertEquals("Uploaded normal Y", 127, (rgba >>> 16) & 255, 1);
+            assertEquals("Uploaded normal Z", 255, (rgba >>> 8) & 255);
+        } finally {
+            normalTarget.end();
+            normalBatch.dispose();
+            normalTarget.dispose();
+        }
+        var entities = canvas.getEcsWorld().getAspectSubscriptionManager()
+                .get(com.artemis.Aspect.all(TiledLayerComponent.class)).getEntities();
+        assertTilePlayback(canvas, canvas.getEcsWorld().getMapper(TiledLayerComponent.class).get(entities.get(0)), true);
+        long count = rebuilds(canvas);
+        for (int i = 0; i < 5; i++) {
+            frame(canvas);
+            assertEquals("No redundant GPU rebuild after opening", count, rebuilds(canvas));
+        }
+    }
+
     private record Fixture(FileHandle root, AssetMetaDatabase db, ControlledAtlasExecutor executor) {
     }
 

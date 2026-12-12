@@ -368,20 +368,59 @@ public class RecentProjectLifecycleGlTest {
     }
 
     private static void openRecentAndAnswerNo(StudioApplicationAdapter studio, FileHandle project) throws Exception {
-        var open = TopMenuBar.class.getDeclaredMethod("openRecentProject", String.class);
-        open.setAccessible(true);
-        open.invoke(field(studio, "topMenuBar"), project.path());
-        Dialog confirmation = (Dialog) dialog(studio, "Unsaved changes");
-        assertNotNull(confirmation);
-        for (Actor actor : confirmation.getButtonTable().getChildren()) {
-            if (actor instanceof TextButton button && "No".contentEquals(button.getText())) {
-                button.fire(new ChangeListener.ChangeEvent());
-                confirmation.remove();
-                EventFlow.i().flush();
-                return;
+        var originalApp = Gdx.app;
+        var callbacks = new java.util.concurrent.ConcurrentLinkedQueue<Runnable>();
+        var executorField = SceneService.class.getDeclaredField("projectOpenExecutor");
+        executorField.setAccessible(true);
+        Object previousExecutor = executorField.get(studio.getSceneService());
+        // These lifecycle assertions control scheduling; StudioProjectOpeningGlTest covers real worker/frame interleaving.
+        var executor = new java.util.concurrent.AbstractExecutorService() {
+            public void execute(Runnable action) { action.run(); }
+            public void shutdown() { }
+            public java.util.List<Runnable> shutdownNow() { return java.util.List.of(); }
+            public boolean isShutdown() { return false; }
+            public boolean isTerminated() { return false; }
+            public boolean awaitTermination(long timeout, java.util.concurrent.TimeUnit unit) { return true; }
+        };
+        executorField.set(studio.getSceneService(), executor);
+        Gdx.app = (com.badlogic.gdx.Application) java.lang.reflect.Proxy.newProxyInstance(
+                com.badlogic.gdx.Application.class.getClassLoader(), new Class<?>[]{com.badlogic.gdx.Application.class},
+                (proxy, method, arguments) -> {
+                    if (method.getName().equals("postRunnable")) {
+                        callbacks.add((Runnable) arguments[0]);
+                        return null;
+                    }
+                    return method.invoke(originalApp, arguments);
+                });
+        try {
+            var open = TopMenuBar.class.getDeclaredMethod("openRecentProject", String.class);
+            open.setAccessible(true);
+            open.invoke(field(studio, "topMenuBar"), project.path());
+            Dialog confirmation = (Dialog) dialog(studio, "Unsaved changes");
+            assertNotNull(confirmation);
+            boolean answered = false;
+            for (Actor actor : confirmation.getButtonTable().getChildren()) {
+                if (actor instanceof TextButton button && "No".contentEquals(button.getText())) {
+                    button.fire(new ChangeListener.ChangeEvent());
+                    confirmation.remove();
+                    answered = true;
+                    break;
+                }
             }
+            assertTrue("No button not found", answered);
+            for (int frame = 0; frame < 100 && studio.getSceneService().isOpeningProject(); frame++) {
+                studio.render();
+                int pending = callbacks.size();
+                for (int i = 0; i < pending; i++) {
+                    callbacks.remove().run();
+                }
+            }
+            assertFalse(studio.getSceneService().isOpeningProject());
+            EventFlow.i().flush();
+        } finally {
+            Gdx.app = originalApp;
+            executorField.set(studio.getSceneService(), previousExecutor);
         }
-        fail("No button not found");
     }
 
     private static Window dialog(StudioApplicationAdapter studio, String title) {

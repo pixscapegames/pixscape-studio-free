@@ -225,12 +225,12 @@ public class ProjectConfig {
     // --- IO ---------------------------------------------------------------
 
     public static final class ProjectIO {
-        private static final Json json = new Json();
-
-        static {
+        private static Json newJson() {
+            Json json = new Json();
             json.setUsePrototypes(false);
             json.setOutputType(JsonWriter.OutputType.json);
             json.setIgnoreUnknownFields(true);
+            return json;
         }
 
         public static void saveProject(ProjectConfig cfg, FileHandle file) {
@@ -249,7 +249,7 @@ public class ProjectConfig {
 
             StudioIO.writeAtomic(file, out -> {
                 try (var w = new java.io.OutputStreamWriter(out, java.nio.charset.StandardCharsets.UTF_8)) {
-                    w.write(json.prettyPrint(cfg));
+                    w.write(newJson().prettyPrint(cfg));
                     w.flush();
                 }
             });
@@ -262,7 +262,7 @@ public class ProjectConfig {
             com.badlogic.gdx.utils.JsonValue root =
                     validateRawProjectOrThrow(text, file.path());
 
-            ProjectConfig cfg = json.readValue(ProjectConfig.class, root);
+            ProjectConfig cfg = newJson().readValue(ProjectConfig.class, root);
             if (cfg == null) {
                 throw new RuntimeException("Invalid project file (null): " + file.path());
             }

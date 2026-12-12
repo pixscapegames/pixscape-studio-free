@@ -815,7 +815,222 @@ public final class SceneService {
     // OPEN PROJECT (studio)
     // ---------------------------------------------------------------------
 
+    private java.util.concurrent.ExecutorService projectOpenExecutor;
+    private long projectOpenGeneration;
+    private ProjectOpening opening;
+    private ProjectOpenPreparation activatingProject;
+
+    public boolean isOpeningProject() {
+        return opening != null;
+    }
+
+    public boolean isProjectSceneReadyForRendering() {
+        return opening == null || opening.sceneReady;
+    }
+
+    public void openProjectWithProgress(FileHandle file, String flowLabel, Runnable onSuccess,
+                                        java.util.function.Consumer<ProjectOpenFailure> onError) {
+        if (opening != null) {
+            return;
+        }
+        StartupDiagnostics.beginProject();
+        ProjectOpening request = new ProjectOpening(++projectOpenGeneration);
+        opening = request;
+        request.runner = new SaveProgressRunner(app.getUiStage(), "Loading project",
+                file.nameWithoutExtension() + "\nReading project configuration...", app::afterPresentedFrame);
+        String projectLabel = file.nameWithoutExtension() + "\n";
+        Array<SaveProgressRunner.Step> steps = new Array<>();
+        steps.add(SaveProgressRunner.Step.async(.02f, file.nameWithoutExtension() + "\nReading project configuration...",
+                (progress, next, fail) -> {
+                    // Release old document owners before preparation. Late DnD artifacts cannot publish to them.
+                    unloadProjectToEmptyEditor();
+                    if (projectOpenExecutor == null) {
+                        projectOpenExecutor = java.util.concurrent.Executors.newSingleThreadExecutor(action -> {
+                            Thread worker = new Thread(action, "studio-project-loader");
+                            worker.setDaemon(true);
+                            return worker;
+                        });
+                    }
+                    request.worker = projectOpenExecutor.submit(() -> {
+                        try {
+                            ProjectOpenPreparation prepared = ProjectOpenPreparation.read(file, request.generation, progress);
+                            synchronized (request) {
+                                if (request.cancelled) {
+                                    prepared.close();
+                                    return;
+                                }
+                                request.prepared = prepared;
+                            }
+                            Gdx.app.postRunnable(() -> {
+                                if (opening == request) {
+                                    next.run();
+                                }
+                            });
+                        } catch (Throwable failure) {
+                            Gdx.app.postRunnable(() -> {
+                                if (opening == request) {
+                                    fail.accept(failure);
+                                }
+                            });
+                        }
+                    });
+                }));
+        steps.add(SaveProgressRunner.Step.async(.60f, projectLabel + "Uploading textures...", (progress, next, fail) -> {
+            ProjectOpenPreparation prepared = request.prepared;
+            if (prepared.atlas == null) {
+                next.run();
+                return;
+            }
+            String tag = prepared.atlas.sceneTag();
+            canvas.getGpuSnapshotManager().acceptPreparedPublication(prepared.atlas, request.generation);
+            prepared.atlas = null;
+            request.upload = canvas.getGpuSnapshotManager().beginPreparedUpload(tag, request.generation,
+                    prepared.context.projectDir().child(StudioFs.DIR_ATLASES));
+            advanceProjectUpload(request, progress, next, fail);
+        }));
+        steps.add(SaveProgressRunner.Step.sync(.91f, projectLabel + "Initializing project...", () -> {
+            request.projectBound = true;
+            bindOpenedProject(request.prepared.context, request.prepared);
+        }));
+        steps.add(SaveProgressRunner.Step.sync(.92f, projectLabel + "Creating scene context...", () -> {
+            var context = request.prepared.context;
+            request.activation = new SceneActivation(context.config(), context.sceneName(),
+                    context.projectDir(), request.prepared);
+            request.activation.initialize();
+        }));
+        steps.add(SaveProgressRunner.Step.sync(.93f, projectLabel + "Loading scene...",
+                () -> request.activation.load()));
+        steps.add(SaveProgressRunner.Step.sync(.94f, projectLabel + "Initializing scene rendering...",
+                () -> request.activation.compile()));
+        steps.add(SaveProgressRunner.Step.sync(.95f, projectLabel + "Preparing scene selection and history...",
+                () -> request.activation.reconcile()));
+        steps.add(SaveProgressRunner.Step.sync(.96f, projectLabel + "Binding scene panels...",
+                () -> request.activation.publishDocument()));
+        steps.add(SaveProgressRunner.Step.sync(.97f, projectLabel + "Refreshing assets...",
+                () -> request.activation.refreshPanels()));
+        steps.add(SaveProgressRunner.Step.sync(.98f, projectLabel + "Preparing first scene frame...", () -> {
+            finishOpenedProject(file, request.prepared.context);
+            request.sceneReady = true;
+        }));
+        steps.add(SaveProgressRunner.Step.async(.99f, projectLabel + "Finalizing project...", (progress, next, fail) ->
+                app.afterPresentedSceneFrame(() -> {
+                    if (opening != request) {
+                        return;
+                    }
+                    progress.update(1f, request.prepared.context.config().projectTitle + "\nProject ready");
+                    next.run();
+                })));
+        request.renderFailure = failure -> {
+            finishProjectOpening(request);
+            unloadProjectToEmptyEditor();
+            onError.accept(new ProjectOpenFailure(flowLabel, file, failure));
+        };
+        request.runner.run(steps, () -> {
+            finishProjectOpening(request);
+            onSuccess.run();
+        }, request.renderFailure);
+        StartupDiagnostics.mark("loading-dialog-shown");
+        if (StartupDiagnostics.enabled()) {
+            app.afterPresentedFrame(() -> StartupDiagnostics.mark("loading-dialog-presented"));
+        }
+    }
+
+    private void advanceProjectUpload(ProjectOpening request, SaveProgressRunner.ProgressHandle progress,
+                                      Runnable next, java.util.function.Consumer<Throwable> fail) {
+        if (opening != request) {
+            return;
+        }
+        try (var timing = StartupDiagnostics.measure("incremental-GPU-upload")) {
+            boolean done = request.upload.advance(4_000_000L);
+            progress.update(.60f + .30f * request.upload.completed() / Math.max(1, request.upload.total()),
+                    request.prepared.context.config().projectTitle + "\nUploading texture resources ("
+                            + request.upload.completed() + "/" + request.upload.total() + ")...");
+            if (done) {
+                request.prepared.uploaded = request.upload.finish();
+                request.upload = null;
+                next.run();
+            } else {
+                app.afterPresentedFrame(() -> advanceProjectUpload(request, progress, next, fail));
+            }
+        } catch (Throwable failure) {
+            fail.accept(failure);
+        }
+    }
+
+    private void finishProjectOpening(ProjectOpening request) {
+        if (opening == request) {
+            opening = null;
+            app.afterPresentedSceneFrame(null);
+        }
+        request.close();
+    }
+
+    public void failProjectRendering(Throwable failure) {
+        if (opening != null) {
+            opening.renderFailure.accept(failure);
+        }
+    }
+
+    public void cancelProjectOpening() {
+        if (opening != null) {
+            boolean projectBound = opening.projectBound;
+            finishProjectOpening(opening);
+            if (projectBound) {
+                unloadProjectToEmptyEditor();
+            }
+        }
+    }
+
+    public void disposeProjectOpening() {
+        cancelProjectOpening();
+        if (projectOpenExecutor != null) {
+            projectOpenExecutor.shutdownNow();
+        }
+    }
+
+    private static final class ProjectOpening implements AutoCloseable {
+        private final long generation;
+        private volatile boolean cancelled;
+        private volatile ProjectOpenPreparation prepared;
+        private java.util.concurrent.Future<?> worker;
+        private SaveProgressRunner runner;
+        private java.util.function.Consumer<Throwable> renderFailure;
+        private PreparedAtlasPublication.UploadWork upload;
+        private SceneActivation activation;
+        private boolean projectBound;
+        private boolean sceneReady;
+
+        private ProjectOpening(long generation) {
+            this.generation = generation;
+        }
+
+        @Override
+        public synchronized void close() {
+            cancelled = true;
+            if (worker != null) {
+                worker.cancel(true);
+            }
+            if (runner != null) {
+                runner.cancel();
+            }
+            if (upload != null) {
+                upload.close();
+                upload = null;
+            }
+            if (activation != null) {
+                activation.close();
+                activation = null;
+            }
+            if (prepared != null) {
+                prepared.close();
+                prepared = null;
+            }
+        }
+    }
+
     public Optional<ProjectOpenFailure> tryOpenProject(FileHandle projectFile, String flowLabel) {
+        cancelProjectOpening();
+        StartupDiagnostics.beginProject();
         try {
             openProjectStrict(projectFile);
             return Optional.empty();
@@ -826,40 +1041,56 @@ public final class SceneService {
     }
 
     private void openProjectStrict(FileHandle projectFile) {
+        long diagnosticStarted = StartupDiagnostics.start();
         OpenProjectContext context = loadOpenContextOrThrow(projectFile);
+        bindOpenedProject(context, null);
+        try {
+            loadScene(context.config(), context.sceneName(), context.projectDir());
+        } catch (Exception ex) {
+            throw new IllegalStateException("Cannot load current scene '" + context.sceneName() + "'.", ex);
+        }
+        finishOpenedProject(projectFile, context);
+        StartupDiagnostics.record("open-project", diagnosticStarted);
+    }
+
+    private void bindOpenedProject(OpenProjectContext context, ProjectOpenPreparation prepared) {
+        long diagnosticStarted = StartupDiagnostics.start();
         ProjectConfig cfg = context.config();
         FileHandle projectDir = context.projectDir();
-        String sceneName = context.sceneName();
 
         app.onHudRuntimeProjectChanging();
         app.getEditorDocumentManager().clear();
         app.clearProjectInspection();
         StandaloneTextureCache.clear(true);
         ProjectConfig.setInstance(cfg);
-        assetMetaDatabase = AssetMetaDatabase.load(context.assetsMetaFile());
+        assetMetaDatabase = prepared != null
+                ? prepared.assets : AssetMetaDatabase.load(context.assetsMetaFile());
         app.bindHudRuntimeProject(projectDir);
 
-        reloadTileAnimationsFromProject(projectDir);
+        if (prepared != null) {
+            tileAnimationHistory();
+            tileAnimationsMetaDatabase = prepared.animations;
+            reloadTileAnimationRegistryFromProjectData();
+        } else {
+            reloadTileAnimationsFromProject(projectDir);
+        }
 
         applyProjectFixedSettings(cfg);
         clipboardService().clear();
+        StartupDiagnostics.record("project-bind", diagnosticStarted);
+    }
 
-        try {
-            // The new context initializes its particle systems from this project's roots.
-            loadScene(cfg, sceneName, projectDir);
-            sceneMetaBridge.pushCurrentSceneMetaToUI();
-        } catch (Exception ex) {
-            throw new IllegalStateException("Cannot load current scene '" + sceneName + "'.", ex);
-        }
-
+    private void finishOpenedProject(FileHandle projectFile, OpenProjectContext context) {
+        sceneMetaBridge.pushCurrentSceneMetaToUI();
         EditorSettings.get().lastProjectPath = projectFile.path();
         recentProjectsService.addRecentProject(projectFile.path());
 
-        Gdx.graphics.setTitle(STUDIO_TITLE + " (" + cfg.projectTitle + ")");
-        StudioLog.info("Project opened: " + cfg.projectTitle);
+        Gdx.graphics.setTitle(STUDIO_TITLE + " (" + context.config().projectTitle + ")");
+        StudioLog.info("Project opened: " + context.config().projectTitle);
     }
 
     static OpenProjectContext loadOpenContextOrThrow(FileHandle projectFile) {
+        long diagnosticStarted = games.pixscape.studio.service.StartupDiagnostics.start();
         if (projectFile == null) {
             throw new IllegalStateException("Project file is null.");
         }
@@ -889,7 +1120,9 @@ public final class SceneService {
             throw new IllegalStateException("Assets registry file is missing: " + metaFile.path());
         }
 
+        games.pixscape.studio.service.StartupDiagnostics.record("read-project-config", diagnosticStarted);
         return new OpenProjectContext(cfg, projectDir, sceneName, metaFile);
+
     }
 
     public void unloadProjectToEmptyEditor() {
@@ -923,47 +1156,103 @@ public final class SceneService {
     // ---------------------------------------------------------------------
 
     void loadScene(ProjectConfig cfg, String sceneName, FileHandle projectDir) {
-        SceneMeta meta = cfg.getSceneMeta(sceneName);
-        if (meta == null) {
-            throw new IllegalStateException("Missing scene metadata for scene '" + sceneName + "'.");
+        long diagnosticStarted = StartupDiagnostics.start();
+        try (SceneActivation activation = new SceneActivation(cfg, sceneName, projectDir, null)) {
+            var key = new games.pixscape.studio.document.EditorDocumentKey(
+                    games.pixscape.studio.document.EditorDocumentType.SCENE, activation.canonicalTag);
+            if (app.getEditorDocumentManager().find(key) instanceof games.pixscape.studio.document.SceneEditorDocument) {
+                app.getEditorDocumentManager().activate(key);
+                activation.completed = true;
+                return;
+            }
+            activation.initialize();
+            activation.load();
+            activation.compile();
+            activation.reconcile();
+            activation.publishDocument();
+            activation.refreshPanels();
         }
-        String canonicalTag = cfg.canonicalSceneTagFor(meta);
-        if (canonicalTag == null || canonicalTag.isBlank()) {
-            throw new IllegalStateException("Missing canonical scene tag for scene '" + sceneName + "'.");
-        }
-        var key = new games.pixscape.studio.document.EditorDocumentKey(
-                games.pixscape.studio.document.EditorDocumentType.SCENE, canonicalTag);
-        var open = app.getEditorDocumentManager().find(key);
-        if (open instanceof games.pixscape.studio.document.SceneEditorDocument) {
-            app.getEditorDocumentManager().activate(key);
-            return;
+        StartupDiagnostics.record("activate-scene", diagnosticStarted);
+    }
+
+    /** Same activation operations for synchronous scene switches and frame-paced project opening.
+     * The candidate is not a document until validation, GPU publication and reconciliation succeed.
+     */
+    private final class SceneActivation implements AutoCloseable {
+        private final ProjectConfig cfg;
+        private final String sceneName;
+        private final FileHandle projectDir;
+        private final ProjectOpenPreparation prepared;
+        private final SceneMeta meta;
+        private final String canonicalTag;
+        private final String previousSceneName;
+        private final SceneEditorContext previousContext;
+        private final FileHandle sceneFile;
+        private SceneEditorContext candidate;
+        private boolean completed;
+        private ResolvedSceneActivationPipeline pipeline;
+        private ResolvedSceneActivationPipeline.ResolvedSceneTarget target;
+
+        private SceneActivation(ProjectConfig cfg, String sceneName, FileHandle projectDir,
+                                 ProjectOpenPreparation prepared) {
+            this.cfg = cfg;
+            this.sceneName = sceneName;
+            this.projectDir = projectDir;
+            this.prepared = prepared;
+            meta = cfg.getSceneMeta(sceneName);
+            if (meta == null) {
+                throw new IllegalStateException("Missing scene metadata for scene '" + sceneName + "'.");
+            }
+            canonicalTag = cfg.canonicalSceneTagFor(meta);
+            if (canonicalTag == null || canonicalTag.isBlank()) {
+                throw new IllegalStateException("Missing canonical scene tag for scene '" + sceneName + "'.");
+            }
+            previousSceneName = cfg.getCurrentSceneName();
+            previousContext = canvas.getAttachedSceneContext();
+            sceneFile = prepared != null ? prepared.sceneFile
+                    : projectDir.child(StudioFs.DIR_SCENES).child(meta.getFile());
         }
 
-        String previousSceneName = cfg.getCurrentSceneName();
-        SceneEditorContext previousContext = canvas.getAttachedSceneContext();
-        SceneEditorContext candidate = null;
-        try {
-            FileHandle sceneFile = projectDir.child(StudioFs.DIR_SCENES).child(meta.getFile());
+        private void initialize() {
             if (!sceneFile.exists()) {
                 throw new IllegalStateException("Scene file is missing: " + sceneFile.path());
             }
-            candidate = canvas.createSceneContext(canonicalTag, meta);
+            try (var initialization = StartupDiagnostics.measure("project-WorldCanvas/ECS")) {
+                candidate = canvas.createSceneContext(canonicalTag, meta);
+            }
+            long attachmentStarted = StartupDiagnostics.start();
             EventFlow.i().flush();
             canvas.attach(candidate);
             cfg.setCurrentSceneByName(sceneName);
             candidate.bindSceneIdentity(canonicalTag);
             bindSceneIdentityAuthorities(meta);
             canvas.getPhysicsSelectionReconciler().bindSceneContext(canonicalTag);
-
-            ResolvedSceneActivationPipeline pipeline = new ResolvedSceneActivationPipeline(
+            StartupDiagnostics.record("scene-attach", attachmentStarted);
+            pipeline = new ResolvedSceneActivationPipeline(
                     candidate.world(),
                     canvas.getTileAnimationRegistry(),
                     canvas.getTiledAllocatorService(),
                     candidate.historyManager(),
-                    this::rebuildRenderRuntimeForScene);
-            pipeline.activate(new ResolvedSceneActivationPipeline.ResolvedSceneTarget(
-                    cfg, meta, sceneFile, projectDir, cfg.projectTitle, sceneName, canonicalTag));
+                    SceneService.this::rebuildRenderRuntimeForScene);
+            target = new ResolvedSceneActivationPipeline.ResolvedSceneTarget(
+                    cfg, meta, sceneFile, projectDir, cfg.projectTitle, sceneName, canonicalTag);
+        }
 
+        private void load() {
+            pipeline.deserialize(target);
+        }
+
+        private void compile() {
+            activatingProject = prepared;
+            try {
+                pipeline.compile(target);
+            } finally {
+                activatingProject = null;
+            }
+        }
+
+        private void reconcile() {
+            long reconciliationStarted = StartupDiagnostics.start();
             ensureAssetMetaDatabaseLoaded();
             int reconciledAnimations = AnimationAssetEntityReconciler.reconcileAll(
                     candidate.world(),
@@ -971,7 +1260,9 @@ public final class SceneService {
                     canvas.getAnimationPreviewRefresher()::refreshSelectedFrame,
                     entityId -> EventFlow.i().publish(
                             new EventFlow.AnimationChanged(entityId, MY_TAG)));
-            if (reconciledAnimations > 0) candidate.markExplicitSaveRequired();
+            if (reconciledAnimations > 0) {
+                candidate.markExplicitSaveRequired();
+            }
             canvas.requestTiledFallbackValidation();
             candidate.identityRegistry().rebuild();
 
@@ -981,19 +1272,37 @@ public final class SceneService {
             }
             candidate.selectionService().clearSelection();
             candidate.historyManager().markSaved();
+            StartupDiagnostics.record("scene-reconcile", reconciliationStarted);
+        }
 
+        private void publishDocument() {
+            long documentStarted = StartupDiagnostics.start();
             app.getEditorDocumentManager().openScene(canonicalTag, sceneName, candidate);
             if (previousContext != null && !isDocumentOwned(previousContext)) {
                 canvas.releaseSceneContext(previousContext);
                 previousContext.dispose();
             }
+            StartupDiagnostics.record("scene-document-publication", documentStarted);
             EventFlow.i().publish(new EventFlow.LayerOrderChanged(MY_TAG));
+        }
+
+        private void refreshPanels() {
             refreshAssetsPanel();
             app.getBottomBar().refreshSelectBox();
-        } catch (RuntimeException ex) {
+            completed = true;
+        }
+
+        @Override
+        public void close() {
+            if (completed || candidate == null) {
+                return;
+            }
             EventFlow.i().discardPending();
             // Publication transferred ownership. A later UI failure must not destroy an open document.
-            if (isDocumentOwned(candidate)) throw ex;
+            // Project opening's error/cancellation boundary then unloads the whole project.
+            if (isDocumentOwned(candidate)) {
+                return;
+            }
             if (candidate != null && !candidate.isDisposed()) {
                 canvas.releaseSceneContext(candidate);
                 candidate.dispose();
@@ -1004,9 +1313,7 @@ public final class SceneService {
             if (previousContext != null && !previousContext.isDisposed()) {
                 canvas.attach(previousContext);
             }
-            throw ex;
         }
-
     }
 
     private boolean isDocumentOwned(SceneEditorContext context) {
@@ -2193,20 +2500,46 @@ public final class SceneService {
     private void rebuildRenderRuntimeForScene(ProjectConfig cfg,
                                               String canonicalTag,
                                               FileHandle projectDir) {
+        long diagnosticStarted = games.pixscape.studio.service.StartupDiagnostics.start();
         if (canonicalTag == null || canonicalTag.isBlank()) return;
 
         publishStudioAssetMetadata(projectDir);
 
-        java.util.Set<String> normalSources = sceneAtlasInputService.collectRequiredAtlasInputPathsForScene(
-                cfg, sceneContext().world(), cfg.getCurrentSceneMeta(), assetMetaDatabase, tileAnimationsMetaDatabase);
-        if (cfg.getCurrentSceneMeta().lightingEnabled && cfg.getCurrentSceneMeta().useNormalMaps)
-            atlasStudioService.prepareSceneNormals(projectDir, canonicalTag, normalSources, assetMetaDatabase);
+        boolean normalsChanged = false;
+        if (cfg.getCurrentSceneMeta().lightingEnabled && cfg.getCurrentSceneMeta().useNormalMaps) {
+            java.util.Set<String> normalSources = sceneAtlasInputService.collectRequiredAtlasInputPathsForScene(
+                    cfg, sceneContext().world(), cfg.getCurrentSceneMeta(), assetMetaDatabase, tileAnimationsMetaDatabase);
+            normalsChanged = atlasStudioService.prepareSceneNormals(projectDir, canonicalTag, normalSources, assetMetaDatabase);
+        }
+
+        if (activatingProject != null && activatingProject.uploaded != null) {
+            PreparedAtlasPublication.Uploaded uploaded = activatingProject.uploaded;
+            activatingProject.uploaded = null;
+            try (uploaded) {
+                if (normalsChanged) {
+                    uploaded.reloadChangedNormals(projectDir.child(StudioFs.DIR_ATLASES)
+                            .child(canonicalTag + games.pixscape.runtime.service.NormalMapAtlas.SUFFIX + ".atlas"));
+                }
+                atlasStudioService.publishLoadedAtlas(uploaded);
+                if (!canvas.getGpuSnapshotManager().publishPreparedSnapshot(canonicalTag,
+                        uploaded.generation(), opening.generation, uploaded)) {
+                    throw new IllegalStateException("Project snapshot became stale during publication");
+                }
+                canvas.synchronizeAtlasPublication(sceneContext());
+                rebindTiles();
+                canvas.refreshProjectBoundServices(true);
+            }
+            StartupDiagnostics.record("render-runtime", diagnosticStarted);
+            return;
+        }
 
         SceneAtlasLoaderService.loadSceneAtlas(cfg, canonicalTag, projectDir, canvas);
 
         rebindTiles();
 
         canvas.refreshProjectBoundServices();
+        games.pixscape.studio.service.StartupDiagnostics.record("render-runtime", diagnosticStarted);
+
     }
 
     private void publishStudioAssetMetadata(FileHandle projectDir) {

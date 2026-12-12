@@ -89,6 +89,17 @@ public final class PreparedAtlasPublication implements AutoCloseable {
 
     static PreparedAtlasPublication prepare(String sceneTag, long generation,
                                             FileHandle atlasFile, int layerSize, boolean useNormalMaps) {
+        return prepare(sceneTag, generation, atlasFile, layerSize, useNormalMaps, (done, total) -> { });
+    }
+
+    public static PreparedAtlasPublication prepare(String sceneTag, long generation, FileHandle atlasFile,
+                                                   boolean useNormalMaps, java.util.function.BiConsumer<Integer, Integer> progress) {
+        return prepare(sceneTag, generation, atlasFile, AtlasRuntimeService.fixedLayerSize(), useNormalMaps, progress);
+    }
+
+    private static PreparedAtlasPublication prepare(String sceneTag, long generation, FileHandle atlasFile,
+                                                    int layerSize, boolean useNormalMaps,
+                                                    java.util.function.BiConsumer<Integer, Integer> progress) {
         if (atlasFile == null) throw new IllegalArgumentException("Atlas file must not be null.");
         long started = System.nanoTime();
         TextureAtlas.TextureAtlasData data = new TextureAtlas.TextureAtlasData(
@@ -96,14 +107,22 @@ public final class PreparedAtlasPublication implements AutoCloseable {
                 atlasFile.parent(),
                 false
         );
+        FileHandle normals = atlasFile.sibling(sceneTag + games.pixscape.runtime.service.NormalMapAtlas.SUFFIX + ".atlas");
+        TextureAtlas.TextureAtlasData normalData = useNormalMaps && normals.exists()
+                ? new TextureAtlas.TextureAtlasData(normals, normals.parent(), false) : null;
+        int totalPages = data.getPages().size + (normalData == null ? 0 : normalData.getPages().size);
         long metadataNs = System.nanoTime() - started;
-        PreparedAtlasPublication candidate = prepareFromData(sceneTag, generation, data, layerSize, started, metadataNs);
+        PreparedAtlasPublication candidate = prepareFromData(sceneTag, generation, data, layerSize, started, metadataNs,
+                (done, ignoredTotal) -> progress.accept(done, totalPages));
         try {
             long normalStarted = System.nanoTime();
-            FileHandle normals = atlasFile.sibling(sceneTag + games.pixscape.runtime.service.NormalMapAtlas.SUFFIX + ".atlas");
-            if (useNormalMaps && normals.exists()) {
-                candidate.normalData = new TextureAtlas.TextureAtlasData(normals, normals.parent(), false);
+            if (normalData != null) {
+                candidate.normalData = normalData;
                 for (TextureAtlas.TextureAtlasData.Page page : candidate.normalData.getPages()) {
+                    if (Thread.currentThread().isInterrupted()) {
+                        throw new java.util.concurrent.CancellationException("Normal preparation cancelled");
+                    }
+                    StartupDiagnostics.count("normal-page-decode");
                     long phase = System.nanoTime();
                     byte[] encoded = page.textureFile.readBytes();
                     candidate.normalReadNs += System.nanoTime() - phase;
@@ -112,6 +131,7 @@ public final class PreparedAtlasPublication implements AutoCloseable {
                     candidate.normalPixels.add(pixels);
                     candidate.normalDecodeNs += System.nanoTime() - phase;
                     candidate.normalByteSize += pixels.getPixels().capacity();
+                    progress.accept(data.getPages().size + candidate.normalPixels.size, totalPages);
                 }
             }
             candidate.normalPreparationNs = System.nanoTime() - normalStarted;
@@ -150,7 +170,7 @@ public final class PreparedAtlasPublication implements AutoCloseable {
             data.getRegions().add(region);
         }
         long started = System.nanoTime();
-        return prepareFromData(sceneTag, generation, data, layerSize, started, 0L);
+        return prepareFromData(sceneTag, generation, data, layerSize, started, 0L, (done, total) -> { });
     }
 
     private static PreparedAtlasPublication prepareFromData(
@@ -159,7 +179,8 @@ public final class PreparedAtlasPublication implements AutoCloseable {
             TextureAtlas.TextureAtlasData data,
             int layerSize,
             long started,
-            long metadataNs) {
+            long metadataNs,
+            java.util.function.BiConsumer<Integer, Integer> progress) {
         if (sceneTag == null || sceneTag.isBlank()) {
             throw new IllegalArgumentException("Scene tag must not be blank.");
         }
@@ -191,6 +212,8 @@ public final class PreparedAtlasPublication implements AutoCloseable {
                 pageDecodeNormalizeNs += preparedPage.decodeNormalizeNs;
                 pagePreparationNs.add(elapsed);
                 pages.add(preparedPage);
+                StartupDiagnostics.count("atlas-page-decode");
+                progress.accept(pages.size, data.getPages().size);
                 pageLookup.put(page, preparedPage);
             }
 
@@ -232,7 +255,7 @@ public final class PreparedAtlasPublication implements AutoCloseable {
                     System.nanoTime() - started,
                     byteSize
             );
-        } catch (RuntimeException failure) {
+        } catch (RuntimeException | Error failure) {
             if (white != null && !white.isDisposed()) white.dispose();
             disposePages(pages);
             throw failure;
@@ -276,7 +299,7 @@ public final class PreparedAtlasPublication implements AutoCloseable {
                     fileReadNs,
                     System.nanoTime() - decodeStarted
             );
-        } catch (RuntimeException failure) {
+        } catch (RuntimeException | Error failure) {
             if (snapshotPixels != null && snapshotPixels != pagePixels && !snapshotPixels.isDisposed()) {
                 snapshotPixels.dispose();
             }
@@ -473,6 +496,131 @@ public final class PreparedAtlasPublication implements AutoCloseable {
         }
     }
 
+    /** Request-owned unpublished upload, advanced only on the GL thread. */
+    public UploadWork beginUpload(FileHandle directory) {
+        if (disposed) {
+            throw new IllegalStateException("Prepared atlas publication is disposed.");
+        }
+        return new UploadWork(directory);
+    }
+
+    public final class UploadWork implements AutoCloseable {
+        private final FileHandle directory;
+        private final ObjectMap<TextureAtlas.TextureAtlasData.Page, Texture> textures = new ObjectMap<>();
+        private TextureArray array;
+        private int layerIndex;
+        private int pageIndex;
+        private int normalIndex;
+        private long arrayUploadNs;
+        private long pageUploadNs;
+        private boolean closed;
+
+        private UploadWork(FileHandle directory) {
+            this.directory = directory;
+        }
+
+        public int completed() {
+            return layerIndex + pageIndex + normalIndex;
+        }
+
+        public int total() {
+            return snapshotLayers.size + pages.size + normalPixels.size;
+        }
+
+        /** At least one indivisible GL operation, then stop once the frame budget is spent. */
+        public boolean advance(long budgetNs) {
+            if (closed) {
+                throw new IllegalStateException("Upload is closed.");
+            }
+            long started = System.nanoTime();
+            try {
+                if (array == null) {
+                    array = new TextureArray(new ProjectTextureArrayData(layerSize, snapshotLayers.size));
+                    array.setFilter(Texture.TextureFilter.Linear, Texture.TextureFilter.Linear);
+                    array.setWrap(Texture.TextureWrap.ClampToEdge, Texture.TextureWrap.ClampToEdge);
+                    requireSuccessfulUpload();
+                    StartupDiagnostics.count("texture-array-allocation");
+                    arrayUploadNs += System.nanoTime() - started;
+                    return false;
+                }
+                do {
+                    long operationStarted = System.nanoTime();
+                    if (layerIndex < snapshotLayers.size) {
+                        Pixmap pixels = snapshotLayers.get(layerIndex);
+                        array.bind();
+                        try {
+                            com.badlogic.gdx.Gdx.gl30.glTexSubImage3D(
+                                    com.badlogic.gdx.graphics.GL30.GL_TEXTURE_2D_ARRAY, 0, 0, 0, layerIndex,
+                                    layerSize, layerSize, 1, pixels.getGLInternalFormat(), pixels.getGLType(), pixels.getPixels());
+                        } finally {
+                            com.badlogic.gdx.Gdx.gl30.glBindTexture(com.badlogic.gdx.graphics.GL30.GL_TEXTURE_2D_ARRAY, 0);
+                        }
+                        layerIndex++;
+                        arrayUploadNs += System.nanoTime() - operationStarted;
+                    } else if (pageIndex < pages.size) {
+                        PreparedPage page = pages.get(pageIndex++);
+                        textures.put(page.metadata, uploadPageTexture(directory.child(page.metadata.name), page.pagePixels, page.metadata));
+                        pageUploadNs += System.nanoTime() - operationStarted;
+                    } else if (normalIndex < normalPixels.size) {
+                        var page = normalData.getPages().get(normalIndex);
+                        textures.put(page, uploadPageTexture(directory.child(page.name), normalPixels.get(normalIndex++), page));
+                        pageUploadNs += System.nanoTime() - operationStarted;
+                    } else {
+                        return true;
+                    }
+                    requireSuccessfulUpload();
+                } while (System.nanoTime() - started < budgetNs);
+                return completed() == total();
+            } catch (RuntimeException | Error failure) {
+                close();
+                throw failure;
+            }
+        }
+
+        private void requireSuccessfulUpload() {
+            int error = com.badlogic.gdx.Gdx.gl.glGetError();
+            if (error != com.badlogic.gdx.graphics.GL20.GL_NO_ERROR) {
+                throw new IllegalStateException("Project texture upload failed (OpenGL error " + error + ")");
+            }
+        }
+
+        public Uploaded finish() {
+            if (closed || completed() != total()) {
+                throw new IllegalStateException("Upload is incomplete.");
+            }
+            try {
+                // Reuse the same atlas assembly, ownership transfer and failure cleanup as DnD.
+                Uploaded result = upload(directory, (file, pixels, page) -> textures.remove(page), ignored -> {
+                    TextureArray transfer = array;
+                    array = null;
+                    return transfer;
+                });
+                result.textureArrayUploadNs = arrayUploadNs;
+                result.pageTextureUploadNs = pageUploadNs;
+                return result;
+            } finally {
+                close();
+            }
+        }
+
+        @Override
+        public void close() {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            for (Texture texture : textures.values()) {
+                texture.dispose();
+            }
+            textures.clear();
+            if (array != null) {
+                array.dispose();
+                array = null;
+            }
+            PreparedAtlasPublication.this.close();
+        }
+    }
+
     @Override
     public void close() {
         if (disposed) return;
@@ -550,8 +698,8 @@ public final class PreparedAtlasPublication implements AutoCloseable {
         private final long pageFileReadNs;
         private final long pageDecodeNormalizeNs;
         private final long pagePixelsPreparationNs;
-        private final long textureArrayUploadNs;
-        private final long pageTextureUploadNs;
+        private long textureArrayUploadNs;
+        private long pageTextureUploadNs;
         private final long atlasAssemblyNs;
         private final long cpuByteSize;
         private TextureAtlas atlas;
@@ -646,6 +794,16 @@ public final class PreparedAtlasPublication implements AutoCloseable {
             games.pixscape.runtime.service.NormalMapAtlas result = normals;
             normals = null;
             return result;
+        }
+
+        /** Only changed normal inputs need a replacement after authoritative scene reachability is known. */
+        public void reloadChangedNormals(FileHandle descriptor) {
+            games.pixscape.runtime.service.NormalMapAtlas next = descriptor.exists()
+                    ? new games.pixscape.runtime.service.NormalMapAtlas(sceneTag, descriptor, atlas) : null;
+            if (normals != null) {
+                normals.dispose();
+            }
+            normals = next;
         }
 
         public TextureAtlas takeAtlas() {

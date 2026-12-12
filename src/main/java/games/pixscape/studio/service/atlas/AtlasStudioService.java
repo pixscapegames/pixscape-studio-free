@@ -110,8 +110,9 @@ public final class AtlasStudioService extends AtlasRuntimeService {
     /**
      * Cold Scene activation: prepare newly declared normal resources without repacking color pages.
      */
-    public static void prepareSceneNormals(FileHandle project, String tag, java.util.Set<String> required,
+    public static boolean prepareSceneNormals(FileHandle project, String tag, java.util.Set<String> required,
                                            games.pixscape.studio.asset.AssetMetaDatabase db) {
+        long diagnosticStarted = games.pixscape.studio.service.StartupDiagnostics.start();
         FileHandle root = project.child(StudioFs.DIR_ATLASES), colors = root.child(StudioFs.DIR_INPUT).child(tag);
         FileHandle colorDescriptor = root.child(tag + ".atlas");
         if (required == null && db != null && colorDescriptor.exists()) {
@@ -138,7 +139,10 @@ public final class AtlasStudioService extends AtlasRuntimeService {
             var change = NormalAtlasPackingService.sync(project, colors, db, required);
             boolean declared = !input.child("sources.tsv").readString("UTF-8").isBlank();
             FileHandle descriptor = root.child(tag + games.pixscape.runtime.service.NormalMapAtlas.SUFFIX + ".atlas");
-            if (!change.changed() && (declared == descriptor.exists())) return;
+            if (!change.changed() && (declared == descriptor.exists())) {
+                games.pixscape.studio.service.StartupDiagnostics.record("prepare-normals", diagnosticStarted);
+                return false;
+            }
             candidate = games.pixscape.studio.io.AtomicDirectoryPublication.createCandidate(root.child(tag + "-normal-preparation"));
             NormalAtlasPackingService.pack(colors, candidate, tag);
             publishing = true;
@@ -154,6 +158,9 @@ public final class AtlasStudioService extends AtlasRuntimeService {
         } finally {
             if (candidate != null) games.pixscape.studio.io.AtomicDirectoryPublication.discardCandidate(candidate);
         }
+        games.pixscape.studio.service.StartupDiagnostics.record("prepare-normals", diagnosticStarted);
+        return true;
+
     }
 
     /**
@@ -771,6 +778,14 @@ public final class AtlasStudioService extends AtlasRuntimeService {
         clearRepackRequired(projectDir, tag);
         validatedAtlases.put(tag, validation);
         lastCompletion = new PackCompletion(tag, generation, null);
+    }
+
+    /** Load-only publication of an existing atlas; no packing or file replacement. */
+    public void publishLoadedAtlas(PreparedAtlasPublication.Uploaded uploaded) {
+        String tag = uploaded.sceneTag();
+        validatedAtlases.remove(tag);
+        publishPreparedAtlas(tag, uploaded.takeAtlas(), uploaded.takeNormals());
+        requestTiledFallbackValidation();
     }
 
     private void publishPreparedAtlas(String tag, TextureAtlas atlas, games.pixscape.runtime.service.NormalMapAtlas normals) {

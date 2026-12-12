@@ -442,7 +442,6 @@ public final class AssetMetaDatabase implements Json.Serializable {
 
     private static final AssetMetaJsonSerializer ASSET_META_SERIALIZER =
             new AssetMetaJsonSerializer();
-    private static final Json JSON = buildJson();
 
     private static Json buildJson() {
         Json json = new Json();
@@ -503,7 +502,8 @@ public final class AssetMetaDatabase implements Json.Serializable {
         if (file == null || !file.exists()) {
             return new AssetMetaDatabase();
         }
-        AssetMetaDatabase db = JSON.fromJson(AssetMetaDatabase.class, file);
+        games.pixscape.studio.service.StartupDiagnostics.count("assets-registry-read");
+        AssetMetaDatabase db = buildJson().fromJson(AssetMetaDatabase.class, file);
         return db != null ? db : new AssetMetaDatabase();
     }
 
@@ -511,11 +511,11 @@ public final class AssetMetaDatabase implements Json.Serializable {
      * Canonical metadata-only snapshot for background jobs; capture on the editor thread.
      */
     public String toSnapshotJson() {
-        return JSON.toJson(this);
+        return buildJson().toJson(this);
     }
 
     public static AssetMetaDatabase fromSnapshotJson(String content) {
-        return JSON.fromJson(AssetMetaDatabase.class, content);
+        return buildJson().fromJson(AssetMetaDatabase.class, content);
     }
 
     public void save(FileHandle file) {
@@ -525,7 +525,7 @@ public final class AssetMetaDatabase implements Json.Serializable {
         normalizeAssetDefaults();
         verifyInternalState();
 
-        String text = JSON.prettyPrint(this);
+        String text = buildJson().prettyPrint(this);
         byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
         StudioIO.writeAtomic(file, out -> out.write(bytes));
     }

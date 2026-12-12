@@ -61,7 +61,7 @@ public class StudioTiledRefInteractionContractTest {
                 StandardCharsets.UTF_8
         ).replace("\r\n", "\n");
 
-        int activation = source.indexOf("pipeline.activate(");
+        int activation = source.indexOf("pipeline.compile(target)");
         int validation = source.indexOf(
                 "canvas.requestTiledFallbackValidation();",
                 activation

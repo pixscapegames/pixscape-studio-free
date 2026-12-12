@@ -103,6 +103,7 @@ public final class SceneAtlasLoaderService {
                                       String canonicalTag,
                                       FileHandle projectDir,
                                       WorldCanvas canvas) {
+        long diagnosticStarted = games.pixscape.studio.service.StartupDiagnostics.start();
 
         FileHandle atlasesDir = projectDir.child(StudioFs.DIR_ATLASES);
         FileHandle atlasFile = atlasesDir.child(StudioFs.withExt(canonicalTag, StudioFs.EXT_ATLAS));
@@ -137,6 +138,8 @@ public final class SceneAtlasLoaderService {
                 canvas.getAssetVisualResolver(),
                 "scene-atlas-loaded"
         );
+        games.pixscape.studio.service.StartupDiagnostics.record("load-atlas", diagnosticStarted);
+
     }
 
 }
