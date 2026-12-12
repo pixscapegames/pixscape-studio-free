@@ -124,6 +124,11 @@ public final class CreateEntityCommand implements Command {
         }
     }
 
+    int liveBinding() {
+        int entity = historyId > 0 ? historyIds.entityOfHistoryId(historyId) : -1;
+        return entity >= 0 && world.getEntityManager().isActive(entity) ? entity : -1;
+    }
+
     public int getCreatedEntityId() {
         return createdEntityId;
     }

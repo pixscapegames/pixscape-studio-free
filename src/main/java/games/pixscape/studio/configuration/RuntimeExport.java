@@ -88,6 +88,21 @@ public final class RuntimeExport {
         }
     }
 
+    /** Preview can reuse an existing export without saving. Check the files the player will actually read. */
+    public static void validatePreviewGraphs(FileHandle runtimeDir) {
+        RuntimeConfig config = games.pixscape.runtime.loading.RuntimeProjectIO.loadProject(runtimeDir);
+        ObjectSet<String> objects = new ObjectSet<>();
+        for (SceneMetaRuntime scene : config.scenes.values()) {
+            var file = config.scenesRoot(runtimeDir).child(RuntimeFs.filenameOnly(scene.file));
+            new games.pixscape.runtime.loading.SceneLoader(file, scene);
+            for (String id : scene.runtimeGameObjectIds) {
+                objects.add(RuntimeFs.filenameOnly(games.pixscape.runtime.gameobject.GameObjectAssetId.normalize(id)));
+            }
+        }
+        GameObjectAssetLoader loader = new GameObjectAssetLoader();
+        for (String name : objects) loader.load(config.gameObjectsRoot(runtimeDir).child(name));
+    }
+
     private static void validateContentLayerInputs(ProjectConfig cfg, FileHandle studioProjectDir) {
         ObjectMap<String, SceneMeta> scenes = cfg.getScenesMap();
         if (scenes != null) {
@@ -97,8 +112,9 @@ public final class RuntimeExport {
                 FileHandle file = studioProjectDir.child(StudioFs.DIR_SCENES)
                         .child(RuntimeFs.filenameOnly(scene.file));
                 if (file.exists()) {
-                    games.pixscape.runtime.loading.SceneLoader.validateMapLightingConvention(file.readString("UTF-8"), file.path());
-                    ContentLayerValidator.validateSerializedScene(file.readString("UTF-8"),
+                    String serialized = file.readString("UTF-8");
+                    games.pixscape.runtime.loading.SceneLoader.validateMapLightingConvention(serialized, file.path());
+                    ContentLayerValidator.validateSerializedScene(serialized,
                             "Scene '" + file.path() + "'");
                 }
             }
@@ -238,6 +254,8 @@ public final class RuntimeExport {
 
             FileHandle outScene = runtimeScenesDir.child(sm.file);
             sanitizeArtemisSceneJson(in, outScene, RUNTIME_EXCLUDED_COMPONENTS);
+            // Validate the final serialized graph in the Runtime's isolated World before publication.
+            new games.pixscape.runtime.loading.SceneLoader(outScene, sm);
         }
 
         // 6) Copier les ressources runtime

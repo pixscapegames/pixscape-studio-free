@@ -41,12 +41,24 @@ public final class HistoryManager {
     private int activeLightCount;
     private boolean confirmedLegacyCreation;
 
+    public boolean requiresLegacyCreation(int additional) {
+        return !confirmedLegacyCreation && lightingScene != null && lightingScene.lightingEnabled
+                && lightingScene.forwardLighting && additional > 0
+                && historyIds.activeLightCount(lightingWorld) + additional > 1;
+    }
+
+    /** Used after a single prompt that explicitly includes switching to Legacy. */
+    public Command withLegacySwitch(Command creation) {
+        return new CompositeCommand(creation.label(), java.util.Arrays.asList(
+                new games.pixscape.studio.history.commands.SetSceneRendererCommand(
+                        lightingWorld, historyIds, lightingScene, false), creation));
+    }
+
     /**
      * Ask before a creation reserves persistent identities. The retry publishes one command.
      */
     public boolean prepareLightCreation(int additional, Runnable retry) {
-        if (confirmedLegacyCreation || lightingScene == null || !lightingScene.lightingEnabled || !lightingScene.forwardLighting
-                || additional <= 0 || historyIds.activeLightCount(lightingWorld) + additional <= 1) return true;
+        if (!requiresLegacyCreation(additional)) return true;
         if (confirmLegacy == null)
             throw new IllegalStateException("Forward rendering supports at most one active light. Switch to Legacy to activate another light.");
         long revision = mutationRevision;
@@ -218,8 +230,7 @@ public final class HistoryManager {
         if (c == null) return;
         if (confirmedLegacyCreation) {
             confirmedLegacyCreation = false;
-            c = new CompositeCommand(c.label(), java.util.Arrays.asList(
-                    new games.pixscape.studio.history.commands.SetSceneRendererCommand(lightingWorld, historyIds, lightingScene, false), c));
+            c = withLegacySwitch(c);
         }
         if (lightingScene != null && lightingScene.lightingEnabled && lightingScene.forwardLighting && !c.selectsLegacyBeforeLights() && c.additionalActiveLights() > 0
                 && historyIds.activeLightCount(lightingWorld) + c.additionalActiveLights() > 1) {

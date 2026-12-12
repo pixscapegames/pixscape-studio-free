@@ -174,8 +174,8 @@ public final class SceneService {
             if (!canvas.isAttached(document.context())) canvas.attach(document.context());
             cfg.setCurrentSceneByName(sceneName);
             saveCurrentSceneOnly(cfg);
-            document.context().markSaved();
             saveProjectFile(cfg);
+            document.context().markSaved();
         } finally {
             if (previousSceneName != null && cfg.getSceneMeta(previousSceneName) != null) {
                 cfg.setCurrentSceneByName(previousSceneName);
@@ -1465,6 +1465,7 @@ public final class SceneService {
                 canonicalTag, true, source, source.world(), meta, source.generation(),
                 source.attachCount(), cfg.exportRootPathDir);
         requireSavePlanCurrent(plan);
+        games.pixscape.studio.service.spatial.SpatialActorAdmission.requireCurrentLighting(source.world());
         source.world().process();
         return plan;
     }
@@ -1661,6 +1662,7 @@ public final class SceneService {
 
         games.pixscape.runtime.loading.ContentLayerValidator.validateWorld(
                 world, "Scene '" + outFile.path() + "'");
+        games.pixscape.studio.service.spatial.SpatialActorAdmission.requireSceneLighting(world, entitiesToSave);
         PhysicsService.requireJointBodies(world, entitiesToSave, "Scene '" + outFile.path() + "'");
 
         SaveFileFormat format = new SaveFileFormat(entitiesToSave);
@@ -2661,8 +2663,8 @@ public final class SceneService {
             candidate.world().process();
 
             saveCurrentSceneOnly(cfg);
-            candidate.markSaved();
             saveProjectFile(cfg);
+            candidate.markSaved();
             app.getEditorDocumentManager().openScene(canonicalTag, sceneName, candidate);
             assertCurrentSceneMetadataIntegrity(cfg, sceneName, "createNewScene");
             sceneMetaBridge.pushCurrentSceneMetaToUI();

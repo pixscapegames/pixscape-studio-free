@@ -539,6 +539,25 @@ public final class EventFlow {
         pendingEvents.add(event);
     }
 
+    private int publicationDepth;
+
+    /** A synchronous editor transaction may publish only its final, applied result. */
+    public synchronized <T> T publishApplied(java.util.function.Supplier<T> mutation, T applied) {
+        int start = pendingEvents.size;
+        publicationDepth++;
+        boolean committed = false;
+        try {
+            T result = mutation.get();
+            committed = result == applied;
+            return result;
+        } finally {
+            publicationDepth--;
+            if (!committed) {
+                pendingEvents.truncate(start);
+            }
+        }
+    }
+
     /**
      * Drops events produced by an unpublished transactional Scene candidate that failed to open.
      */
@@ -553,7 +572,7 @@ public final class EventFlow {
     public void flush() {
         Array<Object> toDispatch;
         synchronized (this) {
-            if (pendingEvents.size == 0) return;
+            if (publicationDepth != 0 || pendingEvents.size == 0) return;
             toDispatch = new Array<>(pendingEvents);
             pendingEvents.clear();
         }

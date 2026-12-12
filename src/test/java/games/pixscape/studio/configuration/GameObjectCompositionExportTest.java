@@ -27,6 +27,48 @@ import static org.junit.Assert.*;
 
 public class GameObjectCompositionExportTest {
     @Test
+    public void invalidGroundPreservesSavedSceneOpenWorldAndPublishedRuntime() throws Exception {
+        Fixture fixture = new Fixture();
+        var meta = fixture.config.getCurrentSceneMeta();
+        meta.nextEntityStableId = 2;
+        var scene = fixture.source.child("scenes/scene1.json");
+        World world = new World(new WorldConfiguration().setSystem(new WorldSerializationManager()));
+        try {
+            int id = world.create();
+            world.getMapper(PixscapeIdentityComponent.class).create(id).stableId = 1;
+            var light = world.getMapper(SurfaceLightingComponent.class).create(id);
+            light.surface = SurfaceLightingComponent.Surface.GROUND;
+            world.process();
+            SceneService.saveScene(world, scene, false);
+            String saved = scene.readString("UTF-8");
+            fixture.export();
+            var valid = snapshot(fixture.output);
+            light.shadowCaster = true;
+            var error = assertThrows(IllegalArgumentException.class, () -> SceneService.saveScene(world, scene, false));
+            assertTrue(error.getMessage(), error.getMessage().contains("shadowCaster"));
+            assertEquals(saved, scene.readString("UTF-8"));
+            light.shadowCaster = false;
+            var json = new com.badlogic.gdx.utils.JsonReader().parse(saved);
+            var alias = json.get("componentIdentifiers").getString(SurfaceLightingComponent.class.getName());
+            var settings = json.get("entities").child.get("components").get(alias);
+            settings.remove("shadowCaster");
+            settings.addChild("shadowCaster", new com.badlogic.gdx.utils.JsonValue(true));
+            scene.writeString(json.toJson(com.badlogic.gdx.utils.JsonWriter.OutputType.json), false, "UTF-8");
+            assertThrows(RuntimeException.class, () -> SceneLoader.loadScene(world, scene, true, meta));
+            assertSame(light, world.getMapper(SurfaceLightingComponent.class).get(id));
+            assertFalse(light.shadowCaster);
+            assertThrows(RuntimeException.class, fixture::export);
+            assertEquals(valid, snapshot(fixture.output));
+            RuntimeExport.validatePreviewGraphs(fixture.output);
+            var exported = fixture.output.child("scenes/scene1.json");
+            exported.writeString(scene.readString("UTF-8"), false, "UTF-8");
+            assertThrows(RuntimeException.class, () -> RuntimeExport.validatePreviewGraphs(fixture.output));
+        } finally {
+            world.dispose();
+        }
+    }
+
+    @Test
     public void studioSceneRoundTripAndRuntimeExportPreserveGround() throws Exception {
         Fixture fixture = new Fixture();
         var meta = fixture.config.getCurrentSceneMeta();
@@ -98,6 +140,7 @@ public class GameObjectCompositionExportTest {
         assertEquals(.7f, loaded.entities.first().spatialRepresentation.rectangles.staticRectangle.width, 0);
         assertEquals(before, snapshot(fixture.source));
 
+        RuntimeExport.validatePreviewGraphs(fixture.output);
         Map<String, String> published = snapshot(fixture.output);
         fixture.config.getCurrentSceneMeta().runtimeAvailability.gameObjectIds.add("gameobjects/missing.gameobject");
         assertThrows(RuntimeException.class, fixture::export);

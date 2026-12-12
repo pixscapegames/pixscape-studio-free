@@ -31,6 +31,7 @@ import java.util.function.IntFunction;
 import java.util.function.Supplier;
 
 public final class EntityPropertiesContext {
+    public games.pixscape.studio.scene.SceneEditorContext document;
     public final World world;
     public final HistoryManager history;
     public final LayerService layerService;

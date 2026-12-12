@@ -71,6 +71,8 @@ final class GameObjectAssetEntityInitializer implements Initializer {
         }
         if (pointLight != null) apply(world.getMapper(PointLightComponent.class).create(entityId), pointLight);
         if (coneLight != null) apply(world.getMapper(ConeLightComponent.class).create(entityId), coneLight);
+        var registry = games.pixscape.runtime.service.IdentityRegistry.boundTo(world);
+        if (registry != null) registry.indexEntityImmediately(entityId);
     }
 
     @Override

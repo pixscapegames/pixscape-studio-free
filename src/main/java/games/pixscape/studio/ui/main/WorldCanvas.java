@@ -2415,9 +2415,29 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
             return;
         }
 
+        var context = requireBoundContext();
+        var selected = selectionService().getSelectionSnapshot();
+        boolean into = selected.size == 1
+                && (Gdx.input.isKeyPressed(Input.Keys.SHIFT_LEFT) || Gdx.input.isKeyPressed(Input.Keys.SHIFT_RIGHT))
+                && world().getMapper(games.pixscape.runtime.component.GameObjectComponent.class).has(selected.first());
         GameObjectAsset asset;
         try {
             asset = gameObjectAssetService.loadGameObjectAsset(assetFile);
+            if (into) {
+                int attachment = context.attachCount();
+                String tag = currentSceneTag();
+                int layer = games.pixscape.studio.service.entitygraph.CurrentGameObjectRelations
+                        .layerIndex(world(), selected.first());
+                coordSpaces.screenToWorldLogical(screenX, screenY, layer, layerService(), tmpWorldPos);
+                var intent = gameObjectAssetService.prepareInstanceInto(assetFile, assetFile.name(), selected.first(),
+                        tmpWorldPos.x, tmpWorldPos.y);
+                games.pixscape.studio.ui.modal.LightingConversionDialog.insert(app.getUiStage(), intent, "instantiate",
+                        () -> context == getSceneEditorContext() && context.isActive() && attachment == context.attachCount()
+                                && selected.equals(selectionService().getSelectionSnapshot())
+                                && getStudioEditingModeService().allowsWorldEditingActions(),
+                        created -> finishGameObjectDrop(asset, tag, created));
+                return;
+            }
             SpatialActorAdmission.requireAssetDestination(
                     world(), asset, selectionService().getActiveLayerIndex(), requireBoundContext().documentType());
         } catch (RuntimeException ex) {
@@ -2442,6 +2462,10 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
             return;
         }
 
+        finishGameObjectDrop(asset, sceneTag, result);
+    }
+
+    private void finishGameObjectDrop(GameObjectAsset asset, String sceneTag, EntityGraphInstantiationResult result) {
         if (sceneTag != null && !sceneTag.isBlank()) {
             // Register derived inputs only after the history transaction accepted the hierarchy.
             boolean atlasPackRequired = !result.createdIds().isEmpty()

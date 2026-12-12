@@ -48,12 +48,15 @@ public final class PreviewLauncher {
             boolean landscape,
             PreviewTarget target, boolean desktopVsync
     ) throws IOException {
+        FileHandle userRoot = RuntimeExportPaths.userRootFileHandle(cfg);
+        if (userRoot != null && userRoot.child(RuntimeExport.RUNTIME_DIR_NAME).child(RuntimeExport.PROJECT_JSON).exists()) {
+            RuntimeExport.validatePreviewGraphs(userRoot.child(RuntimeExport.RUNTIME_DIR_NAME));
+        }
         if (target == PreviewTarget.HTML) {
             HtmlPreviewLauncher.open(cfg, null, null);
             return;
         }
 
-        FileHandle userRoot = RuntimeExportPaths.userRootFileHandle(cfg);
         if (userRoot == null) {
             throw new IllegalStateException("Desktop preview failed: export root is not configured.");
         }

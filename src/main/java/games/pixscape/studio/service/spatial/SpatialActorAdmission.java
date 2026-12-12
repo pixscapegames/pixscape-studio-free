@@ -2,6 +2,9 @@ package games.pixscape.studio.service.spatial;
 
 import com.artemis.Aspect;
 import com.artemis.World;
+import com.artemis.utils.IntBag;
+import java.util.function.IntPredicate;
+import java.util.function.IntUnaryOperator;
 import com.badlogic.gdx.utils.IntArray;
 import com.badlogic.gdx.utils.IntMap;
 import com.badlogic.gdx.utils.IntIntMap;
@@ -34,6 +37,19 @@ public final class SpatialActorAdmission {
                 : "Spatial actors require the Spatial actor layer. Choose that layer before pasting or moving this object.";
     }
 
+    public static int insertionLayer(World world, int layer, EditorDocumentType type) {
+        if (type == EditorDocumentType.GAME_OBJECT) return -1;
+        var layers = world.getAspectSubscriptionManager().get(Aspect.all(LayerComponent.class)).getEntities();
+        for (int i = 0; i < layers.size(); i++) {
+            int id = layers.get(i);
+            if (world.getMapper(LayerComponent.class).get(id).layerIndex != layer) continue;
+            var meta = world.getMapper(games.pixscape.studio.component.LayerMetaComponent.class).getSafe(id, null);
+            if (meta != null && meta.locked) throw new IllegalArgumentException("The destination layer is locked.");
+            return IdentityRegistry.boundTo(world).getStableId(id);
+        }
+        throw new IllegalArgumentException("The destination layer is missing.");
+    }
+
     public static void requireLayer(World world, int layer) {
         String rejection = layerRejection(world, layer);
         if (rejection != null) {
@@ -42,35 +58,117 @@ public final class SpatialActorAdmission {
     }
 
     public static void requireGraphDestination(World world, EntityGraph graph, int layer, EditorDocumentType documentType) {
-        // Clipboard IDs may include zero. Resolve each path once, regardless of entry order.
-        IntMap<EntityGraphEntry> entries = new IntMap<>();
-        IntIntMap owners = new IntIntMap();
-        IntArray path = new IntArray();
+        var owners = graphOwners(graph, -1);
         boolean spatial = false;
         for (var entry : graph.entries()) {
-            entries.put(entry.sourceEntityId(), entry);
-        }
-        for (var entry : graph.entries()) {
-            int id = entry.sourceEntityId();
-            while (id >= 0 && !owners.containsKey(id)) {
-                if (path.size >= graph.size()) {
-                    throw new IllegalArgumentException("Clipboard hierarchy contains a cycle.");
-                }
-                path.add(id);
-                id = entries.get(id).parentSourceEntityId();
-            }
-            int owner = owners.get(id, -1);
-            while (!path.isEmpty()) {
-                id = path.pop();
-                var initializer = entries.get(id).initializer();
-                owner = GameObjectCompositionState.resolveSpatialOwner(id, initializer.hasFootprint(), owner);
-                requireCompatible(initializer.lightingIncompatibility(owner), owner);
-                owners.put(id, owner);
-                spatial |= owner >= 0;
-            }
+            int owner = owners.get(entry.sourceEntityId(), -1);
+            requireCompatible(entry.initializer().lightingIncompatibility(owner), owner);
+            spatial |= owner >= 0;
         }
         if (spatial && documentType != EditorDocumentType.GAME_OBJECT) {
             requireLayer(world, layer);
+        }
+    }
+
+    /** Resolve the complete detached hierarchy. Source ID zero is valid. */
+    public static IntIntMap graphOwners(EntityGraph graph, int inherited) {
+        IntMap<EntityGraphEntry> entries = new IntMap<>();
+        IntArray ids = new IntArray(graph.size());
+        for (var entry : graph.entries()) {
+            entries.put(entry.sourceEntityId(), entry);
+            ids.add(entry.sourceEntityId());
+        }
+        return resolveOwners(ids, inherited, id -> entries.get(id).parentSourceEntityId(),
+                id -> entries.get(id).initializer().hasFootprint());
+    }
+
+    /** Memoized parent walks also handle children serialized before their parents. */
+    private static IntIntMap resolveOwners(IntArray ids, int inherited, IntUnaryOperator parent, IntPredicate own) {
+        IntIntMap owners = new IntIntMap();
+        IntArray path = new IntArray();
+        for (int i = 0; i < ids.size; i++) {
+            int id = ids.get(i);
+            while (id >= 0 && !owners.containsKey(id)) {
+                if (path.size >= ids.size) {
+                    throw new IllegalArgumentException("Lighting hierarchy contains a cycle.");
+                }
+                path.add(id);
+                id = parent.applyAsInt(id);
+            }
+            int owner = owners.get(id, inherited);
+            while (!path.isEmpty()) {
+                id = path.pop();
+                owner = GameObjectCompositionState.resolveSpatialOwner(id, own.test(id), owner);
+                owners.put(id, owner);
+            }
+        }
+        return owners;
+    }
+
+    /** Cold save boundary. Validate the actual serialized set, including worlds without an editor registry. */
+    public static void requireCurrentLighting(World world) {
+        var registry = IdentityRegistry.boundTo(world);
+        var entities = world.getAspectSubscriptionManager().get(Aspect.all()).getEntities();
+        if (registry == null) {
+            requireSceneLighting(world, entities);
+            return;
+        }
+        IntArray indexed = new IntArray();
+        registry.collectIndexedEntityIds(indexed);
+        IntBag current = new IntBag();
+        IntSet seen = new IntSet();
+        for (int i = 0; i < entities.size(); i++) {
+            if (seen.add(entities.get(i))) current.add(entities.get(i));
+        }
+        for (int i = 0; i < indexed.size; i++) {
+            if (seen.add(indexed.get(i))) current.add(indexed.get(i));
+        }
+        requireSceneLighting(world, current);
+    }
+
+    public static void requireSceneLighting(World world, IntBag entities) {
+        var surfaces = world.getMapper(SurfaceLightingComponent.class);
+        var members = world.getMapper(GameObjectMemberComponent.class);
+        var identities = world.getMapper(PixscapeIdentityComponent.class);
+        var footprints = world.getMapper(SpatialFootprintComponent.class);
+        IntIntMap index = new IntIntMap();
+        IntArray ids = new IntArray(entities.size());
+        boolean lighting = false;
+        for (int i = 0; i < entities.size(); i++) {
+            int id = entities.get(i);
+            if (!world.getEntityManager().isActive(id)) {
+                continue;
+            }
+            ids.add(id);
+            lighting |= surfaces.has(id);
+            var identity = identities.getSafe(id, null);
+            if (identity != null && identity.stableId > 0) {
+                index.put(identity.stableId, id);
+            }
+        }
+        if (!lighting) {
+            return;
+        }
+        var owners = resolveOwners(ids, -1, id -> {
+            var member = members.getSafe(id, null);
+            if (member == null) {
+                return -1;
+            }
+            int parent = index.get(member.parentStableId, -1);
+            if (parent < 0) {
+                throw new IllegalArgumentException("Missing lighting parent #" + member.parentStableId);
+            }
+            return parent;
+        }, footprints::has);
+        for (int i = 0; i < ids.size; i++) {
+            int id = ids.get(i);
+            var surface = surfaces.getSafe(id, null);
+            String error = surface == null ? null : surface.incompatibility(owners.get(id, -1));
+            if (error != null) {
+                var identity = identities.getSafe(id, null);
+                throw new IllegalArgumentException("Invalid lighting on "
+                        + (identity == null ? "entity " + id : identity.name + " #" + identity.stableId) + ". " + error);
+            }
         }
     }
 
@@ -129,16 +227,29 @@ public final class SpatialActorAdmission {
         if (owner < 0) {
             return;
         }
+        requireLighting(world, IntArray.with(root, owner), children, false);
+    }
+
+    public static void requireRestoredOwners(World world, int[] owners) {
+        var registry = IdentityRegistry.boundTo(world);
+        var children = registry == null ? null
+                : CurrentGameObjectRelations.collectCurrentChildrenByParentStableId(world, registry);
+        IntArray pending = new IntArray();
+        for (int root : owners) pending.add(root, root);
+        requireLighting(world, pending, children, true);
+    }
+
+    private static void requireLighting(World world, IntArray pending, IntMap<IntArray> children, boolean overlap) {
         var surfaces = world.getMapper(SurfaceLightingComponent.class);
         var identities = world.getMapper(PixscapeIdentityComponent.class);
         var footprints = world.getMapper(SpatialFootprintComponent.class);
-        IntArray pending = IntArray.with(root, owner);
         IntSet visited = new IntSet();
         while (!pending.isEmpty()) {
             int inherited = pending.pop();
             int entity = pending.pop();
             int effective = GameObjectCompositionState.resolveSpatialOwner(entity, footprints.has(entity), inherited);
             if (!visited.add(entity)) {
+                if (overlap) continue;
                 throw new IllegalArgumentException("Game Object hierarchy contains a cycle.");
             }
             var surface = surfaces.getSafe(entity, null);

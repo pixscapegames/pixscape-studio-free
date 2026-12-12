@@ -1,6 +1,10 @@
 package games.pixscape.studio.service;
 
 import com.artemis.World;
+import com.badlogic.gdx.scenes.scene2d.Stage;
+import games.pixscape.runtime.component.GameObjectComponent;
+import games.pixscape.studio.document.EditorDocumentType;
+import games.pixscape.studio.ui.modal.LightingConversionDialog;
 import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.utils.IntArray;
 import games.pixscape.runtime.component.LayerComponent;
@@ -77,7 +81,10 @@ public final class ClipboardService {
         IntArray normalized = normalizeClipboardSelection();
         if (normalized == null) return false;
         try {
-            graph = graphCaptureService.captureNormalizedClipboard(normalized, visualOnly);
+            var candidate = graphCaptureService.captureNormalizedClipboard(normalized, visualOnly);
+            if (candidate.isEmpty()) return false;
+            SpatialActorAdmission.requireGraphDestination(world, candidate, -1, EditorDocumentType.GAME_OBJECT);
+            graph = candidate;
         } catch (IllegalArgumentException rejected) {
             canvas.showCompositionDiagnostic(rejected.getMessage());
             return false;
@@ -96,6 +103,7 @@ public final class ClipboardService {
         EntityGraph candidate;
         try {
             candidate = graphCaptureService.captureNormalizedClipboard(normalized);
+            SpatialActorAdmission.requireGraphDestination(world, candidate, -1, EditorDocumentType.GAME_OBJECT);
         } catch (IllegalArgumentException rejected) {
             canvas.showCompositionDiagnostic(rejected.getMessage());
             return false;
@@ -121,6 +129,31 @@ public final class ClipboardService {
         selectionService.clearSelection();
         pasteCount = 0;
         return true;
+    }
+
+    public boolean canPasteIntoSelection() {
+        var selection = selectionService.getSelectionSnapshot();
+        return hasContent() && selection.size == 1
+                && world.getMapper(GameObjectComponent.class).has(selection.first());
+    }
+
+    public void pasteIntoSelection(Stage stage) {
+        if (!canPasteIntoSelection()) return;
+        var source = graph;
+        var selection = selectionService.getSelectionSnapshot();
+        int attachment = editingContext.attachCount();
+        int count = pasteCount;
+        try {
+            var intent = graphInstantiationService.preparePasteInto(source, selection.first(),
+                    (count + 1) * PASTE_STEP_X, (count + 1) * PASTE_STEP_Y);
+            LightingConversionDialog.insert(stage, intent, "paste",
+                    () -> editingContext == canvas.getSceneEditorContext() && editingContext.isActive()
+                            && attachment == editingContext.attachCount() && source == graph && count == pasteCount
+                            && belongsToCurrentProject() && selection.equals(selectionService.getSelectionSnapshot()),
+                    this::selectPaste);
+        } catch (IllegalArgumentException | IllegalStateException rejected) {
+            canvas.showCompositionDiagnostic(rejected.getMessage());
+        }
     }
 
     public boolean paste() {
@@ -168,7 +201,11 @@ public final class ClipboardService {
                         dx,
                         dy,
                         "Paste");
-        if (result.createdIds().size == 0) {
+        return selectPaste(result);
+    }
+
+    private boolean selectPaste(EntityGraphInstantiationResult result) {
+        if (result.createdRootIds().size == 0) {
             return false;
         }
 

@@ -1983,6 +1983,37 @@ public class GenericEntityInitializer extends AbstractCommonInitializer {
     }
 
     /** Read-only checks on detached creation/clipboard candidates, without copying unrelated geometry. */
+    public boolean supportsObjectInsertion() {
+        return !hasParticleEmitter && tiledEntity == null;
+    }
+
+    /** Apply only the candidate fields to a private duplicate. Other authored data stays intact. */
+    public void prepareObjectInsertion(TransformComponent local, boolean convert,
+                                       games.pixscape.runtime.spatial.ActorSpatialRectangles rectangles) {
+        if (local != null) {
+            trX = local.x;
+            trY = local.y;
+            trRotationRad = local.rotationRad;
+            trScaleX = local.scaleX;
+            trScaleY = local.scaleY;
+            trOriginX = local.originX;
+            trOriginY = local.originY;
+        }
+        if (convert) {
+            if (hasPointLight || hasConeLight || !supportsObjectInsertion() || surfaceLighting.description != null
+                    || surfaceLighting.surface != SurfaceLightingComponent.Surface.GROUND
+                    || (metaKind != EntityKind.SPRITE && metaKind != EntityKind.ANIMATION)
+                    || !hasTextureRegion || !hasRenderMaterial) {
+                throw new IllegalArgumentException("Only image and animation Ground surfaces can be converted.");
+            }
+            surfaceLighting.surface = SurfaceLightingComponent.Surface.SPRITE;
+        }
+        if (rectangles != null) {
+            hasSpatialRepresentation = true;
+            actorSpatialRectangles = rectangles.copy();
+        }
+    }
+
     public boolean hasFootprint() {
         return spatialFootprint != null;
     }

@@ -11,6 +11,8 @@ import com.kotcrab.vis.ui.widget.VisScrollPane;
 import com.kotcrab.vis.ui.widget.VisTable;
 import games.pixscape.studio.document.SceneEditorDocument;
 import games.pixscape.studio.history.commands.ItemMovePreparation;
+import games.pixscape.studio.history.commands.SpatialLightingTransaction;
+import games.pixscape.studio.ui.modal.LightingConversionDialog;
 import games.pixscape.studio.ui.main.StudioApplicationAdapter;
 
 import java.util.*;
@@ -92,7 +94,27 @@ final class ItemTreeMoveController {
                 boolean apply = !event.isTouchFocusCancel() && valid() && plan != null;
                 ItemTreeMoveController.this.cancel();
                 // Refuse a stale projection, never replace it with an unseen result at release.
-                if (apply) owner.context().historyManager().execute(plan.command());
+                if (apply && !plan.isNoop()) {
+                    var context = owner.context();
+                    var selected = context.selectionService().getSelectionSnapshot();
+                    int attachment = context.attachCount();
+                    try {
+                        int parent = plan.destination().parentStableId();
+                        if (parent == 0 || !games.pixscape.studio.service.spatial.SpatialActorAdmission
+                                .hasFootprintOwner(context.world(), context.identityRegistry().findByStableId(parent))) {
+                            context.historyManager().execute(plan.command());
+                            return;
+                        }
+                        var change = SpatialLightingTransaction.move(plan);
+                        LightingConversionDialog.execute(app.getUiStage(), change, "move", context.historyManager(),
+                                () -> owner == app.getEditorDocumentManager().activeDocument()
+                                        && !owner.isClosed() && context.attachCount() == attachment
+                                        && selected.equals(context.selectionService().getSelectionSnapshot())
+                                        && app.getCanvas().getStudioEditingModeService().allowsWorldEditingActions());
+                    } catch (IllegalArgumentException | IllegalStateException failure) {
+                        app.getCanvas().showCompositionDiagnostic(failure.getMessage());
+                    }
+                }
             }
         });
     }
@@ -259,7 +281,7 @@ final class ItemTreeMoveController {
         int parent = target.parent.isLayerNode() ? 0 : ids.getStableId(target.parent.getEntityId());
         int layer = target.parent.isLayerNode() ? target.parent.getEntityId() : context.layerService().getEffectiveLayerEntity(target.parent.getEntityId());
         int anchor = target.anchor == null ? 0 : ids.getStableId(target.anchor.getEntityId());
-        return ItemMovePreparation.prepareRelative(document, sources, ids.getStableId(layer),
+        return ItemMovePreparation.prepareDrop(document, sources, ids.getStableId(layer),
                 parent, anchor, target.after);
     }
 

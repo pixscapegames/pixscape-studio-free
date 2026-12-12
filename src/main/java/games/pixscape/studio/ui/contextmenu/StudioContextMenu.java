@@ -771,6 +771,17 @@ public final class StudioContextMenu extends InputListener {
             }
         });
         menu.addItem(paste);
+        if (canPaste && clipboardService.canPasteIntoSelection()) {
+            MenuItem into = new MenuItem("Paste into Game Object");
+            into.addListener(new ClickListener() {
+                @Override
+                public void clicked(InputEvent event, float x, float y) {
+                    clipboardService.pasteIntoSelection(stage);
+                    event.handle();
+                }
+            });
+            menu.addItem(into);
+        }
 
         GameObjectAssetService.SelectionClassification gameObjectSelection =
                 gameObjectAssetService.classifySelection(selection);

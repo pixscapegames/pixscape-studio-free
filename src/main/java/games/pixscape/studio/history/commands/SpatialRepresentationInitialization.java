@@ -55,8 +55,10 @@ final class SpatialRepresentationInitialization {
         IntArray pending = new IntArray();
         IntArray result = new IntArray();
         pending.addAll(roots);
+        var visited = new com.badlogic.gdx.utils.IntSet();
         while (pending.size > 0) {
             int entity = pending.pop();
+            if (!visited.add(entity)) continue;
             result.add(entity);
             var identity = world.getMapper(PixscapeIdentityComponent.class).getSafe(entity, null);
             var descendants = children == null || identity == null ? null : children.get(identity.stableId);

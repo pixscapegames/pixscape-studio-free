@@ -42,6 +42,11 @@ public final class GameObjectHierarchyCommandSupport {
 
     static void requireReparentCandidate(World world, IdentityRegistry identities, int childEntityId,
                                          int parentEntityId, IntMap<IntArray> children) {
+        requireReparentCandidate(world, identities, childEntityId, parentEntityId, children, false);
+    }
+
+    static void requireReparentCandidate(World world, IdentityRegistry identities, int childEntityId,
+                                         int parentEntityId, IntMap<IntArray> children, boolean deferLighting) {
         requireActive(world, childEntityId, "child");
         requireActive(world, parentEntityId, "parent");
         TiledEntityRole.requireGenericMember(world, childEntityId);
@@ -66,8 +71,10 @@ public final class GameObjectHierarchyCommandSupport {
         GameObjectTransformMath.requirePositiveUniformParentScale(
                 world.getMapper(TransformComponent.class).get(parentEntityId));
         rejectCycle(world, identities, childEntityId, parentEntityId);
-        SpatialActorAdmission.requireLightingSubtree(world, childEntityId,
-                SpatialActorAdmission.authoredOwner(world, parentEntityId), children);
+        if (!deferLighting) {
+            SpatialActorAdmission.requireLightingSubtree(world, childEntityId,
+                    SpatialActorAdmission.authoredOwner(world, parentEntityId), children);
+        }
         requireProspectivePhysicsAncestry(world, identities, childEntityId, parentEntityId, children);
     }
 

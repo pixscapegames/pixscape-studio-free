@@ -75,9 +75,35 @@ public final class MoveItemsCommand implements Command, OutcomeAwareCommand {
         if (move.isNoop()) return CommandOutcome.NO_CHANGE;
         var world = move.world;
         var ids = move.owner.context().identityRegistry();
-        var indexes = world.getMapper(EntityIndexComponent.class);
         var dirty = world.getSystem(DirtyTrackerSystem.class);
-        representations.apply(undo);
+        try {
+            representations.apply(undo);
+            writeChanges(undo);
+            for (var change : move.changes) {
+                int entity = ids.findByStableId(change.before().stableId());
+                if (dirty != null) {
+                    dirty.geometry(entity, GeometryDirty.ALL);
+                    dirty.layer(entity);
+                    dirty.order(entity);
+                }
+                GameObjectHierarchyCommandSupport.notifyTransformChanged(entity,
+                        change.before().pose().component(), change.after().pose().component(), EventFlow.tag(this));
+            }
+            // Readers see the complete result. Source and destination layers both need a tree rebuild.
+            for (int layer : move.affectedLayerIndices())
+                EventFlow.i().publish(new EventFlow.EntityZOrderChanged(layer, EventFlow.tag(this)));
+        } catch (RuntimeException | Error failure) {
+            writeChanges(!undo);
+            representations.apply(!undo);
+            throw failure;
+        }
+        return CommandOutcome.APPLIED;
+    }
+
+    private void writeChanges(boolean undo) {
+        var world = move.world;
+        var ids = move.owner.context().identityRegistry();
+        var indexes = world.getMapper(EntityIndexComponent.class);
         // All targets and complete before/after states were checked above. No callbacks during writes.
         for (var change : move.changes) {
             var target = undo ? change.before() : change.after();
@@ -93,19 +119,5 @@ public final class MoveItemsCommand implements Command, OutcomeAwareCommand {
             index.layerIndex = target.storedLayer();
             index.zIndex = target.z();
         }
-        for (var change : move.changes) {
-            int entity = ids.findByStableId(change.before().stableId());
-            if (dirty != null) {
-                dirty.geometry(entity, GeometryDirty.ALL);
-                dirty.layer(entity);
-                dirty.order(entity);
-            }
-            GameObjectHierarchyCommandSupport.notifyTransformChanged(entity,
-                    change.before().pose().component(), change.after().pose().component(), EventFlow.tag(this));
-        }
-        // Readers see the complete result. Source and destination layers both need a tree rebuild.
-        for (int layer : move.affectedLayerIndices())
-            EventFlow.i().publish(new EventFlow.EntityZOrderChanged(layer, EventFlow.tag(this)));
-        return CommandOutcome.APPLIED;
     }
 }

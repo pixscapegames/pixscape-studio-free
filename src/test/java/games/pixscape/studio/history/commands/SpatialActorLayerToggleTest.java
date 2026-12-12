@@ -75,6 +75,24 @@ public class SpatialActorLayerToggleTest {
     }
 
     @Test
+    public void undoRefusesAConflictingFootprintRestoreAndLayerAloneKeepsGround() {
+        Fixture f = new Fixture();
+        int layer = f.addOrdinaryLayer("Actors");
+        f.layer(layer).spatialEnabled = true;
+        int actor = f.addSpatialPhysicsActor(0);
+        f.history.execute(f.toggle(layer, false));
+        var surface = f.world.getMapper(games.pixscape.runtime.component.SurfaceLightingComponent.class).create(actor);
+        surface.surface = games.pixscape.runtime.component.SurfaceLightingComponent.Surface.GROUND;
+        f.history.undo();
+        assertEquals(1, f.history.getCursor());
+        assertFalse(f.layer(layer).spatialEnabled);
+        f.history.execute(f.toggle(layer, true));
+        assertTrue(f.layer(layer).spatialEnabled);
+        assertFalse(f.world.getMapper(games.pixscape.runtime.component.spatial.SpatialFootprintComponent.class).has(actor));
+        assertEquals(games.pixscape.runtime.component.SurfaceLightingComponent.Surface.GROUND, surface.surface);
+    }
+
+    @Test
     public void secondOrdinarySpatialLayerIsRejectedWithoutPollutingHistory() {
         Fixture fixture = new Fixture();
         int first = fixture.addOrdinaryLayer("First");

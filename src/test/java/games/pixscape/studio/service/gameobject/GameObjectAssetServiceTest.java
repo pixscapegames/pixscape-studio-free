@@ -446,6 +446,42 @@ public class GameObjectAssetServiceTest {
             HistoryManager history = new HistoryManager(16);
             var service = new GameObjectAssetService(target, history, identities, null, null);
             var mapper = target.getMapper(SurfaceLightingComponent.class);
+            String saved = file.readString();
+            int parent = entity(target, 90, -1, true, 3, 0);
+            target.getMapper(EntityIndexComponent.class).get(parent).layerIndex = 0;
+            target.getMapper(LayerComponent.class).get(layer).spatialEnabled = true;
+            target.getMapper(games.pixscape.runtime.component.spatial.SpatialFootprintComponent.class).create(parent);
+            target.process();
+            identities.rebuild();
+            int next = meta.nextEntityStableId;
+            var intent = service.prepareInstanceInto(file, "lighting", parent, 10, 20);
+            Assert.assertEquals(1, intent.visuals().size());
+            Assert.assertEquals(next, meta.nextEntityStableId);
+            Assert.assertFalse(history.canUndo());
+            var nested = intent.accept().get();
+            target.process();
+            Assert.assertEquals(1, history.getCursor());
+            Assert.assertEquals(90, target.getMapper(GameObjectMemberComponent.class)
+                    .get(nested.sourceToCreated().get(1, -1)).parentStableId);
+            Assert.assertEquals(SurfaceLightingComponent.Surface.SPRITE, mapper.get(nested.sourceToCreated().get(2, -1)).surface);
+            history.undo();
+            target.process();
+            Assert.assertFalse(history.isDirty());
+            history.redo();
+            target.process();
+            Assert.assertEquals(SurfaceLightingComponent.Surface.SPRITE, mapper.get(nested.sourceToCreated().get(2, -1)).surface);
+            Assert.assertEquals(saved, file.readString());
+            Assert.assertEquals(2, nested.createdIds().size);
+            var late = service.prepareInstanceInto(file, "lighting", parent, 10, 20);
+            file.writeString(saved.replace("GROUND", "INVALID"), false);
+            Assert.assertThrows(RuntimeException.class, () -> service.loadGameObjectAsset(file));
+            Assert.assertThrows(IllegalArgumentException.class, () -> late.accept().get());
+            Assert.assertEquals(1, history.getCursor());
+            file.writeString(saved, false);
+            ground.shadowCaster = true;
+            Assert.assertThrows(RuntimeException.class, () -> new GameObjectAssetService(source).saveGameObject(file,
+                    new EntityGraphCaptureService(source).captureForGameObject(IntArray.with(root))));
+            Assert.assertEquals(saved, file.readString());
             for (int i = 0; i < 2; i++) {
                 var placed = service.instantiateGameObject(file, "lighting", 0, 10, 20);
                 target.process();

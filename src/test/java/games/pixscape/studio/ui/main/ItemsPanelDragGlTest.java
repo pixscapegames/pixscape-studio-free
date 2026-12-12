@@ -660,6 +660,107 @@ public class ItemsPanelDragGlTest {
     }
 
     @Test
+    public void groundDropAndClipboardPromptOnlyAtCommitInTheActiveDocument() throws Exception {
+        withStudio(900, (studio, temporary) -> {
+            var file = project(studio, temporary.child("lighting-conversion"));
+            addImage(file.parent(), "grass", 80, 60);
+            open(studio, file);
+            var context = studio.getSceneEditorContext();
+            var history = context.historyManager();
+            var world = context.world();
+            var canvas = studio.getCanvas();
+            var stage = studio.getUiStage();
+            history.execute(new games.pixscape.studio.history.commands.ToggleSpatialActorLayerCommand(
+                    world, history.historyIds(), context.layerService(), context.layerService().getFirstLayerEntity(), true));
+            int owner = item(studio, "Spatial group", 30);
+            int child = canvas.getEditorOps().createStandaloneSprite("grass.png", -60, 30, "Grass");
+            settle(studio);
+            history.execute(new games.pixscape.studio.history.commands.ToggleSpatialActorCommand(world,
+                    history.historyIds(), owner, true, true,
+                    new games.pixscape.runtime.component.spatial.SpatialFootprintComponent()));
+            history.execute(new games.pixscape.studio.history.commands.EditLightingSurfaceCommand(world,
+                    history.historyIds(), child, SurfaceLightingComponent.Surface.GROUND));
+            settle(studio);
+            var surfaces = world.getMapper(SurfaceLightingComponent.class);
+            click(studio, child);
+            var clipboard = canvas.getClipboardService();
+            assertTrue(clipboard.copySelection());
+            int cursor = history.getCursor();
+            for (String action : List.of("Cancel", "Convert and move")) {
+                var end = point(studio, tree(studio).findNode(owner), .5f);
+                begin(studio, child, end);
+                assertNotNull(plan(studio));
+                assertNull(stage.getRoot().findActor("lighting-conversion"));
+                release(studio, end);
+                finishDialogActions(studio);
+                assertEquals(0, parent(studio, child));
+                assertEquals(SurfaceLightingComponent.Surface.GROUND, surfaces.get(child).surface);
+                assertEquals(cursor, history.getCursor());
+                clickConversion(studio, action);
+            }
+            assertEquals(cursor + 1, history.getCursor());
+            assertEquals(context.identityRegistry().getStableId(owner), parent(studio, child));
+            assertEquals(SurfaceLightingComponent.Surface.SPRITE, surfaces.get(child).surface);
+            assertTrue(studio.undoActiveDocument());
+            settle(studio);
+            assertEquals(SurfaceLightingComponent.Surface.GROUND, surfaces.get(child).surface);
+            click(studio, owner);
+            assertTrue(clipboard.canPasteIntoSelection());
+            clipboard.pasteIntoSelection(stage);
+            finishDialogActions(studio);
+            assertEquals(cursor, history.getCursor());
+            assertTrue(history.canRedo());
+            clickConversion(studio, "Convert and paste");
+            int pasted = context.selectionService().getFirstSelectedEntityId();
+            assertEquals(cursor + 1, history.getCursor());
+            assertEquals(context.identityRegistry().getStableId(owner), parent(studio, pasted));
+            assertEquals(SurfaceLightingComponent.Surface.SPRITE, surfaces.get(pasted).surface);
+            assertTrue(clipboard.paste());
+            settle(studio);
+            int ordinary = context.selectionService().getFirstSelectedEntityId();
+            assertEquals(0, parent(studio, ordinary));
+            assertEquals(SurfaceLightingComponent.Surface.GROUND, surfaces.get(ordinary).surface);
+            assertEquals(SurfaceLightingComponent.Surface.GROUND, surfaces.get(child).surface);
+
+            int savedCursor = history.getCursor();
+            context.selectionService().selectOnly(owner);
+            clipboard.pasteIntoSelection(stage);
+            finishDialogActions(studio);
+            context.selectionService().selectOnly(child);
+            clickConversion(studio, "Convert and paste");
+            assertEquals(savedCursor, history.getCursor());
+            assertEquals(SurfaceLightingComponent.Surface.GROUND, surfaces.get(child).surface);
+            for (Actor actor : new com.badlogic.gdx.utils.Array<>(stage.getActors())) {
+                if (actor instanceof com.kotcrab.vis.ui.widget.VisDialog modal) modal.hide();
+            }
+            finishDialogActions(studio);
+
+            context.selectionService().selectOnly(owner);
+            clipboard.pasteIntoSelection(stage);
+            finishDialogActions(studio);
+            assertNotNull(stage.getRoot().findActor("lighting-conversion"));
+            open(studio, project(studio, temporary.child("replacement")));
+            assertNotSame(context, studio.getSceneEditorContext());
+            if (stage.getRoot().findActor("lighting-conversion") != null) {
+                clickConversion(studio, "Convert and paste");
+            }
+            assertFalse(studio.getSceneEditorContext().historyManager().canUndo());
+        });
+    }
+
+    private static void clickConversion(StudioApplicationAdapter studio, String text) {
+        Actor dialog = studio.getUiStage().getRoot().findActor("lighting-conversion");
+        assertNotNull(text, dialog);
+        Actor action = findButton(dialog, text);
+        assertNotNull(text, action);
+        var point = action.localToScreenCoordinates(new Vector2(action.getWidth() / 2, action.getHeight() / 2));
+        down(studio, point);
+        release(studio, point);
+        finishDialogActions(studio);
+        assertNull(studio.getUiStage().getRoot().findActor("lighting-conversion"));
+    }
+
+    @Test
     public void multipleReorderThenAttachDetachAndTransferCommitOnlyOnRelease() throws Exception {
         withStudio(900, (studio, root) -> {
             var file = project(studio, root.child("items"));

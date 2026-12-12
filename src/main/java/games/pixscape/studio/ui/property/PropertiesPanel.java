@@ -472,6 +472,7 @@ public class PropertiesPanel extends DockablePanel {
                 app.getSceneService()::getAnimationAssetMetas,
                 app.getAnimationAssetAuthoringService(),
                 MY_TAG, sceneContext.sceneMeta());
+        ctx.document = sceneContext;
         if (view == PendingView.SELECTION) {
             entityProperties = new EntityProperties(ctx, canvas.getAssetVisualResolver(),
                     app.getSceneService()::getImageAssetMetas, entity -> {
