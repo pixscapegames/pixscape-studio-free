@@ -192,6 +192,7 @@ tasks.register('studioShaderParameterGlSmoke', Test) {
 }
 
 tasks.register('distFat', Jar) {
+  dependsOn ':html-player:checkHtmlPreviewTemplate'
   dependsOn configurations.runtimeClasspath
   archiveClassifier = 'all'
   duplicatesStrategy = DuplicatesStrategy.EXCLUDE
@@ -211,6 +212,7 @@ tasks.register('distFat', Jar) {
 }
 
 tasks.named('jar', Jar).configure {
+  dependsOn ':html-player:checkHtmlPreviewTemplate'
   duplicatesStrategy = DuplicatesStrategy.EXCLUDE
 }
 
@@ -789,6 +791,7 @@ def releaseValidation = tasks.register('releaseValidation') {
   description = 'Certifies fresh JVM and mandatory desktop OpenGL tests; skipped suites fail validation.'
   dependsOn tasks.named('check')
   dependsOn ':html-player:check'
+  dependsOn ':html-player:checkHtmlPreviewTemplate'
   doLast {
     releaseSuites.each { suiteName ->
       def result = releaseResults[suiteName]

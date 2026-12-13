@@ -1,3 +1,5 @@
+import java.security.MessageDigest
+
 plugins {
   id 'java'
 }
@@ -106,11 +108,45 @@ tasks.register('compileGwt', JavaExec) {
   ]
 }
 
+def templateDir = rootProject.file('src/main/resources/html-preview-template')
+def templateStamp = file('template.sha256')
+
+// A snapshot can change without a version bump. Ignore ZIP dates and checkout line endings.
+def templateFingerprint = {
+  def runtime = configurations.gwtSources.files.find { it.name == "pixscape-runtime-${pixscapeRuntimeVersion}-sources.jar" }
+  if (!runtime) throw new GradleException('Missing Pixscape Runtime sources for the HTML player.')
+  def digest = MessageDigest.getInstance('SHA-256')
+  def hashTree = { tree ->
+    def entries = new TreeMap<String, File>()
+    tree.visit { if (!it.directory) entries[it.relativePath.pathString] = it.file }
+    entries.each { path, source ->
+      digest.update((path + '\u0000').getBytes('UTF-8'))
+      digest.update(source.getText('UTF-8').replace('\r\n', '\n').getBytes('UTF-8'))
+      digest.update((byte) 0)
+    }
+  }
+  hashTree(zipTree(runtime).matching { include '**/*.java', '**/*.gwt.xml' })
+  hashTree(fileTree('src/main') { include '**/*.java', '**/*.xml', '**/*.html', '**/*.js' })
+  hashTree(fileTree(templateDir) { include 'htmlplayer/*.js' })
+  digest.digest().encodeHex().toString()
+}
+
+tasks.register('checkHtmlPreviewTemplate') {
+  group = 'verification'
+  description = 'Verify that the embedded GWT player matches its sources and Runtime.'
+  mustRunAfter 'copyGwtDistToTemplate'
+  doLast {
+    if (!templateStamp.isFile() || templateStamp.getText('UTF-8').trim() != templateFingerprint()) {
+      throw new GradleException('Stale HTML preview template. Run buildHtmlPreviewTemplate and include the updated template and stamp.')
+    }
+  }
+}
+
 tasks.register('copyGwtDistToTemplate', Copy) {
   dependsOn 'compileGwt'
   duplicatesStrategy = DuplicatesStrategy.INCLUDE
 
-  def templateDir = rootProject.file('src/main/resources/html-preview-template')
+  outputs.file(templateStamp)
   def templateJsFiles = project.fileTree(templateDir) { include '**/*.js' }
 
   doFirst {
@@ -162,6 +198,7 @@ tasks.register('copyGwtDistToTemplate', Copy) {
 
   doLast {
     htmlPlayerLibreJs.wrapJavaScriptFiles(templateJsFiles)
+    templateStamp.setText(templateFingerprint() + '\n', 'UTF-8')
   }
 }
 

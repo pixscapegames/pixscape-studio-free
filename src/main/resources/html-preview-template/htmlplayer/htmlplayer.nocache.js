@@ -367,8 +367,8 @@ function htmlplayer(){
     }
     var strongName;
     try {
-      unflattenKeylistIntoAnswers(['gecko1_8'], 'AD9612EDFBB4BEDD7A809297CF26C8A9');
-      unflattenKeylistIntoAnswers(['safari'], 'AD9612EDFBB4BEDD7A809297CF26C8A9' + ':1');
+      unflattenKeylistIntoAnswers(['gecko1_8'], '5AD7702B5A378AD2D4708773F15F049E');
+      unflattenKeylistIntoAnswers(['safari'], '5AD7702B5A378AD2D4708773F15F049E' + ':1');
       strongName = answers[computePropValue('user.agent')];
       var idx = strongName.indexOf(':');
       if (idx != -1) {

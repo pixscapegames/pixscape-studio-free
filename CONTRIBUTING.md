@@ -44,6 +44,12 @@ HTML player JavaScript must keep the Apache-2.0 SPDX notice and LibreJS
 `buildHtmlPreviewTemplate` so generated GWT JavaScript is wrapped
 automatically, and run `checkHtmlPlayerLibreJsLicenses` before release.
 
+Regenerate the template after changing player or Runtime sources, including
+snapshot updates. Include the generated `html-player/template.sha256` with
+the template. Packaging and `releaseValidation` run
+`:html-player:checkHtmlPreviewTemplate` against the resolved Runtime sources,
+the player sources and the generated JavaScript.
+
 ## Issues and Pull Requests
 
 GitHub Issues are used for reproducible technical bugs in Pixscape Studio Free.
