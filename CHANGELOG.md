@@ -3,6 +3,11 @@
 
 ## [0.4.3-SNAPSHOT]
 
+* Retired standalone particle previews release their sprite references after the live effect moves to the packed atlas.
+
+* Legacy receivers and ambient contributions use packed colors when available and preserve standalone previews during repacking.
+* Studio chooses packed or standalone shadow textures per light and keeps previews visible across repacking.
+
 ### Compatibility
 * Uses Runtime `0.2.5-SNAPSHOT`, scene schema 8, Game Object definition schema 7, Runtime fragment schema 6, asset catalog 4 and tileset profiles 3. Older formats are rejected without historical readers, conversion or migration.
 * Occlusion zones now use normalized image-local storage and are edited in logical image pixels. Existing files using the previous rectangle coordinates must be adapted explicitly.

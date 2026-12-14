@@ -76,7 +76,7 @@ final class StudioForwardLightingRenderer extends ForwardLightingRenderer {
      * Missing packed resources remain invalid in Runtime; Studio can resolve a live preview.
      */
     private static boolean standalone(int entity, int handle, TextureArrayBundle bundle) {
-        if (bundle.handle2layer.containsKey(handle)) {
+        if (bundle != null && bundle.handle2layer.containsKey(handle)) {
             ForwardAdmission.validateTexture(entity, handle, bundle);
             return false;
         }
@@ -98,7 +98,9 @@ final class StudioForwardLightingRenderer extends ForwardLightingRenderer {
 
     @Override
     protected void admitWorld(World world, TextureArrayBundle bundle) {
-        ForwardAdmission.validateBundle(bundle);
+        if (bundle != null) {
+            ForwardAdmission.validateBundle(bundle);
+        }
         var entities = world.getAspectSubscriptionManager().get(Aspect.all(RenderMaterialComponent.class)).getEntities();
         var materials = world.getMapper(RenderMaterialComponent.class);
         var repeats = world.getMapper(RenderRepeatComponent.class);
@@ -135,7 +137,9 @@ final class StudioForwardLightingRenderer extends ForwardLightingRenderer {
 
     @Override
     protected void admitQueue(FrameRenderQueue q, TextureArrayBundle bundle, boolean normals) {
-        ForwardAdmission.validateBundle(bundle);
+        if (bundle != null) {
+            ForwardAdmission.validateBundle(bundle);
+        }
         if (q.lighting.diagnostic != 0)
             throw new LightingAdmissionException("Forward lighting requires normal rendering; select the reference for historical diagnostics");
         if (q.lighting.lights.size > 1)
@@ -176,7 +180,7 @@ final class StudioForwardLightingRenderer extends ForwardLightingRenderer {
             int layer = q.layerIndex[i];
             if (layers.maxLayerIndex() >= 0 && (layer < 0 || layer > layers.maxLayerIndex() || !layers.enabled[layer]))
                 continue;
-            int handle = q.textureHandle[i], colorLayer = published.handle2layer.get(handle, -1);
+            int handle = q.textureHandle[i], colorLayer = published == null ? -1 : published.handle2layer.get(handle, -1);
             if (colorLayer < 0) {
                 if (boundPreview != handle) {
                     flush();

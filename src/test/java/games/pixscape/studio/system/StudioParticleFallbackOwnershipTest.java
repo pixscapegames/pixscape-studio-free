@@ -3,6 +3,8 @@ package games.pixscape.studio.system;
 import com.artemis.World;
 import com.artemis.WorldConfiguration;
 import com.badlogic.gdx.graphics.Texture;
+import com.badlogic.gdx.graphics.g2d.Sprite;
+import games.pixscape.runtime.particle.ParticleEmitter;
 import com.badlogic.gdx.utils.IntMap;
 import com.badlogic.gdx.utils.ObjectMap;
 import games.pixscape.runtime.particle.ParticleEffect;
@@ -119,6 +121,24 @@ public class StudioParticleFallbackOwnershipTest {
         template.dispose();
 
         assertEquals(2, template.textureDisposeCalls);
+    }
+
+    @Test
+    public void retirementDropsSpriteReferencesWithoutClearingAnOutstandingCopy() throws Exception {
+        CountingFallbackTemplate template = new CountingFallbackTemplate();
+        ParticleEmitter emitter = new ParticleEmitter();
+        emitter.setMaxParticleCount(1);
+        Sprite borrowed = allocate(Sprite.class);
+        emitter.getSprites().add(borrowed);
+        template.getEmitters().add(emitter);
+        ParticleEffect copy = new ParticleEffect(template);
+
+        template.dispose();
+        template.dispose();
+
+        assertTrue(emitter.getSprites().isEmpty());
+        assertSame(borrowed, copy.getEmitters().first().getSprites().first());
+        assertEquals(0, template.textureDisposeCalls);
     }
 
     private static StudioParticleFallbackSystem system() {

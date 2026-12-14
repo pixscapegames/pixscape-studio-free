@@ -20,6 +20,12 @@ import java.util.concurrent.ExecutorService;
 import java.util.function.LongSupplier;
 
 public final class AtlasStudioService extends AtlasRuntimeService {
+    @Override
+    protected boolean usesStandardPublicationRevisions() {
+        // Prepared uploads are published through the inherited publication path.
+        return true;
+    }
+
 
     private final WorldCanvas canvas;
     private final SceneAtlasInputService inputService = new SceneAtlasInputService();

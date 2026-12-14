@@ -1,5 +1,7 @@
 package games.pixscape.studio.batch;
 
+import games.pixscape.runtime.render.batch.VertexColors;
+
 import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.graphics.*;
 import com.badlogic.gdx.graphics.glutils.ShaderProgram;
@@ -24,7 +26,7 @@ public final class MeshBatchStudio implements MetricsBatch {
 
     private ShaderProgram shader = null;
     private Texture texture = null;
-    private float cr = 1f, cg = 1f, cb = 1f, ca = 1f;
+    private final VertexColors colors = new VertexColors();
 
     private boolean blendingEnabled = false;
     private int blendSrc = GL20.GL_SRC_ALPHA;
@@ -68,19 +70,22 @@ public final class MeshBatchStudio implements MetricsBatch {
 
     @Override
     public void setColor(float r, float g, float b, float a) {
-        this.cr = r;
-        this.cg = g;
-        this.cb = b;
-        this.ca = a;
+        colors.set(r, g, b, a);
     }
 
     @Override
     public void setPackedColor(float packed) {
-        int bits = Float.floatToRawIntBits(packed);
-        this.cr = (bits & 0xff) / 255f;
-        this.cg = ((bits >>> 8) & 0xff) / 255f;
-        this.cb = ((bits >>> 16) & 0xff) / 255f;
-        this.ca = ((bits >>> 24) & 0xff) / 255f;
+        int bits = com.badlogic.gdx.utils.NumberUtils.floatToRawIntBits(packed);
+        colors.set((bits & 255) / 255f, ((bits >>> 8) & 255) / 255f,
+                ((bits >>> 16) & 255) / 255f, (bits >>> 24) / 255f);
+    }
+
+    @Override
+    public void setPackedColors(float c1, float c2, float c3, float c4) {
+        colors.packed(0, c1);
+        colors.packed(1, c2);
+        colors.packed(2, c3);
+        colors.packed(3, c4);
     }
 
     @Override
@@ -123,13 +128,13 @@ public final class MeshBatchStudio implements MetricsBatch {
                         float x1, float y1, float x2, float y2, float x3, float y3, float x4, float y4,
                         float u, float v, float u2, float v2,
                         RenderStats stats) {
-        drawTex(tex, x1, y1, x2, y2, x3, y3, x4, y4, u, v, u2, v2, v2, v, v, v2, stats);
+        drawTex(tex, x1, y1, x2, y2, x3, y3, x4, y4, u, v, u2, v2, u, v2, u, v, u2, v, u2, v2, stats);
     }
 
     public void drawTex(Texture tex,
                         float x1, float y1, float x2, float y2, float x3, float y3, float x4, float y4,
                         float u, float v, float u2, float v2,
-                        float blV, float tlV, float trV, float brV, RenderStats stats) {
+                        float blU, float blV, float tlU, float tlV, float trU, float trV, float brU, float brV, RenderStats stats) {
         if (tex != texture) {
             flush(stats);
             texture = tex;
@@ -142,42 +147,30 @@ public final class MeshBatchStudio implements MetricsBatch {
         // BL -> (u, v2)
         verts[o++] = x1;
         verts[o++] = y1;
-        verts[o++] = u;
+        verts[o++] = blU;
         verts[o++] = blV;
-        verts[o++] = cr;
-        verts[o++] = cg;
-        verts[o++] = cb;
-        verts[o++] = ca;
+        o = colors.write(verts, o, 0);
 
         // TL -> (u, v)
         verts[o++] = x2;
         verts[o++] = y2;
-        verts[o++] = u;
+        verts[o++] = tlU;
         verts[o++] = tlV;
-        verts[o++] = cr;
-        verts[o++] = cg;
-        verts[o++] = cb;
-        verts[o++] = ca;
+        o = colors.write(verts, o, 1);
 
         // TR -> (u2, v)
         verts[o++] = x3;
         verts[o++] = y3;
-        verts[o++] = u2;
+        verts[o++] = trU;
         verts[o++] = trV;
-        verts[o++] = cr;
-        verts[o++] = cg;
-        verts[o++] = cb;
-        verts[o++] = ca;
+        o = colors.write(verts, o, 2);
 
         // BR -> (u2, v2)
         verts[o++] = x4;
         verts[o++] = y4;
-        verts[o++] = u2;
+        verts[o++] = brU;
         verts[o++] = brV;
-        verts[o++] = cr;
-        verts[o++] = cg;
-        verts[o++] = cb;
-        verts[o++] = ca;
+        o = colors.write(verts, o, 3);
 
         vertCount = o;
         quadCount++;
@@ -188,16 +181,16 @@ public final class MeshBatchStudio implements MetricsBatch {
                      float x1, float y1, float x2, float y2, float x3, float y3, float x4, float y4,
                      float u, float v, float u2, float v2,
                      RenderStats stats) {
-        draw(textureHandle, x1, y1, x2, y2, x3, y3, x4, y4, u, v, u2, v2, v2, v, v, v2, stats);
+        draw(textureHandle, x1, y1, x2, y2, x3, y3, x4, y4, u, v, u2, v2, u, v2, u, v, u2, v, u2, v2, stats);
     }
 
     @Override
     public void draw(int textureHandle,
                      float x1, float y1, float x2, float y2, float x3, float y3, float x4, float y4,
                      float u, float v, float u2, float v2,
-                     float blV, float tlV, float trV, float brV, RenderStats stats) {
+                     float blU, float blV, float tlU, float tlV, float trU, float trV, float brU, float brV, RenderStats stats) {
         Texture tex = TextureRegistry.getByHandle(textureHandle);
-        drawTex(tex, x1, y1, x2, y2, x3, y3, x4, y4, u, v, u2, v2, blV, tlV, trV, brV, stats);
+        drawTex(tex, x1, y1, x2, y2, x3, y3, x4, y4, u, v, u2, v2, blU, blV, tlU, tlV, trU, trV, brU, brV, stats);
     }
 
     @Override
@@ -253,7 +246,7 @@ public final class MeshBatchStudio implements MetricsBatch {
         quadCount = 0;
         shader = null;
         texture = null;
-        cr = cg = cb = ca = 1f;
+        colors.set(1f, 1f, 1f, 1f);
         blendingEnabled = false;
         Gdx.gl.glActiveTexture(GL20.GL_TEXTURE0);
         Gdx.gl.glDepthMask(true);

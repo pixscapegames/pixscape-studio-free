@@ -403,6 +403,8 @@ public class StudioLightCompositionGlSmokeTest {
                     int two = pixel.get(0) & 255;
                     Assert.assertTrue("Independent light must increase contribution", two > one);
                     light.quality = 2;
+                    // This hand-built world has no LightingGeometrySystem to publish the shadow frame.
+                    submit.lightingRenderer().prepareFrame(q.lighting);
                     Gdx.gl.glClear(GL20.GL_COLOR_BUFFER_BIT);
                     submit.beginFrameSubmission();
                     try {

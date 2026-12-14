@@ -45,6 +45,8 @@ final class StudioForwardFallbackGlCheck {
         AtlasRuntimeService.TextureArrayBundle old = AtlasRuntimeService.buildTextureArrayFromTextures(Array.with(back, front), 1, 1, GLCaps.detect());
         AtlasRuntimeService.TextureArrayBundle packed = AtlasRuntimeService.buildTextureArrayFromTextures(Array.with(back, front, first, second), 1, 1, GLCaps.detect());
         try {
+            shadowPublications();
+            independentPasses(old, packed, back, first, front);
             for (boolean normals : new boolean[]{true, false})
                 for (boolean forward : new boolean[]{true, false}) {
                     try (Fixture f = new Fixture(old, first, forward, normals)) {
@@ -151,6 +153,219 @@ final class StudioForwardFallbackGlCheck {
             }
             ShaderRegistry.disposeAll();
         }
+    }
+
+
+    private static void independentPasses(AtlasRuntimeService.TextureArrayBundle old,
+                                          AtlasRuntimeService.TextureArrayBundle packed,
+                                          Texture back, Texture preview, Texture front) {
+        try (Fixture f = new Fixture(old, preview, false, false)) {
+            f.q.lighting.entities.put(f.entity, surface());
+            f.q.lighting.lights.add(shadowLight(0));
+            f.q.lighting.casters.add(blocker(back, 0, 32, 1));
+            fill(f, back, preview, front, FrameRenderQueue.SOURCE_ECS, 1, false);
+            // The standalone receiver precedes the first exemption. E only samples the packed front.
+            f.q.ignoreAmbientLighting[2] = true;
+            byte[] expected = strategies(f, packed, true, true, false);
+            equal("Standalone receiver only", expected, strategies(f, old, false, true, false));
+            Assert.assertEquals(1, f.submit.lightingRenderer().arrayShadowLights);
+            equal("No published array", expected, strategies(f, null, false, false, true));
+            // An additive preview is excluded from receivers but remains between two packed E entries.
+            f.q.blend[1] = 4;
+            f.q.ignoreAmbientLighting[0] = f.q.ignoreAmbientLighting[1] = true;
+            byte[] mixed = strategies(f, old, true, true, true);
+            equal("Ordered E segments", mixed, strategies(f, packed, true, true, false));
+            f.q.layerIndex[1] = 42;
+            strategies(f, old, true, true, false);
+            f.q.layerIndex[1] = 0;
+            f.batch.setTextureArrayBundle(packed);
+            f.submit.beginFrameSubmission();
+            try {
+                Assert.assertThrows(LightingAdmissionException.class, () -> f.world.process());
+            } finally {
+                f.submit.endFrameSubmission();
+            }
+            equal("Reprepared publication", mixed, strategies(f, packed, true, true, false));
+
+            // Keep a packed material replay between two previews. Only the middle entry has an atlas shader.
+            f.q.clear();
+            add(f, preview, FrameRenderQueue.SOURCE_VFX, 1, 0, 40, 0);
+            add(f, back, FrameRenderQueue.SOURCE_ECS, 1, 8, 56, f.entity);
+            add(f, preview, FrameRenderQueue.SOURCE_VFX, 1, 24, 64, 0);
+            f.q.shader[1] = ShaderRegistry.indexOf("glow_pulse");
+            Assert.assertTrue(ShaderRegistry.isUnlit(f.q.shader[1]));
+            f.q.ignoreAmbientLighting[0] = true;
+            byte[] exemptPreview = f.render(old);
+            equal("Packed Unlit replay between previews", f.render(packed), exemptPreview);
+            // Isolate E from the receiver mask, which depends on the authored shader.
+            f.q.lighting.lights.clear();
+            byte[] explicit = f.render(old);
+            f.q.ignoreAmbientLighting[0] = false;
+            Assert.assertFalse(java.util.Arrays.equals(explicit, f.render(old)));
+            f.q.shader[0] = f.q.shader[1];
+            Assert.assertTrue(games.pixscape.runtime.render.AmbientContributionRenderer.ignoresAmbient(f.q, 0));
+            equal("Standalone Unlit keeps the ambient exemption", explicit, f.render(old));
+        }
+    }
+
+    private static byte[] strategies(Fixture f, AtlasRuntimeService.TextureArrayBundle bundle,
+                                     boolean arrayReceiver, boolean arrayAmbient, boolean classicAmbient) {
+        GL30 gl = Gdx.gl30;
+        boolean[] draws = new boolean[4];
+        Gdx.gl = Gdx.gl20 = Gdx.gl30 = (GL30) java.lang.reflect.Proxy.newProxyInstance(GL30.class.getClassLoader(),
+                new Class[]{GL30.class}, (proxy, method, args) -> {
+                    if (method.getName().equals("glDrawArrays") || method.getName().equals("glDrawElements")) {
+                        var id = BufferUtils.newIntBuffer(1);
+                        gl.glGetIntegerv(GL20.GL_CURRENT_PROGRAM, id);
+                        if (gl.glGetUniformLocation(id.get(0), "u_quality") >= 0) {
+                            draws[gl.glGetUniformLocation(id.get(0), "u_colorArray") >= 0 ? 0 : 1] = true;
+                        } else if (gl.glGetUniformLocation(id.get(0), "u_ambientArray") >= 0) {
+                            draws[2] = true;
+                        } else if (gl.glGetUniformLocation(id.get(0), "u_tex3") >= 0
+                                && gl.glGetAttribLocation(id.get(0), "a_flags") >= 0
+                                && gl.glGetUniformLocation(id.get(0), "u_entityParams") < 0) {
+                            draws[3] = true;
+                        }
+                    }
+                    return method.invoke(gl, args);
+                });
+        try {
+            byte[] pixels = f.render(bundle);
+            Assert.assertArrayEquals(new boolean[]{arrayReceiver, !arrayReceiver, arrayAmbient, classicAmbient}, draws);
+            return pixels;
+        } finally {
+            Gdx.gl = Gdx.gl20 = Gdx.gl30 = gl;
+        }
+    }
+
+    /** Asymmetric previews and publications use the same UVs but opposite alpha silhouettes. */
+    private static void shadowPublications() throws Exception {
+        Texture original = silhouette(0), replacement = silhouette(8);
+        var old = AtlasRuntimeService.buildTextureArrayFromTextures(Array.with(original), 16, 16, GLCaps.detect());
+        var next = AtlasRuntimeService.buildTextureArrayFromTextures(Array.with(replacement, original), 16, 16, GLCaps.detect());
+        try {
+            for (boolean forward : new boolean[]{true, false}) {
+                try (Fixture f = new Fixture(null, original, forward, false)) {
+                    f.q.lighting.entities.put(f.entity, surface());
+                    LightingFrame.Light light = shadowLight(0);
+                    f.q.lighting.lights.add(light);
+                    LightingFrame.Caster front = blocker(original, 0, 32, 1);
+                    f.q.lighting.casters.add(front);
+                    LightingFrame.Caster back = blocker(original, 0, 16, 99);
+                    back.texture = TextureRegistry.WHITE_HANDLE;
+                    f.q.lighting.casters.add(back);
+                    add(f, original, FrameRenderQueue.SOURCE_ECS, 1, 8, 56, f.entity);
+                    for (int quality : new int[]{1, 2}) {
+                        light.quality = quality;
+                        f.q.ignoreAmbientLighting[0] = !forward && quality == 2;
+                        front.texture = f.q.textureHandle[0] = TextureRegistry.handleOf(original);
+                        byte[] before = checkShadow(f, null, false, 32);
+                        // A second preview is in range but outside the two center probes.
+                        f.q.lighting.casters.add(blocker(replacement, 80, 32, 7));
+                        checkShadow(f, null, false, 32);
+                        checkShadow(f, old, false, 32);
+                        f.q.lighting.casters.pop();
+                        Assert.assertArrayEquals(before, checkShadow(f, old, true, 32));
+                        front.texture = f.q.textureHandle[0] = TextureRegistry.handleOf(replacement);
+                        byte[] pending = checkShadow(f, old, false, -32);
+                        Assert.assertFalse(java.util.Arrays.equals(before, pending));
+                        // Each half of the canvas must switch coverage with the sampled shadow identity.
+                        for (int x : new int[]{16, 48}) {
+                            int pixel = (16 * 64 + x) * 4;
+                            Assert.assertNotEquals(before[pixel], pending[pixel]);
+                        }
+                        // Pending and rejected candidates keep the published snapshot and fresh preview.
+                        Assert.assertArrayEquals(pending, checkShadow(f, old, false, -32));
+                        Assert.assertArrayEquals(pending, checkShadow(f, next, true, -32));
+                        Assert.assertArrayEquals(pending, checkShadow(f, null, false, -32));
+                    }
+                    front.texture = TextureRegistry.INVALID_HANDLE;
+                    Assert.assertThrows(LightingAdmissionException.class, () -> f.submit.lightingRenderer().prepareFrame(f.q.lighting));
+                    // A visible standalone receiver and an out-of-range caster cannot demote light A.
+                    front.texture = TextureRegistry.handleOf(original);
+                    f.q.lighting.casters.add(blocker(replacement, 630, 32, 7));
+                    checkShadow(f, old, true, 32);
+                    if (!forward) {
+                        f.q.lighting.lights.add(shadowLight(200));
+                        f.render(old);
+                        Assert.assertEquals(1, f.submit.lightingRenderer().arrayShadowLights);
+                        Assert.assertEquals(1, f.submit.lightingRenderer().classicShadowLights);
+                        Assert.assertEquals(24, f.submit.lightingRenderer().shadowDraws);
+                    }
+                }
+            }
+        } finally {
+            old.textureArray.dispose();
+            next.textureArray.dispose();
+            for (Texture image : new Texture[]{original, replacement}) {
+                TextureRegistry.release(image);
+                image.getTextureData().consumePixmap().dispose();
+                image.dispose();
+            }
+        }
+    }
+
+    private static Texture silhouette(int x) {
+        Pixmap pixels = new Pixmap(16, 16, Pixmap.Format.RGBA8888);
+        pixels.setColor(Color.WHITE);
+        pixels.fillRectangle(x, 0, 8, 16);
+        Texture page = new Texture(pixels);
+        page.setFilter(Texture.TextureFilter.Linear, Texture.TextureFilter.Linear);
+        return page;
+    }
+
+    private static LightingFrame.Light shadowLight(float x) {
+        LightingFrame.Light light = new LightingFrame.Light();
+        light.x = x;
+        light.z = 64;
+        light.radius = 250;
+        light.falloff = light.intensity = light.r = light.g = light.b = 1;
+        light.resolution = 256;
+        light.quality = 1;
+        return light;
+    }
+
+    private static LightingFrame.Caster blocker(Texture page, float x, float z, int group) {
+        LightingFrame.Caster caster = new LightingFrame.Caster();
+        caster.texture = TextureRegistry.handleOf(page);
+        caster.u2 = caster.v2 = 1;
+        caster.surface = surface();
+        caster.surface.shadowGroupId = group;
+        float[] v = caster.surface.vertices;
+        for (int i = 0; i < v.length; i += 8) {
+            v[i] = x + 32 * v[i + 3] - 16;
+            v[i + 1] = 32 * v[i + 4] - 16;
+            v[i + 2] = z;
+        }
+        caster.bounds();
+        return caster;
+    }
+
+    private static byte[] checkShadow(Fixture f, AtlasRuntimeService.TextureArrayBundle bundle,
+                                      boolean array, int offset) throws Exception {
+        byte[] image = f.render(bundle);
+        LightingRenderer renderer = f.submit.lightingRenderer();
+        Assert.assertEquals(array ? 1 : 0, renderer.arrayShadowLights);
+        Assert.assertEquals(array ? 0 : 1, renderer.classicShadowLights);
+        Assert.assertEquals(1, sample(renderer, "atlas", 1, offset), .001f);
+        Assert.assertEquals(99, sample(renderer, "atlas", 1, -offset), .001f);
+        Assert.assertEquals(.132f, sample(renderer, "atlas", 0, offset), .005f);
+        Assert.assertEquals(.198f, sample(renderer, "secondAtlas", 0, offset), .005f);
+        Assert.assertEquals(0, renderer.twoDepthShadowUploads);
+        return image;
+    }
+
+    private static float sample(LightingRenderer renderer, String field, int attachment, int offset) throws Exception {
+        var member = LightingRenderer.class.getDeclaredField(field);
+        member.setAccessible(true);
+        var target = (com.badlogic.gdx.graphics.glutils.FrameBuffer) member.get(renderer);
+        var pixel = BufferUtils.newFloatBuffer(1);
+        Gdx.gl.glBindFramebuffer(GL20.GL_FRAMEBUFFER, target.getFramebufferHandle());
+        Gdx.gl30.glReadBuffer(GL30.GL_COLOR_ATTACHMENT0 + attachment);
+        Gdx.gl.glReadPixels(640 + offset, 384, 1, 1, GL30.GL_RED, GL20.GL_FLOAT, pixel);
+        Gdx.gl30.glReadBuffer(GL30.GL_COLOR_ATTACHMENT0);
+        Gdx.gl.glBindFramebuffer(GL20.GL_FRAMEBUFFER, 0);
+        return pixel.get(0);
     }
 
     static void suppliedMaterials() {
@@ -309,6 +524,7 @@ final class StudioForwardFallbackGlCheck {
             batch.setTextureArrayBundle(bundle);
             LayerStateSOA layers = new LayerStateSOA(1);
             layers.enabled[0] = true;
+            layers.touchLayerIndex(0);
             OrthographicCamera cam = new OrthographicCamera(64, 32);
             cam.position.set(32, 16, 0);
             cam.update();

@@ -164,6 +164,10 @@ public class StudioParticleFallbackReadinessTest {
             assertNotNull(standalone);
             assertFalse(runtimeSystem.isPrepared("main", "fire.p"));
 
+            // The probe reports the classic atlas early. Native preparation needs the published catalogue.
+            assertFalse(atlasService.hasCatalogue("main"));
+            atlasService.loadBorrowed("main", atlasService.atlas);
+            assertTrue(atlasService.hasCatalogue("main"));
             runtimeSystem.prepareRuntimeAvailability("main", new com.badlogic.gdx.utils.Array<>());
             world.process();
 
@@ -286,4 +290,43 @@ public class StudioParticleFallbackReadinessTest {
             this.y = y;
         }
     }
+
+    @Test
+    public void standaloneParticleUsesFinalSizeAndEditorCamera() throws Exception {
+        com.badlogic.gdx.utils.GdxNativesLoader.load();
+        Fixture fixture = new Fixture(false);
+        var camera = new com.badlogic.gdx.graphics.OrthographicCamera();
+        camera.setToOrtho(false, 128, 96);
+        var view = new games.pixscape.runtime.render.WorldRenderView();
+        view.capture(camera);
+        fixture.vfxState.admission.configure(view,
+                new games.pixscape.runtime.render.IdentityLayerDisplayOffsetResolver(), null, 16384);
+        // Model the already resolved standalone handle without requiring a GL context.
+        Field handle = StudioParticleFallbackSystem.class.getDeclaredField("lastTexHandle");
+        handle.setAccessible(true);
+        handle.setInt(fixture.system, 1);
+        ParticleEmitter emitter = new ParticleEmitter();
+        emitter.setMaxParticleCount(2);
+        for (int i = 0; i < 2; i++) {
+            emitter.particles[i] = new ParticleEmitter.Particle(new Sprite());
+            emitter.particles[i].setBounds(i == 0 ? 500 : 130, 40, 8, 8);
+            emitter.getActiveArray()[i] = true;
+        }
+        ParticleEffect effect = new ParticleEffect();
+        effect.getEmitters().add(emitter);
+        ParticleOverridesComponent override = new ParticleOverridesComponent();
+        override.sizeMul = 3;
+        Method collect = StudioParticleFallbackSystem.class.getDeclaredMethod("collectEffect",
+                ParticleEffect.class, int.class, int.class, ParticleOverridesComponent.class, int.class, boolean.class);
+        collect.setAccessible(true);
+        collect.invoke(fixture.system, effect, 0, 0, override, 27, true);
+        assertEquals(1, fixture.vfxState.activeCount);
+        assertEquals(122f, fixture.vfxState.x1[0], 0);
+        camera.zoom = .5f;
+        view.capture(camera);
+        fixture.vfxState.clearFrame();
+        collect.invoke(fixture.system, effect, 0, 0, override, 27, true);
+        assertEquals(0, fixture.vfxState.activeCount);
+    }
+
 }

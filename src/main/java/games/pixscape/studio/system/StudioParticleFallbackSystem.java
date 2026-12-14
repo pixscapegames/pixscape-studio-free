@@ -8,13 +8,10 @@ import com.artemis.annotations.SkipWire;
 import com.artemis.utils.IntBag;
 import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.files.FileHandle;
-import com.badlogic.gdx.graphics.Color;
 import com.badlogic.gdx.graphics.OrthographicCamera;
 import com.badlogic.gdx.graphics.Texture;
 import com.badlogic.gdx.graphics.g2d.Batch;
-import com.badlogic.gdx.graphics.g2d.Sprite;
 import com.badlogic.gdx.graphics.g2d.TextureAtlas;
-import com.badlogic.gdx.math.collision.BoundingBox;
 import com.badlogic.gdx.utils.*;
 import games.pixscape.runtime.component.*;
 import games.pixscape.runtime.particle.ParticleEffect;
@@ -39,7 +36,6 @@ public final class StudioParticleFallbackSystem extends BaseSystem implements Pr
     private static final String TAG = "StudioParticleFallbackSystem";
 
     private final VfxRenderState vfxState;
-    private final OrthographicCamera camera;
     private final AtlasRuntimeService atlasStudioService;
     private final ParticleAtlasReadinessCache atlasReadiness;
     private final int defaultShaderIdx;
@@ -92,7 +88,6 @@ public final class StudioParticleFallbackSystem extends BaseSystem implements Pr
                                  int defaultShaderIdx,
                                  ParticleAtlasReadinessCache atlasReadiness) {
         this.vfxState = vfxState;
-        this.camera = camera;
         this.atlasStudioService = atlasStudioService;
         this.effectsRoot = effectsRoot;
         this.imagesRoot = imagesRoot;
@@ -272,8 +267,6 @@ public final class StudioParticleFallbackSystem extends BaseSystem implements Pr
 
             fx.update(world.getDelta());
 
-            if (!isEffectVisible(fx)) continue;
-
             ParticleOverridesComponent ov =
                     mOverrides != null ? mOverrides.getSafe(e, null) : null;
 
@@ -399,7 +392,7 @@ public final class StudioParticleFallbackSystem extends BaseSystem implements Pr
         }
     }
 
-    private void pushParticle(Sprite sprite,
+    private void pushParticle(ParticleEmitter.Particle sprite,
                               int blendId,
                               int layerIndex,
                               int zIndex,
@@ -430,33 +423,6 @@ public final class StudioParticleFallbackSystem extends BaseSystem implements Pr
             y4 = cy + (y4 - cy) * sizeMul;
         }
 
-        float uMin = Math.min(Math.min(u1, u2), Math.min(u3, u4));
-        float uMax = Math.max(Math.max(u1, u2), Math.max(u3, u4));
-        float vMin = Math.min(Math.min(vv1, vv2), Math.min(vv3, vv4));
-        float vMax = Math.max(Math.max(vv1, vv2), Math.max(vv3, vv4));
-
-        Color col = sprite.getColor();
-        float r = col.r;
-        float g = col.g;
-        float b = col.b;
-        float a = col.a;
-
-        if (tintRgba != -1) {
-            r *= ((tintRgba >>> 24) & 0xff) / 255f;
-            g *= ((tintRgba >>> 16) & 0xff) / 255f;
-            b *= ((tintRgba >>> 8) & 0xff) / 255f;
-            a *= (tintRgba & 0xff) / 255f;
-        }
-
-        a *= alphaMul;
-
-        r = clamp01(r);
-        g = clamp01(g);
-        b = clamp01(b);
-        a = clamp01(a);
-
-        float colorPacked = Color.toFloatBits(r, g, b, a);
-
         Texture tex = sprite.getTexture();
         int texHandle;
 
@@ -468,16 +434,18 @@ public final class StudioParticleFallbackSystem extends BaseSystem implements Pr
             lastTexHandle = texHandle;
         }
 
-        int tie = vfxState.activeCount & SortKey64.MAX_TIE;
+        if (!vfxState.admission.acceptParticle(texHandle, layerIndex, defaultShaderIdx,
+                x1, y1, x2, y2, x3, y3, x4, y4)) {
+            return;
+        }
 
-        long sortKey = SortKey64.packForBlend(
-                defaultShaderIdx,
-                blendId,
-                texHandle,
-                layerIndex,
-                zIndex,
-                tie
-        );
+        float uMin = Math.min(Math.min(u1, u2), Math.min(u3, u4));
+        float uMax = Math.max(Math.max(u1, u2), Math.max(u3, u4));
+        float vMin = Math.min(Math.min(vv1, vv2), Math.min(vv3, vv4));
+        float vMax = Math.max(Math.max(vv1, vv2), Math.max(vv3, vv4));
+
+        // The final tie is assigned in logical order after mutable direct slots are finalized.
+        long sortKey = SortKey64.packForBlend(defaultShaderIdx, blendId, texHandle, layerIndex, zIndex, 0);
 
         int slot = vfxState.addParticleQuad(
                 texHandle,
@@ -500,29 +468,13 @@ public final class StudioParticleFallbackSystem extends BaseSystem implements Pr
                 vMin,
                 uMax,
                 vMax,
-                colorPacked,
+                0f,
                 RenderRepeatFlags.NONE,
-                sourceEmitter
+                sourceEmitter,
+                v, sprite.getColor(), tintRgba, alphaMul
         );
+        vfxState.admission.collectedParticle(slot);
         vfxState.ignoreAmbientLighting[slot] = ignoreAmbientLighting;
-    }
-
-    private boolean isEffectVisible(ParticleEffect fx) {
-        BoundingBox box = fx.getBoundingBox();
-        if (!box.isValid()) return true;
-
-        float halfWidth = camera.viewportWidth * 0.5f * camera.zoom;
-        float halfHeight = camera.viewportHeight * 0.5f * camera.zoom;
-
-        float minX = camera.position.x - halfWidth;
-        float maxX = camera.position.x + halfWidth;
-        float minY = camera.position.y - halfHeight;
-        float maxY = camera.position.y + halfHeight;
-
-        return box.max.x >= minX
-                && box.min.x <= maxX
-                && box.max.y >= minY
-                && box.min.y <= maxY;
     }
 
     private void removeEffect(int entityId) {
@@ -559,11 +511,6 @@ public final class StudioParticleFallbackSystem extends BaseSystem implements Pr
         return emitter.effectPath != null ? emitter.effectPath : "";
     }
 
-    private static float clamp01(float v) {
-        if (v < 0f) return 0f;
-        if (v > 1f) return 1f;
-        return v;
-    }
 
     static final class FallbackPoolEntry {
         final ParticleEffect template;
@@ -612,6 +559,11 @@ public final class StudioParticleFallbackSystem extends BaseSystem implements Pr
                 disposeOwnedTexture(texture);
             }
             ownedTextures.clear();
+            // An adopted effect can still reference its original pool until it finishes.
+            // Retire the template's classic sprite references with the owned pixels.
+            for (ParticleEmitter emitter : getEmitters()) {
+                emitter.getSprites().clear();
+            }
         }
     }
 

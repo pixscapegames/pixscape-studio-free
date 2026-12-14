@@ -4,6 +4,7 @@ import com.artemis.World;
 import com.artemis.WorldConfigurationBuilder;
 import com.badlogic.gdx.files.FileHandle;
 import com.badlogic.gdx.graphics.OrthographicCamera;
+import com.badlogic.gdx.graphics.Texture;
 import com.badlogic.gdx.graphics.g2d.TextureAtlas;
 import com.badlogic.gdx.utils.Array;
 import games.pixscape.runtime.component.ParticleEmitterComponent;
@@ -20,7 +21,6 @@ import org.junit.rules.TemporaryFolder;
 import java.io.StringWriter;
 import java.util.concurrent.atomic.AtomicInteger;
 
-import static games.pixscape.studio.service.asset.VisualResolverTestSupport.texture;
 import static org.junit.Assert.*;
 
 public class ParticleRuntimeAvailabilityRefreshBoundaryTest {
@@ -89,6 +89,9 @@ public class ParticleRuntimeAvailabilityRefreshBoundaryTest {
             assertFalse(runtimeSystem.isPrepared("scene", "Flame.p"));
 
             addRegion(publishedAtlas, "flame");
+            assertNull(atlasService.particleImage("scene", "flame"));
+            atlasService.loadBorrowed("scene", publishedAtlas);
+            assertNotNull(atlasService.particleImage("scene", "flame"));
             assertTrue(request.consumeIf(true, () ->
                     runtimeSystem.prepareRuntimeAvailability("scene", new Array<>())));
             assertFalse(request.isPending());
@@ -105,8 +108,8 @@ public class ParticleRuntimeAvailabilityRefreshBoundaryTest {
         writeEffect(effectsRoot.child("existing.p"), "existing.png");
         TextureAtlas publishedAtlas = new TextureAtlas();
         AtlasRuntimeService atlasService = new AtlasRuntimeService();
-        atlasService.loadBorrowed("scene", publishedAtlas);
         addRegion(publishedAtlas, "existing");
+        atlasService.loadBorrowed("scene", publishedAtlas);
         RenderParticleSyncSystem runtimeSystem = new RenderParticleSyncSystem(
                 new VfxRenderState(8), new OrthographicCamera(), 0,
                 atlasService, effectsRoot);
@@ -156,9 +159,26 @@ public class ParticleRuntimeAvailabilityRefreshBoundaryTest {
 
     private static void addRegion(TextureAtlas atlas, String name) {
         TextureAtlas.AtlasRegion region = new TextureAtlas.AtlasRegion(
-                texture(1, 1), 0, 0, 1, 1);
+                new TestPage(), 0, 0, 1, 1);
         region.name = name;
         atlas.getRegions().add(region);
+    }
+
+    private static final class TestPage extends Texture {
+        @Override
+        public int getWidth() {
+            return 1;
+        }
+
+        @Override
+        public int getHeight() {
+            return 1;
+        }
+
+        @Override
+        public void setFilter(TextureFilter min, TextureFilter mag) {
+            // The test publishes actual catalogue entries without a GL context.
+        }
     }
 
     private static void writeEffect(FileHandle file) throws Exception {
