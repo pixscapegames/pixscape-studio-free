@@ -87,7 +87,6 @@ public final class SpatialCellPicker {
         int minGy = Math.max(0, centerGy - radius);
         int maxGy = Math.min(map.mapHeight - 1, centerGy + radius);
         boolean found = false;
-        long bestSortKey = Long.MIN_VALUE;
         int bestRef = -1;
         int bestGx = 0;
         int bestGy = 0;
@@ -98,11 +97,8 @@ public final class SpatialCellPicker {
                 int ref = map.tiledRenderRefForTile(gx, gy);
                 if (!tiledState.isRenderableRef(ref)
                         || !containsRenderedQuad(tiledState, ref, worldX, worldY)) continue;
-                long sortKey = tiledState.sortKey[ref];
-                if (!found || compareUnsigned(sortKey, bestSortKey) > 0
-                        || sortKey == bestSortKey && ref > bestRef) {
+                if (!found || better(tiledState, ref, bestRef)) {
                     found = true;
-                    bestSortKey = sortKey;
                     bestRef = ref;
                     bestGx = gx;
                     bestGy = gy;
@@ -128,9 +124,9 @@ public final class SpatialCellPicker {
         return worldX >= minX && worldX <= maxX && worldY >= minY && worldY <= maxY;
     }
 
-    private static int compareUnsigned(long first, long second) {
-        long biasedFirst = first ^ Long.MIN_VALUE;
-        long biasedSecond = second ^ Long.MIN_VALUE;
-        return biasedFirst < biasedSecond ? -1 : biasedFirst == biasedSecond ? 0 : 1;
+    private static boolean better(games.pixscape.runtime.render.TiledRenderState state, int ref, int best) {
+        int comparison = games.pixscape.runtime.render.SortKey64.compareGlobal(state.layerIndex[ref], state.sortKey[ref],
+                state.layerIndex[best], state.sortKey[best]);
+        return comparison > 0 || comparison == 0 && ref > best;
     }
 }

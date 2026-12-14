@@ -161,7 +161,7 @@ public class AnimationFallbackSystemVisualResolverTest {
             refresher.refreshSelectedFrame(entityId);
 
             var material = world.getMapper(RenderMaterialComponent.class).get(entityId);
-            assertEquals(games.pixscape.runtime.render.SortKey64.packForBlend(
+            assertEquals(games.pixscape.runtime.render.SortKey64.packLocalForBlend(
                     material.getShaderIdx(), material.getBlendModeId(), material.textureHandle,
                     3, 17, 2), state.sortKey[slot]);
             assertEquals(0, index.layerIndex);

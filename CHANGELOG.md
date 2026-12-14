@@ -3,6 +3,8 @@
 
 ## [0.4.3-SNAPSHOT]
 
+* Updated picking, overlays and standalone previews for layer-local render keys and explicit particle admission. Build with the matching Runtime and regenerate the HTML preview template before distribution.
+
 * Retired standalone particle previews release their sprite references after the live effect moves to the packed atlas.
 
 * Legacy receivers and ambient contributions use packed colors when available and preserve standalone previews during repacking.

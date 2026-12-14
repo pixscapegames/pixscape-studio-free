@@ -48,10 +48,8 @@ public class LayerServiceTiledSwapDirtyTest {
             h.assertCompositionLayer(mapA1, 1);
             h.assertCompositionLayer(mapA2, 1);
             h.assertCompositionLayer(mapB1, 0);
-            assertTrue(Long.compareUnsigned(
-                    h.compositionKey(mapB1), h.compositionKey(mapA1)) < 0);
-            assertTrue(Long.compareUnsigned(
-                    h.compositionKey(mapB1), h.compositionKey(mapA2)) < 0);
+            assertTrue(h.compare(mapB1, mapA1) < 0);
+            assertTrue(h.compare(mapB1, mapA2) < 0);
             assertEquals(0.75f, h.parallax(layerA).factorX, 0f);
             assertEquals(1.25f, h.parallax(layerB).factorX, 0f);
             assertFalse(h.visibility(layerA).visible);
@@ -64,8 +62,7 @@ public class LayerServiceTiledSwapDirtyTest {
             h.assertContent(mapB1, 1, 9);
             h.assertOrderDirty(mapA1, mapA2, mapB1);
             h.assertCleanChunks(mapA1, mapA2, mapB1);
-            assertTrue(Long.compareUnsigned(
-                    h.compositionKey(mapA1), h.compositionKey(mapB1)) < 0);
+            assertTrue(h.compare(mapA1, mapB1) < 0);
 
             h.dirty.clearAll();
             h.history.redo();
@@ -74,8 +71,7 @@ public class LayerServiceTiledSwapDirtyTest {
             h.assertContent(mapB1, 0, 9);
             h.assertOrderDirty(mapA1, mapA2, mapB1);
             h.assertCleanChunks(mapA1, mapA2, mapB1);
-            assertTrue(Long.compareUnsigned(
-                    h.compositionKey(mapB1), h.compositionKey(mapA1)) < 0);
+            assertTrue(h.compare(mapB1, mapA1) < 0);
         } finally {
             h.dispose();
         }
@@ -193,12 +189,26 @@ public class LayerServiceTiledSwapDirtyTest {
         }
 
         void assertCompositionLayer(int mapEntity, int expectedLayer) {
-            assertEquals(expectedLayer, SortKey64.unpackLayerOrdered(compositionKey(mapEntity)));
+            games.pixscape.runtime.render.RenderCompositionList c = pair(mapEntity);
+            assertEquals(expectedLayer, c.effectiveLayer[0]);
+        }
+
+        games.pixscape.runtime.render.RenderCompositionList pair(int entity) {
+            games.pixscape.runtime.render.RenderCompositionList c = new games.pixscape.runtime.render.RenderCompositionList();
+            c.setCapacity(1);
+            c.capture((byte) 2, entity, world.getMapper(EntityIndexComponent.class).get(entity).layerIndex, compositionKey(entity));
+            return c;
+        }
+
+        int compare(int left, int right) {
+            games.pixscape.runtime.render.RenderCompositionList a = pair(left);
+            games.pixscape.runtime.render.RenderCompositionList b = pair(right);
+            return SortKey64.compareGlobal(a.effectiveLayer[0], a.sortKey[0], b.effectiveLayer[0], b.sortKey[0]);
         }
 
         long compositionKey(int mapEntity) {
             EntityIndexComponent index = world.getMapper(EntityIndexComponent.class).get(mapEntity);
-            return SortKey64.packForBlend(
+            return SortKey64.packLocalForBlend(
                     0, BlendMode.ALPHA.id, 0, index.layerIndex, index.zIndex, mapEntity);
         }
 

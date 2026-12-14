@@ -445,7 +445,7 @@ public final class StudioParticleFallbackSystem extends BaseSystem implements Pr
         float vMax = Math.max(Math.max(vv1, vv2), Math.max(vv3, vv4));
 
         // The final tie is assigned in logical order after mutable direct slots are finalized.
-        long sortKey = SortKey64.packForBlend(defaultShaderIdx, blendId, texHandle, layerIndex, zIndex, 0);
+        long sortKey = SortKey64.packLocalForBlend(defaultShaderIdx, blendId, texHandle, layerIndex, zIndex, 0);
 
         int slot = vfxState.addParticleQuad(
                 texHandle,
@@ -471,9 +471,9 @@ public final class StudioParticleFallbackSystem extends BaseSystem implements Pr
                 0f,
                 RenderRepeatFlags.NONE,
                 sourceEmitter,
-                v, sprite.getColor(), tintRgba, alphaMul
+                v, sprite.getColor(), tintRgba, alphaMul,
+                games.pixscape.runtime.render.VfxAdmission.Priority.PARTICLE
         );
-        vfxState.admission.collectedParticle(slot);
         vfxState.ignoreAmbientLighting[slot] = ignoreAmbientLighting;
     }
 

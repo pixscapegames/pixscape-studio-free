@@ -122,7 +122,7 @@ public final class StudioAnimationPreviewRefresher {
         // may still serialize a historical layer and a parent-relative Z index.
         int layerIndex = state.layerIndex[renderSlot];
         int z = state.z[renderSlot];
-        state.sortKey[renderSlot] = SortKey64.packForBlend(
+        state.sortKey[renderSlot] = SortKey64.packLocalForBlend(
                 material.getShaderIdx(), material.getBlendModeId(), textureHandle,
                 layerIndex, z, state.runtimeOrder[renderSlot]);
     }

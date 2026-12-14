@@ -103,18 +103,15 @@ public final class CornerProfileOverlay {
         if (requestedMap != mapId) return null;
         Corner hit = null;
         int bestRef = -1;
-        long bestKey = 0;
         for (Corner corner : corners) {
             int ref = map.tiledRenderRefForTile(corner.target.gx(), corner.target.gy());
             if (!state.isRenderableRef(ref)) continue;
             for (int i = 0; i <= corner.support.segments; i++) {
                 float dx = x - corner.x(i), dy = y - corner.y(i);
                 if (dx * dx + dy * dy > tolerance * tolerance) continue;
-                long key = state.sortKey[ref];
-                if (hit == null || Long.compareUnsigned(key, bestKey) > 0 || key == bestKey && ref > bestRef) {
+                if (hit == null || better(state, ref, bestRef)) {
                     hit = corner;
                     bestRef = ref;
-                    bestKey = key;
                 }
                 break;
             }
@@ -292,5 +289,10 @@ public final class CornerProfileOverlay {
     private static void appendAxis(FloatArray out, boolean horizontal, float constant, float from, float to) {
         if (horizontal) out.add(from, constant, to, constant);
         else out.add(constant, from, constant, to);
+    }
+    private static boolean better(games.pixscape.runtime.render.TiledRenderState state, int ref, int best) {
+        int comparison = games.pixscape.runtime.render.SortKey64.compareGlobal(state.layerIndex[ref], state.sortKey[ref],
+                state.layerIndex[best], state.sortKey[best]);
+        return comparison > 0 || comparison == 0 && ref > best;
     }
 }

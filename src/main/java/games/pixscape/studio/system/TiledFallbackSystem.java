@@ -214,7 +214,7 @@ public final class TiledFallbackSystem extends IteratingSystem implements Profil
                 tiledState.appendVisibleTileLayerRefs(e, fallbackVisibleRefStart, fallbackVisibleRefCount);
                 return;
             }
-            long compositionKey = SortKey64.packForBlend(
+            long compositionKey = SortKey64.packLocalForBlend(
                     0,
                     BlendMode.ALPHA.id,
                     0,
@@ -311,7 +311,7 @@ public final class TiledFallbackSystem extends IteratingSystem implements Profil
 
         int shader = 0;
         int blend = BlendMode.ALPHA.id;
-        long sortKey = SortKey64.packForBlend(
+        long sortKey = SortKey64.packLocalForBlend(
                 shader,
                 blend,
                 textureHandle,
@@ -394,7 +394,7 @@ public final class TiledFallbackSystem extends IteratingSystem implements Profil
 
     private static int clampSortTie(int value) {
         if (value < 0) return 0;
-        return Math.min(value, SortKey64.MAX_TIE);
+        return value;
     }
 
     @Override
