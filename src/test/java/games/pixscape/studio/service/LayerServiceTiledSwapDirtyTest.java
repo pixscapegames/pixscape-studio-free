@@ -190,26 +190,26 @@ public class LayerServiceTiledSwapDirtyTest {
 
         void assertCompositionLayer(int mapEntity, int expectedLayer) {
             games.pixscape.runtime.render.RenderCompositionList c = pair(mapEntity);
-            assertEquals(expectedLayer, c.effectiveLayer[0]);
+            assertEquals(expectedLayer, SortKey64.layerOfComposition(c.compositionKey[0]));
         }
 
         games.pixscape.runtime.render.RenderCompositionList pair(int entity) {
             games.pixscape.runtime.render.RenderCompositionList c = new games.pixscape.runtime.render.RenderCompositionList();
             c.setCapacity(1);
-            c.capture((byte) 2, entity, world.getMapper(EntityIndexComponent.class).get(entity).layerIndex, compositionKey(entity));
+            c.captureLocal((byte) 2, entity, world.getMapper(EntityIndexComponent.class).get(entity).layerIndex, compositionKey(entity));
             return c;
         }
 
         int compare(int left, int right) {
             games.pixscape.runtime.render.RenderCompositionList a = pair(left);
             games.pixscape.runtime.render.RenderCompositionList b = pair(right);
-            return SortKey64.compareGlobal(a.effectiveLayer[0], a.sortKey[0], b.effectiveLayer[0], b.sortKey[0]);
+            return Long.compare(a.compositionKey[0], b.compositionKey[0]);
         }
 
         long compositionKey(int mapEntity) {
             EntityIndexComponent index = world.getMapper(EntityIndexComponent.class).get(mapEntity);
             return SortKey64.packLocalForBlend(
-                    0, BlendMode.ALPHA.id, 0, index.layerIndex, index.zIndex, mapEntity);
+                    0, BlendMode.ALPHA.id, index.layerIndex, index.zIndex, mapEntity);
         }
 
         LayerComponent layer(int entity) {

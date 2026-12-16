@@ -36,6 +36,7 @@ public final class PreparedAtlasPublication implements AutoCloseable {
     private final long byteSize;
     private boolean disposed;
     private TextureAtlas.TextureAtlasData normalData;
+    private boolean useEmbeddedNormals;
     private final Array<Pixmap> normalPixels = new Array<>();
     private long normalByteSize, normalPreparationNs, normalReadNs, normalDecodeNs;
 
@@ -115,6 +116,7 @@ public final class PreparedAtlasPublication implements AutoCloseable {
         PreparedAtlasPublication candidate = prepareFromData(sceneTag, generation, data, layerSize, started, metadataNs,
                 (done, ignoredTotal) -> progress.accept(done, totalPages));
         try {
+            candidate.useEmbeddedNormals = useNormalMaps;
             long normalStarted = System.nanoTime();
             if (normalData != null) {
                 candidate.normalData = normalData;
@@ -379,7 +381,13 @@ public final class PreparedAtlasPublication implements AutoCloseable {
         return pages.get(index).pagePixels;
     }
 
+    private void checkUploadCapacity() {
+        games.pixscape.runtime.service.TextureRegistry.requireCapacity(sceneTag, pages.size + normalPixels.size);
+        games.pixscape.runtime.render.batch.GLCaps.detect().validateTextureArray(layerSize, layerSize, snapshotLayers.size);
+    }
+
     Uploaded upload(FileHandle publishedImagesDir) {
+        checkUploadCapacity();
         return upload(
                 publishedImagesDir,
                 PreparedAtlasPublication::uploadPageTexture,
@@ -446,6 +454,8 @@ public final class PreparedAtlasPublication implements AutoCloseable {
                 TextureAtlas transfer = normalAtlas;
                 normalAtlas = null;
                 normals = new games.pixscape.runtime.service.NormalMapAtlas(sceneTag, transfer, atlas);
+            } else if (useEmbeddedNormals) {
+                normals = games.pixscape.runtime.service.NormalMapAtlas.embedded(sceneTag, atlas);
             }
             atlasAssemblyNs = System.nanoTime() - phaseStarted;
             Array<Texture> snapshotPageTextures = AtlasRuntimeService.getPageTextures(atlas);
@@ -501,6 +511,7 @@ public final class PreparedAtlasPublication implements AutoCloseable {
         if (disposed) {
             throw new IllegalStateException("Prepared atlas publication is disposed.");
         }
+        checkUploadCapacity();
         return new UploadWork(directory);
     }
 
@@ -640,6 +651,7 @@ public final class PreparedAtlasPublication implements AutoCloseable {
      * A scene option may change while a color publication is being prepared.
      */
     public void omitNormalMaps() {
+        useEmbeddedNormals = false;
         for (Pixmap pixels : normalPixels) if (!pixels.isDisposed()) pixels.dispose();
         normalPixels.clear();
         normalData = null;

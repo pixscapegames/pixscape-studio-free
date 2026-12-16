@@ -56,6 +56,44 @@ public class NormalAtlasPackingServiceTest {
     }
 
     @Test
+    public void mixedWorldPageRetainsNormalRgbColorCoverageAndDistinctAliases() throws Exception {
+        FileHandle root = new FileHandle(temp.newFolder()), colors = root.child("input"), out = root.child("output");
+        colors.mkdirs();
+        out.mkdirs();
+        FileHandle normals = NormalAtlasPackingService.input(colors);
+        normals.mkdirs();
+        for (int id = 1; id <= 2; id++) {
+            BufferedImage image = new BufferedImage(16, 16, BufferedImage.TYPE_INT_ARGB);
+            image.setRGB(8, 8, 0x80ff0000);
+            ImageIO.write(image, "png", colors.child("tile__a" + id + ".png").file());
+            BufferedImage normal = new BufferedImage(16, 16, BufferedImage.TYPE_INT_ARGB);
+            for (int y = 0; y < 16; y++)
+                for (int x = 0; x < 16; x++) normal.setRGB(x, y, id == 1 ? 0x0012abef : 0x00ed3412);
+            ImageIO.write(normal, "png", normals.child("normal__a" + id + ".png").file());
+        }
+        normals.child("sources.tsv").writeString("1\ttile__a1.png\n2\ttile__a2.png\n", false);
+        AtlasPackingService.packScene(colors, out, "scene");
+        FileHandle descriptor = out.child("scene.atlas");
+        Assert.assertTrue(SceneAtlasCoverage.coversInput(colors, descriptor));
+        TextureAtlasData data = new TextureAtlasData(descriptor, out, false);
+        Assert.assertEquals(1, data.getPages().size);
+        Assert.assertEquals(4, data.getRegions().size);
+        BufferedImage page = ImageIO.read(data.getPages().first().textureFile.file());
+        Assert.assertEquals(2048, page.getWidth());
+        for (var r : data.getRegions()) {
+            if (games.pixscape.runtime.service.NormalMapAtlas.isEmbedded(r.name)) {
+                int expected = r.name.endsWith("/1") ? 0xff12abef : 0xffed3412;
+                Assert.assertEquals(expected, page.getRGB(r.left + 5, r.top));
+                Assert.assertEquals(expected, page.getRGB(r.left - 1, r.top));
+                Assert.assertEquals(expected, page.getRGB(r.left + 16, r.top));
+            } else {
+                Assert.assertEquals(128, page.getRGB(r.left + 8, r.top + 8) >>> 24);
+                Assert.assertEquals(0, page.getRGB(r.left, r.top) >>> 24);
+            }
+        }
+    }
+
+    @Test
     public void declaredMissingNormalFailsButAbsentAssociationDoesNot() throws Exception {
         FileHandle root = new FileHandle(temp.newFolder()), colors = root.child("scene");
         colors.mkdirs();

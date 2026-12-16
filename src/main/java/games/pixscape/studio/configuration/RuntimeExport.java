@@ -359,27 +359,46 @@ public final class RuntimeExport {
             java.util.Set<String> required = new java.util.HashSet<>();
             var descriptor = new com.badlogic.gdx.graphics.g2d.TextureAtlas.TextureAtlasData(output.child(tag + ".atlas"), output, false);
             FileHandle sourceColors = sourceProject.child(StudioFs.DIR_ATLASES).child(StudioFs.DIR_INPUT).child(tag);
+            boolean embedded = false;
+            for (var region : descriptor.getRegions()) {
+                if (games.pixscape.runtime.service.NormalMapAtlas.isEmbedded(region.name)) {
+                    embedded = true;
+                    continue;
+                }
+                int marker = region.name.lastIndexOf("__a");
+                if (marker < 0) continue;
+                var asset = db.findById(Integer.parseInt(region.name.substring(marker + 3)));
+                if (asset instanceof TileAssetMeta tile && tile.normalSourceRelPath != null)
+                    required.add(tile.sourceRelPath());
+            }
+            if (!embedded && required.isEmpty()) continue;
+            // Rebuild only this scene's published membership, including indexed animation frames.
             FileHandle scratch = AtomicDirectoryPublication.createCandidate(runtimeDir.child("normal-input"));
             try {
                 FileHandle colors = scratch.child("colors");
+                java.util.Set<String> names = new java.util.HashSet<>();
                 for (var region : descriptor.getRegions()) {
-                    int marker = region.name.lastIndexOf("__a");
-                    if (marker < 0) {
-                        continue;
-                    }
-                    var asset = db.findById(Integer.parseInt(region.name.substring(marker + 3)));
-                    if (asset instanceof TileAssetMeta tile && tile.normalSourceRelPath != null
-                            && required.add(tile.sourceRelPath())) {
-                        FileHandle color = sourceColors.child(new FileHandle(tile.sourceRelPath()).name());
-                        if (!color.exists()) {
-                            throw new IllegalStateException("Normal export requires color input for asset " + tile.id());
-                        }
-                        color.copyTo(colors.child(color.name()));
-                    }
+                    if (!games.pixscape.runtime.service.NormalMapAtlas.isEmbedded(region.name))
+                        names.add(region.name + "#" + region.index);
                 }
+                for (var input : games.pixscape.studio.service.atlas.SceneAtlasCoverage.snapshot(sourceColors).files()) {
+                    String relative = input.relativePath();
+                    String name = relative.substring(0, relative.length() - 4);
+                    int index = -1;
+                    int separator = name.lastIndexOf('_');
+                    if (separator >= 0 && name.substring(separator + 1).matches("[0-9]+")) {
+                        index = Integer.parseInt(name.substring(separator + 1));
+                        name = name.substring(0, separator);
+                    }
+                    if (names.remove(name + "#" + index))
+                        sourceColors.child(relative).copyTo(colors.child(relative));
+                }
+                if (!names.isEmpty())
+                    throw new IllegalStateException("Repack scene " + tag + " before export. Missing inputs " + names);
                 games.pixscape.studio.service.atlas.NormalAtlasPackingService.sync(sourceProject, colors, db, required);
-                ProjectFileCleanupService.deleteSceneAtlasFiles(runtimeDir, tag + games.pixscape.runtime.service.NormalMapAtlas.SUFFIX);
-                games.pixscape.studio.service.atlas.NormalAtlasPackingService.pack(colors, output, tag);
+                games.pixscape.studio.service.atlas.AtlasPackingService.packScene(colors, output, tag);
+                games.pixscape.studio.service.atlas.SceneAtlasCoverage.validate(
+                        games.pixscape.studio.service.atlas.SceneAtlasCoverage.snapshot(colors), output.child(tag + ".atlas"));
             } finally {
                 AtomicDirectoryPublication.discardCandidate(scratch);
             }
@@ -1160,7 +1179,6 @@ public final class RuntimeExport {
         for (ObjectMap.Entry<String, SceneMeta> entry : config.getScenesMap()) {
             String tag = config.canonicalSceneTag(entry.key);
             copyAtlas(source, destination, tag);
-            copyAtlas(source, destination, tag + games.pixscape.runtime.service.NormalMapAtlas.SUFFIX);
         }
     }
 

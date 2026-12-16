@@ -97,7 +97,7 @@ public final class SpatialCellPicker {
                 int ref = map.tiledRenderRefForTile(gx, gy);
                 if (!tiledState.isRenderableRef(ref)
                         || !containsRenderedQuad(tiledState, ref, worldX, worldY)) continue;
-                if (!found || better(tiledState, ref, bestRef)) {
+                if (!found || tiledState.drawsAfter(map, ref, gx, gy, bestRef, bestGx, bestGy)) {
                     found = true;
                     bestRef = ref;
                     bestGx = gx;
@@ -122,11 +122,5 @@ public final class SpatialCellPicker {
         float minY = Math.min(Math.min(state.y1[ref], state.y2[ref]), Math.min(state.y3[ref], state.y4[ref]));
         float maxY = Math.max(Math.max(state.y1[ref], state.y2[ref]), Math.max(state.y3[ref], state.y4[ref]));
         return worldX >= minX && worldX <= maxX && worldY >= minY && worldY <= maxY;
-    }
-
-    private static boolean better(games.pixscape.runtime.render.TiledRenderState state, int ref, int best) {
-        int comparison = games.pixscape.runtime.render.SortKey64.compareGlobal(state.layerIndex[ref], state.sortKey[ref],
-                state.layerIndex[best], state.sortKey[best]);
-        return comparison > 0 || comparison == 0 && ref > best;
     }
 }

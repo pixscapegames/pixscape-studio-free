@@ -68,10 +68,7 @@ public final class SceneAtlasLoaderService {
             final String packedTag = canonicalTag;
             SceneAtlasCoverage.Validation validation = packWithInputSnapshot(
                     inputDir, outputDir.child(canonicalTag + ".atlas"), canonicalTag,
-                    () -> {
-                        AtlasPackingService.packScene(inputDir, outputDir, packedTag);
-                        NormalAtlasPackingService.pack(inputDir, outputDir, packedTag);
-                    });
+                    () -> AtlasPackingService.packScene(inputDir, outputDir, packedTag));
             Gdx.app.log("SceneAtlasLoader", "Scene atlas packed: scene=" + canonicalTag);
             return validation;
         }
@@ -88,10 +85,7 @@ public final class SceneAtlasLoaderService {
 
     /** Generation-local inputs are already complete; this worker never reads mutable project state. */
     static SceneAtlasCoverage.Validation packPreparedInputs(FileHandle input, String tag, FileHandle output) {
-        return packWithInputSnapshot(input, output.child(tag + ".atlas"), tag, () -> {
-            AtlasPackingService.packScene(input, output, tag);
-            NormalAtlasPackingService.pack(input, output, tag);
-        });
+        return packWithInputSnapshot(input, output.child(tag + ".atlas"), tag, () -> AtlasPackingService.packScene(input, output, tag));
     }
 
     /**

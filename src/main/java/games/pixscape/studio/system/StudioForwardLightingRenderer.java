@@ -152,7 +152,7 @@ final class StudioForwardLightingRenderer extends ForwardLightingRenderer {
                 continue;
             }
             boolean preview = standalone(e, q.textureHandle[i], bundle);
-            hasStandalone |= preview;
+            hasStandalone |= preview || needsPreviewNormal(q, i);
             if (q.repeatFlags[i] != 0) throw refused(e, "repeat");
             material(e, q.shader[i], q.blend[i], q.sourceDomain[i] == FrameRenderQueue.SOURCE_VFX, preview);
             ForwardAdmission.validateSurface(e, surface(q, i), normals);
@@ -181,7 +181,7 @@ final class StudioForwardLightingRenderer extends ForwardLightingRenderer {
             if (layers.maxLayerIndex() >= 0 && (layer < 0 || layer > layers.maxLayerIndex() || !layers.enabled[layer]))
                 continue;
             int handle = q.textureHandle[i], colorLayer = published == null ? -1 : published.handle2layer.get(handle, -1);
-            if (colorLayer < 0) {
+            if (colorLayer < 0 || needsPreviewNormal(q, i)) {
                 if (boundPreview != handle) {
                     flush();
                     useReceiverShader(standalone, q, camera, shadows, r, g, b);
@@ -198,6 +198,12 @@ final class StudioForwardLightingRenderer extends ForwardLightingRenderer {
             }
             draw(q, i, surface(q, i), shadows, colorLayer);
         }
+    }
+
+    private boolean needsPreviewNormal(FrameRenderQueue q, int i) {
+        LightingSurface receiver = surface(q, i);
+        return normalMaps && receiver != null && receiver.normalMap != null
+                && (published == null || !published.handle2layer.containsKey(receiver.normalMap.textureHandle));
     }
 
     private static LightingSurface surface(FrameRenderQueue q, int i) {

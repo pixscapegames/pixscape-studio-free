@@ -1,5 +1,6 @@
 package games.pixscape.studio.service.asset;
 
+import games.pixscape.runtime.service.TextureRegistry;
 import com.artemis.ComponentMapper;
 import com.artemis.World;
 import games.pixscape.runtime.component.*;
@@ -122,8 +123,9 @@ public final class StudioAnimationPreviewRefresher {
         // may still serialize a historical layer and a parent-relative Z index.
         int layerIndex = state.layerIndex[renderSlot];
         int z = state.z[renderSlot];
+        TextureRegistry.checkHandleRange(state.textureHandle[renderSlot]);
         state.sortKey[renderSlot] = SortKey64.packLocalForBlend(
-                material.getShaderIdx(), material.getBlendModeId(), textureHandle,
+                material.getShaderIdx(), material.getBlendModeId(),
                 layerIndex, z, state.runtimeOrder[renderSlot]);
     }
 }

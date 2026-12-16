@@ -155,7 +155,9 @@ public class GameObjectCompositionExportTest {
                 AssetType.TILE, "tiles/wall", "orig/tiles/wall.png", AssetMeta.AssetScope.USER);
         tile.normalSourceRelPath = "orig/tiles/wall-normal.png";
         fixture.saveAssets();
-        FileHandle color = fixture.source.child("atlases/input/scene1/wall.png");
+        FileHandle color = fixture.source.child("atlases/input/scene1/wall__a" + tile.id() + ".png");
+        fixture.assets.updateSourceRelPath(tile.id(), "orig/tiles/" + color.name());
+        fixture.saveAssets();
         color.parent().mkdirs();
         BufferedImage colorImage = new BufferedImage(8, 8, BufferedImage.TYPE_INT_ARGB);
         for (int y = 0; y < 8; y++) {
@@ -177,7 +179,10 @@ public class GameObjectCompositionExportTest {
         fixture.export();
 
         assertFalse(fixture.output.child("atlases/orphan.atlas").exists());
-        assertTrue(fixture.output.child("atlases/scene1.normals.atlas").exists());
+        assertFalse(fixture.output.child("atlases/scene1.normals.atlas").exists());
+        FileHandle packed = fixture.output.child("atlases/scene1.atlas");
+        assertTrue(packed.readString().contains(games.pixscape.runtime.service.NormalMapAtlas.PREFIX + tile.id()));
+        assertEquals(1, new com.badlogic.gdx.graphics.g2d.TextureAtlas.TextureAtlasData(packed, packed.parent(), false).getPages().size);
         assertFalse(fixture.output.child("atlases/input").exists());
         assertEquals(before, snapshot(fixture.source));
         Map<String, String> published = snapshot(fixture.output);

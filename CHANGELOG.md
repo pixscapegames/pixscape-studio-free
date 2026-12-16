@@ -3,6 +3,10 @@
 
 ## [0.4.3-SNAPSHOT]
 
+* Pack scene normals and color images together. Repack scenes, export again and rebuild the game with the matching Runtime. Old, smaller normal pages cannot be uploaded to the world array. Editor previews still support standalone images before publication.
+
+* Cell picking and corner handles follow the published Tiled order after edits, including equal-key sprites. Rebuild with the matching Runtime for the new render order and VFX signatures.
+
 * Updated picking, overlays and standalone previews for layer-local render keys and explicit particle admission. Build with the matching Runtime and regenerate the HTML preview template before distribution.
 
 * Retired standalone particle previews release their sprite references after the live effect moves to the packed atlas.

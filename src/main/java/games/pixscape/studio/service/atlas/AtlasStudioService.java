@@ -21,6 +21,11 @@ import java.util.function.LongSupplier;
 
 public final class AtlasStudioService extends AtlasRuntimeService {
     @Override
+    protected boolean allowsNormalPreview() {
+        return true;
+    }
+
+    @Override
     protected boolean usesStandardPublicationRevisions() {
         // Prepared uploads are published through the inherited publication path.
         return true;
@@ -70,7 +75,18 @@ public final class AtlasStudioService extends AtlasRuntimeService {
         FileHandle project = StudioFs.requireStudioProjectDir(ProjectConfig.getInstance());
         if (enabled) prepareSceneNormals(project, tag, null,
                 games.pixscape.studio.asset.AssetMetaDatabase.load(project.child(StudioFs.FILE_ASSETS_JSON)));
-        replaceNormalMaps(tag, enabled ? project.child(StudioFs.DIR_ATLASES).child(tag + games.pixscape.runtime.service.NormalMapAtlas.SUFFIX + ".atlas") : null);
+        FileHandle root = project.child(StudioFs.DIR_ATLASES);
+        FileHandle preview = root.child(tag + games.pixscape.runtime.service.NormalMapAtlas.SUFFIX + ".atlas");
+        if (enabled && !preview.exists() && hasNormalInputs(root.child(StudioFs.DIR_INPUT).child(tag))) {
+            publishNormalMaps(tag, games.pixscape.runtime.service.NormalMapAtlas.embedded(tag, getAtlas(tag)));
+        } else {
+            replaceNormalMaps(tag, enabled ? preview : null);
+        }
+    }
+
+    private static boolean hasNormalInputs(FileHandle colors) {
+        FileHandle manifest = NormalAtlasPackingService.input(colors).child("sources.tsv");
+        return manifest.exists() && !manifest.readString("UTF-8").isBlank();
     }
 
     /**
@@ -145,7 +161,8 @@ public final class AtlasStudioService extends AtlasRuntimeService {
             var change = NormalAtlasPackingService.sync(project, colors, db, required);
             boolean declared = !input.child("sources.tsv").readString("UTF-8").isBlank();
             FileHandle descriptor = root.child(tag + games.pixscape.runtime.service.NormalMapAtlas.SUFFIX + ".atlas");
-            if (!change.changed() && (declared == descriptor.exists())) {
+            if (!change.changed() && (declared == descriptor.exists()
+                    || declared && SceneAtlasCoverage.coversInput(colors, colorDescriptor))) {
                 games.pixscape.studio.service.StartupDiagnostics.record("prepare-normals", diagnosticStarted);
                 return false;
             }
@@ -706,7 +723,9 @@ public final class AtlasStudioService extends AtlasRuntimeService {
             // The option may have been re-enabled since the worker prepared color pages.
             if (uploadedNormals == null && usesNormalMaps(tag)) {
                 FileHandle normals = atlasesDir.child(tag + games.pixscape.runtime.service.NormalMapAtlas.SUFFIX + ".atlas");
-                if (normals.exists())
+                if (!normals.exists())
+                    uploadedNormals = games.pixscape.runtime.service.NormalMapAtlas.embedded(tag, uploaded.atlas());
+                else
                     uploadedNormals = new games.pixscape.runtime.service.NormalMapAtlas(tag, normals, uploaded.atlas());
             }
             publishPreparedAtlas(tag, uploaded.takeAtlas(), uploadedNormals);
