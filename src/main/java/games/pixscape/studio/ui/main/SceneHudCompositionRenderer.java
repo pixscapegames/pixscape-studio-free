@@ -4,6 +4,7 @@ import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.files.FileHandle;
 import com.badlogic.gdx.graphics.glutils.ShaderProgram;
 import com.badlogic.gdx.math.Rectangle;
+import games.pixscape.runtime.configuration.AtlasFilter;
 import games.pixscape.runtime.helper.RuntimeFs;
 import games.pixscape.runtime.hud.*;
 import games.pixscape.runtime.hud.document.HudDocumentV1;
@@ -51,6 +52,9 @@ public final class SceneHudCompositionRenderer implements AutoCloseable {
         void act(float delta);
 
         void draw();
+
+        default void applyFilter(AtlasFilter.Pair filter) {
+        }
 
         default boolean recompose(Association association) {
             return false;
@@ -113,7 +117,7 @@ public final class SceneHudCompositionRenderer implements AutoCloseable {
                 return preparation.resourceGeneration(sceneTag);
             }
         };
-        this.viewFactory = next -> createRuntimeView(next, documents, persistence);
+        this.viewFactory = next -> createRuntimeView(next, documents, persistence, configuration.get().hudFilters());
         this.errorHandler = failure -> {
             if (Gdx.app != null) {
                 Gdx.app.error("SceneHudComposition", failure.getMessage(), failure);
@@ -204,6 +208,12 @@ public final class SceneHudCompositionRenderer implements AutoCloseable {
         else hiddenAssociations.add(target);
     }
 
+    public void applyFilter(AtlasFilter.Pair filter) {
+        if (activeView != null) {
+            activeView.applyFilter(filter);
+        }
+    }
+
     private boolean installCandidate(Association next) {
         View candidate = null;
         try {
@@ -223,7 +233,8 @@ public final class SceneHudCompositionRenderer implements AutoCloseable {
 
     private static View createRuntimeView(Association association,
                                           EditorDocumentManager documents,
-                                          HudDocumentPersistenceService persistence) {
+                                          HudDocumentPersistenceService persistence,
+                                          AtlasFilter.Pair filter) {
         FileHandle project = new FileHandle(association.projectRoot());
         HudDocumentPersistenceService.Loaded loaded = loadAuthoritative(
                 project, association.screenId(), documents, persistence);
@@ -257,6 +268,7 @@ public final class SceneHudCompositionRenderer implements AutoCloseable {
                         skinId == null ? List.of() : List.of(skinId),
                         authoringFontSpecs(project, requirements));
             }
+            resources.setAtlasFilter(filter);
             HudSelectedResources selected = resources.select(skinId);
             HudValidationResult resourceAware = validator.validate(document, selected);
             requireValid(HudDocumentValidationException.Phase.RESOURCE_AWARE,
@@ -420,6 +432,11 @@ public final class SceneHudCompositionRenderer implements AutoCloseable {
         @Override
         public void act(float delta) {
             if (session != null) session.act(delta);
+        }
+
+        @Override
+        public void applyFilter(AtlasFilter.Pair filter) {
+            resources.setAtlasFilter(filter);
         }
 
         @Override

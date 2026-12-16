@@ -52,7 +52,7 @@ public final class HtmlPreviewLauncher {
             Path studioProjectRoot = StudioFs.requireStudioProjectDir(cfg).file().toPath();
             Path runtimeRoot = getRequiredExportRoot(cfg).resolve(PixscapeEngine.RUNTIME_DIR_NAME);
             if (!Files.isDirectory(runtimeRoot)) {
-                throw new IllegalStateException(
+                throw new IOException(
                         "HTML preview failed: missing runtime project directory: " + runtimeRoot);
             }
 
@@ -84,14 +84,14 @@ public final class HtmlPreviewLauncher {
         return manifest;
     }
 
-    private static Path getRequiredExportRoot(ProjectConfig cfg) {
+    private static Path getRequiredExportRoot(ProjectConfig cfg) throws IOException {
         String exportRootPath = cfg.exportRootPathDir;
         if (exportRootPath == null || exportRootPath.isBlank()) {
-            throw new IllegalStateException("HTML preview failed: export root is not configured.");
+            throw new IOException("HTML preview failed: export root is not configured.");
         }
         Path exportRoot = RuntimeExportPaths.userRootPath(Path.of(exportRootPath));
         if (!Files.isDirectory(exportRoot)) {
-            throw new IllegalStateException(
+            throw new IOException(
                     "HTML preview failed: export root directory does not exist: " + exportRoot);
         }
         return exportRoot;

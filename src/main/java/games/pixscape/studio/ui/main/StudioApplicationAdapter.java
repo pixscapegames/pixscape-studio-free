@@ -28,6 +28,7 @@ import com.badlogic.gdx.utils.viewport.ScreenViewport;
 import com.kotcrab.vis.ui.VisUI;
 import com.kotcrab.vis.ui.util.dialog.OptionDialogListener;
 import com.kotcrab.vis.ui.widget.VisTable;
+import games.pixscape.runtime.configuration.AtlasFilter;
 import games.pixscape.runtime.service.ShaderRegistry;
 import games.pixscape.studio.OsFilesDropTarget;
 import games.pixscape.studio.configuration.EditorSettings;
@@ -643,6 +644,15 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
         if (attached != null) return attached;
         return mostRecentSceneEditorContext != null && !mostRecentSceneEditorContext.isDisposed()
                 ? mostRecentSceneEditorContext : null;
+    }
+
+    public void applyHudFilter(AtlasFilter.Pair filter) {
+        if (sceneHudCompositionRenderer != null) {
+            sceneHudCompositionRenderer.applyFilter(filter);
+        }
+        if (hudEditorSession != null) {
+            hudEditorSession.applyFilter(filter);
+        }
     }
 
     public HudEditorSession getHudEditorSession() {

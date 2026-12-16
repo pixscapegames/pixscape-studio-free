@@ -5,6 +5,7 @@ import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.backends.lwjgl3.Lwjgl3Application;
 import com.badlogic.gdx.backends.lwjgl3.Lwjgl3ApplicationConfiguration;
 import com.badlogic.gdx.files.FileHandle;
+import games.pixscape.runtime.configuration.AtlasFilter;
 import games.pixscape.studio.configuration.ProjectConfig;
 import org.junit.Test;
 
@@ -25,6 +26,7 @@ public class StudioProjectOpeningPixelsGlTest {
             FileHandle file;
             int pass;
             int frames;
+            ProjectConfig previous;
             boolean verified;
             boolean complete;
 
@@ -40,6 +42,7 @@ public class StudioProjectOpeningPixelsGlTest {
             }
 
             private void open() {
+                previous = ProjectConfig.getInstance();
                 verified = complete = false;
                 check.application().getSceneService().openProjectWithProgress(file, "pixels", () -> complete = true,
                         error -> failAndExit(error.cause()));
@@ -53,17 +56,22 @@ public class StudioProjectOpeningPixelsGlTest {
                 try {
                     check.application().render();
                     assertTrue("Loading completes", ++frames < 20000);
-                    if (!verified && check.application().getEditorDocumentManager().activeDocument() != null) {
+                    if (!verified && previous != ProjectConfig.getInstance()
+                            && check.application().getEditorDocumentManager().activeDocument() != null) {
+                        assertEquals(pass % 2 == 0 ? AtlasFilter.Linear : AtlasFilter.Nearest,
+                                ProjectConfig.getInstance().sceneAtlasMagFilter);
                         check.verifyOpenedScenePixels();
                         verified = true;
                     }
                     if (complete) {
                         assertTrue(verified);
-                        if (++pass == 2) {
+                        if (++pass == 4) {
                             Gdx.app.exit();
                         } else {
-                            ProjectConfig.getInstance().getCurrentSceneMeta().forwardLighting = false;
-                            ProjectConfig.ProjectIO.saveProject(ProjectConfig.getInstance(), file);
+                            ProjectConfig candidate = ProjectConfig.ProjectIO.loadProject(file);
+                            candidate.getCurrentSceneMeta().forwardLighting = pass < 2;
+                            candidate.sceneAtlasMagFilter = pass % 2 == 0 ? AtlasFilter.Linear : AtlasFilter.Nearest;
+                            ProjectConfig.ProjectIO.saveProject(candidate, file);
                             open();
                         }
                     }

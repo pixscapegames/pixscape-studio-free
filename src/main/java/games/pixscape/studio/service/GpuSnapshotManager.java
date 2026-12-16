@@ -6,6 +6,7 @@ import com.badlogic.gdx.graphics.TextureArray;
 import com.badlogic.gdx.utils.Array;
 import com.badlogic.gdx.utils.ObjectMap;
 import com.badlogic.gdx.utils.ObjectSet;
+import games.pixscape.runtime.configuration.AtlasFilter;
 import games.pixscape.runtime.render.batch.MetricsBatch;
 import games.pixscape.runtime.service.AtlasRuntimeService;
 import games.pixscape.studio.debug.StudioFrameProfiler;
@@ -66,6 +67,19 @@ public final class GpuSnapshotManager {
         this.diagnosticsEnabled = diagnosticsEnabled;
         this.diagnosticThresholdNs = Math.max(0L, diagnosticThresholdNs);
         this.logSink = logSink != null ? logSink : GpuSnapshotManager::logToGdx;
+    }
+
+    /** Includes detached scene tabs. A filter edit never dirties or rebuilds a snapshot. */
+    public void applySceneFilter(AtlasFilter.Pair filter) {
+        for (var snapshot : activeSnapshots.values()) {
+            filter.apply(snapshot.textureArray);
+        }
+    }
+
+    private void filterForPublication(AtlasRuntimeService.TextureArrayBundle next) {
+        if (atlasStudioService != null) {
+            atlasStudioService.sceneFilters().apply(next.textureArray);
+        }
     }
 
     public void markDirty(String sceneTag) {
@@ -137,7 +151,7 @@ public final class GpuSnapshotManager {
     }
 
     public PreparedAtlasPublication.UploadWork beginPreparedUpload(String sceneTag, long generation,
-                                                                  FileHandle directory) {
+                                                                  FileHandle directory, AtlasFilter.Pair filter) {
         PreparedAtlasPublication candidate = preparedPublications.remove(sceneTag);
         if (candidate == null) {
             throw new IllegalStateException("No prepared atlas for " + sceneTag);
@@ -146,7 +160,7 @@ public final class GpuSnapshotManager {
             candidate.close();
             throw new IllegalStateException("Stale project atlas preparation");
         }
-        return candidate.beginUpload(directory);
+        return candidate.beginUpload(directory, filter);
     }
 
     public boolean publishPreparedSnapshot(String sceneTag,
@@ -165,6 +179,7 @@ public final class GpuSnapshotManager {
         AtlasRuntimeService.TextureArrayBundle next = null;
         try {
             next = uploaded.buildBundle();
+            filterForPublication(next);
             if (sceneTag.equals(boundSceneTag)) {
                 bindSnapshot(sceneTag, next);
             }
@@ -214,6 +229,7 @@ public final class GpuSnapshotManager {
                 snapshotSource.buildSnapshot(sceneTag, diagnosticsEnabled);
         long buildSnapshotNs = diagnosticsEnabled ? System.nanoTime() - buildStartNs : 0L;
         AtlasRuntimeService.TextureArrayBundle next = result.bundle;
+        filterForPublication(next);
 
         long metricsStartNs = diagnosticsEnabled ? System.nanoTime() : 0L;
         bindSnapshot(sceneTag, next);

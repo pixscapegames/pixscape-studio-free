@@ -25,6 +25,17 @@ Give your sprites and tiles depth with elevated scenery, characters moving in fr
 - **Design your HUD visually.** Arrange widgets, edit their properties and try the interface in interactive test mode.
 - **Preview desktop and web.** Run your scene in desktop or HTML Preview; target Windows, Linux, macOS, Android and HTML5/WebGL2 through Pixscape Runtime.
 
+## Atlas filtering
+
+Under **Project Settings**, use **Scene Atlas filtering** for sprites, tiles, particles and scene normals. Use **HUD Atlas filtering** for game interface images, font pages and skins.
+
+- **MIN** controls reduced textures. Try `Linear` to smooth reduced pixel art.
+- **MAG** controls enlarged textures. Try `Nearest` for crisp enlarged sprites and `Linear` for smoother HUD text.
+
+Each of the four choices defaults to `Linear`. Both filters work without mipmaps. The project saves the choices as `sceneAtlasMinFilter`, `sceneAtlasMagFilter`, `hudAtlasMinFilter` and `hudAtlasMagFilter`.
+
+Saving the settings updates open views without repacking. Cancelling leaves the current filters in place. Desktop and HTML Preview reuse a current export and update its filter settings before launch. If Studio requests a save for other changes, follow the normal save and export flow. Re-export a distributed game to include the new settings and use the matching Runtime.
+
 ## Tiled maps and layers
 
 Tiled maps remain scene-level structures, with explicit tile, object and image

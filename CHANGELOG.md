@@ -3,6 +3,8 @@
 
 ## [0.4.3-SNAPSHOT]
 
+* Set minification and magnification independently in Project Settings for both scene and HUD atlases. Studio, Desktop Preview, HTML Preview and exported games share the saved choices. Filter-only changes reuse existing textures and packed atlases.
+
 * Pack scene normals and color images together. Repack scenes, export again and rebuild the game with the matching Runtime. Old, smaller normal pages cannot be uploaded to the world array. Editor previews still support standalone images before publication.
 
 * Cell picking and corner handles follow the published Tiled order after edits, including equal-key sprites. Rebuild with the matching Runtime for the new render order and VFX signatures.

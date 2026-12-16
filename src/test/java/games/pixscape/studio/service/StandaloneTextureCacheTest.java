@@ -6,6 +6,7 @@ import com.badlogic.gdx.graphics.GL20;
 import com.badlogic.gdx.graphics.Pixmap;
 import com.badlogic.gdx.graphics.PixmapIO;
 import com.badlogic.gdx.utils.GdxNativesLoader;
+import games.pixscape.runtime.configuration.AtlasFilter;
 import games.pixscape.studio.configuration.ProjectConfig;
 import org.junit.Test;
 
@@ -64,6 +65,11 @@ public class StandaloneTextureCacheTest {
                 pixels.dispose();
             }
             var first = StandaloneTextureCache.get("hero__a7.png");
+            assertEquals(com.badlogic.gdx.graphics.Texture.TextureFilter.Linear, first.getMinFilter());
+            config.sceneAtlasMinFilter = AtlasFilter.Nearest;
+            StandaloneTextureCache.applySceneFilter(config.sceneFilters());
+            assertEquals(com.badlogic.gdx.graphics.Texture.TextureFilter.Nearest, first.getMinFilter());
+            assertEquals(com.badlogic.gdx.graphics.Texture.TextureFilter.Linear, first.getMagFilter());
             for (int repeat = 0; repeat < 20; repeat++) {
                 assertSame(first, StandaloneTextureCache.getOrLoadProjectRelative("orig/images/hero__a7.png"));
                 assertSame(first, StandaloneTextureCache.get("hero__a7.png"));
@@ -75,6 +81,7 @@ public class StandaloneTextureCacheTest {
             assertSame(first, StandaloneTextureCache.get("hero__a7.png"));
             assertEquals(1, generated[0]);
             assertEquals(2, uploads[0]);
+            assertEquals(com.badlogic.gdx.graphics.Texture.TextureFilter.Linear, first.getMagFilter());
             StandaloneTextureCache.clear(true);
             assertEquals(1, disposed[0]);
         } finally {

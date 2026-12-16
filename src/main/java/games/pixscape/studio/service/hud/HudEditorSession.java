@@ -12,6 +12,7 @@ import com.badlogic.gdx.scenes.scene2d.InputEvent;
 import com.badlogic.gdx.scenes.scene2d.ui.*;
 import com.badlogic.gdx.utils.Disposable;
 import com.github.tommyettinger.textra.TypingLabel;
+import games.pixscape.runtime.configuration.AtlasFilter;
 import games.pixscape.runtime.hud.HudMaterializer;
 import games.pixscape.runtime.hud.HudScreenAsset;
 import games.pixscape.runtime.hud.MaterializedHud;
@@ -178,6 +179,15 @@ public final class HudEditorSession implements Disposable {
     private HudInteractiveTestSession interactiveTestSession;
 
     private HudAuthoringResources currentResources;
+
+    public void applyFilter(AtlasFilter.Pair filter) {
+        if (currentResources != null) {
+            currentResources.applyFilter(filter);
+        }
+        if (interactiveTestSession != null) {
+            interactiveTestSession.applyFilter(filter);
+        }
+    }
 
     public HudEditorSession() {
         this(() -> null, () -> null, () -> null);

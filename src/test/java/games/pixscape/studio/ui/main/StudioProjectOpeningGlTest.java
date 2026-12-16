@@ -1,11 +1,15 @@
 package games.pixscape.studio.ui.main;
 
+import games.pixscape.runtime.configuration.AtlasFilter;
+import games.pixscape.runtime.service.AtlasRuntimeService;
+import games.pixscape.studio.ui.config.ProjectSettingsWindow;
 import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.backends.lwjgl3.Lwjgl3Application;
 import com.badlogic.gdx.backends.lwjgl3.Lwjgl3ApplicationConfiguration;
 import com.badlogic.gdx.files.FileHandle;
 import com.badlogic.gdx.graphics.GL20;
 import com.badlogic.gdx.scenes.scene2d.Actor;
+import com.badlogic.gdx.scenes.scene2d.ui.SelectBox;
 import com.badlogic.gdx.scenes.scene2d.ui.Window;
 import com.badlogic.gdx.utils.BufferUtils;
 import com.kotcrab.vis.ui.widget.VisProgressBar;
@@ -18,6 +22,7 @@ import org.junit.Test;
 
 import java.nio.file.Files;
 
+import static games.pixscape.studio.service.AtlasFilterGlCheck.checkFilter;
 import static org.junit.Assert.*;
 
 /** Uses the real backend loop, including buffer swaps. No render-thread sleeps, joins or manual render pumping. */
@@ -34,6 +39,17 @@ public class StudioProjectOpeningGlTest {
         com.badlogic.gdx.utils.GdxNativesLoader.load();
         FileHandle project = root.child("fixture/project.json");
         StudioStartupBenchmark.generate(project, 5);
+        var initialConfig = ProjectConfig.ProjectIO.loadProject(project);
+        initialConfig.sceneAtlasMagFilter = AtlasFilter.Nearest;
+        initialConfig.hudAtlasMinFilter = AtlasFilter.Nearest;
+        initialConfig.getCurrentSceneMeta().defaultHudScreenId = "hud/game";
+        project.parent().child("hud/game.hudscreen").writeString(
+                "{\"schemaVersion\":1,\"documentId\":\"hud/game.json\"}", false);
+        project.parent().child("hud/game.json").writeString("""
+                {"schemaVersion":2,"root":{"id":"title","kind":"LABEL",
+                 "actor":{"width":220,"height":48},"label":{"text":"Pixscape 012345"}}}
+                """, false);
+        ProjectConfig.ProjectIO.saveProject(initialConfig, project);
         EditorSettings.load();
         EditorSettings.get().lastProjectPath = project.path();
         EditorSettings.save();
@@ -132,7 +148,11 @@ public class StudioProjectOpeningGlTest {
                                 assertTrue("Actual UI frames separate context, scene preparation, document and rendering",
                                         activationFrames[i] > activationFrames[i - 1]);
                             }
-                            if (++settled == 8) {
+                            if (get(get(this, "sceneHudCompositionRenderer"), "activeView") == null && settled == 0) {
+                                return; // Wait for the asynchronously prepared HUD.
+                            }
+                            exerciseSettings(settled);
+                            if (++settled == 19) {
                                 // Exercise Recent Projects through its actual menu continuation.
                                 assertFalse("Startup must leave all documents clean", hasDirtyEditorDocuments());
                                 assertTrue("The fixture has no runtime export", getSceneService().requiresSaveBeforePreview());
@@ -297,11 +317,108 @@ public class StudioProjectOpeningGlTest {
                             error -> expectedFailure = true);
                 }
 
+                private int initialArray;
+                private int expected = 6;
+                private Object initialHud;
+                private Object initialSession;
+
+                private AtlasFilter axis(int mask, int bit) {
+                    return (mask & bit) == 0 ? AtlasFilter.Linear : AtlasFilter.Nearest;
+                }
+
+                private void checkProject(ProjectConfig cfg) {
+                    assertEquals(axis(expected, 8), cfg.sceneAtlasMinFilter);
+                    assertEquals(axis(expected, 4), cfg.sceneAtlasMagFilter);
+                    assertEquals(axis(expected, 2), cfg.hudAtlasMinFilter);
+                    assertEquals(axis(expected, 1), cfg.hudAtlasMagFilter);
+                }
+
+                @SuppressWarnings("unchecked")
+                private void exerciseSettings(int step) throws Exception {
+                    var gpu = getCanvas().getGpuSnapshotManager();
+                    var bundle = (AtlasRuntimeService.TextureArrayBundle) get(gpu, "boundSnapshot");
+                    var view = get(get(this, "sceneHudCompositionRenderer"), "activeView");
+                    var resources = get(view, "resources");
+                    var hud = (AtlasRuntimeService.TextureArrayBundle) get(resources, "textureArrayBundle");
+                    if (step == 0) {
+                        initialArray = bundle.textureArray.getTextureObjectHandle();
+                        initialHud = hud;
+                        initialSession = get(view, "session");
+                    }
+                    assertEquals(initialArray, bundle.textureArray.getTextureObjectHandle());
+                    assertSame(initialHud, hud);
+                    assertSame(initialSession, get(view, "session"));
+                    checkFilter(hud.textureArray, axis(expected, 2), axis(expected, 1));
+                    var pages = (com.badlogic.gdx.utils.Array<com.badlogic.gdx.graphics.Texture>) get(resources, "orderedPages");
+                    assertTrue(pages.size > 0);
+                    for (var page : pages) {
+                        checkFilter(page, axis(expected, 2), axis(expected, 1));
+                    }
+                    if (step == 18) {
+                        return;
+                    }
+                    var window = new ProjectSettingsWindow(this);
+                    getUiStage().addActor(window);
+                    // Cancel, failed write, unchanged OK, then a Gray-code walk from LN/NL.
+                    int index = step - 2;
+                    int next = step < 2 ? 9 : 6 ^ index ^ (index >> 1);
+                    String[] keys = {"sceneAtlasMinFilter", "sceneAtlasMagFilter", "hudAtlasMinFilter", "hudAtlasMagFilter"};
+                    for (int i = 0; i < keys.length; i++) {
+                        var box = (SelectBox<AtlasFilter>) get(window, keys[i]);
+                        assertEquals(axis(expected, 8 >> i), box.getSelected());
+                        if (axis(next, 8 >> i) != box.getSelected()) {
+                            box.setSelected(axis(next, 8 >> i));
+                        }
+                    }
+                    for (int i = 0; i < keys.length; i++) {
+                        assertEquals(axis(next, 8 >> i), ((SelectBox<?>) get(window, keys[i])).getSelected());
+                    }
+                    if (step == 0) {
+                        var last = (SelectBox<?>) get(window, "hudAtlasMagFilter");
+                        window.validate();
+                        last.showScrollPane();
+                        var list = last.getScrollPane();
+                        assertTrue(list.getY() >= 0);
+                        assertTrue(list.getY() + list.getHeight() <= getUiStage().getHeight());
+                        assertFalse(list.isScrollY());
+                        last.hideScrollPane();
+                        window.remove();
+                        checkProject(ProjectConfig.getInstance());
+                        checkProject(ProjectConfig.ProjectIO.loadProject(project));
+                        return;
+                    }
+                    FileHandle blocked = project.sibling(".project.json.tmp");
+                    if (step == 1) {
+                        blocked.child("block").writeString("force atomic write failure", false);
+                    }
+                    var apply = ProjectSettingsWindow.class.getDeclaredMethod("applyAndClose");
+                    apply.setAccessible(true);
+                    apply.invoke(window);
+                    if (step == 1) {
+                        blocked.deleteDirectory();
+                        assertNotNull(window.getStage());
+                        for (Actor actor : getUiStage().getActors().toArray(Actor.class)) {
+                            if (actor instanceof Window && actor != window && actor.getZIndex() > window.getZIndex()) {
+                                actor.remove();
+                            }
+                        }
+                        window.remove();
+                    } else {
+                        assertNull(window.getStage());
+                        expected = next;
+                    }
+                    checkProject(ProjectConfig.getInstance());
+                    checkProject(ProjectConfig.ProjectIO.loadProject(project));
+                }
+
                 private void assertLoadedOnce() throws Exception {
                     assertNotNull(getEditorDocumentManager().activeDocument());
                     assertNull(loadingDialog(this));
                     assertEquals(5, getCanvas().getAtlasService().getAtlas("scene1").getTextures().size);
                     Object gpu = getCanvas().getGpuSnapshotManager();
+                    checkProject(ProjectConfig.getInstance());
+                    var bundle = (AtlasRuntimeService.TextureArrayBundle) get(gpu, "boundSnapshot");
+                    checkFilter(bundle.textureArray, axis(expected, 8), axis(expected, 4));
                     var method = gpu.getClass().getDeclaredMethod("rebuildCount", String.class);
                     method.setAccessible(true);
                     assertEquals("One publication, no second rebuild in later frames", 1, method.invoke(gpu, "scene1"));
@@ -315,6 +432,7 @@ public class StudioProjectOpeningGlTest {
                     assertEquals(1L, counts.get("asset-browser-rebuild"));
                     for (var texture : getCanvas().getAtlasService().getAtlas("scene1").getTextures()) {
                         assertTrue(Gdx.gl.glIsTexture(texture.getTextureObjectHandle()));
+                        checkFilter(texture, axis(expected, 8), axis(expected, 4));
                     }
                 }
 

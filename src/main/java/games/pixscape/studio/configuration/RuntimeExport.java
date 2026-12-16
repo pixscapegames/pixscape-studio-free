@@ -177,6 +177,10 @@ public final class RuntimeExport {
         out.audioDir = RuntimeFs.DIR_AUDIO;
         out.gameObjectsDir = RuntimeFs.DIR_GAME_OBJECTS;
         out.glSamples = studioCfg.glSamples;
+        out.sceneAtlasMinFilter = studioCfg.sceneAtlasMinFilter;
+        out.sceneAtlasMagFilter = studioCfg.sceneAtlasMagFilter;
+        out.hudAtlasMinFilter = studioCfg.hudAtlasMinFilter;
+        out.hudAtlasMagFilter = studioCfg.hudAtlasMagFilter;
 
         // 2) Studio scenes -> runtime (deterministic order)
         ObjectMap<String, SceneMeta> studioScenes = studioCfg.getScenesMap();

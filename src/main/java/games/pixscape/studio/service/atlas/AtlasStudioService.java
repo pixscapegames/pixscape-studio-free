@@ -814,6 +814,10 @@ public final class AtlasStudioService extends AtlasRuntimeService {
     }
 
     private void publishPreparedAtlas(String tag, TextureAtlas atlas, games.pixscape.runtime.service.NormalMapAtlas normals) {
+        // The owner has been checked. A settings save may precede its queued GL refresh.
+        if (canvas != null) {
+            setSceneFilters(ProjectConfig.getInstance().sceneFilters());
+        }
         publishOwnedAtlas(tag, atlas, normals);
         if (assetVisualResolver != null) {
             assetVisualResolver.invalidateAtlasTag(tag);

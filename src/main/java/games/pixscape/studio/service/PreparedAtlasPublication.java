@@ -10,6 +10,7 @@ import com.badlogic.gdx.utils.Array;
 import com.badlogic.gdx.utils.IntIntMap;
 import com.badlogic.gdx.utils.ObjectMap;
 import com.badlogic.gdx.utils.ObjectSet;
+import games.pixscape.runtime.configuration.AtlasFilter;
 import games.pixscape.runtime.render.InternalTextures;
 import games.pixscape.runtime.service.AtlasRuntimeService;
 import games.pixscape.runtime.service.TextureArrayUploads;
@@ -507,12 +508,12 @@ public final class PreparedAtlasPublication implements AutoCloseable {
     }
 
     /** Request-owned unpublished upload, advanced only on the GL thread. */
-    public UploadWork beginUpload(FileHandle directory) {
+    public UploadWork beginUpload(FileHandle directory, AtlasFilter.Pair filter) {
         if (disposed) {
             throw new IllegalStateException("Prepared atlas publication is disposed.");
         }
         checkUploadCapacity();
-        return new UploadWork(directory);
+        return new UploadWork(directory, filter);
     }
 
     public final class UploadWork implements AutoCloseable {
@@ -526,7 +527,10 @@ public final class PreparedAtlasPublication implements AutoCloseable {
         private long pageUploadNs;
         private boolean closed;
 
-        private UploadWork(FileHandle directory) {
+        private final AtlasFilter.Pair filter;
+
+        private UploadWork(FileHandle directory, AtlasFilter.Pair filter) {
+            this.filter = filter;
             this.directory = directory;
         }
 
@@ -547,7 +551,7 @@ public final class PreparedAtlasPublication implements AutoCloseable {
             try {
                 if (array == null) {
                     array = new TextureArray(new ProjectTextureArrayData(layerSize, snapshotLayers.size));
-                    array.setFilter(Texture.TextureFilter.Linear, Texture.TextureFilter.Linear);
+                    filter.apply(array);
                     array.setWrap(Texture.TextureWrap.ClampToEdge, Texture.TextureWrap.ClampToEdge);
                     requireSuccessfulUpload();
                     StartupDiagnostics.count("texture-array-allocation");
@@ -606,6 +610,9 @@ public final class PreparedAtlasPublication implements AutoCloseable {
                     array = null;
                     return transfer;
                 });
+                for (Texture page : result.pageTextures) {
+                    filter.apply(page);
+                }
                 result.textureArrayUploadNs = arrayUploadNs;
                 result.pageTextureUploadNs = pageUploadNs;
                 return result;

@@ -14,6 +14,7 @@ import com.badlogic.gdx.utils.IntArray;
 import games.pixscape.runtime.component.SurfaceLightingComponent;
 import games.pixscape.runtime.component.TiledLayerComponent;
 import games.pixscape.runtime.component.TransformComponent;
+import games.pixscape.runtime.configuration.AtlasFilter;
 import games.pixscape.runtime.particle.ParticleEmitter;
 import games.pixscape.runtime.render.FrameRenderQueue;
 import games.pixscape.runtime.service.TextureRegistry;
@@ -31,6 +32,7 @@ import games.pixscape.studio.ui.main.WorldCanvas;
 import java.lang.reflect.Field;
 import java.nio.file.Files;
 
+import static games.pixscape.studio.service.AtlasFilterGlCheck.checkFilter;
 import static org.junit.Assert.*;
 
 /**
@@ -331,7 +333,17 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         // The fixture authors tile inputs directly; prepare their matching normal input too.
         NormalAtlasPackingService.sync(root, root.child("atlases/input/" + tag), db,
                 java.util.Set.of(db.findByLogicalPath("tile").sourceRelPath()));
+        long packGeneration = atlas.currentPackGeneration();
+        int fallbackHandle = texture(canvas, image);
+        ProjectConfig.getInstance().sceneAtlasMagFilter = AtlasFilter.Nearest;
+        canvas.applySceneFilter(ProjectConfig.getInstance().sceneFilters());
+        assertEquals(packGeneration, atlas.currentPackGeneration());
+        assertSame(active, bundle(canvas));
+        checkFilter(active.textureArray, AtlasFilter.Linear, AtlasFilter.Nearest);
+        assertEquals(fallbackHandle, texture(canvas, image));
+        checkFilter(TextureRegistry.getByHandle(fallbackHandle), AtlasFilter.Linear, AtlasFilter.Nearest);
         publish(executor, atlas);
+        checkFilter(bundle(canvas).textureArray, AtlasFilter.Linear, AtlasFilter.Nearest);
         assertSame("Standalone particle simulation transfers intact to the atlas",
                 standaloneSimulation, canvas.getEcsWorld().getSystem(games.pixscape.runtime.system.RenderParticleSyncSystem.class).prepareEffect(particle));
         frame(canvas);
@@ -550,6 +562,9 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         var normal = canvas.getAtlasService().resolveNormal(db.findByLogicalPath("tile").id(), "scene1");
         assertNotNull("Normal map is available before first rendering", normal);
         assertTrue(Gdx.gl.glIsTexture(TextureRegistry.getByHandle(normal.textureHandle).getTextureObjectHandle()));
+        var cfg = ProjectConfig.getInstance();
+        checkFilter(TextureRegistry.getByHandle(normal.textureHandle), cfg.sceneAtlasMinFilter, cfg.sceneAtlasMagFilter);
+        checkFilter(bundle(canvas).textureArray, cfg.sceneAtlasMinFilter, cfg.sceneAtlasMagFilter);
         var normalTarget = new com.badlogic.gdx.graphics.glutils.FrameBuffer(Pixmap.Format.RGBA8888, 4, 4, false);
         var normalBatch = new com.badlogic.gdx.graphics.g2d.SpriteBatch();
         try {
@@ -654,6 +669,7 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         assertTrue("Magenta background is visible", (purplePixel >>> 24) > 100);
         assertPacked(canvas, blue);
         assertPacked(canvas, purple);
+        var firstBundle = bundle(canvas);
         games.pixscape.studio.document.OpenEditorDocument second = null;
         int secondSprite = -1;
         int secondPixel = 0;
@@ -711,6 +727,14 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         }
         var foreign = manager.activeDocument();
         var foreignBundle = bundle(canvas);
+        if (second != null) {
+            assertNotSame(firstBundle, foreignBundle);
+            ProjectConfig.getInstance().sceneAtlasMagFilter = AtlasFilter.Nearest;
+            canvas.applySceneFilter(ProjectConfig.getInstance().sceneFilters());
+            checkFilter(firstBundle.textureArray, AtlasFilter.Linear, AtlasFilter.Nearest);
+            checkFilter(foreignBundle.textureArray, AtlasFilter.Linear, AtlasFilter.Nearest);
+            assertEquals(generation, atlas.currentPackGeneration());
+        }
         if (earlyReturn) {
             manager.activate(scene.key());
         }
@@ -747,6 +771,9 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         }
         manager.activate(scene.key());
         frame(canvas);
+        if (second != null) {
+            checkFilter(bundle(canvas).textureArray, AtlasFilter.Linear, AtlasFilter.Nearest);
+        }
         assertEquals("Blue background pixels on FIRST return frame", bluePixel, pixel(canvas, blue));
         assertEquals("Magenta background pixels on FIRST return frame", purplePixel, pixel(canvas, purple));
         assertEquals("Foreground pixels on FIRST return frame", redPixel, pixel(canvas, red));
@@ -803,6 +830,8 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         frame(canvas);
         int expectedPixel = pixel(canvas, sprite);
         var oldAtlas = atlas.getAtlas(tag);
+        // The Game Object tab unbinds the scene. Keep the actual inactive snapshot for inspection.
+        var oldBundle = bundle(canvas);
         int oldRevision = atlas.publicationRevision(tag);
         long oldRebinds = owner.atlasSynchronizationCount();
         protectedBundle = null;
@@ -836,7 +865,9 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
                 replacement.projectFileName = previousConfig.projectFileName;
                 replacement.createSceneMeta("Preview");
                 assertEquals(tag, replacement.canonicalSceneTagCurrent());
+                replacement.sceneAtlasMinFilter = AtlasFilter.Nearest;
                 ProjectConfig.setInstance(replacement);
+                canvas.applySceneFilter(replacement.sceneFilters());
             } else {
                 manager.closeNow(scene.key());
                 assertTrue(owner.isDisposed());
@@ -850,6 +881,10 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
             atlas.applyIfPackReady();
             assertNotNull("Stale owner is explicitly rejected", atlas.lastPackCompletion().failure());
             assertSame("Late result does not replace project resources", oldAtlas, atlas.getAtlas(tag));
+            if (scenario.equals("project")) {
+                checkFilter(oldBundle.textureArray, AtlasFilter.Nearest, AtlasFilter.Linear);
+                checkFilter(oldAtlas.getTextures().first(), AtlasFilter.Nearest, AtlasFilter.Linear);
+            }
             assertEquals(oldRevision, atlas.publicationRevision(tag));
             assertEquals(before, rebuilds(canvas));
             assertFalse(atlas.hasAsyncPackQueuedOrRunningFor(tag));

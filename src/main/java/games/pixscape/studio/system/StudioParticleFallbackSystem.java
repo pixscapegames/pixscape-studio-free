@@ -14,6 +14,7 @@ import com.badlogic.gdx.graphics.g2d.Batch;
 import com.badlogic.gdx.graphics.g2d.TextureAtlas;
 import com.badlogic.gdx.utils.*;
 import games.pixscape.runtime.component.*;
+import games.pixscape.runtime.configuration.AtlasFilter;
 import games.pixscape.runtime.particle.ParticleEffect;
 import games.pixscape.runtime.particle.ParticleEffectPool;
 import games.pixscape.runtime.particle.ParticleEmitter;
@@ -102,6 +103,14 @@ public final class StudioParticleFallbackSystem extends BaseSystem implements Pr
      */
     public void setRuntimeParticleSystem(RenderParticleSyncSystem runtimeParticleSystem) {
         this.runtimeParticleSystem = runtimeParticleSystem;
+    }
+
+    public void applySceneFilter(AtlasFilter.Pair filter) {
+        for (FallbackPoolEntry entry : pools.values()) {
+            if (entry.template instanceof FallbackTemplate template) {
+                template.applyFilter(filter);
+            }
+        }
     }
 
     public void setEffectsRoot(FileHandle effectsRoot) {
@@ -321,6 +330,7 @@ public final class StudioParticleFallbackSystem extends BaseSystem implements Pr
 
             try {
                 template.load(effectFile, imagesRoot);
+                template.applyFilter(atlasStudioService.sceneFilters());
                 template.setEmittersCleanUpBlendFunction(false);
                 poolEntry = new FallbackPoolEntry(
                         template,
@@ -538,6 +548,12 @@ public final class StudioParticleFallbackSystem extends BaseSystem implements Pr
             Texture texture = super.loadTexture(file);
             trackOwnedTexture(texture);
             return texture;
+        }
+
+        void applyFilter(AtlasFilter.Pair filter) {
+            for (Texture texture : ownedTextures) {
+                filter.apply(texture);
+            }
         }
 
         void trackOwnedTexture(Texture texture) {

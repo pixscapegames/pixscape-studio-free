@@ -1,5 +1,7 @@
 package games.pixscape.studio.ui.main;
 
+import games.pixscape.runtime.configuration.AtlasFilter;
+import games.pixscape.studio.service.StandaloneTextureCache;
 import com.artemis.BaseSystem;
 import com.artemis.Aspect;
 import com.artemis.ComponentMapper;
@@ -1091,6 +1093,25 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
             return null;
         }
         return StudioFs.requireStudioProjectDir(cfg).child(StudioFs.DIR_ORIG_IMAGES);
+    }
+
+    /** Called once between batches after Project Settings has committed the new preference. */
+    public void applySceneFilter(AtlasFilter.Pair filter) {
+        atlasStudioService.setSceneFilters(filter);
+        if (gpuSnapshotManager != null) {
+            gpuSnapshotManager.applySceneFilter(filter);
+        }
+        StandaloneTextureCache.applySceneFilter(filter);
+        for (var entry : sceneBindings.entrySet()) {
+            var lighting = entry.getKey().world().getSystem(games.pixscape.runtime.system.LightingGeometrySystem.class);
+            if (lighting != null) {
+                lighting.refreshAuthoringNormalFilter();
+            }
+            SceneBinding binding = entry.getValue();
+            if (binding.studioParticleFallbackSystem != null) {
+                binding.studioParticleFallbackSystem.applySceneFilter(filter);
+            }
+        }
     }
 
     public void invalidateStudioParticleFallbacks() {

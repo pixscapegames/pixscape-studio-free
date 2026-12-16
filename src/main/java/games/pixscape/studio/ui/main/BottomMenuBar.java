@@ -287,15 +287,10 @@ public class BottomMenuBar extends VisTable {
                     "HTML Preview",
                     ex.getMessage()
             );
-        } catch (RuntimeException ex) {
-            if (PreviewLaunchSupport.isInternalInvariantFailure(ex)) {
-                throw ex;
-            }
-
-            Gdx.app.error("BottomMenuBar", "Preview launch failed", ex);
-            Dialogs.showOKDialog(getStage(), "Preview failed", PreviewLaunchSupport.userMessageFor(ex));
-        } catch (IOException e) {
-            throw new RuntimeException(e);
+        } catch (IOException | RuntimeException ex) {
+            PreviewLaunchSupport.reportFailure(ex,
+                    (message, cause) -> Gdx.app.error("BottomMenuBar", message, cause),
+                    message -> Dialogs.showOKDialog(getStage(), "Preview failed", message));
         }
     }
 

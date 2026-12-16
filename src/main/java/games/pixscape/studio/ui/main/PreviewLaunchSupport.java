@@ -30,18 +30,18 @@ final class PreviewLaunchSupport {
             launchPreviewAction.run();
             return true;
         } catch (RuntimeException ex) {
-            if (isInternalInvariantFailure(ex)) {
-                throw ex;
-            }
-
-            technicalLogger.accept("Preview launch failed", ex);
-            popupConsumer.accept(userMessageFor(ex));
+            reportFailure(ex, technicalLogger, popupConsumer);
             return false;
         }
     }
 
-    static boolean isInternalInvariantFailure(RuntimeException ex) {
-        return ex instanceof IllegalStateException;
+    static void reportFailure(Exception failure, BiConsumer<String, Throwable> technicalLogger,
+                              Consumer<String> popupConsumer) {
+        if (failure instanceof IllegalStateException invariant) {
+            throw invariant;
+        }
+        technicalLogger.accept("Preview launch failed", failure);
+        popupConsumer.accept(userMessageFor(failure));
     }
 
     static String userMessageFor(Throwable ex) {

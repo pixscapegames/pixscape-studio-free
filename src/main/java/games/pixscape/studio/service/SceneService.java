@@ -404,16 +404,7 @@ public final class SceneService {
 
         try {
             JsonValue root = new JsonReader().parse(Files.readString(projectFile));
-            if (root == null || !root.isObject()) {
-                return true;
-            }
-            String kind = root.getString("projectKind", null);
-            if (!RuntimeExport.RUNTIME_PROJECT_KIND.equals(kind)) {
-                return true;
-            }
-
-            String exportedCurrentSceneName = root.getString("currentSceneName", null);
-            if (!currentSceneName.equals(exportedCurrentSceneName)) {
+            if (!RuntimeExportPaths.matchesPreviewExport(cfg, runtimeRoot, root)) {
                 return true;
             }
 
@@ -885,7 +876,8 @@ public final class SceneService {
             canvas.getGpuSnapshotManager().acceptPreparedPublication(prepared.atlas, request.generation);
             prepared.atlas = null;
             request.upload = canvas.getGpuSnapshotManager().beginPreparedUpload(tag, request.generation,
-                    prepared.context.projectDir().child(StudioFs.DIR_ATLASES));
+                    prepared.context.projectDir().child(StudioFs.DIR_ATLASES),
+                    prepared.context.config().sceneFilters());
             advanceProjectUpload(request, progress, next, fail);
         }));
         steps.add(SaveProgressRunner.Step.sync(.91f, projectLabel + "Initializing project...", () -> {
@@ -2521,6 +2513,11 @@ public final class SceneService {
             PreparedAtlasPublication.Uploaded uploaded = activatingProject.uploaded;
             activatingProject.uploaded = null;
             try (uploaded) {
+                if (opening == null || opening.prepared != activatingProject || opening.cancelled
+                        || uploaded.generation() != opening.generation || cfg != ProjectConfig.getInstance()
+                        || cfg != activatingProject.context.config() || !canonicalTag.equals(uploaded.sceneTag())) {
+                    throw new IllegalStateException("Stale project atlas publication");
+                }
                 if (normalsChanged) {
                     uploaded.reloadChangedNormals(projectDir.child(StudioFs.DIR_ATLASES)
                             .child(canonicalTag + games.pixscape.runtime.service.NormalMapAtlas.SUFFIX + ".atlas"));
@@ -2589,6 +2586,8 @@ public final class SceneService {
 
     private void applyProjectFixedSettings(ProjectConfig cfg) {
         if (cfg == null) return;
+
+        atlasStudioService.setSceneFilters(cfg.sceneFilters());
 
         // shaders root = project STUDIO directory
         FileHandle shadersRoot = StudioFs.requireStudioProjectDir(cfg);

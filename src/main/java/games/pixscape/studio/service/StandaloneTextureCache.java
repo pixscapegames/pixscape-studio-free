@@ -5,6 +5,7 @@ import com.badlogic.gdx.files.FileHandle;
 import com.badlogic.gdx.graphics.Texture;
 import com.badlogic.gdx.utils.Array;
 import com.badlogic.gdx.utils.ObjectMap;
+import games.pixscape.runtime.configuration.AtlasFilter;
 import games.pixscape.studio.configuration.ProjectConfig;
 import games.pixscape.studio.io.StudioFs;
 
@@ -48,8 +49,15 @@ public final class StandaloneTextureCache {
         if (file.isDirectory()) return null;
 
         t = new Texture(file);
+        cfg.sceneFilters().apply(t);
         path2tex.put(projectRelPath, t);
         return t;
+    }
+
+    public static void applySceneFilter(AtlasFilter.Pair filter) {
+        for (Texture texture : path2tex.values()) {
+            filter.apply(texture);
+        }
     }
 
     public static Array<Texture> all() {
@@ -67,8 +75,10 @@ public final class StandaloneTextureCache {
         FileHandle project = StudioFs.requireStudioProjectDir(ProjectConfig.getInstance());
         for (String path : paths) {
             Texture texture = path2tex.get(path);
-            if (texture != null && project.child(path).exists())
+            if (texture != null && project.child(path).exists()) {
                 texture.load(com.badlogic.gdx.graphics.TextureData.Factory.loadFromFile(project.child(path), null, false));
+                ProjectConfig.getInstance().sceneFilters().apply(texture);
+            }
         }
     }
 
