@@ -3,6 +3,8 @@
 
 ## [0.4.3-SNAPSHOT]
 
+* Set **Lighting → Altitude (px)** on classic images and animations, even with lighting disabled. Sprite uses absolute height above its reference pose. Ground keeps the image fixed and uses the value for its horizontal plane. Switching modes retains the number and disables casting. A direct or inherited Spatial footprint takes precedence until removed.
+
 * Set minification and magnification independently in Project Settings for both scene and HUD atlases. Studio, Desktop Preview, HTML Preview and exported games share the saved choices. Filter-only changes reuse existing textures and packed atlases.
 
 * Pack scene normals and color images together. Repack scenes, export again and rebuild the game with the matching Runtime. Old, smaller normal pages cannot be uploaded to the world array. Editor previews still support standalone images before publication.

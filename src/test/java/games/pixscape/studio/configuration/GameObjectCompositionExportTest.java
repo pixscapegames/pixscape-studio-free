@@ -69,7 +69,13 @@ public class GameObjectCompositionExportTest {
     }
 
     @Test
-    public void studioSceneRoundTripAndRuntimeExportPreserveGround() throws Exception {
+    public void studioSceneRoundTripAndRuntimeExportPreserveGroundAndSprite() throws Exception {
+        for (var mode : SurfaceLightingComponent.Surface.values()) {
+            roundTrip(mode);
+        }
+    }
+
+    private void roundTrip(SurfaceLightingComponent.Surface mode) throws Exception {
         Fixture fixture = new Fixture();
         var meta = fixture.config.getCurrentSceneMeta();
         meta.nextEntityStableId = 2;
@@ -79,7 +85,8 @@ public class GameObjectCompositionExportTest {
             int id = source.create();
             source.getMapper(PixscapeIdentityComponent.class).create(id).stableId = 1;
             var light = source.getMapper(SurfaceLightingComponent.class).create(id);
-            light.surface = SurfaceLightingComponent.Surface.GROUND;
+            light.surface = mode;
+            light.shadowCaster = mode == SurfaceLightingComponent.Surface.SPRITE;
             light.altitude = -2.25f;
             light.receiveLight = false;
             light.anchorV = .32f;
@@ -89,12 +96,14 @@ public class GameObjectCompositionExportTest {
             source.dispose();
         }
         fixture.export();
+        RuntimeExport.validatePreviewGraphs(fixture.output);
         for (FileHandle file : new FileHandle[]{scene, fixture.output.child("scenes/scene1.json")}) {
             World loaded = new World(new WorldConfiguration().setSystem(new WorldSerializationManager()));
             try {
                 var ids = SceneLoader.loadScene(loaded, file, true, meta).entities;
                 var result = loaded.getMapper(SurfaceLightingComponent.class).get(ids.get(0));
-                assertEquals(SurfaceLightingComponent.Surface.GROUND, result.surface);
+                assertEquals(mode, result.surface);
+                assertEquals(mode == SurfaceLightingComponent.Surface.SPRITE, result.shadowCaster);
                 assertEquals(-2.25f, result.altitude, 0);
                 assertFalse(result.receiveLight);
                 assertEquals(.32f, result.anchorV, 0);
@@ -114,6 +123,8 @@ public class GameObjectCompositionExportTest {
         root.gameObject = new GameObjectAsset.GameObjectData();
         root.transform = new GameObjectAsset.TransformData();
         root.transform.scaleX = root.transform.scaleY = 1;
+        root.surfaceLighting = new SurfaceLightingComponent();
+        root.surfaceLighting.altitude = 150;
         root.spatialRepresentation = new GameObjectAsset.SpatialRepresentationData();
         root.spatialRepresentation.rectangles = new ActorSpatialRectangles();
         ActorSpatialRectangleData zone = new ActorSpatialRectangleData();
@@ -137,6 +148,7 @@ public class GameObjectCompositionExportTest {
         assertFalse(fixture.output.child("gameobjects/orphan.gameobject").exists());
         GameObjectAsset loaded = new GameObjectAssetLoader().load(fixture.output.child("gameobjects/dormant.gameobject"));
         assertNull(loaded.entities.first().spatialFootprint);
+        assertEquals(150, loaded.entities.first().surfaceLighting.altitude, 0);
         assertEquals(.7f, loaded.entities.first().spatialRepresentation.rectangles.staticRectangle.width, 0);
         assertEquals(before, snapshot(fixture.source));
 

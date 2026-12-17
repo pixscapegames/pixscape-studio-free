@@ -17,6 +17,7 @@ import games.pixscape.studio.history.commands.ChangeEntityNameCommand;
 import games.pixscape.studio.history.commands.TransformOp;
 import games.pixscape.studio.history.commands.AddPhysicsBodyCommand;
 import games.pixscape.studio.history.commands.EditRenderRepeatCommand;
+import games.pixscape.studio.history.commands.EditLightingSurfaceCommand;
 import com.kotcrab.vis.ui.widget.MenuItem;
 import com.kotcrab.vis.ui.widget.PopupMenu;
 import com.badlogic.gdx.scenes.scene2d.InputEvent;
@@ -387,8 +388,9 @@ public class EntityProperties extends VisTable {
             tiledGridPanel.refresh(map);
         }
         textureSection.setApplicable(texturePanel.isApplicable(currentEntityId));
-        // Standalone Game Objects have no scene light rig, but still author their visual surfaces.
+        // Sprite altitude affects placement even in a scene with lighting disabled.
         boolean lightingAvailable = ctx.sceneMeta != null && ctx.sceneMeta.lightingEnabled
+                || EditLightingSurfaceCommand.supportsSelection(ctx.world, currentEntityId)
                 || ctx.layerService.documentType() == games.pixscape.studio.document.EditorDocumentType.GAME_OBJECT;
         lightingSection.setApplicable(lightingAvailable
                 && currentEntityId >= 0 && ctx.mMat.has(currentEntityId)

@@ -53,6 +53,25 @@ public class EditLightingSurfaceCommandTest {
         world.getMapper(GameObjectMemberComponent.class).create(child).parentStableId = identities.getStableId(parent);
     }
 
+    private EditLightingCommand altitude(int entity, float value) {
+        return new EditLightingCommand(world, history.historyIds(), entity, EditLightingCommand.Property.ALTITUDE, value);
+    }
+
+    @Test
+    public void directAltitudeCallsValidateBeforeMutationAndRecheckPendingAncestry() {
+        int owner = sprite(), child = sprite();
+        var surfaces = world.getMapper(SurfaceLightingComponent.class);
+        altitude(child, 0).redo();
+        assertThrows(IllegalArgumentException.class, () -> altitude(child, Float.NaN));
+        var pending = altitude(child, 150);
+        attach(child, owner);
+        world.getMapper(SpatialFootprintComponent.class).create(owner);
+        assertThrows(IllegalArgumentException.class, pending::redo);
+        assertThrows(IllegalArgumentException.class, () -> altitude(child, -1));
+        assertFalse(surfaces.has(child));
+        assertFalse(history.isDirty());
+    }
+
     private void ground(int entity) {
         history.execute(new EditLightingSurfaceCommand(world, history.historyIds(), entity, GROUND));
     }
@@ -106,6 +125,7 @@ public class EditLightingSurfaceCommandTest {
                 case 4 -> world.getMapper(EntityMetaComponent.class).get(id).kind = EntityKind.POLYGON;
                 case 5 -> world.getMapper(TextureRegionComponent.class).remove(id);
             }
+            assertThrows(IllegalArgumentException.class, () -> altitude(id, 150));
             ground(id);
             assertFalse("domain " + i, surfaces.has(id));
             assertFalse(history.canUndo());
@@ -114,6 +134,7 @@ public class EditLightingSurfaceCommandTest {
         var custom = surfaces.create(id);
         custom.description = new LocalSurfaceDescription();
         custom.description.xyz = new float[]{7, 8, 9};
+        assertThrows(IllegalArgumentException.class, () -> altitude(id, 150));
         var original = custom.description;
         ground(id);
         assertSame(original, custom.description);

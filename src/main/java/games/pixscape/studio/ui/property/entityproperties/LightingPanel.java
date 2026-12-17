@@ -131,7 +131,7 @@ public final class LightingPanel extends VisTable {
         altitudeRow = new CollapsibleVisTable(false, true);
         altitudeRow.content().left().defaults().left().pad(5);
         altitude = new FloatField(ctx.world, e -> EditLightingCommand.read(ctx.world, e, Property.ALTITUDE),
-                e -> ground && e == entity, FloatField.finiteValidator(false), (field, c) -> true) {
+                e -> e == entity && !surface.isDisabled(), FloatField.finiteValidator(false), (field, c) -> true) {
             @Override
             protected String formatValue(Float value) {
                 // A focus change must never round the authored altitude.
@@ -152,9 +152,9 @@ public final class LightingPanel extends VisTable {
                 return false;
             }
         });
-        new Tooltip.Builder("Height of the horizontal lighting surface in world pixels.\nDoes not move the image.")
+        new Tooltip.Builder("Absolute height in world pixels.\nSprite moves with its anchor. Ground keeps its image fixed.")
                 .target(altitude).build();
-        altitudeRow.content().add(new VisLabel("Altitude:")).width(CommonLayout.LABEL_WIDTH);
+        altitudeRow.content().add(new VisLabel("Altitude (px)")).width(CommonLayout.LABEL_WIDTH);
         altitudeRow.content().add(altitude).width(CommonLayout.FIELD_WIDTH);
         add(altitudeRow).colspan(2).pad(0).growX().row();
     }
@@ -186,9 +186,10 @@ public final class LightingPanel extends VisTable {
         surfaceTip.setText(owner >= 0 ? "Surface and altitude are controlled by Spatial."
                 : ground ? "Horizontal surface for floors, painted backgrounds and ground effects."
                 : "Vertical surface for characters, trees and upright objects.");
-        altitudeRow.show(ground);
-        altitude.setEntityId(ground ? entity : -1);
-        if (!ground && getStage() != null && getStage().getKeyboardFocus() == altitude) {
+        boolean editable = classic && owner < 0;
+        altitudeRow.show(editable);
+        altitude.setEntityId(editable ? entity : -1);
+        if (!editable && getStage() != null && getStage().getKeyboardFocus() == altitude) {
             getStage().setKeyboardFocus(null);
         }
         cast.setDisabled(ground);

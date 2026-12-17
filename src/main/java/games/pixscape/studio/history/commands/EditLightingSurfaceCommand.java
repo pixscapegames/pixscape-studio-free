@@ -2,14 +2,9 @@ package games.pixscape.studio.history.commands;
 
 import com.artemis.ComponentMapper;
 import com.artemis.World;
-import games.pixscape.runtime.component.ParticleEmitterComponent;
-import games.pixscape.runtime.component.RenderMaterialComponent;
 import games.pixscape.runtime.component.SurfaceLightingComponent;
 import games.pixscape.runtime.component.SurfaceLightingComponent.Surface;
-import games.pixscape.runtime.component.TextureRegionComponent;
-import games.pixscape.runtime.component.light.ConeLightComponent;
-import games.pixscape.runtime.component.light.PointLightComponent;
-import games.pixscape.runtime.tiled.TiledEntityRole;
+import games.pixscape.runtime.render.lighting.SpriteSurfaceSupport;
 import games.pixscape.studio.component.EntityMetaComponent;
 import games.pixscape.studio.event.EventFlow;
 import games.pixscape.studio.history.HistoryIdRegistry;
@@ -44,13 +39,7 @@ public final class EditLightingSurfaceCommand implements Command, HistoryManager
         var meta = world.getMapper(EntityMetaComponent.class).getSafe(entity, null);
         var lighting = world.getMapper(SurfaceLightingComponent.class).getSafe(entity, null);
         return meta != null && (meta.kind == EntityKind.SPRITE || meta.kind == EntityKind.ANIMATION)
-                && world.getMapper(RenderMaterialComponent.class).has(entity)
-                && world.getMapper(TextureRegionComponent.class).has(entity)
-                && TiledEntityRole.of(world, entity) == TiledEntityRole.NONE
-                && !world.getMapper(ParticleEmitterComponent.class).has(entity)
-                && !world.getMapper(PointLightComponent.class).has(entity)
-                && !world.getMapper(ConeLightComponent.class).has(entity)
-                && (lighting == null || lighting.description == null);
+                && SpriteSurfaceSupport.classicVisual(world, entity, lighting);
     }
 
     @Override

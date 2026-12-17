@@ -12,6 +12,9 @@ import games.pixscape.runtime.component.GameObjectComponent;
 import games.pixscape.runtime.component.GameObjectMemberComponent;
 import games.pixscape.runtime.component.LayerComponent;
 import games.pixscape.runtime.component.PixscapeIdentityComponent;
+import games.pixscape.runtime.component.OrientedBoundsComponent;
+import games.pixscape.runtime.engine.PixscapeEngine;
+import games.pixscape.runtime.component.SurfaceLightingComponent;
 import games.pixscape.runtime.component.TransformComponent;
 import games.pixscape.runtime.component.physics.PhysicsBodyComponent;
 import games.pixscape.runtime.component.physics.PhysicsShapesComponent;
@@ -26,7 +29,11 @@ import games.pixscape.studio.asset.AssetMeta;
 import games.pixscape.studio.asset.AssetMetaDatabase;
 import games.pixscape.studio.asset.AssetType;
 import games.pixscape.studio.component.EntityMetaComponent;
+import games.pixscape.studio.configuration.ProjectConfig;
+import games.pixscape.studio.configuration.RuntimeExport;
 import games.pixscape.studio.event.EventFlow;
+import games.pixscape.studio.history.commands.EditLightingCommand;
+import games.pixscape.studio.history.commands.EditLightingSurfaceCommand;
 import games.pixscape.studio.history.commands.AddPhysicsBodyCommand;
 import games.pixscape.studio.history.commands.EditSpatialFootprintCommand;
 import games.pixscape.studio.history.commands.FixtureCommandSupport;
@@ -58,6 +65,61 @@ public class CursorOverlaySelectionGlTest {
     private Object tree;
     private Object overlay;
     private int mouseX = 10, mouseY = 150;
+
+    @Test
+    public void elevatedSpritePicksDragsConvertsAndReopensAtItsAuthoredAltitude() throws Exception {
+        withFixture(() -> {
+            ctx.sceneMeta().physicsEnabled = false;
+            int e = canvas.getEditorOps().createStandaloneSprite("audit.png", 0, 0);
+            refresh();
+            var history = ctx.historyManager();
+            var pose = ctx.world().getMapper(TransformComponent.class).get(e);
+            var bounds = ctx.world().getMapper(OrientedBoundsComponent.class).get(e);
+            float x = pose.x, y = pose.y, baseline = bounds.cy;
+            history.execute(new EditLightingCommand(ctx.world(), history.historyIds(), e,
+                    EditLightingCommand.Property.ALTITUDE, 150));
+            ctx.selectionService().clearSelection();
+            canvas.focusCameraAt(bounds.cx, baseline + 150);
+            refresh();
+            assertEquals(baseline + 150, bounds.cy, .001f);
+            assertEquals(y + 150, (float) invoke(picking, "manipulationPivotY",
+                    new Class<?>[]{int.class, TransformComponent.class}, e, pose), .001f);
+            Vector2 start = screen(new Vector2(bounds.cx, bounds.cy));
+            press(start);
+            release(start);
+            assertEquals(e, ctx.selectionService().getFirstSelectedEntityId());
+            press(start);
+            var end = start.cpy().add(23, -15);
+            drag(end);
+            release(end);
+            assertTrue(pose.x > x && pose.y > y);
+            assertEquals(baseline + 150 + pose.y - y, bounds.cy, .001f);
+            history.undo();
+            refresh();
+            assertEquals(x, pose.x, 0);
+            assertEquals(y, pose.y, 0);
+            history.execute(new EditLightingSurfaceCommand(ctx.world(), history.historyIds(), e,
+                    SurfaceLightingComponent.Surface.GROUND));
+            refresh();
+            assertEquals(baseline, bounds.cy, .001f);
+            history.execute(new EditLightingSurfaceCommand(ctx.world(), history.historyIds(), e,
+                    SurfaceLightingComponent.Surface.SPRITE));
+            refresh();
+            assertEquals(baseline + 150, bounds.cy, .001f);
+            awaitAtlas(app);
+            int stable = ctx.identityRegistry().getStableId(e);
+            app.getSceneService().saveProjectAndCurrentScene();
+            var cfg = ProjectConfig.getInstance();
+            var runtime = new FileHandle(cfg.exportRootPathDir).child(PixscapeEngine.RUNTIME_DIR_NAME);
+            RuntimeExport.validatePreviewGraphs(runtime);
+            open(app, new FileHandle(cfg.projectDirectoryPath).child("project.json"));
+            refresh();
+            var restored = app.getSceneEditorContext();
+            int id = restored.identityRegistry().findByStableId(stable);
+            assertEquals(150, restored.world().getMapper(SurfaceLightingComponent.class).get(id).altitude, 0);
+            assertEquals(baseline + 150, restored.world().getMapper(OrientedBoundsComponent.class).get(id).cy, .001f);
+        });
+    }
 
     @Test
     public void lightsNeverDrawOrPickGenericRectanglesButKeepTheirOwnControls() throws Exception {

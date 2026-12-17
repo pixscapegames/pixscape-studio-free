@@ -106,11 +106,18 @@ public class EntityGraphGameObjectInstantiationTest {
     }
 
     @Test
-    public void duplicateInitializerAndSnapshotKeepIndependentGroundSettings() {
+    public void duplicateInitializerAndSnapshotKeepIndependentSurfaceSettings() {
+        for (var mode : SurfaceLightingComponent.Surface.values()) {
+            checkDuplicate(mode);
+        }
+    }
+
+    private void checkDuplicate(SurfaceLightingComponent.Surface mode) {
         Fixture f = new Fixture();
         try {
             int id = f.root(100, -1, 0, 0, 0, 1, 0, 0, 0, "");
             setAuthoredState(f.world, id, 1, 3);
+            f.world.getMapper(SurfaceLightingComponent.class).get(id).surface = mode;
             f.process();
             var initializer = new GenericEntityInitializer(f.world);
             initializer.syncFrom(id);
@@ -118,7 +125,7 @@ public class EntityGraphGameObjectInstantiationTest {
             setAuthoredState(f.world, id, 9, 3);
             initializer.syncFrom(id);
             var snapshot = duplicate.toSnapshotData(id);
-            assertEquals(SurfaceLightingComponent.Surface.GROUND, snapshot.surfaceLighting.surface);
+            assertEquals(mode, snapshot.surfaceLighting.surface);
             assertTrue(snapshot.surfaceLighting.receiveLight);
             assertEquals(.375f, snapshot.surfaceLighting.altitude, 0);
             snapshot.surfaceLighting.altitude = 35;

@@ -30,12 +30,13 @@ public final class EditLightingCommand implements Command, PreExecutionNoopComma
     public EditLightingCommand(World world, HistoryIdRegistry ids, int entity, Property property, float after) {
         this.world = world;
         this.ids = ids;
-        this.historyId = ids.ensureForEntity(entity);
         this.property = property;
         this.before = read(world, entity, property);
         this.after = after;
         hadSurface = world.getMapper(SurfaceLightingComponent.class).has(entity);
-        if (!Float.isFinite(after)) throw new IllegalArgumentException("Lighting values must be finite");
+        if (!Float.isFinite(after)) {
+            throw new IllegalArgumentException("Lighting values must be finite");
+        }
         if (property == Property.INTENSITY && after < 0)
             throw new IllegalArgumentException("Light intensity must be nonnegative");
         if (property == Property.INCLINATION && (!world.getMapper(ConeLightComponent.class).has(entity)
@@ -50,6 +51,15 @@ public final class EditLightingCommand implements Command, PreExecutionNoopComma
         if (property == Property.DIRECTION_X && Math.abs(after - read(world, entity, Property.DIRECTION_Y)) < .000001f
                 || property == Property.DIRECTION_Y && Math.abs(read(world, entity, Property.DIRECTION_X) - after) < .000001f)
             throw new IllegalArgumentException("Sheet direction projects to zero width");
+        requireAltitudeTarget(entity);
+        this.historyId = isNoop() ? -1 : ids.ensureForEntity(entity);
+    }
+
+    private void requireAltitudeTarget(int entity) {
+        if (property == Property.ALTITUDE && (!EditLightingSurfaceCommand.supportsSelection(world, entity)
+                || SpatialActorAdmission.authoredOwner(world, entity) >= 0)) {
+            throw new IllegalArgumentException("Lighting altitude requires a non-Spatial Sprite or Ground image or animation.");
+        }
     }
 
     @Override
@@ -73,8 +83,14 @@ public final class EditLightingCommand implements Command, PreExecutionNoopComma
     }
 
     private void apply(float value, boolean undo) {
+        if (isNoop()) {
+            return;
+        }
         int e = ids.entityOfHistoryId(historyId);
-        if (e < 0 || !world.getEntityManager().isActive(e)) return;
+        if (e < 0 || !world.getEntityManager().isActive(e)) {
+            return;
+        }
+        requireAltitudeTarget(e);
         PointLightComponent p = world.getMapper(PointLightComponent.class).getSafe(e, null);
         ConeLightComponent c = world.getMapper(ConeLightComponent.class).getSafe(e, null);
         if (property == Property.HEIGHT) {
@@ -99,10 +115,6 @@ public final class EditLightingCommand implements Command, PreExecutionNoopComma
             SurfaceLightingComponent s = current == null ? new SurfaceLightingComponent() : current.copy();
             switch (property) {
                 case ALTITUDE:
-                    if (s.surface != SurfaceLightingComponent.Surface.GROUND
-                            || !EditLightingSurfaceCommand.supportsSelection(world, e)) {
-                        throw new IllegalArgumentException("Lighting altitude requires a Ground image or animation.");
-                    }
                     s.altitude = value;
                     break;
                 case ANCHOR_U:

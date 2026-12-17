@@ -30,6 +30,7 @@ import games.pixscape.runtime.render.GeometryDirty;
 import games.pixscape.runtime.render.JointDirtyBits;
 import games.pixscape.runtime.render.PhysicsDirtyBits;
 import games.pixscape.runtime.render.TiledRenderState;
+import games.pixscape.runtime.render.lighting.SpriteSurfaceSupport;
 import games.pixscape.runtime.service.PhysicsService;
 import games.pixscape.runtime.spatial.SpatialBlockData;
 import games.pixscape.runtime.system.DirtyTrackerSystem;
@@ -3606,21 +3607,25 @@ public final class PickingSystem extends BaseSystem {
     }
 
     private float manipulationPivotX(int entityId, TransformComponent transform) {
-        if (!mGameObject.has(entityId)) return transformPivotX(transform);
         WorldTransformState state = gameObjectHierarchy != null
                 ? gameObjectHierarchy.worldTransforms() : null;
         float worldX = state != null && state.isResolved(entityId)
                 ? state.x[entityId] : transform.x;
-        return gameObjectPivot(worldX, transform.originX);
+        return mGameObject.has(entityId) ? gameObjectPivot(worldX, transform.originX) : worldX;
     }
 
     private float manipulationPivotY(int entityId, TransformComponent transform) {
-        if (!mGameObject.has(entityId)) return transformPivotY(transform);
         WorldTransformState state = gameObjectHierarchy != null
                 ? gameObjectHierarchy.worldTransforms() : null;
         float worldY = state != null && state.isResolved(entityId)
                 ? state.y[entityId] : transform.y;
-        return gameObjectPivot(worldY, transform.originY);
+        if (mGameObject.has(entityId)) {
+            return gameObjectPivot(worldY, transform.originY);
+        }
+        // A leaf rotates about the projection of its pivot. The hierarchy pivot stays on the ground.
+        var surface = world.getMapper(SurfaceLightingComponent.class).getSafe(entityId, null);
+        return surface != null && SpriteSurfaceSupport.usesSpriteAltitude(world, entityId, surface)
+                ? worldY + surface.altitude : worldY;
     }
 
     static float gameObjectPivot(float resolvedPosition, float origin) {

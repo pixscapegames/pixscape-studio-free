@@ -38,6 +38,17 @@ public final class LightingSurfaceGlCheck {
             SimpleSelectBox<String> mode = section.findActor("lighting-surface");
             VisCheckBox cast = section.findActor("lighting-cast-shadow");
             FloatField altitude = section.findActor("lighting-altitude");
+            assertFalse(altitude.isDisabled());
+            stage.setKeyboardFocus(altitude);
+            altitude.setText("150.12346");
+            stage.setKeyboardFocus(null);
+            float exact = h.world.getMapper(SurfaceLightingComponent.class).get(id).altitude;
+            assertEquals(150.12346f, exact, 0);
+            h.history.markSaved();
+            stage.setKeyboardFocus(altitude);
+            stage.setKeyboardFocus(null);
+            assertFalse(h.history.isDirty());
+            assertEquals(exact, h.world.getMapper(SurfaceLightingComponent.class).get(id).altitude, 0);
             cast.setChecked(true);
             capture(stage, section, "01-sprite");
             var slider = section.<games.pixscape.studio.ui.widget.SimpleFloatSlider>findActor("lighting-alpha-threshold");

@@ -50,7 +50,10 @@ public class EntityActionsInspectorTest {
             var altitude = field(lighting, "altitudeRow", games.pixscape.studio.ui.widget.CollapsibleVisTable.class);
             assertEquals("Sprite", mode.getSelected());
             assertFalse(mode.isDisabled());
-            assertTrue(altitude.isCollapsed());
+            assertFalse(altitude.isCollapsed());
+            var height = h.panel.<games.pixscape.studio.ui.widget.FloatField>findActor("lighting-altitude");
+            assertEquals("0.0", height.getText());
+            height.commit();
             assertTrue(receive.isChecked());
             assertTrue(threshold.isCollapsed());
             mode.setSelected("Sprite");
@@ -111,7 +114,8 @@ public class EntityActionsInspectorTest {
             mode.setSelected("Sprite");
             assertTrue(s.receiveLight);
             assertFalse(s.shadowCaster);
-            assertTrue(altitude.isCollapsed());
+            assertFalse(altitude.isCollapsed());
+            assertEquals(-7.125f, Float.parseFloat(height.getText()), 0);
             assertTrue(threshold.isCollapsed());
         }
     }
@@ -170,8 +174,18 @@ public class EntityActionsInspectorTest {
             assertTrue(field(h.panel, "lightingSection", ToggleSection.class).isVisible());
             var mode = h.panel.<games.pixscape.studio.ui.widget.SimpleSelectBox<String>>findActor("lighting-surface");
             assertFalse(mode.isDisabled());
-            mode.setSelected("Ground");
             var field = h.panel.<games.pixscape.studio.ui.widget.FloatField>findActor("lighting-altitude");
+            assertFalse(h.world.getMapper(SurfaceLightingComponent.class).has(id));
+            field.setText("150");
+            field.commit();
+            assertTrue(h.history.isDirty());
+            h.history.undo();
+            h.panel.act(0);
+            assertFalse(h.world.getMapper(SurfaceLightingComponent.class).has(id));
+            assertFalse(h.history.isDirty());
+            h.history.redo();
+            h.panel.act(0);
+            assertEquals(150, Float.parseFloat(field.getText()), 0);
             var s = h.world.getMapper(SurfaceLightingComponent.class).get(id);
             for (float value : new float[]{12, 0, -.125f, 1.2345678f, Float.MAX_VALUE, Float.MIN_VALUE, -47.5f}) {
                 h.history.markSaved();
@@ -207,7 +221,7 @@ public class EntityActionsInspectorTest {
             assertEquals(46, t.y, 0);
             assertEquals(12, t.originX, 0);
             assertEquals(9, t.originY, 0);
-            assertEquals("Ground", mode.getSelected());
+            assertEquals("Sprite", mode.getSelected());
         }
     }
 
@@ -229,6 +243,7 @@ public class EntityActionsInspectorTest {
             h.history.execute(toggle);
             h.panel.act(0);
             assertTrue(mode.isDisabled());
+            assertTrue(h.panel.<games.pixscape.studio.ui.widget.FloatField>findActor("lighting-altitude").isDisabled());
             mode.setSelected("Ground");
             assertEquals("Sprite", mode.getSelected());
             assertFalse(h.panel.<VisCheckBox>findActor("lighting-cast-shadow").isDisabled());
@@ -609,7 +624,7 @@ public class EntityActionsInspectorTest {
     }
 
     @Test
-    public void sceneLightingControlsSectionVisibilityWithoutChangingStoredEntitySettings() throws Exception {
+    public void classicAltitudeRemainsEditableWhenSceneLightingIsDisabled() throws Exception {
         try (Harness h = new Harness()) {
             int parent = h.sprite(), child = h.sprite();
             h.world.getMapper(GameObjectComponent.class).create(parent);
@@ -621,8 +636,8 @@ public class EntityActionsInspectorTest {
             h.meta.lightingEnabled = false;
             h.select(parent);
             var section = field(h.panel, "lightingSection", ToggleSection.class);
-            assertFalse("Lighting disabled in scene must hide the entity section", section.isVisible());
-            assertEquals(0, section.getPrefHeight(), 0);
+            assertTrue(section.isVisible());
+            assertFalse(h.panel.<games.pixscape.studio.ui.widget.FloatField>findActor("lighting-altitude").isDisabled());
             assertFalse(h.history.canUndo());
             h.history.execute(new games.pixscape.studio.history.commands.SetSceneLightingCommand(
                     h.world, h.meta, true, enabled -> { }, () -> { }));
@@ -636,10 +651,10 @@ public class EntityActionsInspectorTest {
                 h.history.undo();
                 games.pixscape.studio.event.EventFlow.i().flush();
                 h.panel.act(0);
-                assertFalse(section.isVisible());
+                assertTrue(section.isVisible());
                 assertSame(settings, h.world.getMapper(SurfaceLightingComponent.class).get(parent));
                 h.select(child);
-                assertFalse(section.isVisible());
+                assertTrue(section.isVisible());
                 assertFalse(h.world.getMapper(SurfaceLightingComponent.class).has(child));
                 h.select(parent);
                 h.history.redo();
