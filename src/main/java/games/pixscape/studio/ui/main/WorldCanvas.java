@@ -245,8 +245,8 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
         gridStage.addActor(gridActor);
 
         inputState = new InputState();
-        actorShadowRectangleEditor = new games.pixscape.studio.ui.widget.ActorSpatialRectangleCanvasEditor(this, () -> worldInputAllowed() && !resourceImportBusy
-                && studioEditingModeService.getCurrentMode() == games.pixscape.studio.service.StudioEditingMode.NORMAL);
+        actorShadowRectangleEditor = new games.pixscape.studio.ui.widget.ActorSpatialRectangleCanvasEditor(
+                this, this::ordinaryEditingAllowed);
         app.getUiStage().addActor(actorShadowRectangleEditor);
         frameProfiler = StudioFrameProfiler.fromSystemProperties();
         systemProfiler = frameProfiler.createSystemProfiler();
@@ -750,6 +750,7 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
         // Services
         keyboardNudgeService = new KeyboardNudgeService(world(), historyManager(), selectionService());
         gizmoSystem.setSelectionService(selectionService());
+        gizmoSystem.setCanvasVisuals(dynamicEntityState, this::ordinaryEditingAllowed);
         physicsService = new PhysicsService(world(), box2dWorldService, sceneMeta);
         alignService = new AlignService(this);
 
@@ -2821,6 +2822,11 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
         if (settings.gridOnTop == onTop) {
             gridStage.draw();
         }
+    }
+
+    private boolean ordinaryEditingAllowed() {
+        return worldInputAllowed() && !resourceImportBusy
+                && studioEditingModeService.getCurrentMode() == StudioEditingMode.NORMAL;
     }
 
     private boolean worldInputAllowed() {

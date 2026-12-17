@@ -2,9 +2,14 @@ package games.pixscape.studio.service;
 
 import com.artemis.World;
 import com.artemis.WorldConfiguration;
+import games.pixscape.runtime.component.RenderMaterialComponent;
+import games.pixscape.runtime.component.SurfaceLightingComponent;
+import games.pixscape.runtime.component.TextureRegionComponent;
 import games.pixscape.runtime.component.TransformComponent;
 import games.pixscape.runtime.component.light.ConeLightComponent;
 import games.pixscape.runtime.component.light.PointLightComponent;
+import games.pixscape.studio.component.EntityMetaComponent;
+import games.pixscape.studio.model.EntityKind;
 import games.pixscape.studio.history.HistoryManager;
 import games.pixscape.studio.history.commands.EditLightingCommand;
 import games.pixscape.studio.history.commands.EditLightingCommand.Property;
@@ -12,8 +17,104 @@ import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 
 public class LightValueGestureTest {
+    @Test
+    public void spriteAltitudeGestureKeepsTheOriginalPoseAndCommitsOnlyOnce() {
+        var history = new HistoryManager(16);
+        int e = sprite();
+        var gesture = new LightValueGesture(world, history);
+        var surface = world.getMapper(SurfaceLightingComponent.class).get(e);
+        var pose = world.getMapper(TransformComponent.class).get(e);
+        history.markSaved();
+        gesture.begin(e, Property.ALTITUDE, 3, 5, false);
+        gesture.preview(-200);
+        assertEquals(0, surface.altitude, 0);
+        gesture.preview(50);
+        assertEquals(200, surface.altitude, 0);
+        assertFalse(history.isDirty());
+        gesture.commit();
+        assertEquals(1, history.getCursor());
+        for (int i = 0; i < 3; i++) {
+            history.undo();
+            assertEquals(150, surface.altitude, 0);
+            history.redo();
+            assertEquals(200, surface.altitude, 0);
+        }
+        assertEquals(15, pose.x, 0);
+        assertEquals(45, pose.y, 0);
+        assertFalse(surface.receiveLight);
+        assertTrue(surface.shadowCaster);
+        assertEquals(.3f, surface.anchorU, 0);
+    }
+
+    @Test
+    public void altitudeHandleRejectsInactiveAndIncompatibleTargetsWithoutWriting() {
+        var history = new HistoryManager(16);
+        var gesture = new LightValueGesture(world, history);
+        int e = sprite();
+        var surface = world.getMapper(SurfaceLightingComponent.class).get(e);
+        for (float invalid : new float[]{0, -1, Float.NaN, Float.POSITIVE_INFINITY}) {
+            surface.altitude = invalid;
+            assertThrows(IllegalArgumentException.class, () -> gesture.begin(e, Property.ALTITUDE, 0, 0, false));
+        }
+        surface.altitude = 150;
+        surface.surface = SurfaceLightingComponent.Surface.GROUND;
+        assertThrows(IllegalArgumentException.class, () -> gesture.begin(e, Property.ALTITUDE, 0, 0, false));
+        surface.surface = SurfaceLightingComponent.Surface.SPRITE;
+        world.getMapper(games.pixscape.runtime.component.spatial.SpatialFootprintComponent.class).create(e);
+        assertThrows(IllegalArgumentException.class, () -> gesture.begin(e, Property.ALTITUDE, 0, 0, false));
+        int lamp = world.create();
+        var point = world.getMapper(PointLightComponent.class).create(lamp);
+        assertThrows(IllegalArgumentException.class, () -> EditLightingCommand.previewLightValue(
+                world, lamp, Property.ALTITUDE, 50));
+        assertEquals(1, point.intensity, 0);
+        assertFalse(gesture.active());
+        assertEquals(150, surface.altitude, 0);
+        assertFalse(history.canUndo());
+    }
+
+    @Test
+    public void recycledSpriteDoesNotReceiveThePreviewOrRestoration() {
+        var history = new HistoryManager(16);
+        int e = sprite();
+        var gesture = new LightValueGesture(world, history);
+        gesture.begin(e, Property.ALTITUDE, 0, 0, false);
+        gesture.preview(-150);
+        history.historyIds().unbindEntity(e);
+        world.delete(e);
+        world.process();
+        int replacement = sprite();
+        assertEquals(e, replacement);
+        history.historyIds().ensureForEntity(replacement);
+        var surface = world.getMapper(SurfaceLightingComponent.class).get(replacement);
+        surface.altitude = 42;
+        gesture.preview(20);
+        gesture.cancel();
+        gesture.commit();
+        assertEquals(42, surface.altitude, 0);
+        assertFalse(history.canUndo());
+    }
+
+    private int sprite() {
+        int e = world.create();
+        world.getMapper(EntityMetaComponent.class).create(e).kind = EntityKind.SPRITE;
+        var pose = world.getMapper(TransformComponent.class).create(e);
+        pose.x = 15;
+        pose.y = 45;
+        world.getMapper(RenderMaterialComponent.class).create(e);
+        world.getMapper(TextureRegionComponent.class).create(e);
+        var surface = world.getMapper(SurfaceLightingComponent.class).create(e);
+        surface.altitude = 150;
+        surface.receiveLight = false;
+        surface.shadowCaster = true;
+        surface.anchorU = .3f;
+        world.process();
+        return e;
+    }
+
     @Test
     public void removingTheConeComponentCancelsInclinationWithoutRewritingAnotherLight() {
         HistoryManager history = new HistoryManager(16);

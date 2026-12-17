@@ -36,10 +36,13 @@ public final class EditLightingSurfaceCommand implements Command, HistoryManager
         if (entity < 0 || !world.getEntityManager().isActive(entity)) {
             return false;
         }
-        var meta = world.getMapper(EntityMetaComponent.class).getSafe(entity, null);
         var lighting = world.getMapper(SurfaceLightingComponent.class).getSafe(entity, null);
-        return meta != null && (meta.kind == EntityKind.SPRITE || meta.kind == EntityKind.ANIMATION)
-                && SpriteSurfaceSupport.classicVisual(world, entity, lighting);
+        return isImageOrAnimation(world, entity) && SpriteSurfaceSupport.classicVisual(world, entity, lighting);
+    }
+
+    static boolean isImageOrAnimation(World world, int entity) {
+        var meta = world.getMapper(EntityMetaComponent.class).getSafe(entity, null);
+        return meta != null && (meta.kind == EntityKind.SPRITE || meta.kind == EntityKind.ANIMATION);
     }
 
     @Override

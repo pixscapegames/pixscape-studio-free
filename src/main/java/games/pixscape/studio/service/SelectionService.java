@@ -543,8 +543,13 @@ public final class SelectionService {
     private boolean isEntityLayerLocked(int e) {
         if (!mEntityIndex.has(e) && !mLayer.has(e)
                 && !world.getMapper(GameObjectMemberComponent.class).has(e)) return false;
-        int index = layerService.getEffectiveLayerIndex(e);
-        if (index < 0) return true; // Invalid ownership cannot authorize an edit.
+        return lockedLayerIndex(layerService.getEffectiveLayerIndex(e));
+    }
+
+    private boolean lockedLayerIndex(int index) {
+        if (index < 0) {
+            return true;
+        }
         LayerMetaComponent meta = layerService.meta(index);
         return meta != null && meta.locked;
     }
@@ -563,6 +568,12 @@ public final class SelectionService {
                     && (isPublishedBodyVisible(joint.aEid) || isPublishedBodyVisible(joint.bEid));
         }
         return (!mVis.has(e) || mVis.get(e).isVisible()) && isPublishedLayerVisible(e);
+    }
+
+    /** Single visual edits must also respect locks acquired after selection. */
+    public boolean isEditableInPublishedViewport(int e) {
+        return isEntityActive(e) && isSelectableInPublishedViewport(e)
+                && (layerService == null || !lockedLayerIndex(layerService.getPublishedEffectiveLayerIndex(e)));
     }
 
     private boolean isPublishedBodyVisible(int e) {

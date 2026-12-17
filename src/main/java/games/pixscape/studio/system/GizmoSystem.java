@@ -23,6 +23,7 @@ import games.pixscape.runtime.helper.QuadGeometryHelper;
 import games.pixscape.runtime.physics.CompiledFixtureData;
 import games.pixscape.runtime.physics.PhysicsGeometryData;
 import games.pixscape.runtime.physics.PhysicsShapeData;
+import games.pixscape.runtime.render.DynamicEntityRenderState;
 import games.pixscape.runtime.render.TiledRenderState;
 import games.pixscape.runtime.service.PhysicsService;
 import games.pixscape.runtime.service.TextureRegistry;
@@ -32,6 +33,8 @@ import games.pixscape.runtime.system.SpatialRenderOrderSystem;
 import games.pixscape.runtime.tiled.TiledLayerData;
 import games.pixscape.studio.event.EventFlow;
 import games.pixscape.studio.helper.*;
+import games.pixscape.studio.history.commands.EditLightingCommand;
+import games.pixscape.studio.history.commands.EditLightingCommand.Property;
 import games.pixscape.studio.input.InputState;
 import games.pixscape.studio.service.*;
 import games.pixscape.studio.service.physics.PhysicsSelectionService;
@@ -42,6 +45,8 @@ import games.pixscape.studio.service.tiled.TiledPreviewService;
 import games.pixscape.studio.service.tiled.TiledVisualCoverage;
 import games.pixscape.studio.ui.config.CommonLayout;
 import games.pixscape.studio.ui.config.EditorOverlayPalette;
+
+import java.util.function.BooleanSupplier;
 
 @All({TransformComponent.class})
 public final class GizmoSystem extends BaseSystem {
@@ -122,6 +127,10 @@ public final class GizmoSystem extends BaseSystem {
     private float cursorAngleRad = 0f;
     private final Vector2 cursorWorld = new Vector2();
     private boolean entityGizmoEnabled = true;
+    private DynamicEntityRenderState visuals;
+    private BooleanSupplier canvasEditable;
+    private final VerticalHandle altitudeHandle = new VerticalHandle();
+    private int altitudeEntity = -1;
 
     private ComponentMapper<VisibilityComponent> mVis;
     private ComponentMapper<OrientedBoundsComponent> mOBB;
@@ -175,6 +184,53 @@ public final class GizmoSystem extends BaseSystem {
         this.tmpAuthoringFixture.geometry = new PhysicsGeometryData();
 
         EventFlow.i().subscribe(EventFlow.SelectionChanged.class, evt -> selected = evt.ids().toArray());
+    }
+
+    public void setCanvasVisuals(DynamicEntityRenderState visuals, BooleanSupplier editable) {
+        this.visuals = visuals;
+        this.canvasEditable = editable;
+    }
+
+    boolean canDragAltitude(int e) {
+        return visuals != null && isEnabled() && entityGizmoEnabled && canvasEditable.getAsBoolean()
+                && selectionService.isOnlySelected(e)
+                && !selectionService.isQuadEditMode() && !selectionService.isTiledMapEditingTargetActive()
+                && !isExplicitPhysicsEditMode() && !spatialBlockSelectionService.isEditingActive()
+                && !polygonDrawSession.isActive() && (tiledObjectEditor == null
+                || !tiledObjectEditor.active() && !tiledObjectEditor.handles(e))
+                && !mGameObject.has(e) && mOBB.has(e) && !mJoint.has(e)
+                && selectionService.isEditableInPublishedViewport(e)
+                && EditLightingCommand.canPreview(world, e, Property.ALTITUDE);
+    }
+
+    // Picking runs after rendering and before the gizmos. Sample once before preview changes
+    // altitude so the cross always uses the same pose and Z as the displayed quad.
+    void prepareAltitudeHandle() {
+        altitudeEntity = -1;
+        if (selectionService == null || selectionService.getSelectionSet().size != 1) {
+            return;
+        }
+        int e = selectionService.getFirstSelectedEntityId();
+        if (!canDragAltitude(e)) {
+            return;
+        }
+        var surface = world.getMapper(SurfaceLightingComponent.class).get(e);
+        int slot = visuals.renderSlotForEntity(e);
+        if (surface.altitude <= 0f || slot < 0 || !visuals.visible[slot]) {
+            return;
+        }
+        // Same complete-image basis as SpriteSurfaceSupport.sheet, including parent TRS and deformation.
+        float x = visuals.x1[slot], y = visuals.y1[slot];
+        tmpA.set(x + surface.anchorU * (visuals.x4[slot] - x) + surface.anchorV * (visuals.x2[slot] - x),
+                y + surface.anchorU * (visuals.y4[slot] - y) + surface.anchorV * (visuals.y2[slot] - y));
+        applyDisplayOffset(e, tmpA);
+        altitudeHandle.sprite(tmpA.x, tmpA.y, surface.altitude, ctx.wpp());
+        altitudeEntity = e;
+    }
+
+    VerticalHandle altitudeHandle(int e) {
+        return e >= 0 && e == altitudeEntity && selectionService.isOnlySelected(e)
+                && EditLightingCommand.read(world, e, Property.ALTITUDE) > 0f ? altitudeHandle : null;
     }
 
     public void setEntityGizmoEnabled(boolean enabled) {
@@ -363,6 +419,10 @@ public final class GizmoSystem extends BaseSystem {
                             GizmoDrawHelper.drawDashedObb(ctx, geometry);
                             if (selected.length == 1) {
                                 GizmoDrawHelper.drawHandlesObb(ctx, geometry);
+                                VerticalHandle handle = altitudeHandle(e);
+                                if (handle != null) {
+                                    handle.draw(ctx, world.getSystem(PickingSystem.class).valueColor(e, Property.ALTITUDE));
+                                }
                             }
                         }
                     }

@@ -8,7 +8,7 @@ import games.pixscape.studio.history.commands.EditLightingCommand;
 import games.pixscape.studio.history.commands.EditLightingCommand.Property;
 
 /**
- * One transient light-value preview followed by the existing history command.
+ * One transient light or sprite altitude preview followed by the existing history command.
  */
 public final class LightValueGesture {
     private final World world;
@@ -27,10 +27,10 @@ public final class LightValueGesture {
 
     public void begin(int e, Property property, float screenX, float screenY, boolean fine) {
         cancel();
-        if (property != Property.HEIGHT && property != Property.INTENSITY && property != Property.INCLINATION)
-            throw new IllegalArgumentException("Expected a light gizmo value");
-        if (property == Property.INCLINATION && !world.getMapper(ConeLightComponent.class).has(e))
-            throw new IllegalArgumentException("Inclination requires a cone light");
+        if (!EditLightingCommand.canPreview(world, e, property)
+                || property == Property.ALTITUDE && EditLightingCommand.read(world, e, property) <= 0f) {
+            throw new IllegalArgumentException("Invalid lighting handle target");
+        }
         entity = e;
         historyId = history.historyIds().ensureForEntity(e);
         this.property = property;
@@ -66,10 +66,12 @@ public final class LightValueGesture {
             return;
         }
         float value = before + displacement * (fine ? .1f : 1f);
-        if (property == Property.INTENSITY) value = Math.max(0f, value);
-        if (property == Property.INCLINATION) value = MathUtils.clamp(value,
-                ConeLightComponent.MIN_INCLINATION_DEG, ConeLightComponent.MAX_INCLINATION_DEG);
-        if (Float.isFinite(value)) EditLightingCommand.previewLightValue(world, entity, property, value);
+        if (property == Property.INCLINATION) {
+            value = MathUtils.clamp(value, ConeLightComponent.MIN_INCLINATION_DEG, ConeLightComponent.MAX_INCLINATION_DEG);
+        }
+        if (Float.isFinite(value)) {
+            EditLightingCommand.previewLightValue(world, entity, property, value);
+        }
     }
 
     public void commit() {
@@ -79,20 +81,21 @@ public final class LightValueGesture {
         }
         int e = entity;
         float after = EditLightingCommand.read(world, e, property);
-        EditLightingCommand.previewLightValue(world, e, property, before);
-        EditLightingCommand command = new EditLightingCommand(world, history.historyIds(), e, property, after);
-        entity = -1;
-        if (!command.isNoop()) history.execute(command);
+        cancel();
+        if (before != after) {
+            history.execute(new EditLightingCommand(world, history.historyIds(), e, property, after));
+        }
     }
 
     public void cancel() {
-        if (valid()) EditLightingCommand.previewLightValue(world, entity, property, before);
+        if (valid()) {
+            EditLightingCommand.previewLightValue(world, entity, property, before);
+        }
         entity = -1;
     }
 
-    private boolean valid() {
-        return entity >= 0 && world.getEntityManager().isActive(entity)
-                && history.historyIds().entityOfHistoryId(historyId) == entity
-                && (property != Property.INCLINATION || world.getMapper(ConeLightComponent.class).has(entity));
+    public boolean valid() {
+        return entity >= 0 && history.historyIds().entityOfHistoryId(historyId) == entity
+                && EditLightingCommand.canPreview(world, entity, property);
     }
 }

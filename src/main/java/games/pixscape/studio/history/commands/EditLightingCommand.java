@@ -5,7 +5,9 @@ import games.pixscape.runtime.component.SurfaceLightingComponent;
 import games.pixscape.runtime.component.light.ConeLightComponent;
 import games.pixscape.runtime.component.light.PointLightComponent;
 import games.pixscape.runtime.render.GeometryDirty;
+import games.pixscape.runtime.render.lighting.SpriteSurfaceSupport;
 import games.pixscape.runtime.system.DirtyTrackerSystem;
+import games.pixscape.runtime.system.GameObjectCompositionSystem;
 import games.pixscape.studio.event.EventFlow;
 import games.pixscape.studio.history.HistoryIdRegistry;
 import games.pixscape.studio.service.spatial.SpatialActorAdmission;
@@ -91,17 +93,14 @@ public final class EditLightingCommand implements Command, PreExecutionNoopComma
             return;
         }
         requireAltitudeTarget(e);
+        if (property == Property.HEIGHT || property == Property.INTENSITY || property == Property.INCLINATION
+                || property == Property.ALTITUDE && (!undo || hadSurface)) {
+            writeValue(world, e, property, value, tag);
+            return;
+        }
         PointLightComponent p = world.getMapper(PointLightComponent.class).getSafe(e, null);
         ConeLightComponent c = world.getMapper(ConeLightComponent.class).getSafe(e, null);
-        if (property == Property.HEIGHT) {
-            if (p != null) p.height = value;
-            if (c != null) c.height = value;
-        } else if (property == Property.INTENSITY) {
-            if (p != null) p.intensity = value;
-            if (c != null) c.intensity = value;
-        } else if (property == Property.INCLINATION) {
-            if (c != null) c.inclinationDeg = value;
-        } else if (property == Property.QUALITY) {
+        if (property == Property.QUALITY) {
             if (p != null) p.shadowQuality = (int) value;
             if (c != null) c.shadowQuality = (int) value;
         } else if (property == Property.RESOLUTION) {
@@ -114,9 +113,6 @@ public final class EditLightingCommand implements Command, PreExecutionNoopComma
             var current = mapper.getSafe(e, null);
             SurfaceLightingComponent s = current == null ? new SurfaceLightingComponent() : current.copy();
             switch (property) {
-                case ALTITUDE:
-                    s.altitude = value;
-                    break;
                 case ANCHOR_U:
                     s.anchorU = value;
                     break;
@@ -191,32 +187,81 @@ public final class EditLightingCommand implements Command, PreExecutionNoopComma
         }
     }
 
-    /**
-     * Transient gizmo preview; completion restores the initial value before executing one command.
-     */
-    public static void previewLightValue(World world, int entity, Property property, float value) {
-        if (!Float.isFinite(value) || property != Property.HEIGHT && property != Property.INTENSITY && property != Property.INCLINATION)
-            throw new IllegalArgumentException("Expected a finite light gizmo value");
-        if (property == Property.INTENSITY) value = Math.max(0f, value);
-        if (read(world, entity, property) == value) return;
-        PointLightComponent p = world.getMapper(PointLightComponent.class).getSafe(entity, null);
-        ConeLightComponent c = world.getMapper(ConeLightComponent.class).getSafe(entity, null);
-        if (property == Property.INCLINATION && (c == null || value < ConeLightComponent.MIN_INCLINATION_DEG || value > ConeLightComponent.MAX_INCLINATION_DEG))
+    /** Uses the published hierarchy during interaction, including at the zero floor. */
+    public static boolean canPreview(World world, int e, Property property) {
+        if (e < 0 || !world.getEntityManager().isActive(e)) {
+            return false;
+        }
+        return switch (property) {
+            case HEIGHT, INTENSITY -> world.getMapper(PointLightComponent.class).has(e)
+                    || world.getMapper(ConeLightComponent.class).has(e);
+            case INCLINATION -> world.getMapper(ConeLightComponent.class).has(e);
+            case ALTITUDE -> {
+                var surface = world.getMapper(SurfaceLightingComponent.class).getSafe(e, null);
+                yield surface != null && Float.isFinite(surface.altitude)
+                        && EditLightingSurfaceCommand.isImageOrAnimation(world, e)
+                        && SpriteSurfaceSupport.usesSpriteAltitude(world, e, surface)
+                        && (world.getSystem(GameObjectCompositionSystem.class) != null
+                        || SpatialActorAdmission.authoredOwner(world, e) < 0);
+            }
+            default -> false;
+        };
+    }
+
+    /** Completion restores the initial value before executing one command. */
+    public static void previewLightValue(World world, int e, Property property, float value) {
+        if (!Float.isFinite(value) || !canPreview(world, e, property)) {
+            throw new IllegalArgumentException("Invalid lighting handle target or value");
+        }
+        if (property == Property.INTENSITY || property == Property.ALTITUDE) {
+            value = Math.max(0f, value);
+        }
+        if (property == Property.INCLINATION && (value < ConeLightComponent.MIN_INCLINATION_DEG
+                || value > ConeLightComponent.MAX_INCLINATION_DEG)) {
             throw new IllegalArgumentException("Cone inclination must be within -90..90 degrees");
-        if (property == Property.HEIGHT) {
-            if (p != null) p.height = value;
-            if (c != null) c.height = value;
-        } else if (property == Property.INCLINATION) c.inclinationDeg = value;
-        else {
-            if (p != null) p.intensity = value;
-            if (c != null) c.intensity = value;
         }
-        DirtyTrackerSystem dirty = world.getSystem(DirtyTrackerSystem.class);
-        if (dirty != null) {
-            dirty.geometry(entity, GeometryDirty.ALL);
-            dirty.color(entity);
-            dirty.material(entity);
+        if (read(world, e, property) != value) {
+            writeValue(world, e, property, value, EventFlow.tag(EditLightingCommand.class));
         }
-        EventFlow.i().publish(new EventFlow.EntityChanged(entity, TransformOp.SCALE, EventFlow.tag(EditLightingCommand.class)));
+    }
+
+    private static void writeValue(World world, int e, Property property, float value, int tag) {
+        var point = world.getMapper(PointLightComponent.class).getSafe(e, null);
+        var cone = world.getMapper(ConeLightComponent.class).getSafe(e, null);
+        switch (property) {
+            case ALTITUDE -> {
+                var surface = world.getMapper(SurfaceLightingComponent.class).create(e);
+                String error = surface.incompatibility(-1);
+                if (error != null) {
+                    throw new IllegalArgumentException(error);
+                }
+                surface.altitude = value;
+            }
+            case HEIGHT -> {
+                if (point != null) {
+                    point.height = value;
+                }
+                if (cone != null) {
+                    cone.height = value;
+                }
+            }
+            case INTENSITY -> {
+                if (point != null) {
+                    point.intensity = value;
+                }
+                if (cone != null) {
+                    cone.intensity = value;
+                }
+            }
+            case INCLINATION -> cone.inclinationDeg = value;
+            default -> throw new IllegalArgumentException("Unsupported lighting handle");
+        }
+        if (property != Property.ALTITUDE) {
+            DirtyTrackerSystem dirty = world.getSystem(DirtyTrackerSystem.class);
+            if (dirty != null) {
+                dirty.color(e);
+            }
+        }
+        changed(world, e, tag);
     }
 }

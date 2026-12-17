@@ -19,6 +19,7 @@ import games.pixscape.runtime.system.GameObjectHierarchySystem;
 import games.pixscape.studio.helper.ConeLightGizmoGeometry;
 import games.pixscape.studio.helper.LightGizmoGeometry;
 import games.pixscape.studio.helper.StudioDrawContext;
+import games.pixscape.studio.helper.VerticalHandle;
 import games.pixscape.studio.history.commands.EditLightingCommand.Property;
 import games.pixscape.studio.model.EntityKind;
 import games.pixscape.studio.service.IconResolver;
@@ -50,9 +51,8 @@ public final class LightIconOverlaySystem extends IteratingSystem {
     private GameObjectHierarchySystem gameObjectHierarchy;
     private ComponentMapper<DimensionsComponent> mDimensions;
     private boolean drawingAllowed;
-    private int hoveredValueEntity = -1;
-    private Property hoveredValueProperty;
-    private boolean valueDragging;
+    private PickingSystem picking;
+    private final VerticalHandle heightHandle = new VerticalHandle();
     private final games.pixscape.studio.helper.RotationArc inclinationArc = new games.pixscape.studio.helper.RotationArc();
     private float arcX, arcY, arcRotation, arcScale;
     private final games.pixscape.studio.helper.RotationArc.Projection inclinationProjection =
@@ -65,12 +65,6 @@ public final class LightIconOverlaySystem extends IteratingSystem {
     @Override
     protected boolean checkProcessing() {
         return drawingAllowed;
-    }
-
-    public void setValueHandle(int entity, Property property, boolean dragging) {
-        hoveredValueEntity = entity;
-        hoveredValueProperty = property;
-        valueDragging = dragging;
     }
 
     private final Vector2 tmpMouseWorld = new Vector2();
@@ -124,7 +118,6 @@ public final class LightIconOverlaySystem extends IteratingSystem {
 
         resolveWorldPosition(entityId, transform, tmpWorldPosition);
         resolveDisplayOffset(entityId, tmpDisplayOffset);
-        float groundX = tmpWorldPosition.x + tmpDisplayOffset.x;
         float groundY = tmpWorldPosition.y + tmpDisplayOffset.y;
         PointLightComponent point = mLight.getSafe(entityId, null);
         ConeLightComponent cone = mConeLight.getSafe(entityId, null);
@@ -168,37 +161,21 @@ public final class LightIconOverlaySystem extends IteratingSystem {
         ctx.drawer.setColor(selected ? EditorOverlayPalette.WALL_SELECTED_COLOR : EditorOverlayPalette.WALL_HOVER_COLOR);
         ctx.drawer.circle(x, y, half + ctx.pxToWorld(2f), ctx.pxToWorld(1f));
         if (selected) {
-            drawValueHandles(entityId, x, y, groundX, groundY);
+            drawValueHandles(entityId, x, y, groundY);
             if (isCone) drawInclinationHandle(entityId, x, y, rotationRad, cone.inclinationDeg);
         }
 
     }
 
-    private void drawValueHandles(int entity, float x, float y, float gx, float gy) {
+    private void drawValueHandles(int entity, float x, float y, float gy) {
         float p = ctx.wpp(), thickness = 1.5f * p;
-        ctx.drawer.setColor(EditorOverlayPalette.SPATIAL_NEUTRAL_COLOR);
-        if (Vector2.dst2(x, y, gx, gy) > p * p) ctx.drawer.line(x, y, gx, gy, p);
-        // Runtime XY projects to (1,.5) and (-1,.5), regardless of scene map metrics.
-        ctx.drawer.line(gx - 5f * p, gy - 2.5f * p, gx + 5f * p, gy + 2.5f * p, p);
-        ctx.drawer.line(gx + 5f * p, gy - 2.5f * p, gx - 5f * p, gy + 2.5f * p, p);
-        float hy = y - LightGizmoGeometry.HEIGHT_OFFSET_PX * p;
-        valueColor(entity, Property.HEIGHT);
-        ctx.drawer.line(x, hy - 7f * p, x, hy + 7f * p, thickness);
-        ctx.drawer.line(x - 4f * p, hy + 3f * p, x, hy + 7f * p, thickness);
-        ctx.drawer.line(x + 4f * p, hy + 3f * p, x, hy + 7f * p, thickness);
-        ctx.drawer.line(x - 4f * p, hy - 3f * p, x, hy - 7f * p, thickness);
-        ctx.drawer.line(x + 4f * p, hy - 3f * p, x, hy - 7f * p, thickness);
-        valueColor(entity, Property.INTENSITY);
+        heightHandle.light(x, y, gy, p);
+        heightHandle.draw(ctx, picking.valueColor(entity, Property.HEIGHT));
+        ctx.drawer.setColor(picking.valueColor(entity, Property.INTENSITY));
         float ix = x + LightGizmoGeometry.INTENSITY_OFFSET_X_PX * p;
         float iy = y + LightGizmoGeometry.INTENSITY_OFFSET_Y_PX * p;
         ctx.drawer.line(ix - 10f * p, iy, ix + 10f * p, iy, thickness);
         ctx.drawer.line(ix, iy - 5f * p, ix, iy + 5f * p, thickness);
-    }
-
-    private void valueColor(int entity, Property property) {
-        ctx.drawer.setColor(hoveredValueEntity == entity && hoveredValueProperty == property
-                ? (valueDragging ? EditorOverlayPalette.WALL_SELECTED_COLOR : EditorOverlayPalette.WALL_HOVER_COLOR)
-                : EditorOverlayPalette.SPATIAL_NEUTRAL_COLOR);
     }
 
     private void drawInclinationHandle(int entity, float x, float y, float rotation, float inclination) {
@@ -210,7 +187,7 @@ public final class LightIconOverlaySystem extends IteratingSystem {
         arcScale = wpp;
         inclinationArc.draw(ctx.drawer, inclinationProjection, -90f, 90f, CONE_SEGMENTS, wpp);
         ConeLightGizmoGeometry.inclinationArcPoint(x, y, rotation, inclination, wpp, tmpRadiusControl);
-        valueColor(entity, Property.INCLINATION);
+        ctx.drawer.setColor(picking.valueColor(entity, Property.INCLINATION));
         games.pixscape.studio.helper.RotationArc.handle(ctx.drawer, x + ConeLightGizmoGeometry.INCLINATION_OFFSET_X_PX * wpp,
                 y + ConeLightGizmoGeometry.INCLINATION_OFFSET_Y_PX * wpp,
                 tmpRadiusControl.x, tmpRadiusControl.y, wpp);

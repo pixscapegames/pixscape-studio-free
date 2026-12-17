@@ -6,6 +6,7 @@ import com.artemis.*;
 import com.artemis.utils.IntBag;
 import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.Input;
+import com.badlogic.gdx.graphics.Color;
 import com.badlogic.gdx.graphics.Cursor;
 import com.badlogic.gdx.graphics.OrthographicCamera;
 import com.badlogic.gdx.math.MathUtils;
@@ -42,12 +43,14 @@ import games.pixscape.studio.helper.*;
 import games.pixscape.studio.history.HistoryIdRegistry;
 import games.pixscape.studio.history.HistoryManager;
 import games.pixscape.studio.history.commands.*;
+import games.pixscape.studio.history.commands.EditLightingCommand.Property;
 import games.pixscape.studio.input.InputManipulationContext;
 import games.pixscape.studio.input.InputState;
 import games.pixscape.studio.service.*;
 import games.pixscape.studio.service.physics.*;
 import games.pixscape.studio.service.spatial.*;
 import games.pixscape.studio.ui.asset.dnd.DragContext;
+import games.pixscape.studio.ui.config.EditorOverlayPalette;
 
 import java.util.Objects;
 
@@ -109,7 +112,12 @@ public final class PickingSystem extends BaseSystem {
     private DirtyTrackerSystem dirty;
     private GizmoSystem gizmoSystem;
     private LightValueGesture lightValueGesture;
-    private LightIconOverlaySystem lightOverlay;
+    private final VerticalHandle heightHandle = new VerticalHandle();
+    private int hoveredValueEntity = -1;
+    private Property hoveredValueProperty;
+    private float hintValue;
+    private Property hintProperty;
+    private boolean hintDragging;
     private com.kotcrab.vis.ui.widget.VisLabel lightValueHint;
     private boolean lightValueCursor;
 
@@ -333,7 +341,6 @@ public final class PickingSystem extends BaseSystem {
     @Override
     protected void initialize() {
         lightValueGesture = new LightValueGesture(world, historyManager);
-        lightOverlay = world.getSystem(LightIconOverlaySystem.class);
         gameObjectHierarchy = world.getSystem(GameObjectHierarchySystem.class);
         gameObjectGizmoGeometry = new GameObjectGizmoGeometry(world);
         resolvedPhysicsPose = new ResolvedPhysicsPose(world);
@@ -356,19 +363,22 @@ public final class PickingSystem extends BaseSystem {
             clearHoverState();
             inputState.clearAll();
         }
+        if (gizmoSystem != null) {
+            gizmoSystem.prepareAltitudeHandle();
+        }
         if (DragContext.get().active()) {
+            if (lightValueGesture.active() || lightValueCursor) {
+                cancelLightValueGesture();
+            }
             clearHoverState();
             return;
         }
-        if (lightValueCursor) {
-            setCursor(Cursor.SystemCursor.Arrow);
-            lightValueCursor = false;
-        }
-        if (lightOverlay != null) lightOverlay.setValueHandle(-1, null, false);
         if (lightValueGesture.active()) {
             processLightValueGesture();
             return;
         }
+        hoveredValueEntity = -1;
+        hoveredValueProperty = null;
         if (lightRadiusDragActive && (!isLightEntity(lightRadiusEntityId)
                 || !isSelectableInViewport(lightRadiusEntityId)
                 || selectionService.getSelectionSet().size != 1
@@ -556,7 +566,9 @@ public final class PickingSystem extends BaseSystem {
 
         boolean physicsEditMode = isExplicitPhysicsEditMode();
         boolean singleSel = viewportSel.size == 1;
-        if (singleSel && hoverLightValue(mx, my, viewportSel.get(0), leftPressed)) {
+        if (singleSel && !ctx.isDragging() && !translatingActive && !lassoActive
+                && (!leftDown || leftPressed) && !leftReleased
+                && hoverLightingValue(mx, my, viewportSel.first(), leftPressed)) {
             lastPressHit = null;
             return;
         }
@@ -4332,13 +4344,40 @@ public final class PickingSystem extends BaseSystem {
         return EditLightingCommand.read(world, e, EditLightingCommand.Property.HEIGHT);
     }
 
-    private boolean hoverLightValue(float mx, float my, int e, boolean pressed) {
-        if (!isLightEntity(e) || !isSelectableInViewport(e)) return false;
+    Color valueColor(int e, Property property) {
+        if (hoveredValueEntity != e || hoveredValueProperty != property) {
+            return EditorOverlayPalette.SPATIAL_NEUTRAL_COLOR;
+        }
+        return lightValueGesture.active() ? EditorOverlayPalette.WALL_SELECTED_COLOR : EditorOverlayPalette.WALL_HOVER_COLOR;
+    }
+
+    private boolean hoverLightingValue(float mx, float my, int e, boolean pressed) {
+        if (!selectionService.isOnlySelected(e) || !isSelectableInViewport(e)) {
+            return false;
+        }
+        Property property;
+        if (isLightEntity(e)) {
+            property = lightControl(mx, my, e, pressed);
+        } else {
+            VerticalHandle arrow = gizmoSystem != null ? gizmoSystem.altitudeHandle(e) : null;
+            property = arrow != null && arrow.hit(mx, my) ? Property.ALTITUDE : null;
+        }
+        if (property == null) {
+            return false;
+        }
+        if (pressed) {
+            lightValueGesture.begin(e, property, Gdx.input.getX(), Gdx.input.getY(), inputState.isShift());
+        }
+        showValueHandle(e, property);
+        return true;
+    }
+
+    private Property lightControl(float mx, float my, int e, boolean pressed) {
         TransformComponent transform = mT.getSafe(e, null);
-        if (transform == null) return false;
-        resolveLightWorldPosition(e, transform, tmp2Vec);
-        LightGizmoGeometry.source(tmp2Vec.x, tmp2Vec.y, readLightHeight(e), tmp2Vec);
-        applyDisplayOffset(e, tmp2Vec);
+        if (transform == null) {
+            return null;
+        }
+        computeLightRadiusAnchorWorld(e, transform, tmp2Vec);
         float wpp = coordSpaces.worldUnitsPerPixel();
         float sourceX = tmp2Vec.x, sourceY = tmp2Vec.y;
         if (mConeLight.has(e)) {
@@ -4347,54 +4386,68 @@ public final class PickingSystem extends BaseSystem {
                     mConeLight.get(e).inclinationDeg, wpp, tmp2Vec);
             float hit = ConeLightGizmoGeometry.INCLINATION_PICK_PX * wpp;
             if (games.pixscape.studio.helper.RotationArc.hit(mx, my, tmp2Vec.x, tmp2Vec.y, hit)) {
+                lightInclinationEdgeOn = ConeLightGizmoGeometry.inclinationEdgeOn(direction);
                 if (pressed) {
-                    lightValueGesture.begin(e, EditLightingCommand.Property.INCLINATION,
-                            Gdx.input.getX(), Gdx.input.getY(), inputState.isShift());
                     lightInclinationDirection = direction;
-                    lightInclinationEdgeOn = ConeLightGizmoGeometry.inclinationEdgeOn(direction);
-                    if (!lightInclinationEdgeOn) lightInclinationPressAngle =
-                            ConeLightGizmoGeometry.inclinationPointerAngle(sourceX, sourceY, direction, wpp, mx, my);
+                    if (!lightInclinationEdgeOn) {
+                        lightInclinationPressAngle =
+                                ConeLightGizmoGeometry.inclinationPointerAngle(sourceX, sourceY, direction, wpp, mx, my);
+                    }
                 }
-                if (lightOverlay != null)
-                    lightOverlay.setValueHandle(e, EditLightingCommand.Property.INCLINATION, pressed);
-                showLightValueHint("Inclination: " + formatLightValue(mConeLight.get(e).inclinationDeg)
-                        + "°  (Shift: fine)" + (ConeLightGizmoGeometry.inclinationEdgeOn(direction) ? "  drag up/down" : ""));
-                showLightValueCursor(false);
-                return true;
+                return Property.INCLINATION;
             }
         }
-        float dx = (mx - sourceX) / wpp, dy = (my - sourceY) / wpp;
-        boolean intensity = LightGizmoGeometry.intensityHit(dx, dy);
-        if (!intensity && !LightGizmoGeometry.heightHit(dx, dy)) return false;
-        EditLightingCommand.Property property = intensity
-                ? EditLightingCommand.Property.INTENSITY : EditLightingCommand.Property.HEIGHT;
-        if (pressed) lightValueGesture.begin(e, property, Gdx.input.getX(), Gdx.input.getY(), inputState.isShift());
-        if (lightOverlay != null) lightOverlay.setValueHandle(e, property, pressed);
-        showLightValueHint((intensity ? "Intensity: " : "Height: ")
-                + formatLightValue(EditLightingCommand.read(world, e, property)) + "  (Shift: fine)");
-        showLightValueCursor(intensity);
-        return true;
+        if (LightGizmoGeometry.intensityHit((mx - sourceX) / wpp, (my - sourceY) / wpp)) {
+            return Property.INTENSITY;
+        }
+        heightHandle.light(sourceX, sourceY, sourceY - readLightHeight(e), wpp);
+        return heightHandle.hit(mx, my) ? Property.HEIGHT : null;
+    }
+
+    private void showValueHandle(int e, Property property) {
+        hoveredValueEntity = e;
+        hoveredValueProperty = property;
+        boolean dragging = lightValueGesture.active();
+        float value = EditLightingCommand.read(world, e, property);
+        if (hintProperty != property || value != hintValue || dragging != hintDragging) {
+            String name = switch (property) {
+                case ALTITUDE -> "Altitude: ";
+                case HEIGHT -> "Height: ";
+                case INTENSITY -> "Intensity: ";
+                case INCLINATION -> "Inclination: ";
+                default -> throw new IllegalStateException("Unsupported lighting handle");
+            };
+            String unit = property == Property.INCLINATION ? "°" : property == Property.INTENSITY ? "" : " px";
+            showLightValueHint(name + formatLightValue(value) + unit + (dragging ? "" : "  (Shift: fine)")
+                    + (!dragging && property == Property.INCLINATION && lightInclinationEdgeOn ? "  drag up/down" : ""));
+            hintProperty = property;
+            hintValue = value;
+            hintDragging = dragging;
+        } else {
+            positionLightValueHint();
+        }
+        showLightValueCursor(property == Property.INTENSITY);
     }
 
     private void processLightValueGesture() {
         int e = lightValueGesture.entity();
         boolean released = inputState.leftJustReleased();
-        boolean validSelection = selectionService != null && selectionService.getSelectionSet().size == 1
-                && selectionService.getSelectionSet().contains(e) && isSelectableInViewport(e);
-        if (!validSelection || !isLightEntity(e) || isTiledModeActive() || isSpatialBlockModeActive()
+        Property property = lightValueGesture.property();
+        boolean validSelection = property == Property.ALTITUDE
+                ? gizmoSystem != null && gizmoSystem.canDragAltitude(e)
+                : selectionService != null && selectionService.isOnlySelected(e) && isSelectableInViewport(e);
+        if (!validSelection || !lightValueGesture.valid() || isTiledModeActive() || isSpatialBlockModeActive()
                 || (polygonDrawSession != null && polygonDrawSession.isActive())
                 || Gdx.input.isKeyJustPressed(Input.Keys.ESCAPE)
                 || !inputState.isLeftDown() && !released) {
             cancelLightValueGesture();
             return;
         }
-        boolean intensity = lightValueGesture.property() == EditLightingCommand.Property.INTENSITY;
-        boolean inclination = lightValueGesture.property() == EditLightingCommand.Property.INCLINATION;
         float delta;
-        if (intensity) {
+        if (property == Property.INTENSITY) {
             // Relative exposure control, with no invented upper intensity limit.
             delta = (Gdx.input.getX() - lightValueGesture.pressX()) * .01f;
-        } else if (inclination) {
+        } else if (property == Property.INCLINATION) {
             if (lightInclinationEdgeOn) {
                 // A meridian viewed edge-on has no stable angular inverse.
                 delta = lightValueGesture.pressY() - Gdx.input.getY();
@@ -4413,29 +4466,26 @@ public final class PickingSystem extends BaseSystem {
             delta = tmp2Vec.y - startY;
         }
         lightValueGesture.preview(delta);
-        if (lightOverlay != null) lightOverlay.setValueHandle(e, lightValueGesture.property(), true);
-        showLightValueHint((inclination ? "Inclination: " : intensity ? "Intensity: " : "Height: ")
-                + formatLightValue(EditLightingCommand.read(world, e, lightValueGesture.property()))
-                + (inclination ? "°" : ""));
-        showLightValueCursor(intensity);
         if (released) {
             lightValueGesture.commit();
-            showLightValueHint(null);
-            resetPressState();
-            setCursor(Cursor.SystemCursor.Arrow);
+            clearValueHandle();
+        } else {
+            showValueHandle(e, property);
         }
     }
 
     public void cancelLightValueGesture() {
-        boolean ownedCursor = lightValueCursor || lightValueGesture != null && lightValueGesture.active();
         cancelLightRadiusDrag();
-        if (lightValueGesture != null) lightValueGesture.cancel();
-        showLightValueHint(null);
-        if (lightOverlay != null) lightOverlay.setValueHandle(-1, null, false);
-        if (ownedCursor && !DragContext.get().active()) {
-            setCursor(Cursor.SystemCursor.Arrow);
+        if (lightValueGesture != null) {
+            lightValueGesture.cancel();
         }
-        lightValueCursor = false;
+        clearValueHandle();
+    }
+
+    private void clearValueHandle() {
+        hoveredValueEntity = -1;
+        hoveredValueProperty = null;
+        showLightValueHint(null);
         resetPressState();
     }
 
@@ -4445,7 +4495,9 @@ public final class PickingSystem extends BaseSystem {
         hoveredQuadVertexIndex = -1;
         clearPhysicsHover();
         lightValueCursor = true;
-        if (gizmoSystem != null) gizmoSystem.clearCursor();
+        if (gizmoSystem != null) {
+            gizmoSystem.clearCursor();
+        }
         osCursorHidden = false;
         setCursor(intensity ? Cursor.SystemCursor.HorizontalResize : Cursor.SystemCursor.VerticalResize);
     }
@@ -4455,8 +4507,15 @@ public final class PickingSystem extends BaseSystem {
     }
 
     private void showLightValueHint(String text) {
+        hintProperty = null;
         if (text == null) {
-            if (lightValueHint != null) lightValueHint.remove();
+            if (lightValueCursor && !DragContext.get().active()) {
+                setCursor(Cursor.SystemCursor.Arrow);
+            }
+            lightValueCursor = false;
+            if (lightValueHint != null) {
+                lightValueHint.remove();
+            }
             lightValueHint = null;
         } else if (uiStage != null) {
             if (lightValueHint == null) {
@@ -4467,6 +4526,12 @@ public final class PickingSystem extends BaseSystem {
             lightValueHint.setText(text);
             lightValueHint.setWrap(false);
             lightValueHint.pack();
+            positionLightValueHint();
+        }
+    }
+
+    private void positionLightValueHint() {
+        if (lightValueHint != null) {
             coordSpaces.screenToUi(Gdx.input.getX(), Gdx.input.getY(), tmpUi);
             lightValueHint.setPosition(
                     Math.max(12f, Math.min(tmpUi.x + 12f, uiStage.getWidth() - lightValueHint.getWidth() - 12f)),

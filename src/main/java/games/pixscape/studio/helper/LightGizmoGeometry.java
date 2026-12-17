@@ -7,16 +7,15 @@ import games.pixscape.runtime.component.TransformComponent;
 import games.pixscape.runtime.hierarchy.WorldTransformState;
 import games.pixscape.runtime.render.lighting.LightingCoordinates;
 
+import static games.pixscape.studio.helper.VerticalHandle.PICK_TOL_PX;
+
 /**
  * Editor representation of the Runtime light's native-pixel XY/Z contract.
  */
 public final class LightGizmoGeometry {
-    public static final float HEIGHT_OFFSET_PX = 32f;
-    public static final float HEIGHT_HALF_PX = 7f;
     public static final float INTENSITY_OFFSET_X_PX = 32f;
     public static final float INTENSITY_OFFSET_Y_PX = 24f;
     public static final float INTENSITY_HALF_PX = 10f;
-    public static final float PICK_TOL_PX = 3f;
 
     private LightGizmoGeometry() {
     }
@@ -65,11 +64,6 @@ public final class LightGizmoGeometry {
         return (float) Math.sqrt(x * x + y * y);
     }
 
-    public static boolean heightHit(float dxPx, float dyPx) {
-        return Math.abs(dxPx) <= 4f + PICK_TOL_PX
-                && Math.abs(dyPx + HEIGHT_OFFSET_PX) <= HEIGHT_HALF_PX + PICK_TOL_PX;
-    }
-
     public static boolean intensityHit(float dxPx, float dyPx) {
         return Math.abs(dxPx - INTENSITY_OFFSET_X_PX) <= INTENSITY_HALF_PX + PICK_TOL_PX
                 && Math.abs(dyPx - INTENSITY_OFFSET_Y_PX) <= 5f + PICK_TOL_PX;
@@ -84,12 +78,12 @@ public final class LightGizmoGeometry {
         // Only the small control moves; its contour and physical endpoint stay fixed.
         float radiusPickHalf = 8f;
         for (int step = 0; step < 28 && (Math.abs(dx) <= 24f && Math.abs(dy) <= 24f
-                || Math.abs(dx) <= 4f + PICK_TOL_PX + radiusPickHalf
-                && Math.abs(dy + HEIGHT_OFFSET_PX) <= HEIGHT_HALF_PX + PICK_TOL_PX + radiusPickHalf
+                || VerticalHandle.nearLightArrow(dx, dy, radiusPickHalf)
                 || Math.abs(dx - INTENSITY_OFFSET_X_PX) <= INTENSITY_HALF_PX + PICK_TOL_PX + radiusPickHalf
                 && Math.abs(dy - INTENSITY_OFFSET_Y_PX) <= 5f + PICK_TOL_PX + radiusPickHalf
-                || ConeLightGizmoGeometry.inclinationControlNear(dx, dy, radiusPickHalf + PICK_TOL_PX)); step++)
+                || ConeLightGizmoGeometry.inclinationControlNear(dx, dy, radiusPickHalf + PICK_TOL_PX)); step++) {
             dx += 8f;
+        }
         return out.set(sourceX + dx * wpp, sourceY + dy * wpp);
     }
 
