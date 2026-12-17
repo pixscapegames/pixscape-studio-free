@@ -16,7 +16,7 @@ import java.util.function.IntConsumer;
 import java.util.function.IntFunction;
 
 /**
- * Repairs loaded entities whose active authored animation definition changed.
+ * Repairs missing clips while preserving each entity's playback speed.
  */
 public final class AnimationAssetEntityReconciler {
     private AnimationAssetEntityReconciler() {
@@ -52,7 +52,7 @@ public final class AnimationAssetEntityReconciler {
     }
 
     /**
-     * Re-establishes active-definition clip and fps invariants after scene activation.
+     * Checks active clip references after scene activation.
      */
     public static int reconcileAll(World world,
                                    IntFunction<AssetMeta> assetMetaLookup,
@@ -98,23 +98,19 @@ public final class AnimationAssetEntityReconciler {
                             + assetRef.assetId);
         }
 
-        boolean clipChanged = animation.currentClip == null
-                || authored.clips == null
-                || authored.clips.get(animation.currentClip) == null;
-        boolean fpsChanged = Float.compare(animation.fps, authored.fps) != 0;
-        if (!clipChanged && !fpsChanged) return false;
-
-        if (clipChanged) {
-            String replacement = StudioAnimationAssets.initialClip(authored);
-            if (replacement == null) {
-                throw new IllegalArgumentException(
-                        "Animation asset has no valid authored clip: " + authored.id());
-            }
-            animation.currentClip = replacement;
-            animation.stateTime = 0f;
-            animation.frame = -1;
+        if (animation.currentClip != null && authored.clips != null
+                && authored.clips.get(animation.currentClip) != null) {
+            return false;
         }
-        animation.fps = authored.fps;
+
+        String replacement = StudioAnimationAssets.initialClip(authored);
+        if (replacement == null) {
+            throw new IllegalArgumentException(
+                    "Animation asset has no valid authored clip: " + authored.id());
+        }
+        animation.currentClip = replacement;
+        animation.stateTime = 0f;
+        animation.frame = -1;
 
         DirtyTrackerSystem dirty = world.getSystem(DirtyTrackerSystem.class);
         if (dirty != null) dirty.mark(entityId, DirtyBits.MATERIAL);

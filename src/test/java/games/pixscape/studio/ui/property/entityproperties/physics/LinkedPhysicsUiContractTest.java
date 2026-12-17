@@ -2,7 +2,6 @@ package games.pixscape.studio.ui.property.entityproperties.physics;
 
 import com.artemis.World;
 import com.artemis.WorldConfiguration;
-import com.badlogic.gdx.files.FileHandle;
 import com.badlogic.gdx.scenes.scene2d.Actor;
 import com.badlogic.gdx.utils.Array;
 import com.kotcrab.vis.ui.widget.VisCheckBox;
@@ -15,13 +14,11 @@ import games.pixscape.runtime.physics.PhysicsGeometryData;
 import games.pixscape.runtime.physics.PhysicsShapeData;
 import games.pixscape.runtime.service.IdentityRegistry;
 import games.pixscape.runtime.service.PhysicsService;
-import games.pixscape.studio.asset.AssetMetaDatabase;
 import games.pixscape.studio.configuration.SceneMeta;
 import games.pixscape.studio.history.HistoryManager;
 import games.pixscape.studio.service.IconResolver;
 import games.pixscape.studio.service.LayerService;
 import games.pixscape.studio.service.SelectionService;
-import games.pixscape.studio.service.asset.AnimationAssetAuthoringService;
 import games.pixscape.studio.service.atlas.AtlasStudioService;
 import games.pixscape.studio.service.physics.PhysicsSelectionService;
 import games.pixscape.studio.ui.property.entityproperties.EntityPropertiesContext;
@@ -281,11 +278,6 @@ public class LinkedPhysicsUiContractTest {
                     id -> {
                     },
                     Array::new,
-                    new AnimationAssetAuthoringService(
-                            AssetMetaDatabase::new,
-                            () -> new FileHandle("unused-assets.json"),
-                            ignored -> {
-                            }),
                     0, meta);
             PhysicsService.initDefaultBody(
                     world.getMapper(PhysicsBodyComponent.class).create(body));

@@ -49,7 +49,6 @@ import games.pixscape.studio.service.ProjectOpenFailure;
 import games.pixscape.studio.service.SceneService;
 import games.pixscape.studio.service.StandaloneTextureCache;
 import games.pixscape.studio.service.StudioEditingModeService;
-import games.pixscape.studio.service.asset.AnimationAssetAuthoringService;
 import games.pixscape.studio.service.entitygraph.EntityGraphCaptureService;
 import games.pixscape.studio.service.gameobject.GameObjectAssetService;
 import games.pixscape.studio.service.hud.HudDocumentPersistenceService;
@@ -89,7 +88,6 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
     private AssetsPanel assetsPanel;
     private SceneService sceneService;
     private games.pixscape.studio.service.gameobject.GameObjectThumbnailService gameObjectThumbnails;
-    private AnimationAssetAuthoringService animationAssetAuthoringService;
     private HudEditorSession hudEditorSession;
     private HudCanvasInputHost hudCanvasInputHost;
     private HudTestInputRouter hudTestInputRouter;
@@ -307,10 +305,6 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
                         return true;
                     }
                 });
-        animationAssetAuthoringService = new AnimationAssetAuthoringService(
-                sceneService::getAssetMetaDatabase,
-                () -> StudioFs.requireAssetsFile(ProjectConfig.getInstance()),
-                canvas::publishAssetMetaDatabase);
         canvas.bindAssetMetaLookup(sceneService::getAssetMeta);
         canvas.getEditorOps().setSceneService(sceneService);
 
@@ -974,10 +968,6 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
 
     public games.pixscape.studio.service.gameobject.GameObjectThumbnailService getGameObjectThumbnails() {
         return gameObjectThumbnails;
-    }
-
-    public AnimationAssetAuthoringService getAnimationAssetAuthoringService() {
-        return animationAssetAuthoringService;
     }
 
     public SceneHudRuntimePreparationService getSceneHudRuntimePreparationService() {

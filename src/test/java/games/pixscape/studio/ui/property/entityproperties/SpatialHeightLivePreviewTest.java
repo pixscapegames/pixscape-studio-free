@@ -24,7 +24,6 @@ import games.pixscape.studio.history.HistoryManager;
 import games.pixscape.studio.service.IconResolver;
 import games.pixscape.studio.service.LayerService;
 import games.pixscape.studio.service.SelectionService;
-import games.pixscape.studio.service.asset.AnimationAssetAuthoringService;
 import games.pixscape.studio.service.atlas.AtlasStudioService;
 import games.pixscape.studio.service.physics.PhysicsSelectionService;
 import games.pixscape.studio.ui.widget.FloatField;
@@ -218,8 +217,7 @@ public class SpatialHeightLivePreviewTest {
                     new IconResolver(world), () -> {
             }, assets::findById, ignored -> {
             }, Array::new,
-                    new AnimationAssetAuthoringService(() -> assets, () -> null, ignored -> {
-                    }), 0, meta));
+                    0, meta));
             world.process();
             panel.setEntityId(actor);
             field = panel.findActor("actor-spatial-rectangle-1");

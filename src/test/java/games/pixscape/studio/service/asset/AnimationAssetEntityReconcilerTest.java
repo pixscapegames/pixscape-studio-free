@@ -2,12 +2,20 @@ package games.pixscape.studio.service.asset;
 
 import com.artemis.World;
 import com.artemis.WorldConfiguration;
+import com.artemis.managers.WorldSerializationManager;
+import com.badlogic.gdx.files.FileHandle;
 import games.pixscape.runtime.component.AnimationComponent;
 import games.pixscape.runtime.component.AssetRefComponent;
+import games.pixscape.runtime.component.PixscapeIdentityComponent;
+import games.pixscape.runtime.loading.SceneLoader;
+import games.pixscape.runtime.loading.SceneMetaRuntime;
 import games.pixscape.studio.asset.AnimationAssetMeta;
 import games.pixscape.studio.asset.AnimationClipMeta;
 import games.pixscape.studio.asset.AssetMeta;
+import games.pixscape.studio.service.SceneService;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -15,8 +23,11 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 
 public class AnimationAssetEntityReconcilerTest {
+    @Rule
+    public final TemporaryFolder temporaryFolder = new TemporaryFolder();
+
     @Test
-    public void validActiveClipPreservesPlaybackWhileAuthoredFpsIsSynchronized() {
+    public void changingAssetDefaultLeavesExistingPlaybackUntouched() {
         World world = new World(new WorldConfiguration());
         AnimationAssetMeta meta = animationMeta(17, "idle", "idle", "run");
         AnimationComponent animation = entity(world, 17, 17, "run");
@@ -30,14 +41,14 @@ public class AnimationAssetEntityReconcilerTest {
         int changed = AnimationAssetEntityReconciler.reconcile(
                 world, 17, meta, ignored -> previews.incrementAndGet(), null);
 
-        assertEquals(1, changed);
+        assertEquals(0, changed);
         assertEquals("run", animation.currentClip);
-        assertEquals(12f, animation.fps, 0f);
+        assertEquals(7f, animation.fps, 0f);
         assertEquals(3f, animation.stateTime, 0f);
         assertEquals(4, animation.frame);
         assertFalse(animation.playing);
         assertFalse(animation.loop);
-        assertEquals(1, previews.get());
+        assertEquals(0, previews.get());
     }
 
     @Test
@@ -63,7 +74,7 @@ public class AnimationAssetEntityReconcilerTest {
         assertEquals("run", animation.currentClip);
         assertEquals(0f, animation.stateTime, 0f);
         assertEquals(-1, animation.frame);
-        assertEquals(12f, animation.fps, 0f);
+        assertEquals(9f, animation.fps, 0f);
         assertFalse(animation.playing);
         assertEquals(1, previews.get());
         assertEquals(1, events.get());
@@ -100,7 +111,7 @@ public class AnimationAssetEntityReconcilerTest {
     }
 
     @Test
-    public void reconcileAllRepairsLoadedActiveFpsAndInvalidClip() {
+    public void reconcileAllRepairsInvalidClipWithoutChangingLoadedFps() {
         World world = new World(new WorldConfiguration());
         AnimationAssetMeta meta = animationMeta(17, "idle", "idle", "run");
         AnimationComponent animation = entity(world, 17, 17, "removed");
@@ -113,9 +124,49 @@ public class AnimationAssetEntityReconcilerTest {
 
         assertEquals(1, changed);
         assertEquals("idle", animation.currentClip);
-        assertEquals(12f, animation.fps, 0f);
+        assertEquals(5f, animation.fps, 0f);
         assertEquals(0f, animation.stateTime, 0f);
         assertEquals(-1, animation.frame);
+    }
+
+    @Test
+    public void sharedAssetRetainsDistinctEntitySpeedsAcrossSceneReload() throws Exception {
+        World source = new World(new WorldConfiguration().setSystem(new WorldSerializationManager()));
+        World loaded = new World(new WorldConfiguration().setSystem(new WorldSerializationManager()));
+        try {
+            AnimationAssetMeta meta = animationMeta(17, "idle", "idle");
+            float[] speeds = {7.5f, 19f};
+            for (int i = 0; i < speeds.length; i++) {
+                int id = source.create();
+                source.getMapper(PixscapeIdentityComponent.class).create(id).stableId = i + 1;
+                source.getMapper(AssetRefComponent.class).create(id).assetId = meta.id();
+                AnimationComponent animation = source.getMapper(AnimationComponent.class).create(id);
+                animation.animationAssetIds.add(meta.id());
+                animation.currentClip = "idle";
+                animation.fps = speeds[i];
+            }
+            source.process();
+            FileHandle file = new FileHandle(temporaryFolder.newFile("scene.json"));
+            SceneService.saveScene(source, file, false);
+
+            meta.fps = 24f;
+            SceneMetaRuntime scene = new SceneMetaRuntime();
+            scene.nextEntityStableId = 3;
+            var restored = SceneLoader.loadScene(loaded, file, false, scene);
+            loaded.process();
+            assertEquals(0, AnimationAssetEntityReconciler.reconcileAll(
+                    loaded, id -> id == meta.id() ? meta : null, null, null));
+            assertEquals(2, restored.entities.size());
+            for (int i = 0; i < restored.entities.size(); i++) {
+                int id = restored.entities.get(i);
+                long stableId = loaded.getMapper(PixscapeIdentityComponent.class).get(id).stableId;
+                assertEquals(meta.id(), loaded.getMapper(AssetRefComponent.class).get(id).assetId);
+                assertEquals(speeds[(int) stableId - 1], loaded.getMapper(AnimationComponent.class).get(id).fps, 0f);
+            }
+        } finally {
+            source.dispose();
+            loaded.dispose();
+        }
     }
 
     @Test(expected = IllegalArgumentException.class)

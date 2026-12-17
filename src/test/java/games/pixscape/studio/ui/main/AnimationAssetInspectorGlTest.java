@@ -234,6 +234,18 @@ public class AnimationAssetInspectorGlTest {
                         openAnimations(tree);
                         click(tile(thumbs, used.id()), 1);
                         assertNotNull(panel.inspectedAnimationProperties());
+
+                        // Editing the default only affects subsequent drops of this asset.
+                        panel.inspectedAnimationProperties().findActor("configureAnimationClips")
+                                .fire(new ChangeListener.ChangeEvent());
+                        dialog = dialog(studio);
+                        ((SimpleFloatField) field(dialog, "fpsField")).setText("21");
+                        result(dialog, true);
+                        flush(panel);
+                        int dropped = studio.getCanvas().getEditorOps().createAnimationSprite("Used", 40, 0);
+                        assertTrue(dropped >= 0);
+                        assertEquals(21f, world.getMapper(AnimationComponent.class).get(dropped).fps, 0f);
+                        assertEquals(12f, instance.fps, 0f);
                     } catch (Throwable ex) {
                         failure[0] = ex;
                     } finally {

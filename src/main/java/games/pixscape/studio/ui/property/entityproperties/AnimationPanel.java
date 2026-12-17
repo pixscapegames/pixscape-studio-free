@@ -12,7 +12,6 @@ import games.pixscape.runtime.component.AssetRefComponent;
 import games.pixscape.studio.asset.AnimationAssetMeta;
 import games.pixscape.studio.asset.AssetDisplayInfo;
 import games.pixscape.studio.event.EventFlow;
-import games.pixscape.studio.history.commands.EditAnimationAssetFpsCommand;
 import games.pixscape.studio.history.commands.EditAnimationCommand;
 import games.pixscape.studio.service.asset.StudioAnimationAssets;
 import games.pixscape.studio.ui.config.CommonLayout;
@@ -44,9 +43,13 @@ public final class AnimationPanel extends CollapsibleWidget {
         fpsField = new FloatField(
                 ctx.world,
                 e -> ctx.mAnim.get(e).fps,
-                ctx.mAnim::has
+                ctx.mAnim::has,
+                FloatField.finiteValidator(false),
+                null
         ).setDisplayDecimals(2);
-        fpsField.setApplier(this::editActiveAnimationFps);
+        fpsField.setApplier((id, value) -> executeMutation(after -> {
+            after.fps = Math.max(0.1f, value);
+        }));
 
         animationBox.addListener(new ChangeListener() {
             @Override
@@ -235,33 +238,8 @@ public final class AnimationPanel extends CollapsibleWidget {
             throw new IllegalStateException("Animation asset has no authored clips: " + meta.id());
         }
         after.currentClip = clip;
-        after.fps = meta.fps;
         after.stateTime = 0f;
         after.frame = -1;
-    }
-
-    private void editActiveAnimationFps(int targetEntityId, float value) {
-        if (targetEntityId < 0
-                || !ctx.world.getEntityManager().isActive(targetEntityId)) return;
-        AnimationComponent animation = ctx.mAnim.getSafe(targetEntityId, null);
-        AssetRefComponent assetRef = ctx.mSpriteSource.getSafe(targetEntityId, null);
-        if (animation == null || assetRef == null) return;
-        AnimationAssetMeta meta = animationMeta(assetRef.assetId);
-        if (meta == null) return;
-
-        float afterFps = Math.max(0.1f, value);
-        ctx.history.execute(new EditAnimationAssetFpsCommand(
-                ctx.world,
-                ctx.history.historyIds(),
-                targetEntityId,
-                assetRef.assetId,
-                meta.fps,
-                afterFps,
-                ctx.animationAssetAuthoringService,
-                ctx.refreshAnimationPreview,
-                ctx.markCurrentSceneSaveRequired
-        ));
-        refresh();
     }
 
     private void executeMutation(Consumer<EditAnimationCommand.Snapshot> mutation) {

@@ -21,7 +21,6 @@ import games.pixscape.studio.service.IconResolver;
 import games.pixscape.studio.service.LayerService;
 import games.pixscape.studio.service.SceneService;
 import games.pixscape.studio.service.SelectionService;
-import games.pixscape.studio.service.asset.AnimationAssetAuthoringService;
 import games.pixscape.studio.service.atlas.AtlasStudioService;
 import games.pixscape.studio.service.physics.PhysicsSelectionService;
 import games.pixscape.studio.ui.widget.SimpleSelectBox;
@@ -118,7 +117,6 @@ public class OrthoShadowInspectorTest {
                 new IconResolver(world), () -> {
         }, assets::findById, ignored -> {
         }, Array::new,
-                new AnimationAssetAuthoringService(() -> assets, () -> null, ignored -> {
-                }), 0, scene), true);
+                0, scene), true);
     }
 }

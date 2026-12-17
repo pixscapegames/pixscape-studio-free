@@ -20,7 +20,6 @@ import games.pixscape.studio.model.EntityKind;
 import games.pixscape.studio.service.IconResolver;
 import games.pixscape.studio.service.LayerService;
 import games.pixscape.studio.service.SelectionService;
-import games.pixscape.studio.service.asset.AnimationAssetAuthoringService;
 import games.pixscape.studio.service.asset.StudioAssetVisualResolver;
 import games.pixscape.studio.service.atlas.AtlasStudioService;
 import games.pixscape.studio.service.physics.PhysicsSelectionService;
@@ -867,7 +866,7 @@ public class EntityActionsInspectorTest {
                     new PhysicsSelectionService(), new PhysicsService(world, null, meta), layers,
                     new AtlasStudioService(null), selection, identities, new IconResolver(world), () -> { },
                     assets::findById, ignored -> { }, Array::new,
-                    new AnimationAssetAuthoringService(() -> assets, () -> null, ignored -> { }), 0, meta);
+                    0, meta);
             var resolver = new StudioAssetVisualResolver(new games.pixscape.runtime.service.AtlasRuntimeService(),
                     assets::findById, StudioAssetVisualResolver.projectStandaloneAccess());
             panel = new EntityProperties(context, resolver, Array::new, ignored -> { });

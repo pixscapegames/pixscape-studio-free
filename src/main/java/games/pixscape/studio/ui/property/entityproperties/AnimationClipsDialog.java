@@ -89,7 +89,7 @@ public final class AnimationClipsDialog extends StudioDialog {
         // Header
         root.add(new VisLabel("Frame range: 0 .. " + frameMax)).left().row();
         VisTable fpsRow = new VisTable(true);
-        fpsRow.add(new VisLabel("FPS:"));
+        fpsRow.add(new VisLabel("Default FPS:"));
         fpsRow.add(fpsField).width(100f);
         root.add(fpsRow).left().row();
 
