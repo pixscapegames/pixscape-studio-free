@@ -177,7 +177,7 @@ public final class SceneAtlasCoverage {
         return name + '#' + index;
     }
 
-    private static boolean isFullyTransparent(FileHandle imageFile) {
+    static boolean isFullyTransparent(FileHandle imageFile) {
         try {
             BufferedImage image = ImageIO.read(imageFile.file());
             if (image == null || !image.getColorModel().hasAlpha()) return false;

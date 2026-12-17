@@ -2367,8 +2367,9 @@ public class TmxSceneImportServiceTest {
         assertFalse(world.getMapper(TiledAnimationComponent.class).has(shared));
         assertEquals(EntityKind.SPRITE, world.getMapper(EntityMetaComponent.class).get(shared).kind);
         assertEquals(firstTiled(world).tileAssetIds.get(0), sharedAsset.assetId);
-        assertTrue(h.cfg.getSceneMeta(result.sceneName()).runtimeAvailability.spriteAssetIds
-                .contains(sharedAsset.assetId));
+        var availability = h.cfg.getSceneMeta(result.sceneName()).runtimeAvailability;
+        assertTrue(availability.tiledTileAssetIds.contains(sharedAsset.assetId));
+        assertFalse(availability.spriteAssetIds.contains(sharedAsset.assetId));
 
         int center = visualEntityByName(world, "CenterRotated");
         TransformComponent centerTransform = world.getMapper(TransformComponent.class).get(center);
@@ -2461,6 +2462,8 @@ public class TmxSceneImportServiceTest {
 
         SceneMeta sceneMeta = h.cfg.getSceneMeta(result.sceneName());
         assertTrue(sceneMeta.runtimeAvailability.tiledAnimationIds.contains(def.id));
+        assertTrue(sceneMeta.runtimeAvailability.tiledTileAssetIds.contains(staticBaseAssetId));
+        assertFalse(sceneMeta.runtimeAvailability.spriteAssetIds.contains(staticBaseAssetId));
         for (int frameAssetId : def.frameAssetIds) {
             assertTrue(sceneMeta.runtimeAvailability.tiledTileAssetIds.contains(frameAssetId));
             AssetMeta frameAsset = h.db.findById(frameAssetId);

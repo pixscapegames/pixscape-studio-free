@@ -38,6 +38,8 @@ import games.pixscape.studio.model.EntityKind;
  */
 public class GenericEntityInitializer extends AbstractCommonInitializer {
     private TiledEntitySnapshot tiledEntity;
+    // In-session undo only. Playback state belongs to the new component, never to the snapshot.
+    private Integer restoredTileAnimationId;
     // Null means absent; an empty set retains an authored component.
     private PropertySet customProperties;
     private PreparedPhysicsBodyCandidate preparedPhysicsCandidate;
@@ -203,6 +205,8 @@ public class GenericEntityInitializer extends AbstractCommonInitializer {
         }
         setCustomProperties(properties != null ? properties.properties : null);
         tiledEntity = TiledEntitySnapshot.capture(world, e);
+        var tiledAnimation = world.getMapper(TiledAnimationComponent.class).getSafe(e, null);
+        restoredTileAnimationId = tiledAnimation == null ? null : tiledAnimation.animationId;
 
         ComponentMapper<TextureRegionComponent> mTR = world.getMapper(TextureRegionComponent.class);
         ComponentMapper<DimensionsComponent> mDim = world.getMapper(DimensionsComponent.class);
@@ -578,6 +582,9 @@ public class GenericEntityInitializer extends AbstractCommonInitializer {
         }
         if (tiledEntity != null) {
             tiledEntity.restore(world, e);
+        }
+        if (restoredTileAnimationId != null) {
+            world.getMapper(TiledAnimationComponent.class).create(e).animationId = restoredTileAnimationId;
         }
 
         ComponentMapper<TextureRegionComponent> mTR = world.getMapper(TextureRegionComponent.class);
@@ -1131,6 +1138,7 @@ public class GenericEntityInitializer extends AbstractCommonInitializer {
 
     public GenericEntityInitializer applySnapshotData(GenericEntitySnapshotData in) {
         setCustomProperties(in.customProperties);
+        restoredTileAnimationId = null;
         tiledEntity = in.tiledEntity != null ? in.tiledEntity.copy() : null;
         hasTransform = in.hasTransform;
         trX = in.x;

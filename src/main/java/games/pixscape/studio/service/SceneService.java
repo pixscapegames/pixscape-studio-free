@@ -13,6 +13,7 @@ import com.badlogic.gdx.graphics.Pixmap;
 import com.badlogic.gdx.graphics.PixmapIO;
 import com.badlogic.gdx.scenes.scene2d.Stage;
 import com.badlogic.gdx.utils.Array;
+import com.badlogic.gdx.utils.IntSet;
 import com.badlogic.gdx.utils.JsonReader;
 import com.badlogic.gdx.utils.JsonValue;
 import com.badlogic.gdx.utils.ObjectMap;
@@ -52,7 +53,6 @@ import games.pixscape.studio.importer.tmx.TmxSceneImportSession;
 import games.pixscape.studio.io.StudioFs;
 import games.pixscape.studio.io.StudioIO;
 import games.pixscape.studio.io.TileAnimationsIO;
-import games.pixscape.studio.io.TiledLayerTileIds;
 import games.pixscape.studio.scene.SceneEditorContext;
 import games.pixscape.studio.service.asset.*;
 import games.pixscape.studio.service.asset.TilesetAssetImportService.TilesetAtlasImportRequest;
@@ -454,16 +454,7 @@ public final class SceneService {
                 return true;
             }
 
-            Set<Integer> requiredTileAssetIds = runtimeTiledTileAssetIds(cfg, runtimeRoot, root);
-            if (!requiredTileAssetIds.isEmpty()) {
-                Path tilesetProfiles = runtimeRoot.resolve(RuntimeFs.FILE_TILESET_PROFILES_JSON);
-                if (!Files.isRegularFile(tilesetProfiles) || isEmptyFile(tilesetProfiles)) {
-                    return true;
-                }
-                return !tilesetProfilesContainAllTileAssets(tilesetProfiles, requiredTileAssetIds);
-            }
-
-            return false;
+            return tiledExportIsStale(cfg, new FileHandle(runtimeRoot.toFile()), scenes, scenesDir);
         } catch (RuntimeException | IOException ex) {
             return true;
         }
@@ -506,130 +497,72 @@ public final class SceneService {
                 && Files.mismatch(authored, exported) == -1L;
     }
 
-    private static Set<Integer> runtimeTiledTileAssetIds(ProjectConfig cfg,
-                                                         Path runtimeRoot,
-                                                         JsonValue runtimeProjectRoot) throws IOException {
-        Set<Integer> out = new HashSet<>();
-        TileAnimationsMetaDatabase tileAnimationsDb = loadRuntimeTileAnimations(runtimeRoot);
-        collectRuntimeAvailabilityTileAssetIds(cfg, out, tileAnimationsDb);
-        collectRuntimeSceneTileAssetIds(runtimeRoot, runtimeProjectRoot, out, tileAnimationsDb);
-        return out;
-    }
-
-    private static TileAnimationsMetaDatabase loadRuntimeTileAnimations(Path runtimeRoot) {
-        if (runtimeRoot == null) {
-            return TileAnimationsIO.createEmpty();
-        }
-        Path file = runtimeRoot.resolve(RuntimeFs.FILE_TILE_ANIMATIONS_JSON);
-        if (!Files.isRegularFile(file)) {
-            return TileAnimationsIO.createEmpty();
-        }
-        return TileAnimationsIO.load(new FileHandle(file.toFile()));
-    }
-
-    private static void collectRuntimeAvailabilityTileAssetIds(ProjectConfig cfg,
-                                                               Set<Integer> out,
-                                                               TileAnimationsMetaDatabase tileAnimationsDb) {
-        if (cfg == null || cfg.getScenesMap() == null) {
-            return;
-        }
-
+    private static boolean tiledExportIsStale(ProjectConfig cfg, FileHandle runtime, JsonValue scenes,
+                                               String scenesDir) {
+        FileHandle project = cfg.projectDirectoryPath == null ? null : new FileHandle(cfg.projectDirectoryPath);
+        var exported = TiledSceneDependencies.index(TileAnimationsIO.load(runtime.child(RuntimeFs.FILE_TILE_ANIMATIONS_JSON)));
+        // A standalone export can still be checked for cell coverage without an authoring directory.
+        boolean authored = project != null && project.child(StudioFs.FILE_ASSETS_JSON).exists();
+        AssetMetaDatabase assets = authored ? AssetMetaDatabase.load(project.child(StudioFs.FILE_ASSETS_JSON)) : null;
+        var definitions = authored
+                ? TiledSceneDependencies.index(TileAnimationsIO.load(project.child(RuntimeFs.FILE_TILE_ANIMATIONS_JSON)))
+                : exported;
+        IntSet required = new IntSet();
         for (ObjectMap.Entry<String, SceneMeta> entry : cfg.getScenesMap()) {
-            SceneMeta scene = entry != null ? entry.value : null;
-            if (scene == null || scene.runtimeAvailability == null) {
-                continue;
+            JsonValue scene = scenes.get(entry.key);
+            if (scene == null) return true;
+            String name = RuntimeFs.filenameOnly(scene.getString("file", null));
+            if (name == null || name.isBlank()) return true;
+            FileHandle file = runtime.child(scenesDir).child(name);
+            if (!file.exists() || file.length() == 0) return true;
+            if (authored) {
+                file = project.child(StudioFs.DIR_SCENES).child(RuntimeFs.filenameOnly(entry.value.getFile()));
             }
-            if (scene.runtimeAvailability.tiledTileAssetIds != null) {
-                for (Integer assetId : scene.runtimeAvailability.tiledTileAssetIds) {
-                    if (assetId != null && assetId > 0) {
-                        out.add(assetId);
-                    }
+            var dependencies = new TiledSceneDependencies(entry.key, definitions, assets);
+            dependencies.collect(new JsonReader().parse(file), null);
+            dependencies.availability(entry.value.runtimeAvailability);
+            required.addAll(dependencies.tiles());
+            for (var it = dependencies.animations().iterator(); it.hasNext; ) {
+                int id = it.next();
+                var expected = definitions.get(id);
+                var actual = exported.get(id);
+                if (actual == null || !Objects.equals(actual.name, expected.name)
+                        || actual.baseTileAssetId != expected.baseTileAssetId
+                        || !Arrays.equals(actual.frameAssetIds, expected.frameAssetIds)
+                        || !Arrays.equals(actual.frameDurationsMs, expected.frameDurationsMs)) {
+                    return true;
                 }
             }
-            if (scene.runtimeAvailability.tiledAnimationIds != null) {
-                for (Integer tileAnimationId : scene.runtimeAvailability.tiledAnimationIds) {
-                    if (!addTiledAnimationFrameAssetIds(tileAnimationsDb, tileAnimationId, out)
-                            && tileAnimationId != null && tileAnimationId > 0) {
-                        out.add(tileAnimationId);
-                    }
+            // An old packing can cover every input while the input itself omits object frames.
+            if (authored && entry.key.equals(cfg.getCurrentSceneName())) {
+                FileHandle input = project.child(StudioFs.DIR_ATLASES).child(StudioFs.DIR_INPUT)
+                        .child(cfg.canonicalSceneTag(entry.key));
+                for (var it = dependencies.tiles().iterator(); it.hasNext; ) {
+                    FileHandle source = project.child(assets.findById(it.next()).sourceRelPath());
+                    if (!input.child(source.name()).exists()) return true;
                 }
             }
         }
-    }
-
-    private static void collectRuntimeSceneTileAssetIds(Path runtimeRoot,
-                                                        JsonValue runtimeProjectRoot,
-                                                        Set<Integer> out,
-                                                        TileAnimationsMetaDatabase tileAnimationsDb) throws IOException {
-        JsonValue scenes = runtimeProjectRoot != null ? runtimeProjectRoot.get("scenes") : null;
-        if (runtimeRoot == null || scenes == null || !scenes.isObject()) {
-            return;
-        }
-
-        String scenesDir = runtimeProjectRoot.getString("scenesDir", RuntimeFs.DIR_SCENES);
-        if (scenesDir == null || scenesDir.isBlank()) {
-            scenesDir = RuntimeFs.DIR_SCENES;
-        }
-
-        for (JsonValue scene = scenes.child; scene != null; scene = scene.next) {
-            String sceneFileName = RuntimeFs.filenameOnly(scene.getString("file", null));
-            if (sceneFileName == null || sceneFileName.isBlank()) {
-                continue;
+        if (required.isEmpty()) return false;
+        if (!authored) {
+            var profiles = new JsonReader().parse(runtime.child(RuntimeFs.FILE_TILESET_PROFILES_JSON));
+            for (JsonValue profile : profiles.get("tilesets")) {
+                for (JsonValue id : profile.get("tileAssetIds")) required.remove(id.asInt());
             }
-
-            Path sceneFile = runtimeRoot.resolve(scenesDir).resolve(sceneFileName);
-            if (!Files.isRegularFile(sceneFile) || isEmptyFile(sceneFile)) {
-                throw new IOException("Missing runtime scene file: " + sceneFile);
-            }
-            TiledLayerTileIds.forEach(new JsonReader().parse(Files.readString(sceneFile)), id -> {
-                if (!addTiledAnimationFrameAssetIds(tileAnimationsDb, id, out)) out.add(id);
-            });
+            return !required.isEmpty();
         }
-    }
-
-    private static boolean addTiledAnimationFrameAssetIds(TileAnimationsMetaDatabase db,
-                                                          Integer tileAnimationId,
-                                                          Set<Integer> out) {
-        if (db == null || db.animations == null || tileAnimationId == null || tileAnimationId <= 0 || out == null) {
-            return false;
-        }
-        for (TileAnimationProjectDefData def : db.animations) {
-            if (def == null || def.id != tileAnimationId) continue;
-            if (def.frameAssetIds != null) {
-                for (int frameAssetId : def.frameAssetIds) {
-                    if (frameAssetId > 0) {
-                        out.add(frameAssetId);
-                    }
-                }
+        var profiles = games.pixscape.runtime.loading.RuntimeProjectIO.loadTilesetProfiles(runtime);
+        for (var it = required.iterator(); it.hasNext; ) {
+            int id = it.next();
+            var tile = (TileAssetMeta) assets.findById(id);
+            var profile = profiles.profileForTileAsset(id);
+            if (profile == null || profile.tilesetId != tile.tilesetId) return true;
+            if (tile.sheetIndex >= 0) {
+                var definition = profiles.tile(tile.tilesetId, tile.sheetIndex);
+                if (definition == null || definition.assetId() != id) return true;
             }
-            return true;
         }
         return false;
-    }
-
-    private static boolean tilesetProfilesContainAllTileAssets(Path tilesetProfiles,
-                                                               Set<Integer> requiredTileAssetIds) throws IOException {
-        if (requiredTileAssetIds == null || requiredTileAssetIds.isEmpty()) {
-            return true;
-        }
-
-        JsonValue root = new JsonReader().parse(Files.readString(tilesetProfiles));
-        JsonValue tilesets = root != null ? root.get("tilesets") : null;
-        if (tilesets == null || !tilesets.isArray()) {
-            return false;
-        }
-
-        Set<Integer> exportedTileAssetIds = new HashSet<>();
-        for (JsonValue tileset = tilesets.child; tileset != null; tileset = tileset.next) {
-            JsonValue tileAssetIds = tileset.get("tileAssetIds");
-            if (tileAssetIds == null || !tileAssetIds.isArray()) {
-                continue;
-            }
-            for (JsonValue tileAssetId = tileAssetIds.child; tileAssetId != null; tileAssetId = tileAssetId.next) {
-                exportedTileAssetIds.add(tileAssetId.asInt());
-            }
-        }
-        return exportedTileAssetIds.containsAll(requiredTileAssetIds);
     }
 
     private static boolean isEmptyFile(Path file) {

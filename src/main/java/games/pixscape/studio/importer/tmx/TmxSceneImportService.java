@@ -215,15 +215,6 @@ public final class TmxSceneImportService {
             runtimeAvailabilityService.addSprite(meta, imageAsset.assetId());
         }
 
-        for (TmxLayerPlan layer : plan.layers()) {
-            if (!(layer instanceof TmxObjectLayerPlan objectLayer)) continue;
-            for (TmxObjectPlan object : objectLayer.objects()) {
-                if (object.kind() != TmxObjectKind.TILE) continue;
-                Integer assetId = staticTileAssetId(staticTileAssetIdsByTileset, object);
-                runtimeAvailabilityService.addSprite(meta, assetId);
-            }
-        }
-
         return new ImportAssetsResult(
                 importedTilesetCount,
                 cellLogicalIdsByTileset,

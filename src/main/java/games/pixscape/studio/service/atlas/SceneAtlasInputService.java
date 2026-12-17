@@ -12,11 +12,11 @@ import com.badlogic.gdx.utils.IntSet;
 import games.pixscape.runtime.component.AnimationComponent;
 import games.pixscape.runtime.component.AssetRefComponent;
 import games.pixscape.runtime.component.ParticleEmitterComponent;
+import games.pixscape.runtime.component.TiledAnimationComponent;
 import games.pixscape.runtime.component.TiledLayerComponent;
 import games.pixscape.runtime.tiled.TileChunk;
 import games.pixscape.studio.asset.AssetMeta;
 import games.pixscape.studio.asset.AssetMetaDatabase;
-import games.pixscape.studio.asset.TileAnimationProjectDefData;
 import games.pixscape.studio.asset.TileAnimationsMetaDatabase;
 import games.pixscape.studio.configuration.ProjectConfig;
 import games.pixscape.studio.configuration.SceneMeta;
@@ -259,30 +259,40 @@ public final class SceneAtlasInputService {
 
     public IntSet collectUsedTiledRenderableAssetIds(World world,
                                                      TileAnimationsMetaDatabase tileAnimationsDb) {
-        IntSet used = new IntSet();
-        if (world == null) return used;
+        var dependencies = new TiledSceneDependencies("active", TiledSceneDependencies.index(tileAnimationsDb), null);
+        collectTiledReferences(world, dependencies);
+        return dependencies.tiles();
+    }
+
+    private void collectTiledReferences(World world, TiledSceneDependencies dependencies) {
+        if (world == null) return;
+        var animations = world.getMapper(TiledAnimationComponent.class);
+        IntBag entities = world.getAspectSubscriptionManager().get(Aspect.all(TiledAnimationComponent.class)).getEntities();
+        for (int i = 0; i < entities.size(); i++) {
+            int entity = entities.get(i);
+            dependencies.entityAnimation(animations.get(entity).animationId, Integer.toString(entity));
+        }
+
         ComponentMapper<TiledLayerComponent> mTiled = world.getMapper(TiledLayerComponent.class);
         IntBag tiledLayers = world.getAspectSubscriptionManager().get(Aspect.all(TiledLayerComponent.class)).getEntities();
         int[] tiledData = tiledLayers.getData();
         for (int i = 0; i < tiledLayers.size(); i++) {
             TiledLayerComponent tiled = mTiled.get(tiledData[i]);
-            if (tiled == null || tiled.data == null) continue;
+            if (tiled == null) continue;
+            if (tiled.data == null) {
+                for (int j = 0; j < tiled.tileAssetIds.size; j++) {
+                    dependencies.cell(tiled.tileAssetIds.get(j));
+                }
+                continue;
+            }
             for (TileChunk chunk : tiled.data.getChunks()) {
-                for (int ly = 0; ly < chunk.chunkHeight; ly++)
+                for (int ly = 0; ly < chunk.chunkHeight; ly++) {
                     for (int lx = 0; lx < chunk.chunkWidth; lx++) {
-                        int logicalId = chunk.get(lx, ly);
-                        if (logicalId <= 0) continue;
-                        TileAnimationProjectDefData animDef = findTileAnimationProjectDef(tileAnimationsDb, logicalId);
-                        if (animDef != null && animDef.frameAssetIds != null) {
-                            if (animDef.baseTileAssetId > 0) used.add(animDef.baseTileAssetId);
-                            for (int frameAssetId : animDef.frameAssetIds) if (frameAssetId > 0) used.add(frameAssetId);
-                        } else {
-                            used.add(logicalId);
-                        }
+                        dependencies.cell(chunk.get(lx, ly));
                     }
+                }
             }
         }
-        return used;
     }
 
     public Set<String> collectRequiredAtlasInputPathsForScene(ProjectConfig cfg,
@@ -309,10 +319,14 @@ public final class SceneAtlasInputService {
                 addAssetMetaSourcePath(cfg, assetDb, required, animation.animationAssetIds.get(j));
             }
         }
-        IntSet tiledAssetIds = collectUsedTiledRenderableAssetIds(world, tileAnimationsDb);
+        var dependencies = new TiledSceneDependencies(scene != null ? scene.getName() : "active",
+                TiledSceneDependencies.index(tileAnimationsDb), null);
+        collectTiledReferences(world, dependencies);
+        if (scene != null) dependencies.availability(scene.runtimeAvailability);
+        IntSet tiledAssetIds = dependencies.tiles();
         IntSet.IntSetIterator it = tiledAssetIds.iterator();
         while (it.hasNext) addAssetMetaSourcePath(cfg, assetDb, required, it.next());
-        addRuntimeAvailabilitySourcePaths(cfg, world, scene, assetDb, tileAnimationsDb, required);
+        addRuntimeAvailabilitySourcePaths(cfg, world, scene, assetDb, required);
         addParticleImageSourcePaths(cfg, world, required);
         return required;
     }
@@ -321,7 +335,6 @@ public final class SceneAtlasInputService {
                                                    World world,
                                                    SceneMeta scene,
                                                    AssetMetaDatabase assetDb,
-                                                   TileAnimationsMetaDatabase tileAnimationsDb,
                                                    Set<String> required) {
         SceneRuntimeAvailabilityData availability = scene != null ? scene.runtimeAvailability : null;
         if (availability == null || required == null) return;
@@ -350,26 +363,6 @@ public final class SceneAtlasInputService {
 
         if (availability.gameObjectIds != null && !availability.gameObjectIds.isEmpty()) {
             addRuntimeAvailableGameObjectSources(cfg, world, assetDb, availability, required);
-        }
-
-        if (availability.tiledTileAssetIds != null) {
-            for (Integer assetId : availability.tiledTileAssetIds) {
-                if (assetId != null) {
-                    addAssetMetaSourcePath(cfg, assetDb, required, assetId);
-                }
-            }
-        }
-
-        if (availability.tiledAnimationIds != null) {
-            for (Integer tileAnimationId : availability.tiledAnimationIds) {
-                if (tileAnimationId == null || tileAnimationId <= 0) continue;
-                TileAnimationProjectDefData def = findTileAnimationProjectDef(tileAnimationsDb, tileAnimationId);
-                if (def == null || def.frameAssetIds == null) continue;
-                if (def.baseTileAssetId > 0) addAssetMetaSourcePath(cfg, assetDb, required, def.baseTileAssetId);
-                for (int frameAssetId : def.frameAssetIds) {
-                    addAssetMetaSourcePath(cfg, assetDb, required, frameAssetId);
-                }
-            }
         }
     }
 
@@ -489,12 +482,6 @@ public final class SceneAtlasInputService {
         FileHandle inOrigImages = projectDir.child(StudioFs.DIR_ORIG_IMAGES).child(fileName);
         if (inOrigImages.exists() && !inOrigImages.isDirectory())
             return StudioFs.DIR_ORIG_IMAGES + "/" + inOrigImages.name();
-        return null;
-    }
-
-    private static TileAnimationProjectDefData findTileAnimationProjectDef(TileAnimationsMetaDatabase db, int tileAnimationId) {
-        if (db == null || db.animations == null) return null;
-        for (TileAnimationProjectDefData def : db.animations) if (def != null && def.id == tileAnimationId) return def;
         return null;
     }
 

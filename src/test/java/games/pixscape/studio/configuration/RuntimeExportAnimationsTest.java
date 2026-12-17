@@ -6,6 +6,8 @@ import com.badlogic.gdx.utils.JsonValue;
 import games.pixscape.studio.asset.*;
 import games.pixscape.studio.helper.InternalAssets;
 import games.pixscape.studio.io.StudioFs;
+import games.pixscape.studio.io.TileAnimationsIO;
+import games.pixscape.runtime.helper.RuntimeFs;
 import org.junit.Test;
 
 import java.nio.charset.StandardCharsets;
@@ -185,6 +187,14 @@ public class RuntimeExportAnimationsTest {
         tile.tilesetId = tileset.id();
         db.save(new FileHandle(studioDir.resolve(StudioFs.FILE_ASSETS_JSON).toFile()));
         scene.runtimeAvailability.tiledTileAssetIds.add(tile.id());
+        var definitions = TileAnimationsIO.createEmpty();
+        var declared = new TileAnimationProjectDefData();
+        declared.id = 13;
+        declared.name = "Grass";
+        declared.frameAssetIds = new int[]{tile.id()};
+        declared.frameDurationsMs = new int[]{250};
+        definitions.animations.add(declared);
+        TileAnimationsIO.save(definitions, new FileHandle(studioDir.resolve(RuntimeFs.FILE_TILE_ANIMATIONS_JSON).toFile()));
 
         RuntimeExport.exportRuntime(cfg, new FileHandle(studioDir.toFile()), new FileHandle(userDir.toFile()));
 
