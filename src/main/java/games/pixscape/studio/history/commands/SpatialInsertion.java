@@ -1,16 +1,14 @@
 package games.pixscape.studio.history.commands;
 
 import com.artemis.World;
-import com.badlogic.gdx.utils.Array;
 import com.badlogic.gdx.utils.IntMap;
 import games.pixscape.runtime.component.GameObjectComponent;
 import games.pixscape.runtime.component.TransformComponent;
 import games.pixscape.runtime.hierarchy.GameObjectHierarchyMutation;
 import games.pixscape.runtime.hierarchy.GameObjectTransformMath;
 import games.pixscape.runtime.service.IdentityRegistry;
-import games.pixscape.runtime.spatial.ActorSpatialRectangleData;
+import games.pixscape.runtime.service.SpatialRepresentationAuthoring;
 import games.pixscape.runtime.spatial.ActorSpatialRectangles;
-import games.pixscape.runtime.system.AnimationSystem;
 import games.pixscape.runtime.tiled.TiledEntityRole;
 import games.pixscape.studio.document.EditorDocumentType;
 import games.pixscape.studio.event.EventFlow;
@@ -131,25 +129,9 @@ public final class SpatialInsertion {
     private ActorSpatialRectangles rectangles(GenericEntitySnapshotData data) {
         if (!data.hasTextureRegion) return null;
         var result = data.actorSpatialRectangles == null ? new ActorSpatialRectangles() : data.actorSpatialRectangles.copy();
-        ensure(result, data.hasAssetRef ? data.assetRefAssetId : 0, data.hasAnimation ? data.animationCurrentClip : null);
-        var animations = world.getSystem(AnimationSystem.class);
-        if (data.hasAnimation && animations != null) {
-            var names = new Array<String>();
-            for (int i = 0; i < data.animationAssetIds.size; i++) {
-                int asset = data.animationAssetIds.get(i);
-                var def = animations.definition(asset);
-                if (def == null) throw new IllegalArgumentException("Spatial requires animation asset " + asset + ".");
-                names.clear();
-                def.copyClipNames(names);
-                for (String name : names) ensure(result, asset, name);
-            }
-        }
-        result.validate();
+        SpatialRepresentationAuthoring.initialize(result, data.hasAssetRef ? data.assetRefAssetId : 0,
+                data.hasAnimation ? data.animationCurrentClip : null);
         return result;
-    }
-
-    private static void ensure(ActorSpatialRectangles values, int asset, String clip) {
-        if (values.get(asset, clip) == null) values.put(asset, clip, new ActorSpatialRectangleData());
     }
 
     private Map<Integer, SpatialLightingTransaction.Node> destinationState() {

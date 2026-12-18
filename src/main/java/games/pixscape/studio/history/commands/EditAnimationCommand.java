@@ -1,5 +1,6 @@
 package games.pixscape.studio.history.commands;
 
+import games.pixscape.runtime.animation.AnimationReference;
 import com.artemis.ComponentMapper;
 import com.artemis.World;
 import com.badlogic.gdx.utils.IntArray;
@@ -16,6 +17,7 @@ import java.util.function.IntConsumer;
 
 public final class EditAnimationCommand implements Command, HistoryManager.SupportsNoop {
     public static final class Snapshot {
+        public AnimationReference reference;
         public final IntArray animationAssetIds = new IntArray();
         public int activeAssetId;
         public String currentClip = "";
@@ -30,6 +32,7 @@ public final class EditAnimationCommand implements Command, HistoryManager.Suppo
             if (animation != null && animation.animationAssetIds != null) {
                 snapshot.animationAssetIds.addAll(animation.animationAssetIds);
                 snapshot.currentClip = animation.currentClip != null ? animation.currentClip : "";
+                snapshot.reference = AnimationReference.copy(animation.reference);
                 snapshot.fps = animation.fps;
                 snapshot.playing = animation.playing;
                 snapshot.loop = animation.loop;
@@ -45,6 +48,7 @@ public final class EditAnimationCommand implements Command, HistoryManager.Suppo
             copy.animationAssetIds.addAll(animationAssetIds);
             copy.activeAssetId = activeAssetId;
             copy.currentClip = currentClip;
+            copy.reference = AnimationReference.copy(reference);
             copy.fps = fps;
             copy.playing = playing;
             copy.loop = loop;
@@ -55,6 +59,7 @@ public final class EditAnimationCommand implements Command, HistoryManager.Suppo
 
         public boolean sameAs(Snapshot other) {
             if (other == null
+                    || !AnimationReference.same(reference, other.reference)
                     || activeAssetId != other.activeAssetId
                     || !currentClip.equals(other.currentClip)
                     || Float.compare(fps, other.fps) != 0
@@ -80,17 +85,6 @@ public final class EditAnimationCommand implements Command, HistoryManager.Suppo
     private final IntConsumer refreshPreview;
     private final Runnable markSaveRequired;
     private final boolean noop;
-    private final games.pixscape.runtime.spatial.ActorSpatialRectangles rectanglesBefore, rectanglesAfter;
-
-    /**
-     * Cold preparation for newly attached animation assets; never called on frame changes.
-     */
-    public EditAnimationCommand withShadowRectangleClips(int asset, Iterable<String> clips) {
-        if (rectanglesAfter != null) for (String clip : clips)
-            if (rectanglesAfter.get(asset, clip) == null)
-                rectanglesAfter.put(asset, clip, new games.pixscape.runtime.spatial.ActorSpatialRectangleData());
-        return this;
-    }
 
     public EditAnimationCommand(World world,
                                 HistoryIdRegistry historyIds,
@@ -100,11 +94,6 @@ public final class EditAnimationCommand implements Command, HistoryManager.Suppo
                                 IntConsumer refreshPreview,
                                 Runnable markSaveRequired) {
         this.world = world;
-        var spatial = world == null ? null : world.getMapper(games.pixscape.runtime.component.spatial.SpatialRepresentationComponent.class).getSafe(entityId, null);
-        rectanglesBefore = spatial == null || spatial.rectangles == null ? null : spatial.rectangles.copy();
-        rectanglesAfter = rectanglesBefore == null ? null : rectanglesBefore.copy();
-        if (rectanglesAfter != null && after != null && rectanglesAfter.get(after.activeAssetId, after.currentClip) == null)
-            rectanglesAfter.put(after.activeAssetId, after.currentClip, new games.pixscape.runtime.spatial.ActorSpatialRectangleData());
         this.historyIds = historyIds;
         this.entityHistoryId = historyIds != null ? historyIds.ensureForEntity(entityId) : -1L;
         this.before = before != null ? before.copy() : new Snapshot();
@@ -152,15 +141,12 @@ public final class EditAnimationCommand implements Command, HistoryManager.Suppo
         animation.animationAssetIds.addAll(snapshot.animationAssetIds);
         assetRef.assetId = snapshot.activeAssetId;
         animation.currentClip = snapshot.currentClip;
+        animation.reference = AnimationReference.copy(snapshot.reference);
         animation.fps = snapshot.fps;
         animation.playing = snapshot.playing;
         animation.loop = snapshot.loop;
         animation.stateTime = snapshot.stateTime;
         animation.frame = snapshot.frame;
-        var spatial = world.getMapper(games.pixscape.runtime.component.spatial.SpatialRepresentationComponent.class).getSafe(entityId, null);
-        var rectangles = snapshot == before ? rectanglesBefore : rectanglesAfter;
-        if (spatial != null && rectangles != null) spatial.rectangles = rectangles.copy();
-
         DirtyTrackerSystem dirty = world.getSystem(DirtyTrackerSystem.class);
         if (dirty != null) dirty.mark(entityId, DirtyBits.MATERIAL);
         if (refreshPreview != null) refreshPreview.accept(entityId);

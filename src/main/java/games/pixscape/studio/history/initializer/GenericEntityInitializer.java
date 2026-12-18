@@ -1,5 +1,6 @@
 package games.pixscape.studio.history.initializer;
 
+import games.pixscape.runtime.animation.AnimationReference;
 import com.artemis.ComponentMapper;
 import com.artemis.World;
 import com.badlogic.gdx.utils.Array;
@@ -96,6 +97,7 @@ public class GenericEntityInitializer extends AbstractCommonInitializer {
 
     // --- Animation ---
     protected boolean hasAnimation;
+    protected AnimationReference reference;
     protected final IntArray animationAssetIds = new IntArray();
     protected float animFps = 12f;
     protected boolean animPlaying = true;
@@ -361,6 +363,7 @@ public class GenericEntityInitializer extends AbstractCommonInitializer {
 
             animationAssetIds.clear();
             animationAssetIds.addAll(ac.animationAssetIds);
+            reference = AnimationReference.copy(ac.reference);
             animFps = ac.fps;
             animPlaying = ac.playing;
             animLoop = ac.loop;
@@ -370,6 +373,7 @@ public class GenericEntityInitializer extends AbstractCommonInitializer {
 
         } else {
             hasAnimation = false;
+            reference = null;
             animationAssetIds.clear();
         }
 
@@ -721,6 +725,7 @@ public class GenericEntityInitializer extends AbstractCommonInitializer {
 
             ac.animationAssetIds.clear();
             ac.animationAssetIds.addAll(animationAssetIds);
+            ac.reference = AnimationReference.copy(reference);
             ac.fps = animFps;
             ac.playing = animPlaying;
             ac.loop = animLoop;
@@ -741,6 +746,9 @@ public class GenericEntityInitializer extends AbstractCommonInitializer {
                     : mSpatialRepresentation.create(e);
 
             spatial.rectangles = actorSpatialRectangles == null ? null : actorSpatialRectangles.copy();
+            if (spatial.rectangles != null && hasAnimation) {
+                spatial.rectangles.bindInitial(assetRefAssetId, animCurrentClip);
+            }
             if (dirty != null) dirty.order(e);
         }
 
@@ -1037,6 +1045,7 @@ public class GenericEntityInitializer extends AbstractCommonInitializer {
         out.hasAnimation = hasAnimation;
         out.animationAssetIds.clear();
         out.animationAssetIds.addAll(animationAssetIds);
+        out.reference = AnimationReference.copy(reference);
         out.animationFps = animFps;
         out.animationPlaying = animPlaying;
         out.animationLoop = animLoop;
@@ -1202,6 +1211,7 @@ public class GenericEntityInitializer extends AbstractCommonInitializer {
         hasAnimation = in.hasAnimation;
         animationAssetIds.clear();
         if (in.animationAssetIds != null) animationAssetIds.addAll(in.animationAssetIds);
+        reference = AnimationReference.copy(in.reference);
         animFps = in.animationFps;
         animPlaying = in.animationPlaying;
         animLoop = in.animationLoop;
@@ -1466,6 +1476,15 @@ public class GenericEntityInitializer extends AbstractCommonInitializer {
         this.tintRgba = 0xFFFFFFFF;
 
         return this;
+    }
+
+    /** Packed dimensions belong to the texture region. Creation uses the whole source frame. */
+    public void configureAnimationReference(AnimationReference creation) {
+        reference = AnimationReference.copy(creation);
+        dimWidth = reference.width;
+        dimHeight = reference.height;
+        trOriginX = dimWidth * .5f;
+        trOriginY = dimHeight * .5f;
     }
 
     public GenericEntityInitializer configureAnimation(
@@ -1838,6 +1857,7 @@ public class GenericEntityInitializer extends AbstractCommonInitializer {
         copy.hasAnimation = this.hasAnimation;
         copy.animationAssetIds.clear();
         copy.animationAssetIds.addAll(this.animationAssetIds);
+        copy.reference = AnimationReference.copy(reference);
         copy.animFps = this.animFps;
         copy.animPlaying = this.animPlaying;
         copy.animLoop = this.animLoop;

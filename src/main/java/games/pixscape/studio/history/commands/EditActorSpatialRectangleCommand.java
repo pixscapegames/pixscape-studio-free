@@ -33,10 +33,13 @@ public final class EditActorSpatialRectangleCommand implements Command, HistoryM
         SpatialRepresentationComponent spatial = world.getMapper(SpatialRepresentationComponent.class).getSafe(entity, null);
         hadRepresentation = spatial != null;
         before = spatial == null || spatial.rectangles == null ? null : spatial.rectangles.copy();
-        ActorSpatialRectangleData current = before == null ? null : before.get(asset, clip);
+        ActorSpatialRectangleData current = before == null ? null : before.resolve(asset, clip);
         noop = current != null && current.same(after);
         this.after = before == null ? new ActorSpatialRectangles() : before.copy();
-        this.after.put(asset, clip, after.copy());
+        if (!noop) {
+            this.after.put(asset, clip, after.copy());
+            this.after.bindInitial(asset, clip);
+        }
     }
 
     public String label() {

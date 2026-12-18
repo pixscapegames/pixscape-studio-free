@@ -117,7 +117,8 @@ final class GameObjectThumbnailInputs {
                     var clip = animation.clips != null ? animation.clips.get(clipName) : null;
                     description.append(":clip:").append(clipName);
                     if (clip != null) {
-                        description.append(':').append(clip.start).append(':').append(clip.end).append(':').append(clip.flipX);
+                        description.append(':').append(clip.start).append(':').append(clip.end).append(':').append(clip.flipX)
+                                .append(':').append(clip.anchorX).append(':').append(clip.anchorY);
                     }
                 }
             }

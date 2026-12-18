@@ -1,6 +1,7 @@
 package games.pixscape.studio.ui.property.entityproperties;
 
 import com.badlogic.gdx.Gdx;
+import games.pixscape.studio.service.asset.StudioAssetVisualResolver;
 import com.badlogic.gdx.scenes.scene2d.Actor;
 import com.badlogic.gdx.scenes.scene2d.ui.Button;
 import com.badlogic.gdx.scenes.scene2d.utils.ChangeListener;
@@ -34,6 +35,17 @@ public final class AnimationClipsDialog extends StudioDialog {
     private final Runnable onApplied;
 
     private final Array<Row> rows = new Array<>();
+    private final AnimationAnchorPreview preview = new AnimationAnchorPreview();
+
+    public AnimationClipsDialog withFrames(StudioAssetVisualResolver resolver, Array<AnimationAssetMeta> assets) {
+        if (preview.bind(resolver, animation.id(), assets)) {
+            getContentTable().row();
+            getContentTable().add(preview).growX();
+            pack();
+            centerWindow();
+        }
+        return this;
+    }
 
     public AnimationClipsDialog(AnimationAssetMeta animation, Runnable onApplied) {
         this(animation, onApplied, -1);
@@ -69,6 +81,7 @@ public final class AnimationClipsDialog extends StudioDialog {
             public void changed(ChangeEvent event, Actor actor) {
                 Row row = addRow("clip" + (rows.size + 1), 0, frameMax, false);
                 refreshList();
+                preview.select(row);
                 focusAndRevealRow(row);
             }
         });
@@ -106,13 +119,22 @@ public final class AnimationClipsDialog extends StudioDialog {
                 String name = e.key;
                 AnimationClipMeta c = e.value;
                 if (name == null || name.isBlank() || c == null) continue;
-                addRow(name, c.start, c.end, c.flipX);
+                Row row = addRow(name, c.start, c.end, c.flipX);
+                row.clip = c.copy();
+                row.originalName = name;
             }
         }
         if (rows.size == 0) {
             addRow("default", 0, frameMax, false);
         }
         refreshList();
+        Row selected = rows.first();
+        for (Row row : rows) {
+            if (Objects.equals(row.originalName, animation.currentClip)) {
+                selected = row;
+            }
+        }
+        preview.select(selected);
     }
 
     private Row addRow(String name, int start, int end, boolean flipX) {
@@ -121,6 +143,12 @@ public final class AnimationClipsDialog extends StudioDialog {
         r.startModel.setValue(clamp(start));
         r.endModel.setValue(clamp(end));
         r.flipBox.setChecked(flipX);
+        r.previewButton.addListener(new ChangeListener() {
+            @Override
+            public void changed(ChangeEvent event, Actor actor) {
+                preview.select(r);
+            }
+        });
         r.nameField.addListener(new FocusListener() {
             @Override
             public void keyboardFocusChanged(FocusEvent event, Actor actor, boolean focused) {
@@ -130,9 +158,11 @@ public final class AnimationClipsDialog extends StudioDialog {
         ChangeListener rangeChanged = new ChangeListener() {
             @Override
             public void changed(ChangeEvent event, Actor actor) {
+                preview.select(r);
                 refreshList();
             }
         };
+        r.flipBox.addListener(rangeChanged);
         r.startSpinner.addListener(rangeChanged);
         r.endSpinner.addListener(rangeChanged);
         installTooltip(r.removeButton, "Delete clip");
@@ -140,7 +170,11 @@ public final class AnimationClipsDialog extends StudioDialog {
             @Override
             public void changed(ChangeEvent event, Actor actor) {
                 rows.removeValue(r, true);
-                if (rows.size == 0) addRow("default", 0, frameMax, false);
+                preview.clearHistory();
+                if (rows.size == 0) {
+                    addRow("default", 0, frameMax, false);
+                }
+                preview.select(rows.first());
                 refreshList();
             }
         });
@@ -155,6 +189,7 @@ public final class AnimationClipsDialog extends StudioDialog {
         listTable.add(new VisLabel("Name")).left().pad(2);
         listTable.add(new VisLabel("Start")).left().pad(2);
         listTable.add(new VisLabel("End")).left().pad(2);
+        listTable.add(new VisLabel("Source")).left().pad(2);
         listTable.add(new VisLabel("Flip")).left().pad(2);
         listTable.add(new VisLabel("")).right().pad(2).row();
 
@@ -169,11 +204,12 @@ public final class AnimationClipsDialog extends StudioDialog {
             listTable.add(r.nameField).growX().pad(2);
             listTable.add(r.startSpinner).width(110).pad(2);
             listTable.add(r.endSpinner).width(110).pad(2);
+            listTable.add(r.previewButton).pad(2);
             listTable.add(r.flipBox).center().pad(2);
             listTable.add(r.removeButton).right().pad(2).row();
         }
 
-        listTable.add().colspan(4).expandX();
+        listTable.add().colspan(5).expandX();
         listTable.add(addButton).right().pad(2).row();
 
         listTable.invalidateHierarchy();
@@ -204,6 +240,7 @@ public final class AnimationClipsDialog extends StudioDialog {
     protected void result(Object object) {
         boolean ok = Boolean.TRUE.equals(object);
         if (ok) {
+            preview.commit();
             fpsField.commit();
             applyToAsset();
             if (onApplied != null) onApplied.run();
@@ -216,6 +253,8 @@ public final class AnimationClipsDialog extends StudioDialog {
         if (animation.clips == null) animation.clips = new ObjectMap<>();
         animation.clips.clear();
 
+        String previousDefault = animation.currentClip;
+        animation.renamedClips.clear();
         HashSet<String> used = new HashSet<>();
 
         for (int i = 0; i < rows.size; i++) {
@@ -232,7 +271,15 @@ public final class AnimationClipsDialog extends StudioDialog {
             int start = clamp(r.startModel.getValue());
             int end = clamp(r.endModel.getValue());
 
-            AnimationClipMeta clip = new AnimationClipMeta(start, end);
+            AnimationClipMeta clip = r.clip.copy();
+            clip.start = start;
+            clip.end = end;
+            if (r.originalName != null && !name.equals(r.originalName)) {
+                animation.renamedClips.put(r.originalName, name);
+            }
+            if (r.originalName != null && r.originalName.equals(previousDefault)) {
+                animation.currentClip = name;
+            }
             clip.flipX = r.flipBox.isChecked();
             animation.clips.put(name, clip);
         }
@@ -268,7 +315,10 @@ public final class AnimationClipsDialog extends StudioDialog {
     }
 
     // ---- row struct ----
-    private static final class Row {
+    static final class Row {
+        String originalName;
+        AnimationClipMeta clip = new AnimationClipMeta();
+        final VisTextButton previewButton = new VisTextButton("Anchor");
         final VisTextField nameField = new VisTextField();
 
         final IntSpinnerModel startModel;

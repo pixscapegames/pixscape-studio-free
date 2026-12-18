@@ -5,6 +5,7 @@ import com.badlogic.gdx.graphics.g2d.Batch;
 import com.badlogic.gdx.scenes.scene2d.Actor;
 import com.badlogic.gdx.utils.Array;
 import com.badlogic.gdx.utils.Scaling;
+import games.pixscape.runtime.animation.AnimationGeometry;
 
 public final class AnimatedThumbnail extends Actor {
 
@@ -15,6 +16,9 @@ public final class AnimatedThumbnail extends Actor {
     private final int direction;
     private final boolean flipX;
     private Scaling scaling = Scaling.fit;
+
+    private Float anchorX, anchorY;
+    private float left, right, bottom, top;
 
     private int currentFrame;
     private float time;
@@ -37,6 +41,25 @@ public final class AnimatedThumbnail extends Actor {
         direction = lastFrame >= firstFrame ? 1 : -1;
         this.flipX = flipX;
         currentFrame = firstFrame;
+    }
+
+    /** Fit the union once on clip selection so the support never moves during playback. */
+    public void setClipAnchor(Float x, Float y) {
+        anchorX = x;
+        anchorY = y;
+        left = right = bottom = top = 0f;
+        for (int i = 0; i < frameCount && frames.notEmpty(); i++) {
+            Texture frame = frames.get(firstFrame + direction * i);
+            if (frame == null) {
+                continue;
+            }
+            float px = AnimationGeometry.anchor(x, frame.getWidth(), flipX);
+            float py = AnimationGeometry.anchor(y, frame.getHeight(), false);
+            left = Math.max(left, px);
+            right = Math.max(right, frame.getWidth() - px);
+            bottom = Math.max(bottom, py);
+            top = Math.max(top, frame.getHeight() - py);
+        }
     }
 
     public void setScaling(Scaling scaling) {
@@ -94,6 +117,16 @@ public final class AnimatedThumbnail extends Actor {
         Texture tex = frames.get(currentFrame);
 
         if (tex == null) return;
+        if (left + right > 0 && bottom + top > 0) {
+            float scale = Math.min(getWidth() / (left + right), getHeight() / (bottom + top));
+            float x = getX() + (getWidth() + (left - right) * scale) * .5f;
+            float y = getY() + (getHeight() + (bottom - top) * scale) * .5f;
+            batch.draw(tex, x - scale * AnimationGeometry.anchor(anchorX, tex.getWidth(), flipX),
+                    y - scale * AnimationGeometry.anchor(anchorY, tex.getHeight(), false),
+                    tex.getWidth() * scale, tex.getHeight() * scale,
+                    flipX ? 1f : 0f, 1f, flipX ? 0f : 1f, 0f);
+            return;
+        }
         var size = scaling.apply(tex.getWidth(), tex.getHeight(), getWidth(), getHeight());
         batch.draw(tex, getX() + (getWidth() - size.x) / 2f,
                 getY() + (getHeight() - size.y) / 2f, size.x, size.y,

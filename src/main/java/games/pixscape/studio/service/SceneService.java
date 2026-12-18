@@ -306,7 +306,7 @@ public final class SceneService {
         AnimationAssetEntityReconciler.reconcile(
                 sceneContext().world(),
                 animation.id(),
-                animation,
+                edited,
                 canvas.getAnimationPreviewRefresher()::refreshSelectedFrame,
                 entityId -> EventFlow.i().publish(
                         new EventFlow.AnimationChanged(entityId, MY_TAG))

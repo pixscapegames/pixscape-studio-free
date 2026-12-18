@@ -78,6 +78,8 @@ public final class StudioAnimationAssets {
             clipData.start = clip.start;
             clipData.end = clip.end;
             clipData.flipX = clip.flipX;
+            clipData.anchorX = clip.anchorX;
+            clipData.anchorY = clip.anchorY;
             data.clips.add(clipData);
         }
         return data;

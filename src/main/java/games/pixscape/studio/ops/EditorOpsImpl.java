@@ -324,8 +324,11 @@ public class EditorOpsImpl implements EditorOps {
                 animationAssetId > 0 && sceneTag != null && !sceneTag.isBlank()
                         ? atlasStudioService.resolveBinding(animationAssetId, sceneTag)
                         : null;
+        var firstVisual = visualResolver.resolveFirst(animationAssetId, sceneTag);
         boolean alreadyPacked = animationBinding != null
-                && animationBinding.regionCount() >= frameCount;
+                && animationBinding.regionCount() >= frameCount
+                && firstVisual != null
+                && firstVisual.source() == games.pixscape.studio.service.asset.StudioAssetVisual.Source.ATLAS;
 
         String currentClip = resolveInitialClip(animationMeta);
         if (currentClip == null) {
@@ -334,8 +337,9 @@ public class EditorOpsImpl implements EditorOps {
         boolean loop = true;
 
         GenericEntityInitializer init = new GenericEntityInitializer(world);
+        var creationClip = animationMeta.clips.get(currentClip);
         if (alreadyPacked) {
-            TextureAtlas.AtlasRegion firstPackedFrame = animationBinding.firstRegion();
+            TextureAtlas.AtlasRegion firstPackedFrame = animationBinding.regionAt(creationClip.start);
             float originX = firstPackedFrame.originalWidth * 0.5f;
             float originY = firstPackedFrame.originalHeight * 0.5f;
             int textureHandle = TextureRegistry.handleOf(firstPackedFrame.getTexture());
@@ -355,8 +359,11 @@ public class EditorOpsImpl implements EditorOps {
                     resolvedMetaName,
                     activeLayerIndex
             );
+            init.configureAnimationReference(games.pixscape.runtime.animation.AnimationGeometry.reference(
+                    animationBinding.frameAt(creationClip.start), 0, 0,
+                    creationClip.anchorX, creationClip.anchorY, creationClip.flipX));
         } else {
-            var visual = visualResolver.resolveFirst(animationAssetId, null);
+            var visual = visualResolver.resolveFrame(animationAssetId, null, creationClip.start);
             if (visual == null) {
                 return -1;
             }
@@ -377,6 +384,8 @@ public class EditorOpsImpl implements EditorOps {
                     resolvedMetaName,
                     activeLayerIndex
             );
+            init.configureAnimationReference(games.pixscape.runtime.animation.AnimationGeometry.reference(
+                    null, frameW, frameH, creationClip.anchorX, creationClip.anchorY, creationClip.flipX));
         }
 
         init.configureAnimation(animationAssetId, currentClip, fps, loop);

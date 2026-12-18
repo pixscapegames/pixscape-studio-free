@@ -46,6 +46,8 @@ public class RuntimeExportAnimationsTest {
         animation.clips.put("idle", new AnimationClipMeta(0, 1));
         AnimationClipMeta run = new AnimationClipMeta(2, 7);
         run.flipX = true;
+        run.anchorX = 0f;
+        run.anchorY = 0f;
         animation.clips.put("run", run);
         db.save(new FileHandle(studioDir.resolve(StudioFs.FILE_ASSETS_JSON).toFile()));
         cfg.getCurrentSceneMeta().runtimeAvailability.animationAssetIds.add(animation.id());
@@ -74,6 +76,13 @@ public class RuntimeExportAnimationsTest {
         assertEquals(2, clips.get(1).getInt("start"));
         assertEquals(7, clips.get(1).getInt("end"));
         assertTrue(clips.get(1).getBoolean("flipX"));
+        var registry = new games.pixscape.runtime.service.AnimationRegistry();
+        games.pixscape.runtime.loading.RuntimeProjectIO.loadAnimations(out.parent(), registry);
+        var definition = registry.getByAssetId(animation.id());
+        assertNull(definition.clip("idle").anchorX());
+        assertNull(definition.clip("idle").anchorY());
+        assertEquals(0f, definition.clip("run").anchorX(), 0f);
+        assertEquals(0f, definition.clip("run").anchorY(), 0f);
     }
 
     @Test

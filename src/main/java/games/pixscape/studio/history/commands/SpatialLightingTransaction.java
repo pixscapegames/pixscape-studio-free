@@ -51,21 +51,22 @@ public final class SpatialLightingTransaction implements Command, OutcomeAwareCo
         }
     }
 
-    record Representation(boolean initialized, Map<String, Rectangle> rectangles) {
+    record Representation(boolean initialized, int referenceAsset, String referenceClip,
+                          Map<String, Rectangle> rectangles) {
         static Representation read(SpatialRepresentationComponent value) {
             if (value == null) return null;
             return snapshot(value.rectangles);
         }
 
         static Representation snapshot(ActorSpatialRectangles data) {
-            if (data == null) return new Representation(false, Map.of());
+            if (data == null) return new Representation(false, 0, null, Map.of());
             data.validate();
             Map<String, Rectangle> result = new HashMap<>();
             if (data.staticRectangle != null) result.put("", Rectangle.read(data.staticRectangle));
             for (var asset : data.clips) {
                 for (var clip : asset.value) result.put(asset.key + "/" + clip.key, Rectangle.read(clip.value));
             }
-            return new Representation(true, result);
+            return new Representation(true, data.referenceAssetId, data.referenceClip, result);
         }
     }
 

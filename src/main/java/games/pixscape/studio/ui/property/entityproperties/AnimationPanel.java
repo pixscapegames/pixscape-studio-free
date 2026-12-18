@@ -28,6 +28,8 @@ public final class AnimationPanel extends CollapsibleWidget {
     private final Button addButton = new Button(VisUI.getSkin(), "add");
     private final Button deleteButton = new Button(VisUI.getSkin(), "delete");
     private final FloatField fpsField;
+    private final FloatField supportX, supportY;
+    private final VisLabel nativeSize = new VisLabel("");
     private final VisCheckBox playingBox = new VisCheckBox("Playing");
     private final VisCheckBox loopBox = new VisCheckBox("Loop");
 
@@ -51,6 +53,8 @@ public final class AnimationPanel extends CollapsibleWidget {
             after.fps = Math.max(0.1f, value);
         }));
 
+        supportX = supportField(true);
+        supportY = supportField(false);
         animationBox.addListener(new ChangeListener() {
             @Override
             public void changed(ChangeEvent event, Actor actor) {
@@ -109,10 +113,31 @@ public final class AnimationPanel extends CollapsibleWidget {
         root.add(fpsField).width(CommonLayout.FIELD_WIDTH).left().colspan(3).row();
         root.add(playingBox).left().colspan(4).row();
         root.add(loopBox).left().colspan(4).row();
+        root.add(new VisLabel("Reference")).left();
+        root.add(nativeSize).colspan(3).left().row();
+        root.add(new VisLabel("Support X (px)")).left();
+        root.add(supportX).width(CommonLayout.FIELD_WIDTH).colspan(3).row();
+        root.add(new VisLabel("Support Y (px)")).left();
+        root.add(supportY).width(CommonLayout.FIELD_WIDTH).colspan(3).row();
 
         EventFlow.i().subscribe(EventFlow.AnimationChanged.class, event -> {
             if (event.entityId() == entityId) refresh();
         });
+    }
+
+    private FloatField supportField(boolean horizontal) {
+        FloatField field = new FloatField(ctx.world,
+                e -> horizontal ? ctx.mAnim.get(e).reference.x : ctx.mAnim.get(e).reference.y,
+                e -> ctx.mAnim.has(e) && ctx.mAnim.get(e).reference != null,
+                FloatField.finiteValidator(false), null).setDisplayDecimals(4);
+        field.setApplier((id, value) -> executeMutation(after -> {
+            if (horizontal) {
+                after.reference.x = value;
+            } else {
+                after.reference.y = value;
+            }
+        }));
+        return field;
     }
 
     public void setEntityId(int entityId) {
@@ -127,6 +152,10 @@ public final class AnimationPanel extends CollapsibleWidget {
             AnimationComponent animation = animation();
             AssetRefComponent assetRef = assetRef();
             boolean valid = animation != null && assetRef != null;
+            supportX.setEntityId(entityId);
+            supportY.setEntityId(entityId);
+            nativeSize.setText(valid && animation.reference != null
+                    ? animation.reference.width + " x " + animation.reference.height + " px" : "");
             animationBox.setDisabled(!valid);
             clipBox.setDisabled(!valid);
             addButton.setDisabled(!valid);
@@ -258,11 +287,6 @@ public final class AnimationPanel extends CollapsibleWidget {
                 ctx.refreshAnimationPreview,
                 ctx.markCurrentSceneSaveRequired
         );
-        for (int i = 0; i < after.animationAssetIds.size; i++) {
-            int asset = after.animationAssetIds.get(i);
-            AnimationAssetMeta meta = animationMeta(asset);
-            if (meta != null) command.withShadowRectangleClips(asset, meta.clips.keys());
-        }
         ctx.history.execute(command);
         refresh();
     }

@@ -701,6 +701,10 @@ public final class RuntimeExport {
         node.addChild("start", new JsonValue(clip.start));
         node.addChild("end", new JsonValue(clip.end));
         node.addChild("flipX", new JsonValue(clip.flipX));
+        if (clip.anchorX != null) {
+            node.addChild("anchorX", new JsonValue(clip.anchorX));
+            node.addChild("anchorY", new JsonValue(clip.anchorY));
+        }
         return node;
     }
 

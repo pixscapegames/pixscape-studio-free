@@ -20,6 +20,15 @@ public class NormalAtlasPackingServiceTest {
     public TemporaryFolder temp = new TemporaryFolder();
 
     @Test
+    public void reopeningColorOnlySceneNeedsNoNormalManifest() throws Exception {
+        FileHandle root = new FileHandle(temp.newFolder());
+        var db = new AssetMetaDatabase();
+        Assert.assertFalse(AtlasStudioService.prepareSceneNormals(root, "scene1", Set.of(), db));
+        Assert.assertFalse(AtlasStudioService.prepareSceneNormals(root, "scene1", Set.of(), db));
+        Assert.assertFalse(root.child("atlases/input/scene1.normals/sources.tsv").exists());
+    }
+
+    @Test
     public void trimsUseColorAlphaPreserveRgbAndPadEachIdentity() throws Exception {
         FileHandle root = new FileHandle(temp.newFolder()), colors = root.child("input/scene"), out = root.child("output");
         colors.mkdirs();

@@ -3,6 +3,9 @@
 
 ## [0.4.3-SNAPSHOT]
 
+* In **Edit Animation Clips**, choose **Anchor** to position the orange cross in untrimmed source pixels from the bottom left, before Flip. Drag or enter X and Y. **Auto** centers each frame, **Bottom center** sets a fixed pair. Pin a frame or compare another saved clip at the same zoom. Undo and Redo edit the dialog draft. OK saves the shared asset, Cancel discards it.
+* **Animation → Support X/Y** belongs to the entity. The creation frame fixes its native reference size. For an existing entity, set the support to the matching reference clip anchor (mirrored if needed) to preserve placement. The transform origin and logical dimensions remain independent. Anchor coordinates may be zero.
+
 * Dropping an animation copies its default FPS to the new entity. Each entity keeps its own speed when you edit the asset, switch animations in Studio or reload the scene.
 
 * Set **Lighting → Altitude (px)** on classic images and animations, even with lighting disabled. Sprite uses absolute height above its reference pose. Ground keeps the image fixed and uses the value for its horizontal plane. Switching modes retains the number and disables casting. A direct or inherited Spatial footprint takes precedence until removed.

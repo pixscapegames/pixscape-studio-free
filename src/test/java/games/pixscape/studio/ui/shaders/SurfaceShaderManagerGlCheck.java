@@ -74,6 +74,13 @@ public final class SurfaceShaderManagerGlCheck {
             copyTree(fixture.child("scenes"), root.child("scenes"));
             copyTree(fixture.child("atlases"), root.child("atlases"));
             copyTree(fixture.child("shaders"), root.child("orig/shaders"));
+            // Export validates the scene references against the Studio catalog, including white__a1.
+            var assets = new games.pixscape.studio.asset.AssetMetaDatabase();
+            fixture.child("atlases/white.png").copyTo(root.child("orig/images/white.png"));
+            var white = assets.registerIfAbsent(games.pixscape.studio.asset.AssetType.IMAGE,
+                    "images/white", "orig/images/white.png", games.pixscape.studio.asset.AssetMeta.AssetScope.USER);
+            Assert.assertEquals(1, white.id());
+            assets.save(root.child("assets.json"));
             ProjectConfig cfg = new ProjectConfig();
             cfg.projectFileName = "surface-studio";
             cfg.projectTitle = "Surface integration";

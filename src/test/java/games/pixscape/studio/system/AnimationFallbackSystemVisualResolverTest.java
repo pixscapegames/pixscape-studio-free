@@ -212,6 +212,107 @@ public class AnimationFallbackSystemVisualResolverTest {
         }
     }
 
+    @Test
+    public void standaloneAndAtlasShareOneClockAndReactToPausedAnchorEdit() {
+        AnimationAssetMeta meta = animationMeta();
+        var atlas = new VisualResolverTestSupport.TrackingAtlasService("main");
+        var resolver = new StudioAssetVisualResolver(atlas, id -> meta,
+                new TrackingStandaloneAccess(texture(128, 170), texture(384, 192)));
+        var registry = new games.pixscape.runtime.service.AnimationRegistry();
+        registry.put(games.pixscape.studio.service.asset.StudioAnimationAssets.toRuntimeData(meta));
+        var world = new World(new com.artemis.WorldConfigurationBuilder().with(
+                new games.pixscape.runtime.system.DirtyTrackerSystem(16),
+                new games.pixscape.runtime.system.AnimationSystem(registry, atlas),
+                new games.pixscape.runtime.system.UpdateWorldGeometrySystem(),
+                new AnimationFallbackSystem(null, resolver, id -> meta)).build());
+        try {
+            int id = createAnimationEntity(world, meta.id());
+            AnimationComponent animation = world.getMapper(AnimationComponent.class).get(id);
+            world.setDelta(.11f);
+            world.process();
+            assertEquals(.11, animation.stateTime, .0001);
+            assertEquals(1, animation.frame);
+            assertEquals(3, animation.visual.width, 0);
+            assertEquals(128, animation.reference.width);
+            animation.playing = false;
+            var clip = meta.clips.get("default");
+            clip.anchorX = 160f;
+            clip.anchorY = 12f;
+            world.process();
+            assertEquals(-96, animation.visual.left * 128, 0);
+            var second = texture(384, 192);
+            registry.clear();
+            registry.put(games.pixscape.studio.service.asset.StudioAnimationAssets.toRuntimeData(meta));
+            atlas.publish(new TextureAtlas(), binding(meta.id(), "run__a7", texture(128, 170), second));
+            world.process();
+            assertEquals(-96, animation.visual.left * 128, 0);
+            assertEquals(.11, animation.stateTime, .0001);
+            clip.flipX = true;
+            registry.clear();
+            registry.put(games.pixscape.studio.service.asset.StudioAnimationAssets.toRuntimeData(meta));
+            world.process();
+            assertEquals(-160, animation.visual.left * 128, 0);
+            assertEquals(128, animation.reference.width);
+            assertEquals(.11, animation.stateTime, .0001);
+        } finally {
+            world.dispose();
+        }
+    }
+
+    @Test
+    public void frozenSelectionPublishesBeforeAndAfterAtlasHandoff() {
+        AnimationAssetMeta meta = animationMeta();
+        var reverse = new AnimationClipMeta(1, 0);
+        reverse.anchorX = 160f;
+        reverse.anchorY = 12f;
+        meta.clips.put("reverse", reverse);
+        var atlas = new VisualResolverTestSupport.TrackingAtlasService("main");
+        var fallback = new TrackingStandaloneAccess(texture(128, 170), texture(384, 192));
+        var resolver = new StudioAssetVisualResolver(atlas, id -> meta, fallback);
+        var registry = new games.pixscape.runtime.service.AnimationRegistry();
+        registry.put(games.pixscape.studio.service.asset.StudioAnimationAssets.toRuntimeData(meta));
+        var world = new World(new com.artemis.WorldConfigurationBuilder().with(
+                new games.pixscape.runtime.system.DirtyTrackerSystem(16),
+                new games.pixscape.runtime.system.AnimationSystem(registry, atlas),
+                new AnimationFallbackSystem(null, resolver, id -> meta)).build());
+        try {
+            int id = createAnimationEntity(world, meta.id());
+            AnimationComponent a = world.getMapper(AnimationComponent.class).get(id);
+            TextureRegionComponent region = world.getMapper(TextureRegionComponent.class).get(id);
+            world.setDelta(.02f);
+            world.process();
+            assertEquals(0, a.frame);
+            a.fps = 0f;
+            for (int pass = 0; pass < 2; pass++) {
+                if (pass == 1) {
+                    atlas.publish(new TextureAtlas(), binding(meta.id(), "run__a7",
+                            texture(128, 170), texture(384, 192)));
+                    world.process();
+                    assertEquals(1, a.frame);
+                    assertEquals(384, region.pixW);
+                    a.currentClip = "default";
+                    a.frame = -1;
+                    world.process();
+                    assertEquals(0, a.frame);
+                    assertEquals(128, region.pixW);
+                }
+                a.currentClip = "reverse";
+                a.stateTime = 0;
+                a.frame = -1;
+                for (int tick = 0; tick < 7; tick++) {
+                    world.process();
+                    assertEquals(1, a.frame);
+                    assertEquals(0, a.stateTime, 0);
+                    assertEquals(384, region.pixW);
+                    assertEquals(-96, a.visual.left * 128, 0);
+                }
+            }
+            assertEquals(1, fallback.listAttempts);
+        } finally {
+            world.dispose();
+        }
+    }
+
     private static int createAnimationEntity(World world, int assetId) {
         int entityId = world.create();
         AssetRefComponent assetRef =

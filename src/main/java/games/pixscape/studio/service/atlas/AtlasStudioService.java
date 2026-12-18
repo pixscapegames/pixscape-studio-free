@@ -186,7 +186,8 @@ public final class AtlasStudioService extends AtlasRuntimeService {
         boolean publishing = false;
         try {
             var change = NormalAtlasPackingService.sync(project, colors, db, required);
-            boolean declared = !input.child("sources.tsv").readString("UTF-8").isBlank();
+            FileHandle manifest = input.child("sources.tsv");
+            boolean declared = manifest.exists() && !manifest.readString("UTF-8").isBlank();
             FileHandle descriptor = root.child(tag + games.pixscape.runtime.service.NormalMapAtlas.SUFFIX + ".atlas");
             if (!change.changed() && (declared == descriptor.exists()
                     || declared && SceneAtlasCoverage.coversInput(colors, colorDescriptor))) {

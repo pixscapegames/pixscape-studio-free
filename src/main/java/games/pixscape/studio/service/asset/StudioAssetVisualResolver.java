@@ -6,7 +6,6 @@ import com.badlogic.gdx.graphics.g2d.TextureAtlas;
 import com.badlogic.gdx.utils.IntMap;
 import com.badlogic.gdx.utils.ObjectMap;
 import games.pixscape.runtime.service.AtlasAssetBinding;
-import games.pixscape.runtime.service.AtlasRegionMetadata;
 import games.pixscape.runtime.service.AtlasRuntimeService;
 import games.pixscape.runtime.service.TextureRegistry;
 import games.pixscape.studio.asset.AssetMeta;
@@ -262,35 +261,7 @@ public final class StudioAssetVisualResolver {
         if (visual != null) return visual;
 
         TextureAtlas.AtlasRegion region = entry.binding.regionAt(clamped);
-        if (clamped == 0) {
-            AtlasRegionMetadata metadata = entry.binding.metadata();
-            visual = new StudioAssetVisual(
-                    StudioAssetVisual.Source.ATLAS,
-                    region.getTexture(),
-                    metadata.textureHandle(),
-                    metadata.u1(),
-                    metadata.v1(),
-                    metadata.u2(),
-                    metadata.v2(),
-                    metadata.pixelWidth(),
-                    metadata.pixelHeight(),
-                    clamped
-            );
-        } else {
-            Texture texture = region.getTexture();
-            visual = new StudioAssetVisual(
-                    StudioAssetVisual.Source.ATLAS,
-                    texture,
-                    TextureRegistry.handleOf(texture),
-                    region.getU(),
-                    region.getV(),
-                    region.getU2(),
-                    region.getV2(),
-                    region.getRegionWidth(),
-                    region.getRegionHeight(),
-                    clamped
-            );
-        }
+        visual = new StudioAssetVisual(region.getTexture(), entry.binding.frameAt(clamped), clamped);
         entry.frames[clamped] = visual;
         return visual;
     }

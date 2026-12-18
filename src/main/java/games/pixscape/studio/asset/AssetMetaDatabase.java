@@ -1068,6 +1068,10 @@ public final class AssetMetaDatabase implements Json.Serializable {
                     json.writeValue("start", clip.start);
                     json.writeValue("end", clip.end);
                     json.writeValue("flipX", clip.flipX);
+                    if (clip.anchorX != null) {
+                        json.writeValue("anchorX", clip.anchorX);
+                        json.writeValue("anchorY", clip.anchorY);
+                    }
                     json.writeObjectEnd();
                 }
             }
@@ -1091,6 +1095,8 @@ public final class AssetMetaDatabase implements Json.Serializable {
                         child.getInt("end", 0)
                 );
                 clip.flipX = child.getBoolean("flipX", false);
+                clip.anchorX = child.has("anchorX") ? child.getFloat("anchorX") : null;
+                clip.anchorY = child.has("anchorY") ? child.getFloat("anchorY") : null;
                 clips.put(name, clip);
             }
             return clips;

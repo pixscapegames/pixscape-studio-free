@@ -5,7 +5,6 @@ import com.badlogic.gdx.scenes.scene2d.Actor;
 import com.badlogic.gdx.scenes.scene2d.Stage;
 import com.badlogic.gdx.scenes.scene2d.utils.ChangeListener;
 import com.badlogic.gdx.utils.Array;
-import com.badlogic.gdx.utils.Scaling;
 import com.kotcrab.vis.ui.widget.VisLabel;
 import com.kotcrab.vis.ui.widget.VisTable;
 import com.kotcrab.vis.ui.widget.VisTextButton;
@@ -182,7 +181,7 @@ public final class AnimationAssetProperties extends VisTable {
         preview = new AnimatedThumbnail(frames, animation.fps,
                 clip != null ? clip.start : 0,
                 clip != null ? clip.end : frames.size - 1, clip != null && clip.flipX);
-        preview.setScaling(Scaling.fit);
+        preview.setClipAnchor(clip != null ? clip.anchorX : null, clip != null ? clip.anchorY : null);
         preview.setName("animationAssetPreview");
         previewHolder.add(preview).grow();
         preview.startPreview();
