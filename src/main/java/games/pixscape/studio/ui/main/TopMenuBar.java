@@ -22,6 +22,7 @@ import com.kotcrab.vis.ui.widget.file.StreamingFileChooserListener;
 import games.pixscape.runtime.configuration.PlatformTarget;
 import games.pixscape.studio.BuildInfo;
 import games.pixscape.studio.PixscapeStudioApplication;
+import games.pixscape.studio.configuration.EditorSettings;
 import games.pixscape.studio.configuration.ProjectConfig;
 import games.pixscape.studio.document.EditorDocumentManager;
 import games.pixscape.studio.document.EditorDocumentType;
@@ -72,6 +73,7 @@ public class TopMenuBar extends MenuBar {
 
     private final Menu editMenu;
     private final Menu shaderMenu;
+    private final Menu viewMenu;
     private final MenuItem cut;
     private final MenuItem copy;
     private final MenuItem paste;
@@ -216,7 +218,7 @@ public class TopMenuBar extends MenuBar {
         // --------------------------------------------------------------------
         // VIEW
         // --------------------------------------------------------------------
-        Menu viewMenu = new Menu("View");
+        viewMenu = new Menu("View");
 
         dockManager.register(new LogWindow(), null, false);
 
@@ -250,6 +252,40 @@ public class TopMenuBar extends MenuBar {
 
             viewMenu.addItem(cb);
         }
+
+        viewMenu.addSeparator();
+        CheckBoxMenuItem rulers = new CheckBoxMenuItem("Rulers", dockManager.isRulersVisible());
+        onClick(rulers.check, () -> app.setActiveCanvasRulersVisible(rulers.check.isChecked()));
+        viewMenu.addItem(rulers);
+
+        CheckBoxMenuItem gridOnTop = new CheckBoxMenuItem("Grid on top", EditorSettings.get().gridOnTop);
+        gridOnTop.check.setName("editor-grid-on-top");
+        onClick(gridOnTop.check, () -> {
+            EditorSettings.get().gridOnTop = gridOnTop.check.isChecked();
+            EditorSettings.save();
+        });
+        new Tooltip.Builder("Draw the editing grid above world content, below editing tools.")
+                .target(gridOnTop.check).build();
+        viewMenu.addItem(gridOnTop);
+
+        setMenuListener(new MenuBarListener() {
+            @Override
+            public void menuOpened(Menu menu) {
+                if (menu == viewMenu) {
+                    boolean enabled = app.getCanvas().getStudioEditingModeService().allowsWorldEditingActions()
+                            || app.hudCanvasActive();
+                    rulers.setDisabled(!enabled);
+                    rulers.check.setDisabled(!enabled);
+                    rulers.check.setProgrammaticChangeEvents(false);
+                    rulers.check.setChecked(dockManager.isRulersVisible());
+                    rulers.check.setProgrammaticChangeEvents(true);
+                }
+            }
+
+            @Override
+            public void menuClosed(Menu menu) {
+            }
+        });
 
         // Sync checkbox if dockManager changes visibility elsewhere
         dockManager.addListener((panel, visible) -> {
@@ -322,11 +358,11 @@ public class TopMenuBar extends MenuBar {
             }
         });
         addMenu(editMenu);
+        addMenu(viewMenu);
 
         shaderMenu.addItem(handleShadersItem);
         addMenu(shaderMenu);
 
-        addMenu(viewMenu);
         addMenu(helpMenu);
 
         EventFlow.i().subscribe(EventFlow.StudioEditingModeChanged.class,

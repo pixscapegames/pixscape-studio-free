@@ -60,7 +60,7 @@ public class SceneProperties extends VisTable {
         refreshLightingFromMeta();
     }
 
-    private final VisTable lightingBlock;
+    private final CollapsibleVisTable lightingBlock;
     private final ColorPickerField ambientColorPicker;
     private final SimpleFloatSlider ambientIntensitySlider;
     private boolean internalLightingRefresh = false;
@@ -175,10 +175,7 @@ public class SceneProperties extends VisTable {
         add(descriptionLabel).left().padTop(15).colspan(2).row();
         add(descriptionField).colspan(2).growX().row();
 
-        addSeparator().colspan(2).growX().padTop(6).row();
-
-        add(new VisLabel("Physics")).center().colspan(2).row();
-        physicsEnabled = new VisCheckBox("Physics");
+        physicsEnabled = new VisCheckBox("Enable physics");
         add(physicsEnabled).left().colspan(2).row();
 
         physicsBlock = new CollapsibleVisTable(true, true);
@@ -274,8 +271,6 @@ public class SceneProperties extends VisTable {
             }
         });
 
-        addSeparator().colspan(2).growX().padTop(6).row();
-        add(new VisLabel("Lighting")).center().colspan(2).row();
         enableLighting.setName("scene-enable-lighting");
         add(enableLighting).left().colspan(2).row();
         VisLabel lightingMessage = new VisLabel("");
@@ -314,22 +309,22 @@ public class SceneProperties extends VisTable {
             }
         });
 
-        lightingBlock = new VisTable(true);
+        lightingBlock = new CollapsibleVisTable(true, true);
 
         ambientColorPicker = new ColorPickerField("Ambient color", "Choose color...")
                 .allowAlpha(false)
                 .useColorSwatch(50f, 25f);
         ambientIntensitySlider = new SimpleFloatSlider(0.0f, 1.0f, 0.01f);
 
-        lightingBlock.add(new VisLabel("Color:")).left();
-        lightingBlock.add(ambientColorPicker).left().row();
+        lightingBlock.content().add(new VisLabel("Color:")).left();
+        lightingBlock.content().add(ambientColorPicker).left().row();
 
-        lightingBlock.add(new VisLabel("Bright")).left();
-        lightingBlock.add(new VisLabel("Dark")).right().row();
+        lightingBlock.content().add(new VisLabel("Bright")).left();
+        lightingBlock.content().add(new VisLabel("Dark")).right().row();
 
-        lightingBlock.add(ambientIntensitySlider).left().colspan(2).growX().row();
+        lightingBlock.content().add(ambientIntensitySlider).left().colspan(2).growX().row();
 
-        add(lightingBlock).left().colspan(2).row();
+        add(lightingBlock).padLeft(CommonLayout.PAD_LEFT_SUBMENU).left().colspan(2).row();
 
         ambientColorPicker.bind(
                 () -> {
@@ -571,24 +566,17 @@ public class SceneProperties extends VisTable {
 
     private void refreshLightingFromMeta() {
         SceneMeta m = currentMeta();
-        if (m == null) {
-            internalLightingRefresh = true;
-            try {
-                ambientColorPicker.setDisabled(true);
-                ambientIntensitySlider.setDisabled(true);
-                ambientIntensitySlider.setValue(0.0f);
-            } finally {
-                internalLightingRefresh = false;
-            }
-            return;
-        }
-
+        boolean enabled = m != null && m.lightingEnabled;
         internalLightingRefresh = true;
         try {
-            enableLighting.setChecked(m.lightingEnabled);
-            ambientColorPicker.setDisabled(!m.lightingEnabled);
-            ambientIntensitySlider.setDisabled(!m.lightingEnabled);
-            lightingBlock.setColor(1f, 1f, 1f, m.lightingEnabled ? 1f : 0.5f);
+            enableLighting.setChecked(enabled);
+            lightingBlock.show(enabled);
+            ambientColorPicker.setDisabled(!enabled);
+            ambientIntensitySlider.setDisabled(!enabled);
+            if (m == null) {
+                ambientIntensitySlider.setValue(0.0f);
+                return;
+            }
             ambientColorPicker.refresh();
             ambientIntensitySlider.refresh();
         } finally {
