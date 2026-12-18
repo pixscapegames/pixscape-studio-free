@@ -146,7 +146,13 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
     private StudioAnimationPreviewRefresher animationPreviewRefresher;
     private final ShaderService shaderService;
     private AlignService alignService;
+    // Unlike the World-bound service this belongs to the project, outside SceneBinding.
+    private SceneClipboard sceneClipboard = new SceneClipboard();
     private ClipboardService clipboardService;
+
+    public void resetSceneClipboard() {
+        sceneClipboard = new SceneClipboard();
+    }
     private PolygonDrawSession polygonDrawSession;
     private String defaultShaderName;
     private GameObjectAssetService gameObjectAssetService;
@@ -754,7 +760,8 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
         physicsService = new PhysicsService(world(), box2dWorldService, sceneMeta);
         alignService = new AlignService(this);
 
-        clipboardService = new ClipboardService(this, identityRegistry());
+        clipboardService = new ClipboardService(this, identityRegistry(),
+                targetContext.documentType() == EditorDocumentType.SCENE ? sceneClipboard : new SceneClipboard());
 
         gameObjectAssetService = new GameObjectAssetService(
                 world(), historyManager(), identityRegistry(),
@@ -3027,9 +3034,24 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
             selectionReconciliationPending = false;
             selectionService().reconcileActiveSelection();
         }
+        clipboardService.publishCreatedVisuals();
         particleAvailabilityRefresh.consumeIf(
                 canConsumeParticleAvailabilityRefresh(),
                 this::prepareCreatedParticleResources);
+    }
+
+    public void validateClipboardAssets(games.pixscape.studio.service.entitygraph.EntityGraph graph) {
+        if (app != null && sceneEditorContext.documentType() == EditorDocumentType.SCENE) {
+            app.getSceneService().validateClipboardAssets(currentSceneTag(), graph);
+        }
+    }
+
+    public void refreshClipboardVisuals(IntArray created) {
+        String tag = currentSceneTag();
+        if (sceneEditorContext.documentType() == EditorDocumentType.SCENE) {
+            app.getSceneService().refreshSceneTextureAtlas(world(), sceneEditorContext.sceneMeta(), tag, false);
+        }
+        RenderRebindHelper.rebindEntitiesAfterAtlasChange(this, tag, assetVisualResolver, created);
     }
 
     private boolean canConsumeParticleAvailabilityRefresh() {

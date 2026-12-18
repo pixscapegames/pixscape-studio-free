@@ -91,8 +91,14 @@ public final class EntityGraphCaptureService {
 
     public EntityGraph captureNormalizedClipboard(IntArray roots, boolean visualOnly) {
         if (roots.size == 0) return EntityGraph.empty();
+        for (int i = 0; i < roots.size; i++) {
+            var role = TiledEntityRole.of(world, roots.get(i));
+            if (role != TiledEntityRole.NONE && role != TiledEntityRole.MAP) {
+                throw new IllegalArgumentException("Select the owning Tiled map to copy its layers.");
+            }
+        }
         if (!containsGameObjectRoot(roots)) {
-            return captureSupportedSelection(collectSupportedSelection(roots), visualOnly);
+            return captureSupportedSelection(roots, visualOnly);
         }
         IntArray captureRoots = roots;
         IntArray entities = new IntArray(false, captureRoots.size);
@@ -340,6 +346,17 @@ public final class EntityGraphCaptureService {
         if (!visualOnly) {
             supported = ClipboardPhysicsJointGraph.filterCopyableSelection(world, supported);
         }
+        IntMap<Integer> stableToSource = new IntMap<>();
+        for (int i = 0; i < supported.size; i++) {
+            int id = supported.get(i);
+            if (!isCaptureSupported(id)) {
+                throw new IllegalArgumentException("Clipboard selection contains an unsupported entity.");
+            }
+            var identity = mIdentity.getSafe(id, null);
+            if (identity != null && identity.stableId > 0 && !(visualOnly && mJointBase.has(id))) {
+                stableToSource.put(identity.stableId, id);
+            }
+        }
         List<EntityGraphEntry> entries = new ArrayList<>(supported.size);
         for (int i = 0; i < supported.size; i++) {
             int entityId = supported.get(i);
@@ -354,20 +371,12 @@ public final class EntityGraphCaptureService {
             if (visualOnly) {
                 init.withoutPhysics();
             }
-            entries.add(new EntityGraphEntry(entityId, init));
+            var properties = world.getMapper(CustomPropertiesComponent.class).getSafe(entityId, null);
+            entries.add(new EntityGraphEntry(entityId, -1, false, init,
+                    ClipboardPropertyReferenceNormalizer.normalize(
+                            properties != null ? properties.properties : null, stableToSource)));
         }
         return new EntityGraph(entries);
-    }
-
-    private IntArray collectSupportedSelection(IntArray selection) {
-        IntArray supported = new IntArray();
-        if (selection == null || selection.size == 0) return supported;
-
-        for (int i = 0; i < selection.size; i++) {
-            int entityId = selection.get(i);
-            if (isCaptureSupported(entityId)) supported.add(entityId);
-        }
-        return supported;
     }
 
     private IntArray collectGameObjectHierarchy(IntArray selection) {

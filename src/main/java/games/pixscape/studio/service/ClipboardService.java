@@ -2,10 +2,14 @@ package games.pixscape.studio.service;
 
 import com.artemis.World;
 import com.badlogic.gdx.scenes.scene2d.Stage;
+import games.pixscape.runtime.component.AnimationComponent;
+import games.pixscape.runtime.component.AssetRefComponent;
 import games.pixscape.runtime.component.GameObjectComponent;
+import games.pixscape.runtime.component.ParticleEmitterComponent;
+import games.pixscape.runtime.component.TiledLayerComponent;
+import games.pixscape.studio.component.LayerMetaComponent;
 import games.pixscape.studio.document.EditorDocumentType;
 import games.pixscape.studio.ui.modal.LightingConversionDialog;
-import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.utils.IntArray;
 import games.pixscape.runtime.component.LayerComponent;
 import games.pixscape.runtime.service.IdentityRegistry;
@@ -16,6 +20,8 @@ import games.pixscape.studio.service.entitygraph.*;
 import games.pixscape.studio.ui.main.WorldCanvas;
 import games.pixscape.studio.service.spatial.SpatialActorAdmission;
 
+import java.util.Objects;
+import java.util.function.BooleanSupplier;
 
 public final class ClipboardService {
 
@@ -28,16 +34,19 @@ public final class ClipboardService {
     private final ProjectConfig project = ProjectConfig.getInstance();
     private final SelectionService selectionService;
     private final HistoryManager historyManager;
-    private final IdentityRegistry identityRegistry;
+    private final SceneClipboard content;
+    private final IntArray pendingVisuals = new IntArray(false, 16);
 
     private final EntityGraphCaptureService graphCaptureService;
     private final ClipboardSelectionNormalizer selectionNormalizer;
     private final EntityGraphInstantiationService graphInstantiationService;
 
-    private EntityGraph graph = EntityGraph.empty();
-    private int pasteCount = 0;
-
     public ClipboardService(WorldCanvas canvas, IdentityRegistry identityRegistry) {
+        this(canvas, identityRegistry, new SceneClipboard());
+    }
+
+    public ClipboardService(WorldCanvas canvas, IdentityRegistry identityRegistry, SceneClipboard content) {
+        this.content = content;
         this.canvas = canvas;
         this.world = canvas.getEcsWorld();
         this.selectionService = canvas.getSelectionService();
@@ -46,7 +55,6 @@ public final class ClipboardService {
         if (identityRegistry == null) {
             throw new IllegalArgumentException("identityRegistry must not be null.");
         }
-        this.identityRegistry = identityRegistry;
 
         this.graphCaptureService = new EntityGraphCaptureService(world);
         this.selectionNormalizer = new ClipboardSelectionNormalizer(world);
@@ -54,18 +62,48 @@ public final class ClipboardService {
         this.graphInstantiationService = new EntityGraphInstantiationService(
                 world, historyManager, identityRegistry, canvas.getPhysicsService(),
                 () -> editingContext.sceneMeta() != null && editingContext.sceneMeta().physicsEnabled,
-                entityId -> canvas.requestParticleRuntimeAvailabilityRefreshIfParticleEntity(editingContext, entityId),
+                this::created,
                 editingContext.layerService().documentType());
 
     }
 
+    private void created(int entity) {
+        canvas.requestParticleRuntimeAvailabilityRefreshIfParticleEntity(editingContext, entity);
+        if (world.getMapper(AssetRefComponent.class).has(entity)
+                || world.getMapper(TiledLayerComponent.class).has(entity)
+                || world.getMapper(AnimationComponent.class).has(entity)
+                || world.getMapper(ParticleEmitterComponent.class).has(entity)) {
+            pendingVisuals.add(entity);
+        }
+    }
+
+    /** Consume after ECS subscriptions settle, including rollback, undo and redo. */
+    public void publishCreatedVisuals() {
+        if (pendingVisuals.isEmpty() || !current()) {
+            return;
+        }
+        try {
+            for (int i = pendingVisuals.size - 1; i >= 0; i--) {
+                if (!world.getEntityManager().isActive(pendingVisuals.get(i))) {
+                    pendingVisuals.removeIndex(i);
+                }
+            }
+            if (!pendingVisuals.isEmpty()) {
+                canvas.refreshClipboardVisuals(pendingVisuals);
+            }
+        } finally {
+            pendingVisuals.clear();
+        }
+    }
+
     public boolean hasContent() {
-        return belongsToCurrentProject() && !graph.isEmpty();
+        return current() && !content.graph().isEmpty();
     }
 
     public void clear() {
-        graph = EntityGraph.empty();
-        pasteCount = 0;
+        if (current()) {
+            content.replace(EntityGraph.empty(), null);
+        }
     }
 
     public boolean copySelection() {
@@ -77,35 +115,41 @@ public final class ClipboardService {
     }
 
     private boolean copySelection(boolean visualOnly) {
-        if (!belongsToCurrentProject()) return false;
+        if (!current()) {
+            return false;
+        }
         IntArray normalized = normalizeClipboardSelection();
-        if (normalized == null) return false;
+        if (normalized == null) {
+            return false;
+        }
         try {
             var candidate = graphCaptureService.captureNormalizedClipboard(normalized, visualOnly);
-            if (candidate.isEmpty()) return false;
+            if (candidate.isEmpty()) {
+                return false;
+            }
             SpatialActorAdmission.requireGraphDestination(world, candidate, -1, EditorDocumentType.GAME_OBJECT);
-            graph = candidate;
-        } catch (IllegalArgumentException rejected) {
-            canvas.showCompositionDiagnostic(rejected.getMessage());
+            content.replace(candidate, editingContext.sceneIdentity());
+        } catch (IllegalArgumentException | IllegalStateException rejected) {
+            report(rejected);
             return false;
         }
-        if (graph.isEmpty()) {
-            return false;
-        }
-        pasteCount = 0;
         return true;
     }
 
     public boolean cutSelection() {
-        if (!belongsToCurrentProject()) return false;
+        if (!current()) {
+            return false;
+        }
         IntArray normalized = normalizeClipboardSelection();
-        if (normalized == null) return false;
+        if (normalized == null) {
+            return false;
+        }
         EntityGraph candidate;
         try {
             candidate = graphCaptureService.captureNormalizedClipboard(normalized);
             SpatialActorAdmission.requireGraphDestination(world, candidate, -1, EditorDocumentType.GAME_OBJECT);
-        } catch (IllegalArgumentException rejected) {
-            canvas.showCompositionDiagnostic(rejected.getMessage());
+        } catch (IllegalArgumentException | IllegalStateException rejected) {
+            report(rejected);
             return false;
         }
         if (candidate.isEmpty()) {
@@ -115,8 +159,8 @@ public final class ClipboardService {
         IntArray cutEntities;
         try {
             cutEntities = graphCaptureService.captureNormalizedClipboardCutEntities(normalized);
-        } catch (IllegalArgumentException rejected) {
-            canvas.showCompositionDiagnostic(rejected.getMessage());
+        } catch (IllegalArgumentException | IllegalStateException rejected) {
+            report(rejected);
             return false;
         }
         historyManager.execute(DeleteEntitiesCommandFactory.create(
@@ -125,83 +169,97 @@ public final class ClipboardService {
                 cutEntities,
                 entityId -> canvas.requestParticleRuntimeAvailabilityRefreshIfParticleEntity(
                         editingContext, entityId)));
-        graph = candidate;
+        content.replace(candidate, editingContext.sceneIdentity());
         selectionService.clearSelection();
-        pasteCount = 0;
         return true;
     }
 
     public boolean canPasteIntoSelection() {
+        if (!hasContent()) {
+            return false;
+        }
         var selection = selectionService.getSelectionSnapshot();
-        return hasContent() && selection.size == 1
-                && world.getMapper(GameObjectComponent.class).has(selection.first());
+        return selection.size == 1 && world.getMapper(GameObjectComponent.class).has(selection.first());
+    }
+
+    /** Capture the document incarnation and the targets of a menu or modal action. */
+    public BooleanSupplier actionGuard() {
+        var selection = selectionService.getSelectionSnapshot();
+        var layer = resolveClipboardDestination();
+        int attachment = editingContext.attachCount();
+        String scene = editingContext.sceneIdentity();
+        long revision = content.revision();
+        long history = historyManager.getMutationRevision();
+        int step = content.step(scene);
+        return () -> current() && attachment == editingContext.attachCount()
+                && Objects.equals(scene, editingContext.sceneIdentity())
+                && revision == content.revision() && step == content.step(scene)
+                && history == historyManager.getMutationRevision()
+                && Objects.equals(layer, resolveClipboardDestination())
+                && selection.equals(selectionService.getSelectionSnapshot());
     }
 
     public void pasteIntoSelection(Stage stage) {
-        if (!canPasteIntoSelection()) return;
-        var source = graph;
-        var selection = selectionService.getSelectionSnapshot();
-        int attachment = editingContext.attachCount();
-        int count = pasteCount;
+        if (!canPasteIntoSelection()) {
+            return;
+        }
+        if (resolveClipboardDestination() == null) {
+            canvas.showCompositionDiagnostic("Choose an existing, unlocked destination layer before pasting.");
+            return;
+        }
         try {
-            var intent = graphInstantiationService.preparePasteInto(source, selection.first(),
-                    (count + 1) * PASTE_STEP_X, (count + 1) * PASTE_STEP_Y);
+            var guard = actionGuard();
+            int step = content.step(editingContext.sceneIdentity());
+            var graph = content.forDestination(editingContext.sceneIdentity());
+            canvas.validateClipboardAssets(graph);
+            var intent = graphInstantiationService.preparePasteInto(graph,
+                    selectionService.getFirstSelectedEntityId(), step * PASTE_STEP_X, step * PASTE_STEP_Y);
             LightingConversionDialog.insert(stage, intent, "paste",
-                    () -> editingContext == canvas.getSceneEditorContext() && editingContext.isActive()
-                            && attachment == editingContext.attachCount() && source == graph && count == pasteCount
-                            && belongsToCurrentProject() && selection.equals(selectionService.getSelectionSnapshot()),
-                    this::selectPaste);
-        } catch (IllegalArgumentException | IllegalStateException rejected) {
-            canvas.showCompositionDiagnostic(rejected.getMessage());
+                    () -> {
+                        if (!guard.getAsBoolean() || !canPasteIntoSelection()) {
+                            return false;
+                        }
+                        canvas.validateClipboardAssets(graph);
+                        return true;
+                    }, this::selectPaste);
+        } catch (RuntimeException rejected) {
+            report(rejected);
         }
     }
 
     public boolean paste() {
-        if (!belongsToCurrentProject()) return false;
-        if (graph.isEmpty()) {
+        if (!hasContent()) {
             return false;
         }
-        if (!graphInstantiationService.isInstantiationAllowed(graph)) {
-            if (Gdx.app != null) {
-                Gdx.app.error(
-                        "Clipboard",
-                        "Cannot paste authored Physics while scene Physics is disabled.");
-            }
-            return false;
-        }
-
-        ResolvedClipboardDestination destination = resolveClipboardDestination();
+        var destination = resolveClipboardDestination();
         if (destination == null) {
+            canvas.showCompositionDiagnostic("Choose an existing, unlocked destination layer before pasting.");
             return false;
         }
-        if (!graphInstantiationService.isInstantiationAllowed(
-                graph)) {
-            if (Gdx.app != null) {
-                Gdx.app.error(
-                        "Clipboard",
-                        "Cannot paste physical content into a scene with Physics disabled.");
-            }
+        if (!graphInstantiationService.isInstantiationAllowed(content.graph())) {
+            canvas.showCompositionDiagnostic("This clipboard content requires scene Physics.");
             return false;
         }
         try {
+            var graph = content.forDestination(editingContext.sceneIdentity());
+            canvas.validateClipboardAssets(graph);
             SpatialActorAdmission.requireGraphDestination(
                     world, graph, destination.layerIndex(), editingContext.layerService().documentType());
-        } catch (IllegalArgumentException rejected) {
-            canvas.showCompositionDiagnostic(rejected.getMessage());
+            var guard = actionGuard();
+            if (!historyManager.prepareLightCreation(graph.activeLightCount(), () -> {
+                if (guard.getAsBoolean()) {
+                    paste();
+                }
+            })) {
+                return false;
+            }
+            int step = content.step(editingContext.sceneIdentity());
+            return selectPaste(graphInstantiationService.instantiate(graph, destination.layerIndex(),
+                    step * PASTE_STEP_X, step * PASTE_STEP_Y, "Paste"));
+        } catch (RuntimeException rejected) {
+            report(rejected);
             return false;
         }
-        if (!historyManager.prepareLightCreation(graph.activeLightCount(), this::paste)) return false;
-        float dx = (pasteCount + 1) * PASTE_STEP_X;
-        float dy = (pasteCount + 1) * PASTE_STEP_Y;
-
-        EntityGraphInstantiationResult result =
-                graphInstantiationService.instantiate(
-                        graph,
-                        destination.layerIndex(),
-                        dx,
-                        dy,
-                        "Paste");
-        return selectPaste(result);
     }
 
     private boolean selectPaste(EntityGraphInstantiationResult result) {
@@ -209,7 +267,7 @@ public final class ClipboardService {
             return false;
         }
 
-        pasteCount++;
+        content.pasted(editingContext.sceneIdentity());
         selectionService.clearSelection();
         selectionService.selectOnly(result.createdRootIds().get(0));
         for (int i = 1; i < result.createdRootIds().size; i++) {
@@ -225,17 +283,21 @@ public final class ClipboardService {
         }
         try {
             return selectionNormalizer.normalize(selectionService.getSelectionSnapshot());
-        } catch (IllegalArgumentException ignored) {
-            // Preserve existing failed-Copy behavior: the clipboard is cleared, Scene untouched.
-            graph = EntityGraph.empty();
+        } catch (IllegalArgumentException | IllegalStateException rejected) {
+            report(rejected);
             return null;
         }
     }
 
-    private boolean belongsToCurrentProject() {
-        if (!editingContext.isDisposed() && ProjectConfig.getInstance() == project) return true;
-        clear();
-        return false;
+    private void report(RuntimeException failure) {
+        Throwable reason = failure.getCause() != null ? failure.getCause() : failure;
+        String message = reason.getMessage();
+        canvas.showCompositionDiagnostic(message == null || message.isBlank()
+                ? "The clipboard operation could not be completed." : message);
+    }
+
+    private boolean current() {
+        return ProjectConfig.getInstance() == project && editingContext == canvas.getAttachedSceneContext();
     }
 
     private ResolvedClipboardDestination resolveClipboardDestination() {
@@ -253,9 +315,13 @@ public final class ClipboardService {
             return null;
         }
 
-        return new ResolvedClipboardDestination(layer.layerIndex);
+        var meta = world.getMapper(LayerMetaComponent.class).getSafe(layerEntityId, null);
+        if (meta != null && meta.locked) {
+            return null;
+        }
+        return new ResolvedClipboardDestination(layerEntityId, layer.layerIndex, layer);
     }
 
-    private record ResolvedClipboardDestination(int layerIndex) {
+    private record ResolvedClipboardDestination(int entity, int layerIndex, LayerComponent component) {
     }
 }

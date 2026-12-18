@@ -8,6 +8,7 @@ import games.pixscape.runtime.property.PropertySet;
 
 public final class GenericEntitySnapshotData {
     public TiledEntitySnapshot tiledEntity;
+    public transient Integer tileAnimationId;
     /** In-memory snapshot only; null means the component was absent. */
     public PropertySet customProperties;
     public games.pixscape.runtime.component.SurfaceLightingComponent surfaceLighting;

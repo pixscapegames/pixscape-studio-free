@@ -129,9 +129,28 @@ public final class EntityGraphInstantiationService {
         IntMap<GenericEntitySnapshotData> snapshots = new IntMap<>();
         List<PreparedEntity> preparedEntities = prepareEntities(
                 graph, activeLayerIndex, dx, dy, snapshots);
-        finalizePreparedEntities(preparedEntities, snapshots);
         List<PreparedJointRemap> preparedJointRemaps =
                 prepareJointRemaps(snapshots);
+        // Validate the entire graph before reserving any persistent identity.
+        IntIntMap sources = new IntIntMap();
+        for (var entry : preparedEntities) {
+            sources.put(entry.sourceEntityId, entry.sourceEntityId);
+        }
+        for (var entry : preparedEntities) {
+            remapProperties(entry.customProperties, sources);
+            var data = snapshots.get(entry.sourceEntityId);
+            validatePreparedPhysics(data, entry.sourceEntityId);
+            if (data.hasPhysicsBody || data.shapes != null && data.shapes.size > 0) {
+                if (physicsService == null) {
+                    throw new IllegalArgumentException("Pasting this object requires PhysicsService.");
+                }
+                entry.initializer.preparePhysicsCandidate();
+            }
+        }
+        for (var entry : preparedEntities) {
+            entry.initializer.allocateFreshPhysicsShapeIds(physicsService);
+            entry.initializer.preparePhysicsCandidate();
+        }
         IntIntMap sourceToStable = prepareStableIdentities(preparedEntities);
         for (PreparedEntity prepared : preparedEntities) {
             prepared.initializer.setIdentityStableId(
@@ -288,24 +307,6 @@ public final class EntityGraphInstantiationService {
                     "Entity graph contains an unresolved OBJECT source ID " + sourceId + ".");
         });
     }
-
-    private void finalizePreparedEntities(
-            List<PreparedEntity> prepared,
-            IntMap<GenericEntitySnapshotData> snapshots) {
-        snapshots.clear();
-        for (PreparedEntity entity : prepared) {
-            entity.initializer.allocateFreshPhysicsShapeIds(physicsService);
-            GenericEntitySnapshotData snapshot =
-                    entity.initializer.toSnapshotData(entity.sourceEntityId);
-            validatePreparedPhysics(snapshot, entity.sourceEntityId);
-            entity.initializer.preparePhysicsCandidate();
-            snapshots.put(entity.sourceEntityId, snapshot);
-        }
-    }
-
-
-
-
 
     private static List<PreparedJointRemap> prepareJointRemaps(
             IntMap<GenericEntitySnapshotData> snapshots) {

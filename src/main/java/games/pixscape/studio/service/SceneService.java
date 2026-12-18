@@ -139,10 +139,6 @@ public final class SceneService {
         return context;
     }
 
-    private ClipboardService clipboardService() {
-        return canvas.getClipboardService();
-    }
-
     public void pushActiveSceneMetaToUi() {
         sceneMetaBridge.pushCurrentSceneMetaToUI();
         EventFlow.i().publish(new EventFlow.LayerOrderChanged(MY_TAG));
@@ -724,7 +720,6 @@ public final class SceneService {
 
             EditorSettings.get().lastProjectPath = projectFile.path();
             recentProjectsService.addRecentProject(projectFile.path());
-            clipboardService().clear();
 
             Gdx.graphics.setTitle("Pixscape 2D Game Studio (" + projectTitle + ")");
             StudioLog.info("Project created: " + projectTitle);
@@ -984,6 +979,7 @@ public final class SceneService {
         ProjectConfig cfg = context.config();
         FileHandle projectDir = context.projectDir();
 
+        canvas.resetSceneClipboard();
         ProjectConfig.setInstance(cfg);
         assetMetaDatabase = prepared != null
                 ? prepared.assets : AssetMetaDatabase.load(context.assetsMetaFile());
@@ -998,7 +994,6 @@ public final class SceneService {
         }
 
         applyProjectFixedSettings(cfg);
-        clipboardService().clear();
         StartupDiagnostics.record("project-bind", diagnosticStarted);
     }
 
@@ -1049,6 +1044,7 @@ public final class SceneService {
 
     /** Release document owners before their textures. Scene tags are local to a project. */
     private void releaseProjectResources() {
+        canvas.resetSceneClipboard();
         app.onHudRuntimeProjectChanging();
         app.getEditorDocumentManager().clear();
         app.clearProjectInspection();
@@ -1747,18 +1743,41 @@ public final class SceneService {
         atlasStudioService.requestAsyncPack(sceneTag);
     }
 
+    public void validateClipboardAssets(String tag, games.pixscape.studio.service.entitygraph.EntityGraph graph) {
+        try {
+            sceneAtlasInputService.validateClipboard(graph, StudioFs.requireStudioProjectDir(ProjectConfig.getInstance()),
+                    tag, assetMetaDatabase, tileAnimationsMetaDatabase);
+        } catch (com.badlogic.gdx.utils.GdxRuntimeException invalid) {
+            throw new IllegalArgumentException(invalid.getMessage(), invalid);
+        }
+    }
+
     /** Cold image replacement/undo boundary; atlas membership follows the complete authored Scene. */
     public void refreshSceneTextureAtlas(World world, SceneMeta scene, String sceneTag) {
+        refreshSceneTextureAtlas(world, scene, sceneTag, true);
+    }
+
+    public void refreshSceneTextureAtlas(World world, SceneMeta scene, String sceneTag, boolean force) {
         if (sceneTag == null || sceneTag.isBlank()) {
             return; // Standalone Game Object documents borrow project images without owning a Scene atlas.
         }
         ProjectConfig cfg = ProjectConfig.getInstance();
         FileHandle projectDir = StudioFs.requireStudioProjectDir(cfg);
         try {
-            atlasStudioService.markRepackRequired(projectDir, sceneTag);
+            if (force) {
+                atlasStudioService.markRepackRequired(projectDir, sceneTag);
+            }
             Set<String> required = sceneAtlasInputService.collectRequiredAtlasInputPathsForScene(
                     cfg, world, scene, assetMetaDatabase, tileAnimationsMetaDatabase);
-            sceneAtlasInputService.syncSceneAtlasInput(cfg, sceneTag, projectDir, required, assetMetaDatabase);
+            var sync = sceneAtlasInputService.syncSceneAtlasInput(cfg, sceneTag, projectDir, required, assetMetaDatabase);
+            // Sync advances the input revision even when every file was already present.
+            if (!force && !sync.changed() && !atlasStudioService.hasAsyncPackQueuedOrRunningFor(sceneTag)
+                    && hasUsableSceneAtlas(projectDir, sceneTag, atlasStudioService)) {
+                return;
+            }
+            if (!force) {
+                atlasStudioService.markRepackRequired(projectDir, sceneTag);
+            }
             // Supersede an in-flight generation even when undo selects an already packed image.
             atlasStudioService.requestAsyncPack(sceneTag);
         } catch (RuntimeException failure) {
@@ -2561,7 +2580,6 @@ public final class SceneService {
     }
 
     public void createNewScene(String desiredSceneName) {
-        clipboardService().clear();
         ProjectConfig cfg = ProjectConfig.getInstance();
         if (cfg == null) {
             cfg = new ProjectConfig();

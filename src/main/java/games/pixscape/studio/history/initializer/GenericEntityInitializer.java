@@ -973,6 +973,7 @@ public class GenericEntityInitializer extends AbstractCommonInitializer {
 
     public GenericEntitySnapshotData toSnapshotData(int sourceEntityId) {
         GenericEntitySnapshotData out = new GenericEntitySnapshotData();
+        out.tileAnimationId = restoredTileAnimationId;
         out.tiledEntity = tiledEntity != null ? tiledEntity.copy() : null;
         out.customProperties = customProperties != null ? customProperties.copy() : null;
         out.sourceEntityId = sourceEntityId;
@@ -1138,7 +1139,7 @@ public class GenericEntityInitializer extends AbstractCommonInitializer {
 
     public GenericEntityInitializer applySnapshotData(GenericEntitySnapshotData in) {
         setCustomProperties(in.customProperties);
-        restoredTileAnimationId = null;
+        restoredTileAnimationId = in.tileAnimationId;
         tiledEntity = in.tiledEntity != null ? in.tiledEntity.copy() : null;
         hasTransform = in.hasTransform;
         trX = in.x;
@@ -1745,6 +1746,27 @@ public class GenericEntityInitializer extends AbstractCommonInitializer {
         return this;
     }
 
+    public String particleEffectPath() {
+        return hasParticleEmitter ? particleEffectPath : null;
+    }
+
+    /** Rebind only scene-owned tags. Named shared atlases keep their explicit binding. */
+    public void bindClipboardAtlas(String origin, String destination) {
+        if (hasAssetRef && sceneBinding(assetRefAtlasTag, origin)) {
+            assetRefAtlasTag = destination;
+        }
+        if (hasParticleEmitter && sceneBinding(particleAtlasTag, origin)) {
+            particleAtlasTag = destination;
+        }
+        if (tiledEntity != null && tiledEntity.tiles != null) {
+            tiledEntity.tiles.atlasTag = destination;
+        }
+    }
+
+    private static boolean sceneBinding(String tag, String origin) {
+        return tag == null || tag.isBlank() || "main".equals(tag) || tag.equals(origin);
+    }
+
     public GenericEntityInitializer duplicate() {
         return duplicateFor(world);
     }
@@ -1759,6 +1781,7 @@ public class GenericEntityInitializer extends AbstractCommonInitializer {
         copy.repeatX = repeatX;
         copy.repeatY = repeatY;
         copy.setCustomProperties(customProperties);
+        copy.restoredTileAnimationId = restoredTileAnimationId;
         copy.tiledEntity = tiledEntity != null ? tiledEntity.copy() : null;
 
         // --- TextureRegion ---
@@ -1791,8 +1814,8 @@ public class GenericEntityInitializer extends AbstractCommonInitializer {
         copy.hasRenderMaterial = this.hasRenderMaterial;
         copy.shaderIdx = this.shaderIdx;
         copy.blend = this.blend;
-        copy.textureHandle = this.textureHandle;
-        copy.materialDebugAtlasTag = this.materialDebugAtlasTag;
+        copy.textureHandle = destination == null ? 0 : textureHandle;
+        copy.materialDebugAtlasTag = destination == null ? null : materialDebugAtlasTag;
 
         // --- AssetRef ---
         copy.hasAssetRef = this.hasAssetRef;

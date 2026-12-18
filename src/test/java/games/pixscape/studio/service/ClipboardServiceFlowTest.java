@@ -781,6 +781,237 @@ public class ClipboardServiceFlowTest {
         Assert.assertEquals(source, h.selection.getFirstSelectedEntityId());
     }
 
+    @Test
+    public void tileObjectClipboardRestoresOnlyTheAuthoredAnimation() throws Exception {
+        Harness h = new Harness();
+        try {
+            int source = createEntity(h.world, 10, 20, 0);
+            var animations = h.world.getMapper(TiledAnimationComponent.class);
+            var live = animations.create(source);
+            live.animationId = 42;
+            live.frameIndex = 1;
+            live.frameElapsedMs = 217;
+            live.appliedFrameAssetId = 99;
+            h.world.process();
+            h.selection.selectOnly(source);
+            Assert.assertTrue(h.clipboard.copySelection());
+            var snapshot = h.content.graph().entries().get(0).initializer().toSnapshotData(1);
+            Assert.assertEquals(Integer.valueOf(42), snapshot.tileAnimationId);
+            var restored = new games.pixscape.studio.history.initializer.GenericEntityInitializer(h.world)
+                    .applySnapshotData(snapshot);
+            Assert.assertEquals(snapshot.tileAnimationId, restored.toSnapshotData(1).tileAnimationId);
+            live.animationId = 77;
+            Assert.assertTrue(h.clipboard.paste());
+            h.world.process();
+            var copy = animations.get(h.selection.getFirstSelectedEntityId());
+            Assert.assertNotNull("missing Tiled animation", copy);
+            Assert.assertEquals(42, copy.animationId);
+            Assert.assertEquals(0, copy.frameIndex);
+            Assert.assertEquals(0, copy.frameElapsedMs);
+            Assert.assertEquals(-1, copy.appliedFrameAssetId);
+        } finally {
+            h.world.dispose();
+        }
+    }
+
+    @Test
+    public void equalEntityAndStableIdsAcrossWorldsNeverResolveExternalLinks() throws Exception {
+        Harness a = new Harness();
+        Harness b = new Harness(a);
+        try {
+            int one = gameObjectMember(a.world, 101, -1, 7, 9, 3);
+            int two = gameObjectMember(a.world, 102, -1, 9, 11, 4);
+            Assert.assertEquals(one, gameObjectMember(b.world, 101, -1, 1, 1, 1));
+            Assert.assertEquals(two, gameObjectMember(b.world, 102, -1, 2, 2, 2));
+            var props = a.world.getMapper(CustomPropertiesComponent.class);
+            props.create(one).properties = new PropertySet().putObjectStableId("next", 102);
+            props.create(two).properties = new PropertySet().putObjectStableId("next", 101);
+            a.world.process();
+            b.world.process();
+            a.selection.selectOnly(one);
+            a.selection.selectAdd(two);
+            Assert.assertTrue(a.clipboard.copySelection());
+            props.get(one).properties.putObjectStableId("next", 500);
+            Assert.assertFalse(a.clipboard.copySelection());
+            Assert.assertTrue(b.clipboard.paste());
+            b.world.process();
+            var roots = b.selection.getSelectionSnapshot();
+            Assert.assertEquals(2, roots.size);
+            for (int i = 0; i < roots.size; i++) {
+                int pasted = roots.get(i);
+                int link = b.world.getMapper(CustomPropertiesComponent.class).get(pasted)
+                        .properties.getObjectStableId("next", -1);
+                Assert.assertEquals(b.identities.getStableId(roots.get(1 - i)), link);
+                Assert.assertTrue(link >= 1000);
+            }
+            Assert.assertEquals(1, countEntitiesAt(b.world, 7, 9));
+            Assert.assertEquals(1, countEntitiesAt(b.world, 9, 11));
+        } finally {
+            a.world.dispose();
+            b.world.dispose();
+        }
+    }
+
+    @Test
+    public void deletedAndLockedLayerDoNotConsumeTheNextStep() throws Exception {
+        Harness h = new Harness();
+        try {
+            int source = createEntity(h.world, 4, 8, 0);
+            int removed = h.addLayer(1, false);
+            h.selection.selectOnly(source);
+            Assert.assertTrue(h.clipboard.copySelection());
+            h.selection.setActivelayerId(removed);
+            h.world.delete(removed);
+            h.world.process();
+            Assert.assertFalse(h.clipboard.paste());
+            h.selection.setActivelayerId(h.classicLayer);
+            h.layers.setLayerLocked(h.classicLayer, true);
+            Assert.assertFalse(h.clipboard.paste());
+            Assert.assertEquals(0, h.history.getCursor());
+            Assert.assertEquals(1000, h.sceneMeta.nextEntityStableId);
+            h.layers.setLayerLocked(h.classicLayer, false);
+            Assert.assertTrue(h.clipboard.paste());
+            h.world.process();
+            Assert.assertEquals(1, countEntitiesAt(h.world, 20, -8));
+        } finally {
+            h.world.dispose();
+        }
+    }
+
+    @Test
+    public void failedSecondCreationRollsBackAndKeepsRedoAndTheFirstStep() throws Exception {
+        Harness h = new Harness();
+        try {
+            int root = gameObject(h.world, 100, -1, 8, 24, 0, 1, 1, "");
+            gameObjectMember(h.world, 200, 100, 2, 3, 2);
+            h.world.process();
+            h.selection.selectOnly(root);
+            Assert.assertTrue(h.clipboard.copySelection());
+            Assert.assertTrue(h.clipboard.paste());
+            h.world.process();
+            h.history.undo();
+            h.world.process();
+            h.selection.selectOnly(root);
+            Assert.assertTrue(h.clipboard.copySelection());
+            int count = countAll(h.world);
+            long revision = h.history.getMutationRevision();
+            var canvas = (DiagnosticCanvas) h.canvas;
+            canvas.failAfter = 2;
+            Assert.assertFalse(h.clipboard.paste());
+            h.world.process();
+            Assert.assertEquals("Injected creation failure", canvas.diagnostic);
+            Assert.assertEquals(count, countAll(h.world));
+            Assert.assertEquals(root, h.selection.getFirstSelectedEntityId());
+            Assert.assertTrue(h.history.canRedo());
+            Assert.assertEquals(revision, h.history.getMutationRevision());
+            Assert.assertTrue(h.clipboard.paste());
+            h.world.process();
+            Assert.assertEquals(1, countEntitiesAt(h.world, 24, 8));
+            Assert.assertEquals(count + 2, countAll(h.world));
+        } finally {
+            h.world.dispose();
+        }
+    }
+
+    @Test
+    public void deferredLightRejectsChangedCopyLayerOrDetachedContextAndOnlyRunsOnce() throws Exception {
+        Harness h = new Harness();
+        try {
+            int source = createEntity(h.world, 12, 12, 0);
+            h.world.getMapper(PointLightComponent.class).create(source).enabled = true;
+            h.history.historyIds().ensureForEntity(source);
+            h.world.process();
+            h.selection.selectOnly(source);
+            h.sceneMeta.forwardLighting = h.sceneMeta.lightingEnabled = true;
+            var confirm = new java.util.concurrent.atomic.AtomicReference<Runnable>();
+            h.history.configureSceneLighting(h.world, h.sceneMeta, confirm::set);
+            Assert.assertTrue(h.clipboard.copySelection());
+            Assert.assertFalse(h.clipboard.paste());
+            Assert.assertTrue(h.clipboard.copySelection());
+            confirm.get().run();
+            Assert.assertFalse(h.clipboard.paste());
+            h.selection.setActivelayerId(-1);
+            confirm.get().run();
+            h.selection.setActivelayerId(h.classicLayer);
+            h.selection.selectOnly(source);
+            Assert.assertFalse(h.clipboard.paste());
+            var context = h.canvas.getSceneEditorContext();
+            var count = SceneEditorContext.class.getDeclaredField("attachCount");
+            count.setAccessible(true);
+            count.setInt(context, context.attachCount() + 1);
+            confirm.get().run();
+            Assert.assertEquals(0, h.history.getCursor());
+            Assert.assertTrue(h.sceneMeta.forwardLighting);
+            Assert.assertFalse(h.clipboard.paste());
+            confirm.get().run();
+            confirm.get().run();
+            h.world.process();
+            Assert.assertEquals(1, h.history.getCursor());
+            Assert.assertEquals(1, countEntitiesAt(h.world, 28, -4));
+            Assert.assertFalse(h.sceneMeta.forwardLighting);
+        } finally {
+            h.world.dispose();
+        }
+    }
+
+    @Test
+    public void crossSceneHierarchyRebuildsJointAfterPhysicsRefusalAndSourceDisposal() throws Exception {
+        Harness a = new Harness();
+        Harness b = new Harness(a);
+        try {
+            int root = gameObject(a.world, 100, -1, 15, 22, 0, 1, 1, "");
+            int nested = gameObject(a.world, 200, 100, 5, 6, 0, 1, 2, "");
+            int left = gameObjectMember(a.world, 300, 200, 1, 2, 3);
+            int right = gameObjectMember(a.world, 400, 200, 3, 4, 4);
+            for (int entity : new int[]{left, right}) {
+                a.world.getMapper(PhysicsBodyComponent.class).create(entity);
+                a.world.getMapper(PhysicsShapesComponent.class).create(entity).shapes.add(physicsShape(700 + entity));
+            }
+            int joint = a.world.create();
+            var base = a.world.getMapper(PhysicsJointComponent.class).create(joint);
+            base.type = PhysicsJointComponent.TYPE_DISTANCE;
+            base.aEid = left;
+            base.bEid = right;
+            a.world.getMapper(PhysicsDistanceJointComponent.class).create(joint).lengthM = 2;
+            a.world.process();
+            a.selection.selectOnly(root);
+            a.selection.selectAdd(nested);
+            Assert.assertTrue(a.clipboard.copySelection());
+        } finally {
+            a.world.dispose();
+        }
+        try {
+            b.sceneMeta.physicsEnabled = false;
+            Assert.assertFalse(b.clipboard.paste());
+            Assert.assertFalse(b.sceneMeta.physicsEnabled);
+            Assert.assertEquals(1000, b.sceneMeta.nextEntityStableId);
+            b.sceneMeta.physicsEnabled = true;
+            Assert.assertTrue(b.clipboard.paste());
+            b.world.process();
+            int parent = b.selection.getFirstSelectedEntityId();
+            Assert.assertEquals(1, b.selection.getSelectionSnapshot().size);
+            Assert.assertEquals(1, countEntitiesAt(b.world, 15, 22));
+            int nested = findMemberOf(b.world, parent);
+            Assert.assertEquals(5, b.world.getMapper(TransformComponent.class).get(nested).x, 0);
+            var joint = b.world.getMapper(PhysicsJointComponent.class).get(onlyJointOtherThan(b.world, -1));
+            Assert.assertTrue(isMemberOf(b.world, joint.aEid, nested));
+            Assert.assertTrue(isMemberOf(b.world, joint.bEid, nested));
+            Assert.assertNotEquals(joint.aEid, joint.bEid);
+            var shapes = b.world.getMapper(PhysicsShapesComponent.class);
+            int shape = shapes.get(joint.aEid).shapes.first().physicsShapeId;
+            Assert.assertTrue(shape > 0 && shape < 700);
+            Assert.assertNotEquals(shape, shapes.get(joint.bEid).shapes.first().physicsShapeId);
+            b.history.undo();
+            b.world.process();
+            b.history.redo();
+            b.world.process();
+            joint = b.world.getMapper(PhysicsJointComponent.class).get(onlyJointOtherThan(b.world, -1));
+            Assert.assertEquals(shape, shapes.get(joint.aEid).shapes.first().physicsShapeId);
+        } finally {
+            b.world.dispose();
+        }
+    }
+
     private static int createEntity(World world, float x, float y, int layerIndex) {
         int entity = world.create();
         TransformComponent transform = world.getMapper(TransformComponent.class).create(entity);
@@ -930,6 +1161,7 @@ public class ClipboardServiceFlowTest {
         final SelectionService selection;
         final WorldCanvas canvas;
         final ClipboardService clipboard;
+        final SceneClipboard content;
         final int classicLayer;
 
         Harness() throws Exception {
@@ -937,8 +1169,16 @@ public class ClipboardServiceFlowTest {
         }
 
         Harness(games.pixscape.studio.document.EditorDocumentType documentType) throws Exception {
-            ProjectConfig config = new ProjectConfig();
-            config.createSceneMeta("Main");
+            this(documentType, null);
+        }
+
+        Harness(Harness source) throws Exception {
+            this(games.pixscape.studio.document.EditorDocumentType.SCENE, source);
+        }
+
+        Harness(games.pixscape.studio.document.EditorDocumentType documentType, Harness source) throws Exception {
+            ProjectConfig config = source == null ? new ProjectConfig() : ProjectConfig.getInstance();
+            config.createSceneMeta(source == null ? "Main" : "Other");
             ProjectConfig.setInstance(config);
             sceneMeta = config.getCurrentSceneMeta();
             sceneMeta.physicsEnabled = true;
@@ -952,7 +1192,8 @@ public class ClipboardServiceFlowTest {
             selection.setActivelayerId(classicLayer);
             canvas = newTestCanvas(
                     world, selection, history, layers, physicsService);
-            clipboard = new ClipboardService(canvas, identities);
+            content = source == null ? new SceneClipboard() : source.content;
+            clipboard = new ClipboardService(canvas, identities, content);
         }
 
         int addLayer(int index, boolean spatialEnabled) {
@@ -968,6 +1209,14 @@ public class ClipboardServiceFlowTest {
 
     private static final class DiagnosticCanvas extends WorldCanvas {
         String diagnostic;
+        int failAfter;
+
+        @Override
+        public void requestParticleRuntimeAvailabilityRefreshIfParticleEntity(SceneEditorContext context, int entity) {
+            if (--failAfter == 0) {
+                throw new IllegalStateException("Injected creation failure");
+            }
+        }
 
         private DiagnosticCanvas() {
             super(null, null, null, null);
@@ -989,6 +1238,9 @@ public class ClipboardServiceFlowTest {
         WorldCanvas canvas = (WorldCanvas) unsafe.allocateInstance(DiagnosticCanvas.class);
         SceneEditorContext context = (SceneEditorContext) unsafe.allocateInstance(SceneEditorContext.class);
         setFieldUnsafe(unsafe, context, "world", world);
+        setFieldUnsafe(unsafe, context, "documentType", layers.documentType());
+        setFieldUnsafe(unsafe, context, "sceneIdentity", ProjectConfig.getInstance().canonicalSceneTagCurrent());
+        setFieldUnsafe(unsafe, context, "active", true);
         setFieldUnsafe(unsafe, context, "sceneMeta", ProjectConfig.getInstance().getCurrentSceneMeta());
         setFieldUnsafe(unsafe, context, "selectionService", selection);
         setFieldUnsafe(unsafe, context, "historyManager", history);
@@ -1009,6 +1261,10 @@ public class ClipboardServiceFlowTest {
             Unsafe unsafe, Object target, String fieldName, Object value) throws Exception {
         Field field = (target instanceof WorldCanvas ? WorldCanvas.class : target.getClass()).getDeclaredField(fieldName);
         field.setAccessible(true);
-        unsafe.putObject(target, unsafe.objectFieldOffset(field), value);
+        if (field.getType() == boolean.class) {
+            unsafe.putBoolean(target, unsafe.objectFieldOffset(field), (Boolean) value);
+        } else {
+            unsafe.putObject(target, unsafe.objectFieldOffset(field), value);
+        }
     }
 }

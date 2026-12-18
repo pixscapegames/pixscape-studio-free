@@ -18,6 +18,7 @@ import games.pixscape.runtime.tiled.TileChunk;
 import games.pixscape.studio.asset.AssetMeta;
 import games.pixscape.studio.asset.AssetMetaDatabase;
 import games.pixscape.studio.asset.TileAnimationsMetaDatabase;
+import games.pixscape.studio.asset.TileAssetMeta;
 import games.pixscape.studio.configuration.ProjectConfig;
 import games.pixscape.studio.configuration.SceneMeta;
 import games.pixscape.studio.configuration.SceneRuntimeAvailabilityData;
@@ -255,6 +256,65 @@ public final class SceneAtlasInputService {
         FileHandle projectDir = StudioFs.requireStudioProjectDir(cfg);
         Set<String> required = collectRequiredAtlasInputPathsForScene(cfg, world, cfg.getCurrentSceneMeta(), assetDb, tileAnimationsDb);
         return syncSceneAtlasInput(cfg, cfg.canonicalSceneTagCurrent(), projectDir, required, assetDb);
+    }
+
+    /** Validate detached references against the live project catalog before allocating any IDs. */
+    public void validateClipboard(EntityGraph graph, FileHandle project, String tag, AssetMetaDatabase catalog,
+                                  TileAnimationsMetaDatabase animations) {
+        var dependencies = new TiledSceneDependencies(tag, TiledSceneDependencies.index(animations), catalog);
+        var effects = new HashSet<String>();
+        var assets = new IntSet();
+        for (var entry : graph.entries()) {
+            var data = entry.initializer().toSnapshotData(entry.sourceEntityId());
+            if (data.tileAnimationId != null) {
+                dependencies.entityAnimation(data.tileAnimationId, Integer.toString(entry.sourceEntityId()));
+            }
+            if (data.tiledEntity != null && data.tiledEntity.tiles != null) {
+                var ids = data.tiledEntity.tiles.tileAssetIds;
+                for (int i = 0; i < ids.size; i++) {
+                    dependencies.cell(ids.get(i));
+                }
+            }
+            if (data.hasAssetRef && data.assetRefAssetId > 0) {
+                assets.add(data.assetRefAssetId);
+            }
+            if (data.hasAnimation) {
+                assets.addAll(data.animationAssetIds);
+            }
+            String effect = entry.initializer().particleEffectPath();
+            if (effect != null && effects.add(effect)) {
+                var file = project.child(StudioFs.DIR_ORIG_EFFECTS).child(effect);
+                if (!file.exists() || file.isDirectory()) {
+                    throw new IllegalArgumentException("Missing particle effect " + effect);
+                }
+                var particle = new ParticleEffect();
+                particle.loadEmitters(file);
+                for (var emitter : particle.getEmitters()) {
+                    for (String image : emitter.getImagePaths()) {
+                        String path = resolveParticleImageProjectRelativePath(project, image);
+                        if (path == null || !project.child(path).exists()) {
+                            throw new IllegalArgumentException("Missing particle image " + image);
+                        }
+                    }
+                }
+            }
+        }
+        assets.addAll(dependencies.tiles());
+        for (var it = assets.iterator(); it.hasNext; ) {
+            int id = it.next();
+            var asset = catalog.findById(id);
+            if (asset == null || asset.sourceRelPath() == null || !project.child(asset.sourceRelPath()).exists()) {
+                throw new IllegalArgumentException("Cannot paste missing project asset #" + id + ".");
+            }
+            if (asset instanceof TileAssetMeta tile) {
+                if (!(catalog.findById(tile.tilesetId) instanceof games.pixscape.studio.asset.TilesetAssetMeta)) {
+                    throw new IllegalArgumentException("Missing tileset for tile #" + id + ".");
+                }
+                if (tile.normalSourceRelPath != null && !project.child(tile.normalSourceRelPath).file().isFile()) {
+                    throw new IllegalArgumentException("Missing normal for tile #" + id + ".");
+                }
+            }
+        }
     }
 
     public IntSet collectUsedTiledRenderableAssetIds(World world,
