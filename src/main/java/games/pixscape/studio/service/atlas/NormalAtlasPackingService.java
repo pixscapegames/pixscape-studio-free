@@ -57,7 +57,8 @@ public final class NormalAtlasPackingService {
             }
         FileHandle list = normals.child("sources.tsv");
         String data = manifest.toString();
-        if (!list.exists() || !list.readString("UTF-8").equals(data)) {
+        // An absent manifest and an empty manifest both mean no normal inputs.
+        if (list.exists() ? !list.readString("UTF-8").equals(data) : !data.isEmpty()) {
             list.writeString(data, false, "UTF-8");
             copied++;
         }

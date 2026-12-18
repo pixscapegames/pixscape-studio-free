@@ -15,7 +15,15 @@ public final class AtlasPackingService {
     }
 
     public static void packScene(FileHandle inputDir, FileHandle outputDir, String atlasName) {
+        packScene(inputDir, outputDir, atlasName, null);
+    }
+
+    static void packScene(FileHandle inputDir, FileHandle outputDir, String atlasName,
+                          TexturePacker.ProgressListener progress) {
         TexturePacker packer = new TexturePacker(inputDir.file(), fixedPageSettings());
+        if (progress != null) {
+            packer.setProgressListener(progress);
+        }
         for (var input : SceneAtlasCoverage.snapshot(inputDir).files()) {
             if (input.relativePath().startsWith(games.pixscape.runtime.service.NormalMapAtlas.PREFIX))
                 throw new IllegalArgumentException("Reserved normal path: " + input.relativePath());

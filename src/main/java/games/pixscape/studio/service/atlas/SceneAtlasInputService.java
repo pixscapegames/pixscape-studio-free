@@ -35,8 +35,8 @@ public final class SceneAtlasInputService {
 
     private static final String TAG = "SceneAtlasInputService";
 
-    // Caller-thread requests, not a second membership registry. An authoritative Save/Preview sync
-    // supersedes them, including requests whose entities have since been undone or deleted.
+    // Save/Preview retains deferred inputs covered by a compatible candidate. Authoritative
+    // membership still removes requests whose entities have been undone or deleted.
     private final java.util.Map<String, Set<String>> deferredAnimations = new java.util.HashMap<>();
     private final java.util.Map<String, Long> inputRevisions = new java.util.HashMap<>();
 
@@ -53,8 +53,12 @@ public final class SceneAtlasInputService {
         if (tag == null || tag.isBlank() || relativeDirectory == null || relativeDirectory.isBlank()) {
             return false;
         }
-        return deferredAnimations.computeIfAbsent(scope(project, tag), ignored -> new HashSet<>())
-                .add(relativeDirectory);
+        String key = scope(project, tag);
+        if (!deferredAnimations.computeIfAbsent(key, ignored -> new HashSet<>()).add(relativeDirectory)) {
+            return false;
+        }
+        inputRevisions.merge(key, 1L, Long::sum);
+        return true;
     }
 
     record InputRequest(FileHandle project, String tag, Set<String> animations, long revision) {
@@ -93,12 +97,16 @@ public final class SceneAtlasInputService {
             if (normals.exists()) {
                 copyDirectory(normals, NormalAtlasPackingService.input(candidate));
             }
+            Set<String> frameNames = new HashSet<>();
             for (String relative : request.animations()) {
                 FileHandle directory = request.project().child(relative);
                 SceneAtlasCoverage.InputSnapshot sources = animationSnapshot(directory);
                 prepared.sources.add(sources);
                 for (SceneAtlasCoverage.InputFile frame : sources.files()) {
                     checkInterrupted();
+                    if (!frameNames.add(frame.relativePath())) {
+                        throw new IllegalStateException("Duplicate animation frame: " + frame.relativePath());
+                    }
                     directory.child(frame.relativePath()).copyTo(candidate.child(frame.relativePath()));
                 }
             }
@@ -165,6 +173,18 @@ public final class SceneAtlasInputService {
                 if (!source.sameFiles(animationSnapshot(source.directory()))) {
                     return false;
                 }
+                // A deferred frame can still be absent from live inputs at Save. Check
+                // its bytes too, including replacements preserving length and timestamp.
+                for (var frame : source.files()) {
+                    try {
+                        if (java.nio.file.Files.mismatch(source.directory().child(frame.relativePath()).file().toPath(),
+                                candidate.child(frame.relativePath()).file().toPath()) != -1) {
+                            return false;
+                        }
+                    } catch (java.io.IOException failure) {
+                        throw new IllegalStateException("Cannot verify animation frame " + frame.relativePath(), failure);
+                    }
+                }
             }
             return true;
         }
@@ -220,6 +240,12 @@ public final class SceneAtlasInputService {
 
     public AtlasInputSyncResult syncSceneAtlasInput(ProjectConfig cfg, String sceneTag, FileHandle projectDir,
                                                     Set<String> requiredProjectRelativePaths, AssetMetaDatabase assetDb) {
+        return syncSceneAtlasInput(cfg, sceneTag, projectDir, requiredProjectRelativePaths, assetDb, null);
+    }
+
+    AtlasInputSyncResult syncSceneAtlasInput(ProjectConfig cfg, String sceneTag, FileHandle projectDir,
+                                              Set<String> requiredProjectRelativePaths, AssetMetaDatabase assetDb,
+                                              InputRequest pending) {
         if (cfg == null) throw new IllegalArgumentException("cfg is null");
         if (sceneTag == null || sceneTag.isBlank()) throw new IllegalArgumentException("sceneTag is blank");
         if (projectDir == null) throw new IllegalArgumentException("projectDir is null");
@@ -228,15 +254,26 @@ public final class SceneAtlasInputService {
                 ? requiredProjectRelativePaths
                 : Set.of();
 
-        AtlasInputSyncResult result = AtlasInputFileSync.sync(
-                projectDir, inputDir(projectDir, sceneTag), required, false, true);
-        AtlasInputSyncResult normals = NormalAtlasPackingService.sync(projectDir, inputDir(projectDir, sceneTag), assetDb, required);
-        result = new AtlasInputSyncResult(result.changed() || normals.changed(), result.copiedCount() + normals.copiedCount(), result.deletedCount() + normals.deletedCount());
         String key = scope(projectDir, sceneTag);
-        inputRevisions.merge(key, 1L, Long::sum);
-        Set<String> superseded = deferredAnimations.remove(key);
-        if (superseded != null && !superseded.isEmpty()) {
-            result = new AtlasInputSyncResult(true, result.copiedCount(), result.deletedCount());
+        FileHandle live = inputDir(projectDir, sceneTag);
+        Set<String> deferred = new HashSet<>();
+        boolean retain = pending != null && !pending.animations().isEmpty()
+                && pending.equals(capture(projectDir, sceneTag))
+                && collectDeferredFrames(pending, required, live, deferred);
+        Set<String> materialized = required;
+        if (retain && !deferred.isEmpty()) {
+            materialized = new HashSet<>(required);
+            materialized.removeAll(deferred);
+        }
+        AtlasInputSyncResult colors = AtlasInputFileSync.sync(projectDir, live, materialized, false, true);
+        AtlasInputSyncResult normals = NormalAtlasPackingService.sync(projectDir, live, assetDb, required);
+        // Rechecking membership is not a mutation. Keep the captured revision through
+        // publication, including frames already owned by the generation's private inputs.
+        boolean superseded = !retain && deferredAnimations.remove(key) != null;
+        var result = new AtlasInputSyncResult(colors.changed() || normals.changed() || superseded,
+                colors.copiedCount() + normals.copiedCount(), colors.deletedCount() + normals.deletedCount());
+        if (result.changed()) {
+            inputRevisions.merge(key, 1L, Long::sum);
         }
         Gdx.app.log(TAG,
                 "Atlas input synced: scene=" + sceneTag
@@ -246,16 +283,47 @@ public final class SceneAtlasInputService {
         return result;
     }
 
+    // A worker overlays every direct frame. Only leave missing frames to it if all
+    // are still reachable. Undo/deletion must instead reconcile the entire live set.
+    private static boolean collectDeferredFrames(InputRequest request, Set<String> required,
+                                                 FileHandle live, Set<String> deferred) {
+        for (String relative : request.animations()) {
+            boolean found = false;
+            for (FileHandle frame : request.project().child(relative).list()) {
+                if (frame.isDirectory() || !"png".equalsIgnoreCase(frame.extension())) {
+                    continue;
+                }
+                String path = relative + "/" + frame.name();
+                if (!required.contains(path)) {
+                    return false;
+                }
+                found = true;
+                if (!live.child(frame.name()).exists()) {
+                    deferred.add(path);
+                }
+            }
+            if (!found) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     public AtlasInputSyncResult syncSceneAtlasInputForSave(ProjectConfig cfg,
                                                            World world,
                                                            AssetMetaDatabase assetDb,
                                                            TileAnimationsMetaDatabase tileAnimationsDb) {
+        return syncSceneAtlasInputForSave(cfg, world, assetDb, tileAnimationsDb, null);
+    }
+
+    AtlasInputSyncResult syncSceneAtlasInputForSave(ProjectConfig cfg, World world, AssetMetaDatabase assetDb,
+                                                    TileAnimationsMetaDatabase tileAnimationsDb, InputRequest pending) {
         if (cfg == null || world == null || assetDb == null) {
             return new AtlasInputSyncResult(false, 0, 0);
         }
         FileHandle projectDir = StudioFs.requireStudioProjectDir(cfg);
         Set<String> required = collectRequiredAtlasInputPathsForScene(cfg, world, cfg.getCurrentSceneMeta(), assetDb, tileAnimationsDb);
-        return syncSceneAtlasInput(cfg, cfg.canonicalSceneTagCurrent(), projectDir, required, assetDb);
+        return syncSceneAtlasInput(cfg, cfg.canonicalSceneTagCurrent(), projectDir, required, assetDb, pending);
     }
 
     /** Validate detached references against the live project catalog before allocating any IDs. */

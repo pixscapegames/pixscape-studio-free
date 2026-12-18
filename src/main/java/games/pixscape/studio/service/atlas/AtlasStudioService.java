@@ -5,6 +5,8 @@ import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.files.FileHandle;
 import com.badlogic.gdx.graphics.g2d.TextureAtlas;
 import games.pixscape.runtime.service.AtlasRuntimeService;
+import games.pixscape.studio.asset.AssetMetaDatabase;
+import games.pixscape.studio.asset.TileAnimationsMetaDatabase;
 import games.pixscape.studio.configuration.ProjectConfig;
 import games.pixscape.studio.scene.SceneEditorContext;
 import games.pixscape.studio.io.StudioFs;
@@ -44,6 +46,31 @@ public final class AtlasStudioService extends AtlasRuntimeService {
     private volatile boolean disposed = false;
     private final Map<String, SceneAtlasCoverage.Validation> validatedAtlases = new HashMap<>();
     private PackCompletion lastCompletion;
+    private PendingPack pendingPack;
+
+    private record PendingPack(ProjectConfig project, SceneEditorContext owner, long contextGeneration,
+                               SceneAtlasInputService.InputRequest inputs, long generation, AtlasPackProgress progress) {
+    }
+
+    public boolean ownsPendingPack(SceneEditorContext owner, long generation) {
+        PendingPack pack = pendingPack;
+        return pack != null && pack.generation() == generation && pack.project() == ProjectConfig.getInstance()
+                && pack.owner() == owner && !owner.isDisposed() && pack.contextGeneration() == owner.generation()
+                && pack.inputs().tag().equals(owner.sceneIdentity())
+                && pack.inputs().project().equals(StudioFs.requireStudioProjectDir(pack.project()));
+    }
+
+    public AtlasPackProgress.Sample packProgress(SceneEditorContext owner, long generation) {
+        return ownsPendingPack(owner, generation) ? pendingPack.progress().latest() : null;
+    }
+
+    public AtlasInputSyncResult syncForAsyncSave(SceneEditorContext owner, AssetMetaDatabase assets,
+                                                 TileAnimationsMetaDatabase animations) {
+        var pending = ownsPendingPack(owner, currentPackGeneration()) ? pendingPack.inputs() : null;
+        return inputService.syncSceneAtlasInputForSave(ProjectConfig.getInstance(), owner.world(), assets,
+                animations, pending);
+    }
+
     private static final String REPACK_REQUIRED_FILE = ".repack-required";
 
     public record PackCompletion(String sceneTag, long generation, Throwable failure) {
@@ -363,7 +390,7 @@ public final class AtlasStudioService extends AtlasRuntimeService {
         this.canvas = canvas;
         this.repackCoordinator = new AsyncAtlasRepackCoordinator<>(new AsyncAtlasRepackCoordinator.PackRunner<ScenePrepared>() {
             @Override
-            public AsyncAtlasRepackCoordinator.PackRunner<ScenePrepared> capture(String tag) {
+            public AsyncAtlasRepackCoordinator.PackRunner<ScenePrepared> capture(String tag, long requestedGeneration) {
                 FileHandle project = StudioFs.requireStudioProjectDir(ProjectConfig.getInstance());
                 var inputs = inputService.capture(project, tag);
                 boolean normals = usesNormalMaps(tag);
@@ -373,8 +400,10 @@ public final class AtlasStudioService extends AtlasRuntimeService {
                     throw new IllegalStateException("No live Scene owns atlas publication: " + tag);
                 }
                 long contextGeneration = owner.generation();
+                AtlasPackProgress progress = new AtlasPackProgress();
+                pendingPack = new PendingPack(projectOwner, owner, contextGeneration, inputs, requestedGeneration, progress);
                 return (target, generation, reason) -> {
-                    ScenePrepared prepared = packAsyncToTemp(inputs, generation, normals);
+                    ScenePrepared prepared = packAsyncToTemp(inputs, generation, normals, progress);
                     prepared.projectOwner = projectOwner;
                     prepared.contextOwner = owner;
                     prepared.contextGeneration = contextGeneration;
@@ -516,7 +545,7 @@ public final class AtlasStudioService extends AtlasRuntimeService {
     private ScenePrepared packAsyncToTemp(
             SceneAtlasInputService.InputRequest request,
             long generation,
-            boolean normalMaps
+            boolean normalMaps, AtlasPackProgress progress
     ) {
         String sceneTag = request.tag();
         FileHandle projectDir = request.project();
@@ -533,15 +562,18 @@ public final class AtlasStudioService extends AtlasRuntimeService {
         PreparedAtlasPublication preparedPublication = null;
         SceneAtlasInputService.PreparedInputs inputs = null;
         try {
+            progress.preparingInputs();
             inputs = SceneAtlasInputService.prepare(request);
             SceneAtlasCoverage.Validation validation = SceneAtlasLoaderService.packPreparedInputs(
-                    inputs.candidate, sceneTag, outputDir);
+                    inputs.candidate, sceneTag, outputDir, progress);
 
             FileHandle atlasFile = outputDir.child(sceneTag + ".atlas");
             FileHandle pngFile = outputDir.child(sceneTag + ".png");
 
             waitForAtlasFiles(atlasFile, pngFile);
-            preparedPublication = PreparedAtlasPublication.prepare(sceneTag, generation, atlasFile, normalMaps);
+            preparedPublication = PreparedAtlasPublication.prepare(sceneTag, generation, atlasFile, normalMaps,
+                    progress::prepared);
+            progress.publishing();
 
             ScenePrepared result = new ScenePrepared(
                     sceneTag,
@@ -602,6 +634,7 @@ public final class AtlasStudioService extends AtlasRuntimeService {
     public void applyIfPackReady() {
         AsyncAtlasRepackCoordinator.PackFailure workerFailure = repackCoordinator.pollFailure();
         if (workerFailure != null) {
+            pendingPack = null;
             lastCompletion = new PackCompletion(workerFailure.targetKey(), workerFailure.generation(),
                     workerFailure.cause());
         }
@@ -771,6 +804,9 @@ public final class AtlasStudioService extends AtlasRuntimeService {
             }
             if (uploaded != null) uploaded.close();
             if (uploadedNormals != null) uploadedNormals.dispose();
+            if (pendingPack != null && pendingPack.generation() == generation) {
+                pendingPack = null;
+            }
             artifact.close();
             if (Boolean.getBoolean(GpuSnapshotManager.PROPERTY_DIAGNOSTICS)) {
                 Gdx.app.log(TAG,
@@ -863,6 +899,7 @@ public final class AtlasStudioService extends AtlasRuntimeService {
 
     @Override
     public void unloadAll() {
+        pendingPack = null;
         repackCoordinator.cancelPending();
         lastCompletion = null;
         inputService.clearProject();
@@ -883,6 +920,7 @@ public final class AtlasStudioService extends AtlasRuntimeService {
     public synchronized void disposeAsyncPack() {
         if (disposed) return;
         disposed = true;
+        pendingPack = null;
         repackCoordinator.dispose();
     }
 }

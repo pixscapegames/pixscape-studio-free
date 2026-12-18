@@ -18,7 +18,7 @@ public class SceneServiceSaveProgressContractTest {
 
         assertTrue(methodBody.contains("\"Preparing save...\""));
         assertTrue(methodBody.contains("\"Saving project file...\""));
-        assertTrue(methodBody.contains("\"Repacking atlas...\""));
+        assertTrue(methodBody.contains("\"Checking atlas inputs...\""));
         assertTrue(methodBody.contains("\"Rebuilding tiled sparse data...\""));
         assertTrue(methodBody.contains("\"Saving scene...\""));
         assertTrue(methodBody.contains("\"Saving tiled animations...\""));
@@ -42,7 +42,8 @@ public class SceneServiceSaveProgressContractTest {
         assertTrue(methodBody(source, "public void saveSceneDocumentWithProgress(").contains("saveSceneDocumentsWithProgress(app.getUiStage(), List.of(document), onSuccess, onError)"));
         assertTrue(methodBody(source, "public void saveAllDirtyScenesWithProgress(").contains("saveSceneDocumentsWithProgress(uiStage, dirty, onSuccess, onError)"));
         String batch = methodBody(source, "private void saveSceneDocumentsWithProgress(");
-        assertTrue(batch.contains("() -> saveSceneDocument(document)"));
+        assertTrue(batch.contains("saveSceneDocument(document,"));
+        assertTrue(methodBody(source, "private void saveSceneDocument(").contains("maybeRepackAtlasAsync("));
         assertTrue(batch.contains("runSaveSteps(uiStage, steps,"));
         assertTrue(batch.contains("\"Finalizing...\""));
     }
@@ -53,7 +54,7 @@ public class SceneServiceSaveProgressContractTest {
         String saveBody = methodBody(source, "public void saveProjectAndCurrentSceneWithProgress(");
         String waitBody = methodBody(source, "private void waitForAsyncPackCompletion(");
 
-        assertTrue(saveBody.contains("(progress, next, fail) -> maybeRepackAtlasAsync(plan, progress, next, fail)"));
+        assertTrue(saveBody.contains("maybeRepackAtlasAsync(plan, progress, next, fail)"));
         assertTrue(waitBody.contains("catch (Throwable t)"));
         assertTrue(waitBody.contains("onError.accept(t)"));
     }
@@ -66,7 +67,9 @@ public class SceneServiceSaveProgressContractTest {
 
         assertTrue(methodBody.contains("exportRuntime(plan.cfg(), plan.studioDir())"));
         assertFalse(methodBody.contains("exportRuntimeBestEffort(plan.cfg(), plan.studioDir())"));
-        assertTrue(fallbackBody.contains("exportRuntime(plan.cfg(), plan.studioDir())"));
+        assertTrue(fallbackBody.contains("persistAndExport(plan)"));
+        assertTrue(methodBody(source, "private void persistAndExport(")
+                .contains("exportRuntime(plan.cfg(), plan.studioDir())"));
         assertFalse(fallbackBody.contains("exportRuntimeBestEffort(plan.cfg(), plan.studioDir())"));
     }
 

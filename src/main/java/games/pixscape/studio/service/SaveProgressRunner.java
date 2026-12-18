@@ -35,6 +35,7 @@ public final class SaveProgressRunner {
         }
     }
 
+    private final Thread uiThread = Thread.currentThread();
     private final Stage uiStage;
     private final SaveProgressDialog dialog;
     private final String initialMessage;
@@ -42,9 +43,11 @@ public final class SaveProgressRunner {
     private java.util.function.Consumer<Runnable> schedule = action -> Gdx.app.postRunnable(action);
     private float completedProgress;
     private boolean monotone;
+    private boolean saving;
 
     public SaveProgressRunner(Stage uiStage) {
         this(uiStage, new SaveProgressDialog(), "Preparing save...");
+        saving = true;
     }
 
     public SaveProgressRunner(Stage uiStage, String dialogTitle, String initialMessage) {
@@ -64,11 +67,19 @@ public final class SaveProgressRunner {
         dialog.remove();
     }
 
+    private void reportProgress(float value, String message) {
+        if (saving && Thread.currentThread() == uiThread) {
+            updateProgress(value, message);
+        } else {
+            Gdx.app.postRunnable(() -> updateProgress(value, message));
+        }
+    }
+
     private void updateProgress(float value, String message) {
         if (finished) {
             return;
         }
-        if (monotone && Float.isFinite(value)) {
+        if ((saving || monotone) && Float.isFinite(value)) {
             completedProgress = Math.max(completedProgress, Math.min(1f, value));
             value = completedProgress;
         }
@@ -90,6 +101,7 @@ public final class SaveProgressRunner {
                     java.util.function.Consumer<Throwable> onError,
                     BooleanSupplier finishAfterCurrentStep) {
         finished = false;
+        completedProgress = 0f;
         if (steps == null || steps.size == 0) {
             finished = true;
             if (onSuccess != null) {
@@ -128,7 +140,7 @@ public final class SaveProgressRunner {
                 return;
             }
             try {
-                step.action().run((value, message) -> Gdx.app.postRunnable(() -> updateProgress(value, message)), () ->
+                step.action().run(this::reportProgress, () ->
                                 schedule.accept(() -> {
                                     if (finished) {
                                         return;

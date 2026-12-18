@@ -84,8 +84,10 @@ public final class SceneAtlasLoaderService {
     }
 
     /** Generation-local inputs are already complete; this worker never reads mutable project state. */
-    static SceneAtlasCoverage.Validation packPreparedInputs(FileHandle input, String tag, FileHandle output) {
-        return packWithInputSnapshot(input, output.child(tag + ".atlas"), tag, () -> AtlasPackingService.packScene(input, output, tag));
+    static SceneAtlasCoverage.Validation packPreparedInputs(FileHandle input, String tag, FileHandle output,
+                                                            AtlasPackProgress progress) {
+        return packWithInputSnapshot(input, output.child(tag + ".atlas"), tag,
+                () -> AtlasPackingService.packScene(input, output, tag, progress));
     }
 
     /**

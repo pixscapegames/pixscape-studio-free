@@ -5,6 +5,10 @@ import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.backends.headless.HeadlessApplication;
 import com.badlogic.gdx.backends.headless.HeadlessApplicationConfiguration;
 import com.badlogic.gdx.files.FileHandle;
+import games.pixscape.studio.asset.AssetMeta;
+import games.pixscape.studio.asset.AssetMetaDatabase;
+import games.pixscape.studio.asset.AssetType;
+import games.pixscape.studio.asset.TileAssetMeta;
 import games.pixscape.studio.configuration.ProjectConfig;
 import org.junit.BeforeClass;
 import org.junit.Rule;
@@ -73,7 +77,7 @@ public class AsyncAnimationInputsTest {
         var oldCandidate = new AtomicReference<FileHandle>();
         var coordinator = new AsyncAtlasRepackCoordinator<SceneAtlasInputService.PreparedInputs>(
                 new AsyncAtlasRepackCoordinator.PackRunner<>() {
-                    public AsyncAtlasRepackCoordinator.PackRunner<SceneAtlasInputService.PreparedInputs> capture(String tag) {
+                    public AsyncAtlasRepackCoordinator.PackRunner<SceneAtlasInputService.PreparedInputs> capture(String tag, long requestedGeneration) {
                         var request = inputs.capture(project, tag);
                         return (target, generation, reason) -> {
                             var prepared = SceneAtlasInputService.prepare(request);
@@ -122,6 +126,96 @@ public class AsyncAnimationInputsTest {
             if (old != null) old.join(10000);
             coordinator.dispose();
         }
+    }
+
+    @Test
+    public void unchangedSaveKeepsQueuedRunningAndReadyInputsCurrent() throws Exception {
+        FileHandle project = project("unchanged");
+        var inputs = new SceneAtlasInputService();
+        var cfg = new ProjectConfig();
+        var required = Set.of("orig/walk/walk__a1_0.png");
+        inputs.syncSceneAtlasInput(cfg, "scene", project, required, null);
+        var request = inputs.capture(project, "scene");
+        assertFalse(inputs.syncSceneAtlasInput(cfg, "scene", project, required, null).changed());
+        assertTrue(inputs.isCurrent(request));
+        try (var prepared = SceneAtlasInputService.prepare(request)) {
+            assertFalse(inputs.syncSceneAtlasInput(cfg, "scene", project, required, null).changed());
+            assertTrue(inputs.isCurrent(request));
+            assertTrue(prepared.filesCurrent());
+
+            var source = project.child(required.iterator().next());
+            long stamp = source.lastModified();
+            byte[] replacement = source.readBytes();
+            replacement[replacement.length - 1] ^= 1;
+            source.writeBytes(replacement, false);
+            assertTrue(source.file().setLastModified(stamp));
+            assertTrue(inputs.syncSceneAtlasInput(cfg, "scene", project, required, null).changed());
+            assertFalse(inputs.isCurrent(request));
+            var changed = inputs.capture(project, "scene");
+            assertFalse(inputs.syncSceneAtlasInput(cfg, "scene", project, required, null).changed());
+            assertTrue(inputs.isCurrent(changed));
+            assertTrue(inputs.syncSceneAtlasInput(cfg, "scene", project, Set.of(), null).changed());
+            assertFalse(inputs.isCurrent(changed));
+        }
+    }
+
+    @Test
+    public void savePreservesCapturedAnimationButRejectsAdditionalRequestsAndUndo() throws Exception {
+        FileHandle project = project("deferred");
+        var inputs = new SceneAtlasInputService();
+        var cfg = new ProjectConfig();
+        inputs.syncSceneAtlasInput(cfg, "scene", project, Set.of(), null);
+        inputs.deferAnimationInput(project, "scene", "orig/walk");
+        var request = inputs.capture(project, "scene");
+        try (var prepared = SceneAtlasInputService.prepare(request)) {
+            var required = Set.of("orig/walk/walk__a1_0.png");
+            assertFalse(inputs.syncSceneAtlasInput(cfg, "scene", project, required, null, request).changed());
+            assertTrue(inputs.isCurrent(request));
+            assertTrue(prepared.filesCurrent());
+            assertTrue(prepared.candidate.child("walk__a1_0.png").exists());
+            assertFalse(live(project).child("walk__a1_0.png").exists());
+            var frame = project.child("orig/walk/walk__a1_0.png");
+            long stamp = frame.lastModified();
+            byte[] replacement = frame.readBytes();
+            replacement[replacement.length - 1] ^= 1;
+            frame.writeBytes(replacement, false);
+            assertTrue(frame.file().setLastModified(stamp));
+            assertFalse(prepared.filesCurrent());
+            assertTrue(inputs.deferAnimationInput(project, "scene", "orig/run"));
+            assertFalse(inputs.isCurrent(request));
+            var next = inputs.capture(project, "scene");
+            assertTrue(inputs.syncSceneAtlasInput(cfg, "scene", project, required, null, next).changed());
+            assertFalse(inputs.isCurrent(next));
+            assertTrue(live(project).child("walk__a1_0.png").exists());
+            assertTrue(inputs.capture(project, "scene").animations().isEmpty());
+        }
+    }
+
+    @Test
+    public void normalPixelsAndManifestInvalidateOnceWithoutChangingColorCount() throws Exception {
+        FileHandle project = project("normal");
+        var inputs = new SceneAtlasInputService();
+        var cfg = new ProjectConfig();
+        var db = new AssetMetaDatabase();
+        var tile = (TileAssetMeta) db.registerIfAbsent(AssetType.TILE, "tiles/tile", "tile.png", AssetMeta.AssetScope.USER);
+        tile.normalSourceRelPath = "normal.png";
+        png(project.child("tile.png"));
+        png(project.child("normal.png"));
+        var required = Set.of("tile.png");
+        inputs.syncSceneAtlasInput(cfg, "scene", project, required, db);
+        var request = inputs.capture(project, "scene");
+        var image = new BufferedImage(4, 4, BufferedImage.TYPE_INT_ARGB);
+        image.setRGB(1, 1, 0xff8080ff);
+        javax.imageio.ImageIO.write(image, "png", project.child("normal.png").file());
+        assertTrue(inputs.syncSceneAtlasInput(cfg, "scene", project, required, db).changed());
+        assertFalse(inputs.isCurrent(request));
+        var refreshed = inputs.capture(project, "scene");
+        assertFalse(inputs.syncSceneAtlasInput(cfg, "scene", project, required, db).changed());
+        assertTrue(inputs.isCurrent(refreshed));
+        NormalAtlasPackingService.input(live(project)).child("sources.tsv").writeString("stale", false);
+        assertTrue(inputs.syncSceneAtlasInput(cfg, "scene", project, required, db).changed());
+        assertFalse(inputs.isCurrent(refreshed));
+        assertFalse(inputs.syncSceneAtlasInput(cfg, "scene", project, required, db).changed());
     }
 
     @Test
@@ -227,7 +321,7 @@ public class AsyncAnimationInputsTest {
             SceneAtlasInputService inputs, FileHandle project, ControlledAtlasExecutor executor,
             AtomicLong clock, AtomicReference<Thread> worker) {
         return new AsyncAtlasRepackCoordinator<>(new AsyncAtlasRepackCoordinator.PackRunner<>() {
-            public AsyncAtlasRepackCoordinator.PackRunner<SceneAtlasInputService.PreparedInputs> capture(String tag) {
+            public AsyncAtlasRepackCoordinator.PackRunner<SceneAtlasInputService.PreparedInputs> capture(String tag, long requestedGeneration) {
                 var request = inputs.capture(project, tag);
                 return (target, generation, reason) -> {
                     worker.set(Thread.currentThread());

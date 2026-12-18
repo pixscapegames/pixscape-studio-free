@@ -23,7 +23,7 @@ public final class AsyncAtlasRepackCoordinator<T extends AutoCloseable> {
         T pack(String targetKey, long generation, RepackReason reason) throws Exception;
 
         /** Capture immutable request inputs on the caller thread, before scheduling worker work. */
-        default PackRunner<T> capture(String targetKey) {
+        default PackRunner<T> capture(String targetKey, long generation) {
             return this;
         }
     }
@@ -136,8 +136,9 @@ public final class AsyncAtlasRepackCoordinator<T extends AutoCloseable> {
             throw new IllegalArgumentException("targetKey is blank");
         }
 
-        PackRunner<T> captured = packRunner.capture(targetKey);
-        requestedGeneration++;
+        long generation = requestedGeneration + 1;
+        PackRunner<T> captured = packRunner.capture(targetKey, generation);
+        requestedGeneration = generation;
         requestedRunner = captured;
         requestedTargetKey = targetKey;
         requestedReason = reason != null ? reason : RepackReason.GENERIC;
@@ -177,11 +178,12 @@ public final class AsyncAtlasRepackCoordinator<T extends AutoCloseable> {
 
     public synchronized boolean hasQueuedOrRunningFor(String targetKey) {
         if (targetKey == null || targetKey.isBlank()) {
-            return asyncPackRequested || asyncPackRunning || asyncPackReady;
+            return asyncPackRequested || asyncPackRunning || asyncPackReady || readyFailure != null;
         }
 
         return (asyncPackRequested && targetKey.equals(requestedTargetKey))
                 || (asyncPackRunning && targetKey.equals(runningTargetKey))
+                || (readyFailure != null && targetKey.equals(readyFailure.targetKey()))
                 || (readyPrepared != null && targetKey.equals(readyPrepared.targetKey()));
     }
 
@@ -239,6 +241,7 @@ public final class AsyncAtlasRepackCoordinator<T extends AutoCloseable> {
         final long generation = requestedGeneration;
         final RepackReason reason = requestedReason;
         final PackRunner<T> runner = requestedRunner;
+        requestedRunner = null;
 
         asyncPackRequested = false;
         asyncPackRunning = true;

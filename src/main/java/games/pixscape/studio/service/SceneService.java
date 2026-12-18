@@ -155,6 +155,11 @@ public final class SceneService {
     }
 
     public void saveSceneDocument(SceneEditorDocument document) {
+        saveSceneDocument(document, null, null, null);
+    }
+
+    private void saveSceneDocument(SceneEditorDocument document, SaveProgressRunner.ProgressHandle progress,
+                                   Runnable next, java.util.function.Consumer<Throwable> fail) {
         Objects.requireNonNull(document, "document");
         ProjectConfig cfg = ProjectConfig.getInstance();
         if (cfg == null) throw new IllegalStateException("No project is loaded.");
@@ -166,13 +171,10 @@ public final class SceneService {
         SceneEditorContext previous = canvas.getAttachedSceneContext();
         String previousSceneName = cfg.getCurrentSceneName();
         boolean hudActive = app.getEditorDocumentManager().isActive(EditorDocumentType.HUD_SCREEN);
-        try {
-            if (!canvas.isAttached(document.context())) canvas.attach(document.context());
-            cfg.setCurrentSceneByName(sceneName);
-            saveCurrentSceneOnly(cfg);
-            saveProjectFile(cfg);
-            document.context().markSaved();
-        } finally {
+        Runnable restore = () -> {
+            if (ProjectConfig.getInstance() != cfg || !canvas.isAttached(document.context())) {
+                return;
+            }
             if (previousSceneName != null && cfg.getSceneMeta(previousSceneName) != null) {
                 cfg.setCurrentSceneByName(previousSceneName);
             }
@@ -181,6 +183,34 @@ public final class SceneService {
             } else if (hudActive) {
                 canvas.detach();
             }
+        };
+        try {
+            if (!canvas.isAttached(document.context())) {
+                canvas.attach(document.context());
+            }
+            cfg.setCurrentSceneByName(sceneName);
+            if (progress == null) {
+                saveCurrentSceneOnly(cfg);
+                saveProjectFile(cfg);
+                document.context().markSaved();
+                restore.run();
+                return;
+            }
+            // Tab close and exit own the same scene pack, but persist only this document.
+            SaveExecutionPlan plan = prepareSaveExecutionPlan(false);
+            maybeRepackAtlasAsync(plan, progress, () -> {
+                persistSceneDocument(plan);
+                saveProjectFile(cfg);
+                document.context().markSaved();
+                restore.run();
+                next.run();
+            }, failure -> {
+                restore.run();
+                fail.accept(failure);
+            });
+        } catch (RuntimeException | Error failure) {
+            restore.run();
+            throw failure;
         }
     }
 
@@ -331,11 +361,13 @@ public final class SceneService {
         Array<SaveProgressRunner.Step> steps = new Array<>();
         for (int i = 0; i < documents.size(); i++) {
             SceneEditorDocument document = documents.get(i);
-            steps.add(SaveProgressRunner.Step.sync((float) i / documents.size(),
-                    "Saving scene " + (i + 1) + "/" + documents.size() + ": " + document.title(),
-                    () -> saveSceneDocument(document)));
+            int index = i;
+            steps.add(SaveProgressRunner.Step.async((float) index / documents.size(),
+                    "Saving scene " + (index + 1) + "/" + documents.size() + ": " + document.title(),
+                    (progress, next, fail) -> saveSceneDocument(document,
+                            (value, label) -> progress.update((index + value) / documents.size(), label), next, fail)));
         }
-        steps.add(SaveProgressRunner.Step.sync(1f, "Finalizing...", () -> {
+        steps.add(SaveProgressRunner.Step.sync(.99f, "Finalizing...", () -> {
         }));
         runSaveSteps(uiStage, steps, () -> {
             for (SceneEditorDocument document : documents) saveSceneDocument(document);
@@ -1276,6 +1308,25 @@ public final class SceneService {
             return;
         }
 
+        // The worker can finish while the dialog is showing the preceding save steps.
+        long initialGeneration = plan.hasSceneToSave() && atlasStudioService != null
+                && atlasStudioService.ownsPendingPack(plan.source(), atlasStudioService.currentPackGeneration())
+                ? atlasStudioService.currentPackGeneration() : 0L;
+        if (uiStage == null && initialGeneration != 0 && EditorSettings.get().autoRepackAtlases) {
+            try {
+                saveProjectFile(plan.cfg());
+                maybeRepackAtlasAsync(plan, (value, label) -> { }, () -> {
+                    persistAndExport(plan);
+                    completePlannedSave(plan, onSuccess, onError);
+                }, onError);
+            } catch (Throwable failure) {
+                if (onError != null) {
+                    onError.accept(failure);
+                }
+            }
+            return;
+        }
+
         Array<SaveProgressRunner.Step> steps = new Array<>();
 
         steps.add(saveStep(plan, 0.10f, "Preparing save...", () -> {
@@ -1283,15 +1334,23 @@ public final class SceneService {
         steps.add(saveStep(plan, 0.20f, "Saving project file...", () -> saveProjectFile(plan.cfg())));
 
         if (!plan.hasSceneToSave()) {
-            steps.add(saveStep(plan, 1.00f, "Finalizing...", this::finishSaveWithoutScene));
+            steps.add(saveStep(plan, 0.99f, "Finalizing...", this::finishSaveWithoutScene));
         } else {
-            steps.add(SaveProgressRunner.Step.async(0.25f, "Repacking atlas...",
-                    (progress, next, fail) -> maybeRepackAtlasAsync(plan, progress, next, fail)));
+            steps.add(SaveProgressRunner.Step.async(0.25f, "Checking atlas inputs...",
+                    (progress, next, fail) -> {
+                        var completion = atlasStudioService.lastPackCompletion();
+                        if (initialGeneration != 0 && initialGeneration == atlasStudioService.currentPackGeneration()
+                                && completion != null && completion.generation() == initialGeneration
+                                && completion.failure() != null && EditorSettings.get().autoRepackAtlases) {
+                            throw new IllegalStateException("Atlas packing failed before save", completion.failure());
+                        }
+                        maybeRepackAtlasAsync(plan, progress, next, fail);
+                    }));
             steps.add(saveStep(plan, 0.65f, "Rebuilding tiled sparse data...", () -> rebuildPlannedScene(plan)));
             steps.add(saveStep(plan, 0.75f, "Saving scene...", () -> savePlannedScene(plan)));
             steps.add(saveStep(plan, 0.82f, "Saving tiled animations...", () -> saveTileAnimations(plan)));
             steps.add(saveStep(plan, 0.90f, "Exporting runtime...", () -> exportRuntime(plan.cfg(), plan.studioDir())));
-            steps.add(saveStep(plan, 1.00f, "Finalizing...", () -> finishSaveWithScene(plan)));
+            steps.add(saveStep(plan, 0.99f, "Finalizing...", () -> finishSaveWithScene(plan)));
         }
 
         runSaveSteps(uiStage, steps, () -> executePreparedSavePlan(plan),
@@ -1458,6 +1517,10 @@ public final class SceneService {
         }
 
         maybeRepackAtlas(plan);
+        persistAndExport(plan);
+    }
+
+    private void persistAndExport(SaveExecutionPlan plan) {
         rebuildPlannedScene(plan);
         savePlannedScene(plan);
         saveTileAnimations(plan);
@@ -1546,17 +1609,16 @@ public final class SceneService {
         if (EditorSettings.get().autoRepackAtlases) {
             repackSceneAtlas(cfg, sceneName, projectDir);
         }
-        rebuildPlannedScene(plan);
+        persistSceneDocument(plan);
+    }
 
+    private void persistSceneDocument(SaveExecutionPlan plan) {
+        rebuildPlannedScene(plan);
         savePlannedScene(plan);
         if (tileAnimationsMetaDatabase != null) {
-            TileAnimationsIO.save(
-                    tileAnimationsMetaDatabase,
-                    projectDir.child(RuntimeFs.FILE_TILE_ANIMATIONS_JSON)
-            );
+            saveTileAnimations(plan);
         }
-        Gdx.app.log("SceneManager",
-                "saveCurrentSceneOnly: scene '" + sceneName + "' saved.");
+        Gdx.app.log("SceneManager", "Saved scene '" + plan.sceneName() + "'.");
     }
 
     /**
@@ -1770,10 +1832,14 @@ public final class SceneService {
             Set<String> required = sceneAtlasInputService.collectRequiredAtlasInputPathsForScene(
                     cfg, world, scene, assetMetaDatabase, tileAnimationsMetaDatabase);
             var sync = sceneAtlasInputService.syncSceneAtlasInput(cfg, sceneTag, projectDir, required, assetMetaDatabase);
-            // Sync advances the input revision even when every file was already present.
-            if (!force && !sync.changed() && !atlasStudioService.hasAsyncPackQueuedOrRunningFor(sceneTag)
-                    && hasUsableSceneAtlas(projectDir, sceneTag, atlasStudioService)) {
-                return;
+            // An unchanged clipboard refresh may join the current scene's work.
+            // Explicit texture replacements and history restores still force a new generation.
+            if (!force && !sync.changed()) {
+                SceneEditorContext owner = canvas.findAtlasOwner(sceneTag);
+                if ((owner != null && atlasStudioService.ownsPendingPack(owner, atlasStudioService.currentPackGeneration()))
+                        || hasUsableSceneAtlas(projectDir, sceneTag, atlasStudioService)) {
+                    return;
+                }
             }
             if (!force) {
                 atlasStudioService.markRepackRequired(projectDir, sceneTag);
@@ -2118,61 +2184,38 @@ public final class SceneService {
                                        java.util.function.Consumer<Throwable> onError) {
         requireSavePlanCurrent(plan);
         if (!plan.hasSceneToSave() || !EditorSettings.get().autoRepackAtlases) {
-            progress.update(0.60f, "Repacking atlas (1/1): skipped");
+            progress.update(0.60f, "Atlas packing skipped");
             onDone.run();
             return;
         }
 
         String canonicalTag = plan.canonicalTag();
         if (canonicalTag == null || canonicalTag.isBlank()) {
-            progress.update(0.60f, "Repacking atlas (1/1): skipped");
+            progress.update(0.60f, "Atlas unchanged");
             onDone.run();
             return;
         }
 
-        progress.update(0.25f, "Synchronizing atlas input (1/1)...");
-
-        AtlasInputSyncResult syncResult = syncSceneAtlasInputForSave(plan);
+        AtlasInputSyncResult syncResult = atlasStudioService.syncForAsyncSave(
+                plan.source(), assetMetaDatabase, tileAnimationsMetaDatabase);
         if (atlasInputsChanged(syncResult)) {
             atlasStudioService.markRepackRequired(plan.studioDir(), canonicalTag);
         }
 
         if (shouldSkipSaveAtlasRepack(plan, syncResult)) {
-            progress.update(0.60f, "Repacking atlas (1/1): skipped");
+            progress.update(0.60f, "Atlas unchanged");
             logSaveAtlasRepackSkipped(canonicalTag);
             onDone.run();
             return;
         }
 
-        if (syncResult.changed()) {
-            // A pending worker may have enumerated the input before this sync added an image.
-            Gdx.app.log("AtlasStudioService", "Save atlas repack scene=" + canonicalTag + " reason=inputs-changed");
-            long generation = atlasStudioService.requestAsyncPack(
-                    canonicalTag,
-                    AsyncAtlasRepackCoordinator.RepackReason.SAVE
-            );
-            waitForAsyncPackCompletion(plan, canonicalTag, generation, progress, onDone, onError);
-            return;
+        long generation = atlasStudioService.currentPackGeneration();
+        boolean pending = atlasStudioService.hasAsyncPackQueuedOrRunningFor(canonicalTag);
+        boolean replace = pending && (syncResult.changed() || !atlasStudioService.ownsPendingPack(plan.source(), generation));
+        if (!pending || replace) {
+            generation = atlasStudioService.requestAsyncPack(canonicalTag, AsyncAtlasRepackCoordinator.RepackReason.SAVE);
         }
-
-        if (atlasStudioService.hasAsyncPackQueuedOrRunningFor(canonicalTag)) {
-            Gdx.app.log("AtlasStudioService",
-                    "Save atlas repack using pending pack scene=" + canonicalTag);
-            waitForAsyncPackCompletion(plan, canonicalTag, atlasStudioService.currentPackGeneration(),
-                    progress, onDone, onError);
-            return;
-        }
-
-        progress.update(0.30f, "Queueing atlas repack (1/1)...");
-
-        Gdx.app.log("AtlasStudioService", "Save atlas repack scene=" + canonicalTag
-                + " reason=atlas-missing-or-invalid");
-        long generation = atlasStudioService.requestAsyncPack(
-                canonicalTag,
-                AsyncAtlasRepackCoordinator.RepackReason.SAVE
-        );
-
-        waitForAsyncPackCompletion(plan, canonicalTag, generation, progress, onDone, onError);
+        waitForAsyncPackCompletion(plan, canonicalTag, generation, replace, progress, onDone, onError);
     }
 
     private AtlasInputSyncResult syncSceneAtlasInputForSave(SaveExecutionPlan plan) {
@@ -2271,7 +2314,7 @@ public final class SceneService {
     }
 
     private void waitForAsyncPackCompletion(SaveExecutionPlan plan, String canonicalTag,
-                                            long generation,
+                                            long generation, boolean replacement,
                                             SaveProgressRunner.ProgressHandle progress,
                                             Runnable onDone,
                                             java.util.function.Consumer<Throwable> onError) {
@@ -2287,27 +2330,33 @@ public final class SceneService {
                             + "' was superseded by another scene");
                 }
                 generation = currentGeneration;
+                replacement = true;
             }
 
             if (packPublishedOrThrow(canonicalTag, generation,
                     atlasStudioService.lastPackCompletion(),
                     atlasStudioService.hasAsyncPackQueuedOrRunningFor(canonicalTag))) {
-                progress.update(0.60f, "Repacking atlas (1/1): done");
+                progress.update(0.60f, "Atlas published");
                 onDone.run();
                 return;
             }
 
-            if (atlasStudioService.isPackInProgress()) {
-                progress.update(0.45f, "Repacking atlas (1/1)...");
-            } else if (atlasStudioService.isPackRequested()) {
-                progress.update(0.35f, "Waiting atlas repack slot (1/1)...");
+            var sample = atlasStudioService.packProgress(plan.source(), generation);
+            if (sample == null) {
+                throw new IllegalStateException("Atlas owner changed before save publication: " + canonicalTag);
             }
+            String label = sample.message();
+            if (replacement && sample.phase() == AtlasPackProgress.Phase.WAITING) {
+                label = "Atlas changed. Waiting for new pack...";
+            }
+            progress.update(.25f + .35f * sample.fraction(), label);
 
+            final boolean replaced = replacement;
             final long awaitedGeneration = generation;
             // Save completion must advance while libGDX's lifecycle Timer is paused.
             // Like the other save steps, poll on the application's next runnable cycle.
             Gdx.app.postRunnable(() -> waitForAsyncPackCompletion(
-                    plan, canonicalTag, awaitedGeneration, progress, onDone, onError));
+                    plan, canonicalTag, awaitedGeneration, replaced, progress, onDone, onError));
         } catch (Throwable t) {
             if (onError != null) {
                 onError.accept(t);

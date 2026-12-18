@@ -34,7 +34,9 @@ public class RegressionContracts013Test {
         String body = methodBody(source,
                 "public AtlasInputSyncResult syncSceneAtlasInput(ProjectConfig cfg, String sceneTag, FileHandle projectDir,");
 
-        assertTrue(body.contains("AtlasInputFileSync.sync("));
+        assertTrue(body.contains("syncSceneAtlasInput(cfg, sceneTag, projectDir, requiredProjectRelativePaths, assetDb, null)"));
+        String reconciliation = methodBody(source, "InputRequest pending) {");
+        assertTrue(reconciliation.contains("AtlasInputFileSync.sync("));
         String shared = read("src/main/java/games/pixscape/studio/service/atlas/AtlasInputFileSync.java");
         assertTrue(shared.contains("ensureInternalWhitePixel(inputDir);"));
         assertTrue(shared.contains("cleanupUnusedInputFiles(inputDir, requiredFileNames(required))"));
@@ -147,7 +149,8 @@ public class RegressionContracts013Test {
         String source = read("src/main/java/games/pixscape/studio/service/atlas/AsyncAtlasRepackCoordinator.java");
 
         String requestBody = methodBody(source, "public synchronized long requestAsyncPack(");
-        assertTrue(requestBody.contains("requestedGeneration++"));
+        assertOrdered(requestBody, "long generation = requestedGeneration + 1;",
+                "packRunner.capture(targetKey, generation)", "requestedGeneration = generation;");
         assertTrue(requestBody.contains("cancelRunning(\"newer request\")"));
 
         String launchBody = methodBody(source, "private void launchAsyncPack()");
