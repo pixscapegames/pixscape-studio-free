@@ -2,6 +2,7 @@ package games.pixscape.studio.service.atlas;
 
 import com.badlogic.gdx.files.FileHandle;
 import com.badlogic.gdx.graphics.g2d.TextureAtlas.TextureAtlasData;
+import com.badlogic.gdx.tools.texturepacker.ImageProcessor;
 import com.badlogic.gdx.tools.texturepacker.TexturePacker;
 import games.pixscape.runtime.hud.HudTextureProfile;
 
@@ -20,7 +21,12 @@ public final class AtlasPackingService {
 
     static void packScene(FileHandle inputDir, FileHandle outputDir, String atlasName,
                           TexturePacker.ProgressListener progress) {
-        TexturePacker packer = new TexturePacker(inputDir.file(), fixedPageSettings());
+        TexturePacker packer = new TexturePacker(inputDir.file(), fixedPageSettings()) {
+            @Override
+            protected ImageProcessor newImageProcessor(Settings settings) {
+                return new AliasImageProcessor(settings);
+            }
+        };
         if (progress != null) {
             packer.setProgressListener(progress);
         }
