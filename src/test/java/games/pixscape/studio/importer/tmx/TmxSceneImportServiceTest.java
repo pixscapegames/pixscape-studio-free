@@ -2570,6 +2570,65 @@ public class TmxSceneImportServiceTest {
                 .properties.getBoolean("solid", false));
     }
 
+    @Test
+    public void incompatibleGridAnimationAndPropertiesNeverUpdateSharedAssets() throws Exception {
+        var h = harness("tmx-grid-conflicts");
+        var first = animatedTileTmx(h, "one.tmx", "1,2,3,4");
+        var imported = h.importer().importScene(request(first, "First"));
+        assertTrue(String.valueOf(imported.failure()), imported.imported());
+        String catalog = h.db.toSnapshotJson();
+        var animations = h.projectDir.child(RuntimeFs.FILE_TILE_ANIMATIONS_JSON);
+        String saved = animations.readString();
+        String changed = "<properties><property name='local' type='int' value='3'/></properties>";
+        for (String xml : List.of(first.readString().replace("100", "120"),
+                first.readString().replace("<animation>", changed + "<animation>"),
+                first.readString().replace("<image ", changed + "<image "))) {
+            var other = writeTmx(h.root.resolve("two.tmx"), xml);
+            var plan = new TmxImportPlanner().plan(new TmxImportPlanRequest(other));
+            assertTrue(plan.hasPlan());
+            try (var assets = new TmxProjectAssets(h.projectDir, h.db, TileAnimationsIO.load(animations))) {
+                var importer = new TmxSceneImportService(h.cfg, h.projectDir, assets.catalog);
+                assertThrows(IllegalArgumentException.class, () -> importer.prepareMap(plan.plan(),
+                        new SceneMeta(), assets.animations, assets.staging, "scene1", "Two", 1, 0));
+            }
+            assertEquals(catalog, h.db.toSnapshotJson());
+            assertEquals(saved, animations.readString());
+        }
+    }
+
+    @Test
+    public void abortedPublicationRestoresOnlyNewSourcesAndCatalogFiles() throws Exception {
+        var h = harness("tmx-append-rollback");
+        var file = animatedTileTmx(h, "one.tmx", "1,2,3,4");
+        var plan = new TmxImportPlanner().plan(new TmxImportPlanRequest(file));
+        var existing = h.projectDir.child(StudioFs.DIR_ORIG_TILES).child("existing/marker");
+        existing.writeString("local change", false);
+        var catalog = h.projectDir.child(StudioFs.FILE_ASSETS_JSON);
+        var backup = catalog.sibling(catalog.name() + ".bak");
+        backup.writeString("previous backup", false);
+        var previous = catalog.readBytes();
+        var live = h.db.registerIfAbsent(AssetType.IMAGE, "images/local", null, AssetMeta.AssetScope.USER);
+        var failure = assertThrows(IllegalStateException.class, () -> {
+            try (var assets = new TmxProjectAssets(h.projectDir, h.db, TileAnimationsIO.createEmpty())) {
+                var importer = new TmxSceneImportService(h.cfg, h.projectDir, assets.catalog);
+                importer.prepareMap(plan.plan(), new SceneMeta(), assets.animations, assets.staging,
+                        "scene1", "One", 1, 0);
+                assets.publish();
+                assertTrue(h.db.size() > 1);
+                throw new IllegalStateException("Injected after publication");
+            }
+        });
+        assertEquals("Injected after publication", failure.getMessage());
+        assertEquals(1, h.db.size());
+        assertSame(live, h.db.findById(live.id()));
+        assertEquals("local change", existing.readString());
+        assertEquals(1, existing.parent().parent().list().length);
+        assertArrayEquals(previous, catalog.readBytes());
+        assertEquals("previous backup", backup.readString());
+        assertFalse(h.projectDir.child(RuntimeFs.FILE_TILE_ANIMATIONS_JSON).exists());
+        assertEquals("{}", h.projectDir.child("scenes/scene1.json").readString());
+    }
+
     private static Harness harness(String name) throws Exception {
         Path root = Files.createTempDirectory(name);
         FileHandle projectDir = new FileHandle(root.toFile());

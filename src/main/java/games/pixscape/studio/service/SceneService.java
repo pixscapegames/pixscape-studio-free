@@ -49,7 +49,10 @@ import games.pixscape.studio.event.EventFlow;
 import games.pixscape.studio.importer.tmx.TmxSceneImportRequest;
 import games.pixscape.studio.importer.tmx.TmxSceneImportResult;
 import games.pixscape.studio.importer.tmx.TmxSceneImportService;
-import games.pixscape.studio.importer.tmx.TmxSceneImportSession;
+import games.pixscape.studio.importer.tmx.TmxImportPlan;
+import games.pixscape.studio.importer.tmx.TmxProjectAssets;
+import games.pixscape.studio.history.commands.ImportTmxMapCommand;
+import games.pixscape.studio.service.entitygraph.EntityGraphInstantiationService;
 import games.pixscape.studio.io.StudioFs;
 import games.pixscape.studio.io.StudioIO;
 import games.pixscape.studio.io.TileAnimationsIO;
@@ -1832,16 +1835,16 @@ public final class SceneService {
             Set<String> required = sceneAtlasInputService.collectRequiredAtlasInputPathsForScene(
                     cfg, world, scene, assetMetaDatabase, tileAnimationsMetaDatabase);
             var sync = sceneAtlasInputService.syncSceneAtlasInput(cfg, sceneTag, projectDir, required, assetMetaDatabase);
-            // An unchanged clipboard refresh may join the current scene's work.
+            // An unchanged graph refresh may join the current scene's work.
             // Explicit texture replacements and history restores still force a new generation.
-            if (!force && !sync.changed()) {
+            if (!force) {
                 SceneEditorContext owner = canvas.findAtlasOwner(sceneTag);
-                if ((owner != null && atlasStudioService.ownsPendingPack(owner, atlasStudioService.currentPackGeneration()))
+                // Reconstructed input files can already be covered by the published color and normal pages.
+                if ((!sync.changed() && owner != null
+                        && atlasStudioService.ownsPendingPack(owner, atlasStudioService.currentPackGeneration()))
                         || hasUsableSceneAtlas(projectDir, sceneTag, atlasStudioService)) {
                     return;
                 }
-            }
-            if (!force) {
                 atlasStudioService.markRepackRequired(projectDir, sceneTag);
             }
             // Supersede an in-flight generation even when undo selects an already packed image.
@@ -2770,117 +2773,82 @@ public final class SceneService {
         return animations;
     }
 
-    /**
-     * Imports and activates a TMX scene with progress after the caller has resolved the
-     * current-scene save decision.
-     */
-    public void importTmxAsNewSceneWithProgress(
-            Stage uiStage,
-            TmxSceneImportRequest request,
-            java.util.function.Consumer<TmxSceneImportResult> onComplete,
-            java.util.function.Consumer<Throwable> onError) {
-        if (uiStage == null) {
-            try {
-                TmxSceneImportResult result = importTmxAsNewScene(request);
-                if (onComplete != null) onComplete.accept(result);
-            } catch (Throwable failure) {
-                if (onError != null) onError.accept(failure);
-            }
-            return;
-        }
+    public TmxDestination captureTmxDestination() {
+        return TmxDestination.capture(app);
+    }
 
-        TmxImportProgressContext context = new TmxImportProgressContext();
-        context.cfg = ProjectConfig.getInstance();
-        if (context.cfg == null) {
-            if (onError != null) onError.accept(new IllegalStateException("No project is loaded."));
-            return;
-        }
-        context.previousSceneName = context.cfg.getCurrentSceneName();
-
-        SaveProgressRunner runner = new SaveProgressRunner(
-                uiStage,
-                "Importing Tiled map",
-                "Preparing import..."
-        );
+    public void importTmxIntoLayerWithProgress(Stage stage, TmxDestination target, TmxImportPlan plan,
+                                               String mapName, Runnable success,
+                                               java.util.function.Consumer<Throwable> failure) {
+        target.validate(app);
+        var runner = new SaveProgressRunner(stage, "Importing Tiled map", "Checking destination...");
         Array<SaveProgressRunner.Step> steps = new Array<>();
-        steps.add(SaveProgressRunner.Step.sync(0.00f, "Preparing import...", () -> {
-            ensureAssetMetaDatabaseLoaded();
-            context.projectDir = StudioFs.requireStudioProjectDir(context.cfg);
-            TmxSceneImportService importService = new TmxSceneImportService(
-                    context.cfg, context.projectDir, assetMetaDatabase
-            );
-            context.session = importService.beginImport(request);
-        }));
-        steps.add(tmxImportStep(0.08f, "Reading and validating Tiled map...", context,
-                () -> context.session.prepare()));
-        steps.add(tmxImportStep(0.18f, "Creating imported scene...", context,
-                () -> context.session.createScene()));
-        steps.add(tmxImportStep(0.30f, "Importing tilesets and images...", context,
-                () -> context.session.importAssets()));
-        steps.add(tmxImportStep(0.62f, "Creating layers and tiles...", context,
-                () -> context.session.materializeAndSaveScene()));
-        steps.add(tmxImportStep(0.82f, "Updating scene atlas...", context,
-                () -> context.session.updateAtlas()));
-        steps.add(tmxImportStep(0.94f, "Saving project metadata...", context,
-                () -> context.result = context.session.persistAndFinish()));
-        steps.add(SaveProgressRunner.Step.sync(0.98f, "Opening imported scene...", () -> {
-            try {
-                activateImportedTmxScene(context.cfg, context.projectDir, context.result);
-            } catch (RuntimeException activationFailure) {
-                throw recoverTmxImportActivationFailure(
-                        context.result,
-                        context.previousSceneName,
-                        activationFailure,
-                        () -> restorePreviousSceneAfterTmxActivationFailure(
-                                context.cfg, context.previousSceneName, context.projectDir
-                        )
-                );
-            }
-        }));
+        steps.add(SaveProgressRunner.Step.sync(0.10f, "Checking destination...", () -> target.validate(app)));
+        steps.add(SaveProgressRunner.Step.sync(0.35f, "Importing assets and map hierarchy...",
+                () -> importTmxIntoLayer(target, plan, mapName)));
         steps.add(SaveProgressRunner.Step.sync(1.00f, "Import complete", () -> {
         }));
-
-        runner.run(
-                steps,
-                () -> {
-                    if (onComplete != null) onComplete.accept(context.result);
-                },
-                onError,
-                () -> context.terminal
-        );
+        runner.run(steps, success, failure);
     }
 
-    private SaveProgressRunner.Step tmxImportStep(float progress,
-                                                  String message,
-                                                  TmxImportProgressContext context,
-                                                  Runnable action) {
-        return SaveProgressRunner.Step.async(progress, message, (ignoredProgress, next, fail) -> {
+    /** One UI-thread transaction. No event-loop yield between resource publication and history commit. */
+    public void importTmxIntoLayer(TmxDestination target, TmxImportPlan plan, String mapName) {
+        target.validate(app);
+        if (mapName == null || mapName.isBlank()) {
+            throw new IllegalArgumentException("Map name is required.");
+        }
+        ensureAssetMetaDatabaseLoaded();
+        var context = target.owner().context();
+        var project = StudioFs.requireStudioProjectDir(target.project());
+        var previousAnimations = tileAnimationsMetaDatabase;
+        int previousSize = assetMetaDatabase.size();
+        try (var assets = new TmxProjectAssets(project, assetMetaDatabase, previousAnimations)) {
+            var importer = new TmxSceneImportService(target.project(), project, assets.catalog);
+            var additions = new SceneMeta();
+            var graph = importer.prepareMap(plan, additions, assets.animations, assets.staging,
+                    target.tag(), mapName.trim(), target.layerIndex(), nextMapOrder(target));
+            target.validate(app);
+            assets.publish();
             try {
-                action.run();
-                if (context.session.finished() && context.result == null) {
-                    context.result = context.session.result();
-                    context.terminal = true;
+                if (assets.animationsChanged()) {
+                    tileAnimationsMetaDatabase = assets.animations;
+                    reloadTileAnimationRegistryFromProjectData();
                 }
-                next.run();
-            } catch (RuntimeException failure) {
-                if (context.session != null && context.session.mutationStarted()) {
-                    context.result = context.session.rollback(failure);
-                    context.terminal = true;
-                    next.run();
-                } else {
-                    fail.accept(failure);
+                validateClipboardAssets(target.tag(), graph);
+                var insertion = new EntityGraphInstantiationService(target.world(), context.historyManager(),
+                        context.identityRegistry(), canvas.getPhysicsService(), () -> target.scene().physicsEnabled);
+                var prepared = insertion.prepareMap(graph, target.layerIndex());
+                target.validate(app);
+                context.historyManager().execute(new ImportTmxMapCommand(context, prepared,
+                        additions.runtimeAvailability, atlasStudioService));
+                assets.commit();
+            } catch (RuntimeException | Error failure) {
+                if (tileAnimationsMetaDatabase != previousAnimations) {
+                    tileAnimationsMetaDatabase = previousAnimations;
+                    reloadTileAnimationRegistryFromProjectData();
                 }
+                throw failure;
             }
-        });
+        }
+        if (previousSize != assetMetaDatabase.size()) {
+            canvas.publishAssetMetaDatabase(assetMetaDatabase);
+        }
+        refreshAssetsPanel();
     }
 
-    private static final class TmxImportProgressContext {
-        private ProjectConfig cfg;
-        private String previousSceneName;
-        private FileHandle projectDir;
-        private TmxSceneImportSession session;
-        private TmxSceneImportResult result;
-        private boolean terminal;
+    // Append above the existing roots without normalizing their z values or touching child order.
+    private static int nextMapOrder(TmxDestination target) {
+        var roots = target.world().getAspectSubscriptionManager().get(Aspect.all(EntityIndexComponent.class)
+                .exclude(games.pixscape.runtime.component.GameObjectMemberComponent.class)).getEntities();
+        var indices = target.world().getMapper(EntityIndexComponent.class);
+        int order = 0;
+        for (int i = 0; i < roots.size(); i++) {
+            var index = indices.get(roots.get(i));
+            if (index.layerIndex == target.layerIndex()) {
+                order = Math.max(order, Math.incrementExact(index.zIndex));
+            }
+        }
+        return order;
     }
 
     private void activateImportedTmxScene(ProjectConfig cfg,

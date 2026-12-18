@@ -125,6 +125,30 @@ public final class EntityGraphInstantiationService {
 
     private EntityGraphInstantiationResult create(EntityGraph graph, int activeLayerIndex, float dx, float dy,
                                                    String commandName, SpatialInsertion plan) {
+        PreparedCreation prepared = prepare(graph, activeLayerIndex, dx, dy, commandName, plan);
+        if (plan == null) {
+            historyManager.execute(prepared.command());
+        } else {
+            plan.execute(prepared.command(), prepared.children());
+        }
+        return prepared.result();
+    }
+
+    /** The result slots are populated by the command on every redo. */
+    public record PreparedCreation(CompositeCommand command, List<Command> children,
+                                   EntityGraphInstantiationResult result) {
+    }
+
+    public PreparedCreation prepareMap(EntityGraph graph, int layer) {
+        SpatialActorAdmission.requireGraphDestination(world, graph, layer, documentType);
+        if (graph.isEmpty() || !isInstantiationAllowed(graph)) {
+            throw new IllegalArgumentException("The map cannot be inserted into this scene.");
+        }
+        return prepare(graph, layer, 0, 0, "Import Tiled map", null);
+    }
+
+    private PreparedCreation prepare(EntityGraph graph, int activeLayerIndex, float dx, float dy,
+                                     String commandName, SpatialInsertion plan) {
         IntIntMap sourceToCreated = new IntIntMap();
         IntMap<GenericEntitySnapshotData> snapshots = new IntMap<>();
         List<PreparedEntity> preparedEntities = prepareEntities(
@@ -197,15 +221,12 @@ public final class EntityGraphInstantiationService {
             commands.add(cmd);
         }
 
-        if (commands.isEmpty()) return EntityGraphInstantiationResult.empty();
         commands.add(new ApplyPreparedJointRemapsCommand(
                 preparedJointRemaps, sourceToCreated));
         String label = isBlank(commandName) ? "Instantiate Entity Graph" : commandName;
         var creation = new CompositeCommand(label, commands);
-        if (plan == null) historyManager.execute(creation);
-        else plan.execute(creation, commands);
-
-        return new EntityGraphInstantiationResult(createdIds, sourceToCreated, createdRootIds);
+        return new PreparedCreation(creation, commands,
+                new EntityGraphInstantiationResult(createdIds, sourceToCreated, createdRootIds));
     }
 
     private static IntArray fixedSlots(int count) {

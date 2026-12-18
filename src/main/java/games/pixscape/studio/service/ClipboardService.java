@@ -35,7 +35,6 @@ public final class ClipboardService {
     private final SelectionService selectionService;
     private final HistoryManager historyManager;
     private final SceneClipboard content;
-    private final IntArray pendingVisuals = new IntArray(false, 16);
 
     private final EntityGraphCaptureService graphCaptureService;
     private final ClipboardSelectionNormalizer selectionNormalizer;
@@ -73,26 +72,7 @@ public final class ClipboardService {
                 || world.getMapper(TiledLayerComponent.class).has(entity)
                 || world.getMapper(AnimationComponent.class).has(entity)
                 || world.getMapper(ParticleEmitterComponent.class).has(entity)) {
-            pendingVisuals.add(entity);
-        }
-    }
-
-    /** Consume after ECS subscriptions settle, including rollback, undo and redo. */
-    public void publishCreatedVisuals() {
-        if (pendingVisuals.isEmpty() || !current()) {
-            return;
-        }
-        try {
-            for (int i = pendingVisuals.size - 1; i >= 0; i--) {
-                if (!world.getEntityManager().isActive(pendingVisuals.get(i))) {
-                    pendingVisuals.removeIndex(i);
-                }
-            }
-            if (!pendingVisuals.isEmpty()) {
-                canvas.refreshClipboardVisuals(pendingVisuals);
-            }
-        } finally {
-            pendingVisuals.clear();
+            editingContext.queueGraphVisuals().add(entity);
         }
     }
 

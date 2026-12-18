@@ -1236,10 +1236,9 @@ public class ClipboardServiceFlowTest {
             PhysicsService physicsService) throws Exception {
         Unsafe unsafe = getUnsafe();
         WorldCanvas canvas = (WorldCanvas) unsafe.allocateInstance(DiagnosticCanvas.class);
-        SceneEditorContext context = (SceneEditorContext) unsafe.allocateInstance(SceneEditorContext.class);
+        SceneEditorContext context = new SceneEditorContext(ProjectConfig.getInstance().canonicalSceneTagCurrent(),
+                new StudioEditingModeService(), layers.documentType());
         setFieldUnsafe(unsafe, context, "world", world);
-        setFieldUnsafe(unsafe, context, "documentType", layers.documentType());
-        setFieldUnsafe(unsafe, context, "sceneIdentity", ProjectConfig.getInstance().canonicalSceneTagCurrent());
         setFieldUnsafe(unsafe, context, "active", true);
         setFieldUnsafe(unsafe, context, "sceneMeta", ProjectConfig.getInstance().getCurrentSceneMeta());
         setFieldUnsafe(unsafe, context, "selectionService", selection);

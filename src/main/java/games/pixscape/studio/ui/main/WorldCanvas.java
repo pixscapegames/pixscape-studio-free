@@ -3034,7 +3034,7 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
             selectionReconciliationPending = false;
             selectionService().reconcileActiveSelection();
         }
-        clipboardService.publishCreatedVisuals();
+        publishGraphVisuals(activeContext);
         particleAvailabilityRefresh.consumeIf(
                 canConsumeParticleAvailabilityRefresh(),
                 this::prepareCreatedParticleResources);
@@ -3046,12 +3046,31 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
         }
     }
 
-    public void refreshClipboardVisuals(IntArray created) {
+    private void publishGraphVisuals(SceneEditorContext owner) {
+        IntArray created = owner.takeGraphVisuals();
+        if (created == null) {
+            return;
+        }
+        try {
+            for (int i = created.size - 1; i >= 0; i--) {
+                if (!owner.world().getEntityManager().isActive(created.get(i))) {
+                    created.removeIndex(i);
+                }
+            }
+            refreshGraphVisuals(created);
+        } finally {
+            created.clear();
+        }
+    }
+
+    private void refreshGraphVisuals(IntArray created) {
         String tag = currentSceneTag();
         if (sceneEditorContext.documentType() == EditorDocumentType.SCENE) {
             app.getSceneService().refreshSceneTextureAtlas(world(), sceneEditorContext.sceneMeta(), tag, false);
         }
-        RenderRebindHelper.rebindEntitiesAfterAtlasChange(this, tag, assetVisualResolver, created);
+        if (!created.isEmpty()) {
+            RenderRebindHelper.rebindEntitiesAfterAtlasChange(this, tag, assetVisualResolver, created);
+        }
     }
 
     private boolean canConsumeParticleAvailabilityRefresh() {

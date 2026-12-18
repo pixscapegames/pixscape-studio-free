@@ -463,6 +463,16 @@ public final class AtlasStudioService extends AtlasRuntimeService {
         return generation;
     }
 
+    /** Undo can precede both the next ECS subscription flush and a ready publication. */
+    public boolean cancelPendingPack(SceneEditorContext owner) {
+        if (!ownsPendingPack(owner, currentPackGeneration())) {
+            return false;
+        }
+        pendingPack = null;
+        repackCoordinator.cancelPending();
+        return true;
+    }
+
     public void markDirty(String sceneTag) {
         requestAsyncPack(sceneTag);
     }

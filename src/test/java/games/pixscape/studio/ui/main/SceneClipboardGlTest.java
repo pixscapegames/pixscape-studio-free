@@ -511,7 +511,7 @@ public class SceneClipboardGlTest {
         return ids.get(0);
     }
 
-    private static Set<Integer> links(World world) {
+    static Set<Integer> links(World world) {
         var entities = world.getAspectSubscriptionManager().get(Aspect.all(CustomPropertiesComponent.class)).getEntities();
         var ids = world.getMapper(PixscapeIdentityComponent.class);
         var links = new java.util.HashMap<Integer, Integer>();
@@ -530,7 +530,7 @@ public class SceneClipboardGlTest {
         return new HashSet<>(links.keySet());
     }
 
-    private static void verifyMaps(World world, Set<Integer> original, int definition, String tag) {
+    static void verifyMaps(World world, Set<Integer> original, int definition, String tag) {
         var maps = world.getAspectSubscriptionManager().get(Aspect.all(TiledMapComponent.class)).getEntities();
         assertEquals(2, maps.size());
         var ids = links(world);

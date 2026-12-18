@@ -308,6 +308,24 @@ public final class AssetMetaDatabase implements Json.Serializable {
         nextId = Math.max(nextId, allocatedThrough);
     }
 
+    /** Publish only new resources. Existing inspector and history references must remain live. */
+    public void appendImportedAssets(AssetMetaDatabase candidate) {
+        Array<AssetMeta> combined = new Array<>(assets);
+        for (int i = assets.size; i < candidate.size(); i++) {
+            combined.add(candidate.assetAt(i));
+        }
+        var indexes = buildValidatedIndexes(combined);
+        assets.clear();
+        assets.addAll(combined);
+        nextId = Math.max(nextId, candidate.nextId());
+        publishIndexes(indexes);
+    }
+
+    public void rollbackAppendedAssets(int previousSize) {
+        assets.truncate(previousSize);
+        publishIndexes(buildValidatedIndexes(assets));
+    }
+
     private static AssetMeta copyAsset(AssetMeta source) {
         AssetMeta copy = newMeta(
                 source.id(),

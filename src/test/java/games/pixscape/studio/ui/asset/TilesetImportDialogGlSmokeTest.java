@@ -166,11 +166,14 @@ public class TilesetImportDialogGlSmokeTest {
                                 assertFalse(root.child("atlases/input/scene1/.repack-required").exists());
                                 // Reproduce the old publication defect: packed refs keep disposed page handles until chunks are dirtied.
                                 int oldHandle = tileHandle();
+                                var oldPage = games.pixscape.runtime.service.TextureRegistry.getByHandle(oldHandle);
+                                assertNotNull(oldPage);
                                 studio.getCanvas().getAtlasService().load("scene1", root.child("atlases/scene1.atlas"));
                                 games.pixscape.studio.helper.RenderRebindHelper.rebindAfterAtlasChange(studio.getCanvas(), "scene1", studio.getCanvas().getAssetVisualResolver());
                                 prepareMap();
                                 assertEquals(oldHandle, tileHandle());
-                                assertEquals(0, games.pixscape.runtime.service.TextureRegistry.getByHandle(oldHandle).getTextureObjectHandle());
+                                assertNull(games.pixscape.runtime.service.TextureRegistry.getByHandle(oldHandle));
+                                assertEquals(0, oldPage.getTextureObjectHandle());
                                 studio.getCanvas().rebindImportedSceneResources(java.util.Set.of("scene1"));
                                 prepareMap();
                                 assertNotEquals(oldHandle, tileHandle());

@@ -48,6 +48,8 @@ public final class SelectionService {
     private int quadEditEntityId = -1;
 
     private int activeLayerEntityId = 0;
+    private long activeLayerRevision;
+
     private int tiledMapEditingTargetEntityId = -1;
     private int hoveredEntityId = -1;
     private final int MY_TAG = EventFlow.tag(this);
@@ -122,8 +124,15 @@ public final class SelectionService {
         setActivelayerIdInternal(activeLayerEntityId, -1, SelectionSource.VIEWPORT);
     }
 
+    public long activeLayerRevision() {
+        return activeLayerRevision;
+    }
+
     private void setActivelayerIdInternal(int layer, int mapEntityId, SelectionSource source) {
         int previousTiledMapTarget = this.tiledMapEditingTargetEntityId;
+        if (activeLayerEntityId != layer) {
+            activeLayerRevision++;
+        }
         this.activeLayerEntityId = layer;
         this.tiledMapEditingTargetEntityId = mapEntityId;
         boolean isTiled = isValidTiledMapTarget(mapEntityId, true);

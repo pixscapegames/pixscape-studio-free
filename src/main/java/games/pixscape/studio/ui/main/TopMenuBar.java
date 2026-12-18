@@ -29,8 +29,7 @@ import games.pixscape.studio.document.EditorDocumentType;
 import games.pixscape.studio.document.HudScreenEditorDocument;
 import games.pixscape.studio.document.OpenEditorDocument;
 import games.pixscape.studio.event.EventFlow;
-import games.pixscape.studio.importer.tmx.TmxSceneImportRequest;
-import games.pixscape.studio.importer.tmx.TmxSceneImportResult;
+import games.pixscape.studio.service.TmxDestination;
 import games.pixscape.studio.io.StudioFs;
 import games.pixscape.studio.service.ProjectOpenFailure;
 import games.pixscape.studio.service.RecentProjectsService;
@@ -812,12 +811,11 @@ public class TopMenuBar extends MenuBar {
     }
 
     private void openTmxImportChooser() {
-        if (!hasLoadedProjectForImport()) {
-            Dialogs.showOKDialog(
-                    app.getUiStage(),
-                    "Project not loaded",
-                    "Open or create a Pixscape project before importing a Tiled map."
-            );
+        final TmxDestination target;
+        try {
+            target = sceneService.captureTmxDestination();
+        } catch (IllegalStateException unavailable) {
+            Dialogs.showOKDialog(app.getUiStage(), "Cannot import Tiled map", unavailable.getMessage());
             return;
         }
 
@@ -835,21 +833,11 @@ public class TopMenuBar extends MenuBar {
         chooser.setListener(new StreamingFileChooserListener() {
             @Override
             public void selected(FileHandle file) {
-                prepareTmxImport(file);
+                prepareTmxImport(file, null, target);
             }
         });
 
         app.getUiStage().addActor(chooser.fadeIn());
-    }
-
-    private boolean hasLoadedProjectForImport() {
-        ProjectConfig cfg = ProjectConfig.getInstance();
-        return cfg != null
-                && cfg.projectFileName != null
-                && !cfg.projectFileName.isBlank()
-                && cfg.projectDirectoryPath != null
-                && !cfg.projectDirectoryPath.isBlank()
-                && cfg.getCurrentSceneMeta() != null;
     }
 
     private FileHandle studioProjectDirectoryOrDefault() {
@@ -860,11 +848,7 @@ public class TopMenuBar extends MenuBar {
         return StudioFs.defaultUserProjectsRoot();
     }
 
-    private void prepareTmxImport(FileHandle file) {
-        prepareTmxImport(file, null);
-    }
-
-    private void prepareTmxImport(FileHandle file, FileHandle tiledProject) {
+    private void prepareTmxImport(FileHandle file, FileHandle tiledProject, TmxDestination target) {
         if (file == null || file.isDirectory() || !"tmx".equalsIgnoreCase(file.extension())) {
             Dialogs.showOKDialog(
                     app.getUiStage(),
@@ -878,7 +862,7 @@ public class TopMenuBar extends MenuBar {
             TmxImportUiSupport.TmxImportPreparation preparation = TmxImportUiSupport.prepare(file, tiledProject);
             if (tiledProject == null && preparation.diagnostics().stream().anyMatch(d -> d.code().equals("TMX_PROJECT_REQUIRED"))) {
                 games.pixscape.studio.ui.importer.TiledProjectChooser.show(app.getUiStage(), file.parent(),
-                        project -> prepareTmxImport(file, project));
+                        project -> prepareTmxImport(file, project, target));
                 return;
             }
             if (!preparation.planResult().hasPlan() || preparation.hasBlockingDiagnostics()) {
@@ -891,8 +875,8 @@ public class TopMenuBar extends MenuBar {
             }
 
             new TmxImportDialog(
-                    preparation,
-                    sceneName -> importTmxAsNewScene(file, sceneName, tiledProject)
+                    preparation, target.scene().getName(), target.layerName(),
+                    mapName -> startTmxImport(preparation, mapName, target)
             ).show(app.getUiStage());
         } catch (RuntimeException ex) {
             Gdx.app.error("TopMenuBar", "TMX import preflight failed: " + file.path(), ex);
@@ -904,46 +888,16 @@ public class TopMenuBar extends MenuBar {
         }
     }
 
-    private void importTmxAsNewScene(FileHandle file, String sceneName, FileHandle tiledProject) {
-        app.runAfterCurrentSceneSaveDecision(
-                "Unsaved Project",
-                "Do you want to save before importing the Tiled map?",
-                () -> startTmxImport(file, sceneName, tiledProject),
-                null,
-                failure -> Dialogs.showOKDialog(
-                        app.getUiStage(),
-                        "Save failed",
-                        PreviewLaunchSupport.userMessageFor(failure)
-                )
-        );
-    }
-
-    private void startTmxImport(FileHandle file, String sceneName, FileHandle tiledProject) {
+    private void startTmxImport(TmxImportUiSupport.TmxImportPreparation preparation,
+                                String mapName, TmxDestination target) {
         try {
-            sceneService.importTmxAsNewSceneWithProgress(
-                    app.getUiStage(),
-                    new TmxSceneImportRequest(file, sceneName, true, tiledProject),
-                    result -> showTmxImportResult(result),
-                    failure -> showTmxImportFailure(file, failure)
-            );
+            sceneService.importTmxIntoLayerWithProgress(app.getUiStage(), target, preparation.plan(), mapName,
+                    () -> Dialogs.showOKDialog(app.getUiStage(), "Tiled map imported",
+                            TmxImportUiSupport.formatSuccessMessage(mapName, target.scene().getName(),
+                                    target.layerName(), preparation.warningCount())),
+                    failure -> showTmxImportFailure(preparation.tmxFile(), failure));
         } catch (RuntimeException ex) {
-            showTmxImportFailure(file, ex);
-        }
-    }
-
-    private void showTmxImportResult(TmxSceneImportResult result) {
-        if (result.imported()) {
-            Dialogs.showOKDialog(
-                    app.getUiStage(),
-                    "Tiled map imported",
-                    TmxImportUiSupport.formatSuccessMessage(result)
-            );
-        } else {
-            TmxImportMessageDialog.show(
-                    app.getUiStage(),
-                    "Tiled map import failed",
-                    TmxImportUiSupport.formatFailureMessage(result)
-            );
+            showTmxImportFailure(preparation.tmxFile(), ex);
         }
     }
 

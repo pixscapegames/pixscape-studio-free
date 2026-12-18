@@ -21,6 +21,7 @@ import games.pixscape.studio.io.StudioFs;
 import games.pixscape.studio.io.TileAnimationsIO;
 import games.pixscape.studio.model.EntityKind;
 import games.pixscape.studio.service.asset.TiledAnimationImportSupport;
+import games.pixscape.studio.service.asset.TmxTilesetReuse;
 import games.pixscape.studio.service.asset.TilesetAssetImportService;
 import games.pixscape.studio.service.asset.TilesetAssetImportService.*;
 import games.pixscape.studio.service.atlas.SceneAtlasInputService;
@@ -127,21 +128,31 @@ public final class TmxSceneImportService {
     }
 
     ImportAssetsResult importAssets(TmxImportPlan plan, SceneMeta meta) {
+        FileHandle file = projectDir.child(RuntimeFs.FILE_TILE_ANIMATIONS_JSON);
+        var animations = TileAnimationsIO.load(file);
+        int before = animations.animations.size;
+        var result = importAssets(plan, meta, animations, projectDir);
+        if (animations.animations.size != before) {
+            TileAnimationsIO.save(animations, file);
+        }
+        return result;
+    }
+
+    private ImportAssetsResult importAssets(TmxImportPlan plan, SceneMeta meta,
+                                            TileAnimationsMetaDatabase tileAnimationsDb, FileHandle output) {
         Map<Integer, Map<Integer, Integer>> cellLogicalIdsByTileset = new HashMap<>();
         Map<Integer, Map<Integer, Integer>> staticTileAssetIdsByTileset = new HashMap<>();
         Map<Integer, Map<Integer, Integer>> animationIdsByTileset = new HashMap<>();
-        Set<Integer> importedTileAssetIds = new HashSet<>();
+        Set<Integer> importedTileAssetIds = new TreeSet<>();
+        Set<Integer> importedAnimationIds = new TreeSet<>();
         Map<Integer, ImportedImageAsset> imageAssetsBySourceLayer = new HashMap<>();
-        Set<Integer> importedImageAssetIds = new HashSet<>();
+        Set<Integer> importedImageAssetIds = new TreeSet<>();
         int importedTilesetCount = 0;
-        boolean tileAnimationsChanged = false;
-
-        FileHandle tileAnimationsFile = projectDir.child(RuntimeFs.FILE_TILE_ANIMATIONS_JSON);
-        TileAnimationsMetaDatabase tileAnimationsDb = TileAnimationsIO.load(tileAnimationsFile);
-        FileHandle tilesRoot = projectDir.child(StudioFs.DIR_ORIG_TILES);
+        var reuse = new TmxTilesetReuse(assetDb, projectDir, output);
+        FileHandle tilesRoot = output.child(StudioFs.DIR_ORIG_TILES);
         for (TmxTilesetPlan tileset : plan.tilesets()) {
-            TilesetImportResult result;
-            if (tileset.imageCollection()) {
+            TilesetImportResult result = reuse.find(tileset);
+            if (result == null && tileset.imageCollection()) {
                 result = tilesetImportService.importImageCollection(new TilesetImageCollectionImportRequest(
                         tileset.name(),
                         tilesRoot,
@@ -151,7 +162,10 @@ public final class TmxSceneImportService {
                         imageCollectionSources(tileset),
                         collectionProfileSettings(plan.scene(), tileset)
                 ));
-            } else {
+                if (result.importedCount() == 0 && result.tilesetAssetId() > 0) {
+                    throw new IllegalArgumentException("Existing collection provenance differs: " + tileset.name());
+                }
+            } else if (result == null) {
                 FileHandle image = new FileHandle(tileset.resolvedImagePath());
                 result = tilesetImportService.importAtlas(new TilesetAtlasImportRequest(
                         image,
@@ -166,44 +180,27 @@ public final class TmxSceneImportService {
             if (result.tilesetAssetId() <= 0 || result.localTileAssetIds().isEmpty()) {
                 throw new IllegalStateException("Tileset import failed: " + tileset.name());
             }
-            ((TilesetAssetMeta) assetDb.findById(result.tilesetAssetId())).properties = tileset.properties();
-            importedTilesetCount += result.importedCount();
-            Map<Integer, games.pixscape.runtime.property.PropertySet> tileProperties = new HashMap<>();
-            for (TmxTileDefinitionPlan definition : tileset.tileDefinitions())
-                tileProperties.put(definition.localTileId(), definition.properties());
-            games.pixscape.studio.service.asset.TilePropertiesImportSupport.apply(
-                    assetDb, result.localTileAssetIds(), tileProperties);
+            if (result.importedCount() > 0) {
+                reuse.register(tileset, result);
+                importedTilesetCount += result.importedCount();
+            }
             Map<Integer, Integer> cellLogicalIds = new HashMap<>(result.localTileAssetIds());
             staticTileAssetIdsByTileset.put(
                     tileset.planIndex(), Map.copyOf(result.localTileAssetIds()));
-            for (Integer assetId : result.localTileAssetIds().values()) {
-                if (assetId == null || assetId <= 0) continue;
-                importedTileAssetIds.add(assetId);
-                runtimeAvailabilityService.addTiledTile(meta, assetId);
-            }
+            importedTileAssetIds.addAll(result.localTileAssetIds().values());
             Map<Integer, Integer> animationIds = TiledAnimationImportSupport.importTileAnimations(
                     assetDb,
                     tileAnimationsDb,
                     tileset.name(),
                     tileset.tileAnimations(),
-                    result.localTileAssetIds()
+                    result.localTileAssetIds(), true
             );
-            if (!animationIds.isEmpty()) {
-                tileAnimationsChanged = true;
-                for (Map.Entry<Integer, Integer> entry : animationIds.entrySet()) {
-                    if (entry == null || entry.getKey() == null || entry.getValue() == null) continue;
-                    cellLogicalIds.put(entry.getKey(), entry.getValue());
-                    runtimeAvailabilityService.addTiledAnimation(meta, entry.getValue());
-                }
-            }
+            cellLogicalIds.putAll(animationIds);
+            importedAnimationIds.addAll(animationIds.values());
             animationIdsByTileset.put(tileset.planIndex(), Map.copyOf(animationIds));
             cellLogicalIdsByTileset.put(tileset.planIndex(), cellLogicalIds);
         }
-        if (tileAnimationsChanged) {
-            TileAnimationsIO.save(tileAnimationsDb, tileAnimationsFile);
-        }
-
-        FileHandle imagesRoot = projectDir.child(StudioFs.DIR_ORIG_IMAGES);
+        FileHandle imagesRoot = output.child(StudioFs.DIR_ORIG_IMAGES);
         imagesRoot.mkdirs();
         for (TmxLayerPlan layer : plan.layers()) {
             if (!(layer instanceof TmxImageLayerPlan imageLayer)) {
@@ -212,9 +209,13 @@ public final class TmxSceneImportService {
             ImportedImageAsset imageAsset = importImageAsset(imageLayer, imagesRoot);
             imageAssetsBySourceLayer.put(imageLayer.sourceLayerIndex(), imageAsset);
             importedImageAssetIds.add(imageAsset.assetId());
-            runtimeAvailabilityService.addSprite(meta, imageAsset.assetId());
         }
 
+        // Both callers supply fresh metadata. Build each declaration list once for the whole map.
+        var availability = runtimeAvailabilityService.data(meta);
+        availability.spriteAssetIds.addAll(importedImageAssetIds);
+        availability.tiledAnimationIds.addAll(importedAnimationIds);
+        availability.tiledTileAssetIds.addAll(importedTileAssetIds);
         return new ImportAssetsResult(
                 importedTilesetCount,
                 cellLogicalIdsByTileset,
@@ -248,13 +249,16 @@ public final class TmxSceneImportService {
         String extension = source.extension();
         String newName = base + "__a" + meta.id() + (extension == null || extension.isBlank() ? "" : "." + extension);
         FileHandle dst = imagesRoot.child(newName);
-        if (!dst.exists()) {
+        if (meta.sourceRelPath() != null) {
+            FileHandle stored = projectDir.child(meta.sourceRelPath());
+            TmxTilesetReuse.requireSameImage(source, stored.exists() ? stored : dst);
+        } else {
+            if (dst.exists()) {
+                throw new IllegalArgumentException("Image destination already exists: " + dst);
+            }
             source.copyTo(dst);
+            assetDb.updateSourceRelPath(meta.id(), StudioFs.DIR_ORIG_IMAGES + "/" + newName);
         }
-        assetDb.updateSourceRelPath(
-                meta.id(),
-                StudioFs.DIR_ORIG_IMAGES + "/" + newName
-        );
 
         int width = imageLayer.imageWidth() > 0 ? imageLayer.imageWidth() : imageSize.width();
         int height = imageLayer.imageHeight() > 0 ? imageLayer.imageHeight() : imageSize.height();
@@ -273,9 +277,19 @@ public final class TmxSceneImportService {
         world.getMapper(LayerMetaComponent.class).create(sceneLayer).name = plan.scene().proposedSceneName();
         world.getMapper(VisibilityComponent.class).create(sceneLayer).visible = true;
         identityRegistry.ensureStableId(sceneLayer);
+        populateMap(world, identityRegistry, plan, cellLogicalIdsByTileset, staticTileAssetIdsByTileset,
+                animationIdsByTileset, imageAssetsBySourceLayer, sceneTag, plan.scene().proposedSceneName(), 0, 0);
+    }
+
+    private int populateMap(World world, IdentityRegistry identityRegistry, TmxImportPlan plan,
+                            Map<Integer, Map<Integer, Integer>> cellLogicalIdsByTileset,
+                            Map<Integer, Map<Integer, Integer>> staticTileAssetIdsByTileset,
+                            Map<Integer, Map<Integer, Integer>> animationIdsByTileset,
+                            Map<Integer, ImportedImageAsset> imageAssetsBySourceLayer,
+                            String sceneTag, String name, int layerIndex, int rootOrder) {
         TmxScenePlan scene = plan.scene();
         int map = games.pixscape.runtime.tiled.TiledMapHierarchy.createMap(world, identityRegistry,
-                scene.proposedSceneName(), 0, 0, scene.tiledProjection(), scene.tileWidth(),
+                name, layerIndex, rootOrder, scene.tiledProjection(), scene.tileWidth(),
                 scene.tileHeight(), scene.mapWidthCells(), scene.mapHeightCells());
         world.getMapper(EntityMetaComponent.class).create(map).kind = EntityKind.TILED_MAP;
         int order = 0;
@@ -289,7 +303,7 @@ public final class TmxSceneImportService {
             float parallaxX, parallaxY;
             if (layerPlan instanceof TmxTileLayerPlan tileLayer) {
                 layer = world.create();
-                createTileMapComponents(world, layer, 0, tileLayer, scene, sceneTag);
+                createTileMapComponents(world, layer, layerIndex, tileLayer, scene, sceneTag);
                 populateTiles(world, layer, tileLayer, cellLogicalIdsByTileset);
                 kind = TiledMapLayerComponent.Kind.TILE;
                 visible = tileLayer.visible();
@@ -300,7 +314,7 @@ public final class TmxSceneImportService {
                 if (imageAsset == null) {
                     throw new IllegalStateException("Missing imported image asset for layer " + imageLayer.name());
                 }
-                layer = createImageLayerSprite(world, identityRegistry, 0,
+                layer = createImageLayerSprite(world, identityRegistry, layerIndex,
                         scene, imageLayer, imageAsset, sceneTag);
                 kind = TiledMapLayerComponent.Kind.IMAGE;
                 visible = imageLayer.visible();
@@ -310,10 +324,10 @@ public final class TmxSceneImportService {
                 layer = world.create();
                 world.getMapper(GameObjectComponent.class).create(layer);
                 world.getMapper(TransformComponent.class).create(layer).refreshCaches();
-                world.getMapper(EntityIndexComponent.class).create(layer).layerIndex = 0;
+                world.getMapper(EntityIndexComponent.class).create(layer).layerIndex = layerIndex;
                 world.getMapper(EntityMetaComponent.class).create(layer).kind = EntityKind.GAME_OBJECT;
                 identityRegistry.ensureStableId(layer);
-                populateObjects(world, identityRegistry, 0, scene, objectLayer,
+                populateObjects(world, identityRegistry, layerIndex, scene, objectLayer,
                         staticTileAssetIdsByTileset, animationIdsByTileset, sceneTag,
                         stableIdsBySourceObjectId, pendingProperties,
                         world.getMapper(PixscapeIdentityComponent.class).get(layer).stableId);
@@ -336,6 +350,26 @@ public final class TmxSceneImportService {
         }
         finalizeObjectProperties(world, pendingProperties, stableIdsBySourceObjectId);
         world.process();
+        return map;
+    }
+
+    public games.pixscape.studio.service.entitygraph.EntityGraph prepareMap(
+            TmxImportPlan plan, SceneMeta additions, TileAnimationsMetaDatabase animations,
+            FileHandle staging, String tag, String name, int layerIndex, int order) {
+        var assets = importAssets(plan, additions, animations, staging);
+        World detached = new World();
+        IdentityRegistry ids = new IdentityRegistry();
+        try {
+            ids.bind(detached, additions);
+            int root = populateMap(detached, ids, plan, assets.cellLogicalIdsByTileset(),
+                    assets.staticTileAssetIdsByTileset(), assets.animationIdsByTileset(),
+                    assets.imageAssetsBySourceLayer(), tag, name, layerIndex, order);
+            return new games.pixscape.studio.service.entitygraph.EntityGraphCaptureService(detached)
+                    .captureNormalizedClipboard(com.badlogic.gdx.utils.IntArray.with(root));
+        } finally {
+            ids.bind(null, null);
+            detached.dispose();
+        }
     }
 
     private void createTileMapComponents(World world,
