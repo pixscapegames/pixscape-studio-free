@@ -12,6 +12,7 @@ import com.badlogic.gdx.utils.Array;
 import com.badlogic.gdx.utils.ObjectMap;
 import com.kotcrab.vis.ui.widget.VisTable;
 import games.pixscape.studio.PixscapeStudioApplication;
+import games.pixscape.studio.configuration.EditorSettings;
 import games.pixscape.studio.ui.GenericWindow;
 import games.pixscape.studio.ui.GenericWindowListener;
 import games.pixscape.studio.ui.main.RulerActor;
@@ -20,6 +21,8 @@ import games.pixscape.studio.ui.widget.CanvasModeIndicator;
 import games.pixscape.studio.ui.widget.DockSplitPane;
 
 public final class DockManager {
+    private static final int MIN_EDITOR_WIDTH = 240;
+    private static final int MIN_EDITOR_HEIGHT = 160;
 
     // ------------------------------------------------------------------------
     // Layout containers
@@ -86,6 +89,10 @@ public final class DockManager {
         centerRightSplit.setSplitAmount(0.625f);
         rightSplit.setSplitAmount(0.7f);
         rootSplit.setSplitAmount(0.80f);
+        EditorSettings settings = EditorSettings.get();
+        topSplit.keepPanelSize(true, settings.dockLeftWidth);
+        centerRightSplit.keepPanelSize(false, settings.dockRightWidth);
+        rootSplit.keepPanelSize(false, settings.dockAssetsHeight);
 
         rebuildLayout();
     }
@@ -305,6 +312,19 @@ public final class DockManager {
         panelToWindow.clear();
     }
 
+    public void savePanelSizes() {
+        if (!topSplit.isManuallySized() && !centerRightSplit.isManuallySized() && !rootSplit.isManuallySized()) {
+            return;
+        }
+        // Save the targets together: changing only the left width would otherwise
+        // change the nested right split's default width on the next startup.
+        EditorSettings settings = EditorSettings.get();
+        settings.dockLeftWidth = topSplit.getDesiredSize();
+        settings.dockRightWidth = centerRightSplit.getDesiredSize();
+        settings.dockAssetsHeight = rootSplit.getDesiredSize();
+        EditorSettings.save();
+    }
+
     public void dispose() {
         closeAllFloatingWindows();
         modeIndicator.dispose();
@@ -330,6 +350,12 @@ public final class DockManager {
     private void rebuildLayout() {
         int mask = (left.hasChildren() ? 1 : 0) | (rightTop.hasChildren() ? 2 : 0)
                 | (rightBottom.hasChildren() ? 4 : 0) | (bottom.hasChildren() ? 8 : 0);
+        // The left split contains the entire center/right split, including its handle.
+        float rightMin = Math.max(rightTop.getMinWidth(), rightBottom.getMinWidth());
+        float nestedMin = (mask & 6) == 0 ? 0f : rightMin + centerRightSplit.getStyle().handle.getMinWidth();
+        topSplit.setPanelMinimums(left.getMinWidth(), MIN_EDITOR_WIDTH + nestedMin);
+        centerRightSplit.setPanelMinimums(rightMin, MIN_EDITOR_WIDTH);
+        rootSplit.setPanelMinimums(bottom.getMinHeight(), MIN_EDITOR_HEIGHT);
         if (mask == layoutMask) {
             root.invalidateHierarchy();
             return;

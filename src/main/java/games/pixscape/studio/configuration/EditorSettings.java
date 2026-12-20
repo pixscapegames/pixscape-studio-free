@@ -1,6 +1,8 @@
 package games.pixscape.studio.configuration;
 
 import com.badlogic.gdx.utils.Json;
+import com.badlogic.gdx.utils.JsonReader;
+import com.badlogic.gdx.utils.JsonValue;
 
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
@@ -23,6 +25,10 @@ public final class EditorSettings {
 
     public boolean autoRepackAtlases = true;
     public boolean gridOnTop = false;
+    // Logical units. Zero keeps the original first-layout split ratio.
+    public int dockLeftWidth;
+    public int dockRightWidth;
+    public int dockAssetsHeight;
     public com.badlogic.gdx.utils.ObjectMap<String, com.badlogic.gdx.utils.IntArray> hiddenTiledItems =
             new com.badlogic.gdx.utils.ObjectMap<>();
     public String lastProjectPath;
@@ -50,11 +56,23 @@ public final class EditorSettings {
             String jsonStr = Files.readString(file, StandardCharsets.UTF_8);
             Json json = new Json();
             json.setIgnoreUnknownFields(true);
-            EditorSettings loaded = json.fromJson(EditorSettings.class, jsonStr);
+            JsonValue data = new JsonReader().parse(jsonStr);
+            validateDockSize(data, "dockLeftWidth");
+            validateDockSize(data, "dockRightWidth");
+            validateDockSize(data, "dockAssetsHeight");
+            EditorSettings loaded = json.readValue(EditorSettings.class, data);
             INSTANCE = (loaded != null) ? loaded : new EditorSettings();
         } catch (Exception e) {
             // fallback: default settings
             INSTANCE = new EditorSettings();
+        }
+    }
+
+    // Drop corrupt fields individually so one bad size cannot reset unrelated settings.
+    private static void validateDockSize(JsonValue data, String key) {
+        JsonValue size = data.get(key);
+        if (size != null && (!size.isLong() || size.asLong() < 0 || size.asLong() > 65535)) {
+            data.remove(key);
         }
     }
 

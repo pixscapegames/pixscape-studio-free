@@ -46,6 +46,30 @@ import static org.junit.Assume.assumeTrue;
  */
 public class RecentProjectLifecycleGlTest {
     @Test
+    public void dockSizesSurviveProjectSwitchAndNarrowStudioViewport() throws Exception {
+        withStudio((studio, root) -> {
+            var shell = (com.badlogic.gdx.scenes.scene2d.ui.Table) field(studio, "root");
+            var docks = studio.getDockManager();
+            float left = studio.getItemTreePanel().getParent().getWidth();
+            float right = inspector(studio).getParent().getWidth();
+            float assets = studio.getAssetsPanel().getParent().getHeight();
+            for (String name : new String[]{"First", "Second"}) {
+                openProject(studio.getSceneService(), project(studio, root.child(name), name));
+                studio.render();
+                studio.resize(550, 340);
+                shell.validate();
+                assertEquals(550, docks.getRoot().getWidth(), 0);
+                assertTrue(docks.getCenterStack().getWidth() > 0);
+                studio.resize(1000, 700);
+                shell.validate();
+                assertEquals(left, studio.getItemTreePanel().getParent().getWidth(), 0);
+                assertEquals(right, inspector(studio).getParent().getWidth(), 0);
+                assertEquals(assets, studio.getAssetsPanel().getParent().getHeight(), 0);
+            }
+        });
+    }
+
+    @Test
     public void switchingProjectsPreparesParticlesOnlyWithTheIncomingAtlas() throws Exception {
         withStudio((studio, root) -> {
             FileHandle first = particleProject(studio, root.child("first"), "First", "leaf");

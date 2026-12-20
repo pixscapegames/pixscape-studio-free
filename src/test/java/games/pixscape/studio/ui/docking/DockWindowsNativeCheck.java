@@ -40,7 +40,8 @@ public final class DockWindowsNativeCheck extends ApplicationAdapter {
     private int step;
     private int waitingFrames;
     private boolean running = true;
-    private final float[] ratios = new float[4];
+    private float leftWidth, rightWidth, assetsHeight, rightRatio;
+    private int restoredWidth, restoredHeight;
     private String armed;
     private boolean gestureAction;
 
@@ -188,8 +189,11 @@ public final class DockWindowsNativeCheck extends ApplicationAdapter {
                     validateTree(stage.getRoot());
                     for (int i = 0; i < f.splits.length; i++) {
                         resizeByDrag(f.splits[i], i < 2);
-                        ratios[i] = f.splits[i].getSplit();
                     }
+                    leftWidth = f.left.getWidth();
+                    rightWidth = f.rightTop.getWidth();
+                    assetsHeight = f.bottom.getHeight();
+                    rightRatio = f.rightSplit.getSplit();
                     assertDocked(a, f.rightTop);
                     assertDocked(b, f.rightBottom);
                     undock(f.properties);
@@ -256,7 +260,23 @@ public final class DockWindowsNativeCheck extends ApplicationAdapter {
                 assertDocked(b, f.bottom);
                 for (Lwjgl3Window w : windows.values()) assertFalse(((GenericWindow) w.getListener()).containsPanel());
                 assertAllContent();
-                System.out.println("PASS: 10 native resize/dock/undock cycles, simultaneous windows, other-panel hides, close callback, cross-slot redock and stale-window disposal; ratios, content identity/text/toggle, positive visible bounds and hit targets retained.");
+                restoredWidth = Gdx.graphics.getWidth();
+                restoredHeight = Gdx.graphics.getHeight();
+                ((Lwjgl3Graphics) Gdx.graphics).getWindow().maximizeWindow();
+            }
+            case 44 -> {
+                if (stage.getWidth() == restoredWidth && stage.getHeight() == restoredHeight) {
+                    return;
+                }
+                assertDockSizes();
+                ((Lwjgl3Graphics) Gdx.graphics).getWindow().restoreWindow();
+            }
+            case 45 -> {
+                if (stage.getWidth() != restoredWidth || stage.getHeight() != restoredHeight) {
+                    return;
+                }
+                assertDockSizes();
+                System.out.println("PASS: 10 native resize/dock/undock cycles, maximize/restore, simultaneous windows, other-panel hides, close callback, cross-slot redock and stale-window disposal. Dock sizes, content identity/text/toggle, positive visible bounds and hit targets retained.");
                 status.setText("PASS - 10 native cycles + close callback/dispose. Use buttons to inspect manually.");
                 windows.clear();
                 running = false;
@@ -265,8 +285,22 @@ public final class DockWindowsNativeCheck extends ApplicationAdapter {
             default -> throw new AssertionError("Unexpected step " + step);
         }
         step++;
-        for (int i = 0; i < f.splits.length; i++) assertEquals(ratios[i], f.splits[i].getSplit(), 0);
+        assertDockSizes();
         waitingFrames = 0;
+    }
+
+    private void assertDockSizes() {
+        validateTree(stage.getRoot());
+        assertEquals(rightRatio, f.rightSplit.getSplit(), 0);
+        if (f.left.hasChildren()) {
+            assertEquals(leftWidth, f.left.getWidth(), 0);
+        }
+        if (f.rightTop.hasChildren()) {
+            assertEquals(rightWidth, f.rightTop.getWidth(), 0);
+        }
+        if (f.bottom.hasChildren()) {
+            assertEquals(assetsHeight, f.bottom.getHeight(), 0);
+        }
     }
 
     private void resizeByDrag(DockSplitPane split, boolean horizontal) {
@@ -278,7 +312,9 @@ public final class DockWindowsNativeCheck extends ApplicationAdapter {
         stage.stageToScreenCoordinates(p);
         float before = split.getSplit();
         assertTrue(stage.touchDown(Math.round(p.x), Math.round(p.y), 0, 0));
-        assertTrue(stage.touchDragged(Math.round(p.x) + (horizontal ? 12 : 0), Math.round(p.y) + (horizontal ? 0 : 8), 0));
+        int direction = step % 8 == 0 ? 1 : -1;
+        assertTrue(stage.touchDragged(Math.round(p.x) + (horizontal ? 12 * direction : 0),
+                Math.round(p.y) + (horizontal ? 0 : 8 * direction), 0));
         assertTrue(stage.touchUp(Math.round(p.x), Math.round(p.y), 0, 0));
         assertNotEquals(before, split.getSplit(), .00001f);
         validateTree(stage.getRoot());

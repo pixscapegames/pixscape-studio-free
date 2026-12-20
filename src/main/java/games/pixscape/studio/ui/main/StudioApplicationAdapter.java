@@ -389,11 +389,12 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
 
         root.setFillParent(true);
         root.top().left();
-        root.add(topMenuBar.getTable()).growX().row();
-        root.add(toolBar).height(ToolBar.HEIGHT).growX().row();
+        // A wide toolbar must not force the shared dock column beyond the viewport.
+        root.add(topMenuBar.getTable()).minWidth(0).growX().row();
+        root.add(toolBar).height(ToolBar.HEIGHT).minWidth(0).growX().row();
 
         root.add(frame).grow().row();
-        root.add(bottomMenuBar).height(BottomMenuBar.HEIGHT).growX().row();
+        root.add(bottomMenuBar).height(BottomMenuBar.HEIGHT).minWidth(0).growX().row();
 
         uiStage.addActor(root);
 
@@ -1291,6 +1292,7 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
             canvasModeControls = null;
         }
         if (dockManager != null) {
+            dockManager.savePanelSizes();
             dockManager.dispose();
         }
         if (canvas != null) {
