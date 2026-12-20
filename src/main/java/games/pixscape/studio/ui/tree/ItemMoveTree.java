@@ -2,6 +2,8 @@ package games.pixscape.studio.ui.tree;
 
 import com.badlogic.gdx.graphics.g2d.Batch;
 import com.badlogic.gdx.math.Rectangle;
+import com.badlogic.gdx.scenes.scene2d.utils.Drawable;
+import com.kotcrab.vis.ui.VisUI;
 
 import java.util.List;
 
@@ -13,6 +15,8 @@ final class ItemMoveTree extends IdVisTree {
     }
 
     private List<Row> preview;
+    private Row previewParent;
+    private final Drawable white = VisUI.getSkin().getDrawable("white");
     private boolean muted;
     private Rectangle culling;
     private final java.util.ArrayList<EntityNode> visibleNodes = new java.util.ArrayList<>();
@@ -38,9 +42,14 @@ final class ItemMoveTree extends IdVisTree {
         return visibleNodes;
     }
 
-    void preview(List<Row> rows) {
+    void preview(List<Row> rows, Row parent) {
         preview = rows;
+        previewParent = parent;
         muted = false;
+    }
+
+    Row previewParent() {
+        return previewParent;
     }
 
     void muteGhosts(boolean muted) {
@@ -121,6 +130,14 @@ final class ItemMoveTree extends IdVisTree {
             if (row.ghost() || getSelection().contains(node)) {
                 batch.setColor(1, 1, 1, alpha);
                 if (getStyle().selection != null) getStyle().selection.draw(batch, getX(), y, getWidth(), row.height());
+            }
+            if (row == previewParent) {
+                // Keep the accent at the viewport edge, outside the label and toggle.
+                float strength = muted ? .40f : 1f;
+                batch.setColor(.32f, .90f, .77f, alpha * strength * .16f);
+                white.draw(batch, getX(), y, getWidth(), row.height());
+                batch.setColor(.39f, .94f, .82f, alpha * strength);
+                white.draw(batch, getX() + (culling == null ? 0 : culling.x), y + 1, 3, row.height() - 2);
             }
             if (!row.ghost() && node.getChildren().size > 0) {
                 var toggle = node.isExpanded() ? getStyle().minus : getStyle().plus;

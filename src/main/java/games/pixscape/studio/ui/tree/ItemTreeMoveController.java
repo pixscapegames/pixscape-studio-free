@@ -16,11 +16,15 @@ import games.pixscape.studio.ui.modal.LightingConversionDialog;
 import games.pixscape.studio.ui.main.StudioApplicationAdapter;
 
 import java.util.*;
+import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
 
 /**
  * Items-only gesture ownership. Business compatibility and normalization belong to preparation.
  */
 final class ItemTreeMoveController {
+    private static final long AUTO_EXPAND_DELAY_MS = 500;
+
     private enum Zone {
         BEFORE, INSIDE, AFTER
     }
@@ -44,6 +48,9 @@ final class ItemTreeMoveController {
     // A refused hover can leave a projection on screen, but never a command to execute.
     private Hover candidate, displayed;
     private ItemMovePreparation.Prepared prepared;
+    private LongSupplier nanoTime = System::nanoTime;
+    private ItemMoveTree.Row pendingExpansion;
+    private long hoverStarted;
     private EntityNode pressed;
     private float lastY = Float.NaN, lastScroll, projectedY;
     private float viewportWidth, viewportHeight;
@@ -99,6 +106,7 @@ final class ItemTreeMoveController {
                     return;
                 }
                 var visible = displayed;
+                pendingExpansion = null;
                 pointer.set(event.getStageX(), event.getStageY());
                 update(0);
                 var plan = prepared;
@@ -193,7 +201,8 @@ final class ItemTreeMoveController {
         candidate = null;
         displayed = null;
         prepared = null;
-        tree.preview(null);
+        pendingExpansion = null;
+        tree.preview(null, null);
         feedback.setText("");
         lastY = Float.NaN;
     }
@@ -239,12 +248,14 @@ final class ItemTreeMoveController {
         }
         // Projection changes must not retarget a stationary pointer. Edge scrolling still
         // invalidates this hit test; history/context validity is checked above on every act.
-        if (pointer.y == lastY && scroll.getVisualScrollY() == lastScroll) {
-            return;
+        if (pointer.y != lastY || scroll.getVisualScrollY() != lastScroll) {
+            lastY = pointer.y;
+            lastScroll = scroll.getVisualScrollY();
+            updateDestination(tree.stageToLocalCoordinates(local.set(pointer)).y);
         }
-        lastY = pointer.y;
-        lastScroll = scroll.getVisualScrollY();
-        updateDestination(tree.stageToLocalCoordinates(local.set(pointer)).y);
+        if (pendingExpansion != null) {
+            updateExpansion();
+        }
     }
 
     private void updateDestination(float y) {
@@ -255,8 +266,13 @@ final class ItemTreeMoveController {
             } else if (row.ghost()) {
                 // A ghost denotes the displayed slot, not the underlying actor.
                 hover(displayed.node(), displayed.zone(), row.top(), y);
+                // Projecting the sources can place a ghost under the original pointer.
+                // A deliberate move onto the ghost may drop, but cannot open the group.
+                if (Math.abs(y - projectedY) > ItemMoveTree.tolerance(row.height())) {
+                    pendingExpansion = null;
+                }
             } else {
-                hover(row.node(), zone(row.node(), (row.top() - y) / row.height()), row.top(), y);
+                hoverRow(row.node(), (row.top() - y) / row.height(), row.top(), y);
             }
             return;
         }
@@ -266,7 +282,57 @@ final class ItemTreeMoveController {
             return;
         }
         float top = node.getActor().getTop();
-        hover(node, zone(node, (top - y) / node.getActor().getHeight()), top + tree.getYSpacing() / 2, y);
+        hoverRow(node, (top - y) / node.getActor().getHeight(), top + tree.getYSpacing() / 2, y);
+    }
+
+    private void hoverRow(EntityNode node, float fraction, float hitTop, float y) {
+        Zone zone = zone(node, fraction);
+        hover(node, zone, hitTop, y);
+        if (prepared == null) {
+            return;
+        }
+        var parent = tree.previewParent();
+        if (pendingExpansion == parent) {
+            return; // Spatial hysteresis kept the same insertion active.
+        }
+        pendingExpansion = null;
+        if (zone == Zone.INSIDE && node == parent.node() && !node.isExpanded() && node.getChildren().notEmpty()) {
+            pendingExpansion = parent;
+            hoverStarted = nanoTime.getAsLong();
+        }
+    }
+
+    private void updateExpansion() {
+        var row = pendingExpansion;
+        EntityNode node = row.node();
+        if (!node.isExpanded()
+                && nanoTime.getAsLong() - hoverStarted < TimeUnit.MILLISECONDS.toNanos(AUTO_EXPAND_DELAY_MS)) {
+            return;
+        }
+        pendingExpansion = null;
+        if (node.getActor().getStage() != stage || node.getChildren().isEmpty()) {
+            cancel();
+            return;
+        }
+        // Check the slot again at the expansion boundary. Keep the original command and
+        // its execution guards, even if the group was opened independently.
+        var current = resolve(node, Zone.INSIDE);
+        if (current.move() == null) {
+            refuse(current.message());
+            return;
+        }
+        if (!current.move().destination().equals(prepared.destination())) {
+            cancel();
+            return;
+        }
+        float top = tree.localToStageCoordinates(local.set(0, row.top())).y;
+        if (!node.isExpanded()) {
+            node.setExpanded(true);
+        }
+        scroll.validate();
+        tree.validate();
+        lastScroll = scroll.getVisualScrollY();
+        showPreview(node, top);
     }
 
     private void hover(EntityNode node, Zone zone, float hitTop, float y) {
@@ -337,6 +403,7 @@ final class ItemTreeMoveController {
     }
 
     private void refuse(String message) {
+        pendingExpansion = null;
         prepared = null;
         tree.muteGhosts(true);
         feedback.setText(message);
@@ -364,23 +431,27 @@ final class ItemTreeMoveController {
     }
 
     private void showPreview(EntityNode hit, float hitStageY) {
-        int parent = prepared.destination().parentStableId();
-        EntityNode destinationParent = nodes.get(parent == 0 ? prepared.destination().layerStableId() : parent);
-        // Explicit center hover opens the destination immediately.
-        if (!destinationParent.isExpanded()) {
-            destinationParent.setExpanded(true);
-            tree.invalidate();
-            tree.validate();
-            scroll.layout();
-            lastScroll = scroll.getVisualScrollY();
+        var destination = prepared.destination();
+        int parent = destination.parentStableId();
+        EntityNode destinationParent = nodes.get(parent == 0 ? destination.layerStableId() : parent);
+        if (destinationParent == null) {
+            cancel();
+            return;
         }
         projectedY = tree.stageToLocalCoordinates(local.set(pointer)).y;
         List<ItemMoveTree.Row> rows = new ArrayList<>();
         Set<Integer> moving = new HashSet<>(prepared.sources());
-        var group = new ItemMovePreparation.Group(parent == 0 ? prepared.destination().layerStableId() : 0, parent);
-        var order = prepared.orders().stream().filter(o -> o.group().equals(group)).findFirst().orElseThrow();
-        List<Integer> following = order.after().subList(prepared.destination().insertionIndex() + prepared.sources().size(), order.after().size());
-        EntityNode anchor = following.isEmpty() ? null : nodes.get(following.getFirst());
+        // A closed parent's first child is hidden. Reserve the insertion immediately
+        // below the parent until its real children become visible.
+        EntityNode anchor = null;
+        if (destinationParent.isExpanded()) {
+            var group = new ItemMovePreparation.Group(parent == 0 ? destination.layerStableId() : 0, parent);
+            var order = prepared.orders().stream().filter(o -> o.group().equals(group)).findFirst().orElseThrow();
+            int following = destination.insertionIndex() + prepared.sources().size();
+            if (following < order.after().size()) {
+                anchor = nodes.get(order.after().get(following));
+            }
+        }
         for (EntityNode root : tree.getRootNodes()) {
             project(root, 0, moving, destinationParent, anchor, rows);
         }
@@ -398,12 +469,21 @@ final class ItemTreeMoveController {
         // of pulling it away from the pointer. Use only the space freed within the original
         // content extent: scrolling stays bounded and every remaining row stays reachable.
         top += Math.max(contentBottom - bottom, Math.min(0, desiredTop - anchorTop));
-        List<ItemMoveTree.Row> positioned = new ArrayList<>();
-        for (var row : rows) {
-            positioned.add(new ItemMoveTree.Row(row.node(), row.depth(), row.ghost(), top, row.height()));
+        ItemMoveTree.Row parentRow = null;
+        for (int i = 0; i < rows.size(); i++) {
+            var row = rows.get(i);
+            var placed = new ItemMoveTree.Row(row.node(), row.depth(), row.ghost(), top, row.height());
+            rows.set(i, placed);
+            if (row.node() == destinationParent) {
+                parentRow = placed;
+            }
             top -= row.height();
         }
-        tree.preview(List.copyOf(positioned));
+        if (parentRow == null) {
+            cancel();
+            return;
+        }
+        tree.preview(List.copyOf(rows), parentRow);
     }
 
     private void project(EntityNode node, int depth, Set<Integer> moving, EntityNode parent, EntityNode anchor, List<ItemMoveTree.Row> rows) {
