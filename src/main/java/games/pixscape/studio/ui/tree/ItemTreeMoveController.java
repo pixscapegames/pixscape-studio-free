@@ -6,9 +6,7 @@ import com.badlogic.gdx.scenes.scene2d.*;
 import com.badlogic.gdx.scenes.scene2d.ui.Button;
 import com.badlogic.gdx.scenes.scene2d.utils.ClickListener;
 import com.badlogic.gdx.scenes.scene2d.utils.DragListener;
-import com.kotcrab.vis.ui.widget.VisLabel;
 import com.kotcrab.vis.ui.widget.VisScrollPane;
-import com.kotcrab.vis.ui.widget.VisTable;
 import games.pixscape.studio.document.SceneEditorDocument;
 import games.pixscape.studio.history.commands.ItemMovePreparation;
 import games.pixscape.studio.history.commands.SpatialLightingTransaction;
@@ -29,7 +27,7 @@ final class ItemTreeMoveController {
         BEFORE, INSIDE, AFTER
     }
 
-    private record Hover(EntityNode node, Zone zone, ItemMovePreparation.Prepared move, String message) {
+    private record Hover(EntityNode node, Zone zone, ItemMovePreparation.Prepared move) {
         boolean matches(EntityNode other, Zone position) {
             return node == other && zone == position;
         }
@@ -38,7 +36,6 @@ final class ItemTreeMoveController {
     private final StudioApplicationAdapter app;
     private final ItemMoveTree tree;
     private final VisScrollPane scroll;
-    private final VisLabel feedback;
     private final Vector2 pointer = new Vector2(), local = new Vector2();
     private final Map<Integer, EntityNode> nodes = new HashMap<>();
     private SceneEditorDocument document;
@@ -64,11 +61,10 @@ final class ItemTreeMoveController {
         }
     };
 
-    ItemTreeMoveController(StudioApplicationAdapter app, ItemMoveTree tree, VisScrollPane scroll, VisLabel feedback) {
+    ItemTreeMoveController(StudioApplicationAdapter app, ItemMoveTree tree, VisScrollPane scroll) {
         this.app = app;
         this.tree = tree;
         this.scroll = scroll;
-        this.feedback = feedback;
         tree.addCaptureListener(new DragListener() {
             {
                 setTapSquareSize(4);
@@ -149,7 +145,6 @@ final class ItemTreeMoveController {
             return;
         }
         if (!(app.getEditorDocumentManager().activeDocument() instanceof SceneEditorDocument scene)) return;
-        feedbackHeight(18);
         document = scene;
         stage = tree.getStage();
         viewportWidth = scroll.getWidth();
@@ -194,7 +189,6 @@ final class ItemTreeMoveController {
         stage = null;
         sources = null;
         nodes.clear();
-        feedbackHeight(0);
     }
 
     private void clearPreview() {
@@ -203,18 +197,7 @@ final class ItemTreeMoveController {
         prepared = null;
         pendingExpansion = null;
         tree.preview(null, null);
-        feedback.setText("");
         lastY = Float.NaN;
-    }
-
-    private void feedbackHeight(float height) {
-        if (!(feedback.getParent() instanceof VisTable parent)) return;
-        var cell = parent.getCell(feedback);
-        if (cell.getPrefHeight() == height) return;
-        cell.height(height);
-        parent.invalidateHierarchy();
-        parent.validate();
-        scroll.validate();
     }
 
     void update(float delta) {
@@ -318,7 +301,7 @@ final class ItemTreeMoveController {
         // its execution guards, even if the group was opened independently.
         var current = resolve(node, Zone.INSIDE);
         if (current.move() == null) {
-            refuse(current.message());
+            refuse();
             return;
         }
         if (!current.move().destination().equals(prepared.destination())) {
@@ -350,7 +333,7 @@ final class ItemTreeMoveController {
             candidate = resolve(node, zone);
         }
         if (candidate.move() == null) {
-            refuse(candidate.message());
+            refuse();
             return;
         }
         if (prepared != null && nearDisplayedSlot(y, node.getActor().getHeight() + tree.getYSpacing())) {
@@ -371,7 +354,6 @@ final class ItemTreeMoveController {
         candidate = null;
         prepared = displayed.move();
         tree.muteGhosts(false);
-        feedback.setText(displayed.message());
         if (!sameSlot) {
             showPreview(node, tree.localToStageCoordinates(local.set(0, hitTop)).y);
         }
@@ -399,20 +381,19 @@ final class ItemTreeMoveController {
 
     private void noTarget() {
         candidate = null;
-        refuse("Drop on an item or layer");
+        refuse();
     }
 
-    private void refuse(String message) {
+    private void refuse() {
         pendingExpansion = null;
         prepared = null;
         tree.muteGhosts(true);
-        feedback.setText(message);
     }
 
     private Hover resolve(EntityNode node, Zone zone) {
         EntityNode parent = zone == Zone.INSIDE ? node : (EntityNode) node.getParent();
         if (parent == null) {
-            return new Hover(node, zone, null, "Drop inside a layer");
+            return new Hover(node, zone, null);
         }
         var context = document.context();
         var ids = context.identityRegistry();
@@ -421,13 +402,7 @@ final class ItemTreeMoveController {
         int anchor = zone == Zone.INSIDE ? 0 : ids.getStableId(node.getEntityId());
         var result = ItemMovePreparation.prepareDrop(document, sources, ids.getStableId(layer),
                 parentId, anchor, zone == Zone.AFTER);
-        String prefix = switch (zone) {
-            case INSIDE -> "Inside ";
-            case BEFORE -> "Before ";
-            case AFTER -> "After ";
-        };
-        return new Hover(node, zone, result.move(),
-                result.accepted() ? prefix + node.getLabel().getText() : result.refusal());
+        return new Hover(node, zone, result.move());
     }
 
     private void showPreview(EntityNode hit, float hitStageY) {

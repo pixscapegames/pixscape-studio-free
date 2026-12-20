@@ -472,17 +472,24 @@ public class ItemsPanelDragGlTest {
             settle(studio);
             int cursor = context.historyManager().getCursor();
             Vector2 inside = point(studio, tree.findNode(target), .5f);
+            var viewport = viewport(studio);
             begin(studio, source, inside);
             assertEquals(ids.getStableId(target), plan(studio).destination().parentStableId());
+            assertEquals(viewport, viewport(studio));
             Object projection = field(tree, "preview");
             Vector2 lockedPoint = displayedPoint(studio, tree.findNode(locked), .5f);
             drag(studio, lockedPoint);
             assertNull(plan(studio));
             assertSame(projection, field(tree, "preview"));
             assertEquals(true, field(tree, "muted"));
-            var feedback = (com.kotcrab.vis.ui.widget.VisLabel) field(field(studio.getItemTreePanel(), "itemMoves"), "feedback");
-            assertTrue(feedback.getText().toString().toLowerCase(java.util.Locale.ROOT).contains("locked"));
+            settle(studio);
+            assertEquals(viewport, viewport(studio));
+            var refused = ItemMovePreparation.prepareDrop(studio.getEditorDocumentManager().activeDocument(),
+                    List.of(ids.getStableId(source)), ids.getStableId(locked), 0, 0, false);
+            assertFalse(refused.accepted());
+            assertTrue(refused.refusal().toLowerCase(java.util.Locale.ROOT).contains("locked"));
             release(studio, lockedPoint);
+            assertEquals(viewport, viewport(studio));
             assertEquals(cursor, context.historyManager().getCursor());
             assertEquals(0, parent(studio, source));
             assertNull(field(tree, "preview"));
@@ -821,7 +828,7 @@ public class ItemsPanelDragGlTest {
     }
 
     @Test
-    public void expansionRequiresContinuousInsideHoverAndNeverRunsFromRetainedFeedback() throws Exception {
+    public void expansionRequiresContinuousInsideHoverAndNeverRunsFromRetainedPreview() throws Exception {
         withStudio(900, (studio, root) -> {
             open(studio, project(studio, root.child("hover-reset")));
             var clock = new HoverClock(studio);
@@ -1184,10 +1191,9 @@ public class ItemsPanelDragGlTest {
             settle(studio);
             int cursor = context.historyManager().getCursor();
             Vector2 edge = studio.getUiStage().stageToScreenCoordinates(scroll.localToStageCoordinates(new Vector2(scroll.getWidth() * .5f, 12)));
+            var viewport = viewport(studio);
             begin(studio, source, edge);
-            // Feedback reserves space only during a gesture; target the now-visible scroll edge.
-            edge = studio.getUiStage().stageToScreenCoordinates(scroll.localToStageCoordinates(new Vector2(scroll.getWidth() * .5f, 12)));
-            drag(studio, edge);
+            assertEquals(viewport, viewport(studio));
             screenshot(studio, "items-scroll-start");
             var firstDrop = plan(studio);
             assertNotNull(firstDrop);
@@ -1219,6 +1225,7 @@ public class ItemsPanelDragGlTest {
             for (int i = 0; i < 20; i++) studio.getUiStage().act(.02f);
             assertEquals(stopped, scroll.getScrollY(), 0f);
             release(studio, outside);
+            assertEquals(viewport, viewport(studio));
             assertEquals(cursor, context.historyManager().getCursor());
             scroll.setScrollY(0);
             scroll.updateVisualScroll();
@@ -1260,19 +1267,22 @@ public class ItemsPanelDragGlTest {
             click(studio, blue);
             var content = (com.kotcrab.vis.ui.widget.VisTable) field(studio.getItemTreePanel(), "worldContent");
             var scroll = (ScrollPane) field(studio.getItemTreePanel(), "scroller");
-            var feedback = (Actor) field(field(studio.getItemTreePanel(), "itemMoves"), "feedback");
-            assertEquals("Visibility gutter, tree and transient DnD feedback", 3, content.getChildren().size);
-            assertEquals(0f, feedback.getHeight(), 0f);
+            assertEquals("Only the tree and its visibility gutter", 2, content.getChildren().size);
             assertEquals("The tree reaches the bottom without an empty toolbar/status strip", content.getPadBottom(), scroll.getY(), .01f);
             var context = studio.getSceneEditorContext();
             int cursor = context.historyManager().getCursor();
             screenshot(studio, "items-canvas-before");
+            var viewport = viewport(studio);
+            float layerY = point(studio, tree(studio).getRootNodes().first(), .5f).y;
             Vector2 end = point(studio, tree(studio).findNode(red), .08f);
             begin(studio, blue, end);
-            assertTrue(feedback.getHeight() > 0);
+            assertEquals(viewport, viewport(studio));
             screenshot(studio, "items-canvas-ghost");
+            assertEquals(viewport, viewport(studio));
+            assertEquals(layerY, displayedPoint(studio, tree(studio).getRootNodes().first(), .5f).y, 0f);
             release(studio, end);
-            assertEquals(0f, feedback.getHeight(), 0f);
+            assertEquals(viewport, viewport(studio));
+            assertEquals(layerY, point(studio, tree(studio).getRootNodes().first(), .5f).y, 0f);
             assertEquals(content.getPadBottom(), scroll.getY(), .01f);
             assertEquals(cursor + 1, context.historyManager().getCursor());
             var indices = context.world().getMapper(EntityIndexComponent.class);
@@ -1783,6 +1793,15 @@ public class ItemsPanelDragGlTest {
 
     private static IdVisTree tree(StudioApplicationAdapter studio) throws Exception {
         return (IdVisTree) field(studio.getItemTreePanel(), "tree");
+    }
+
+    private record TreeViewport(float bottom, float height, float visibleHeight, float treeY) {
+    }
+
+    private static TreeViewport viewport(StudioApplicationAdapter studio) throws Exception {
+        var scroll = (ScrollPane) field(studio.getItemTreePanel(), "scroller");
+        return new TreeViewport(scroll.localToStageCoordinates(new Vector2()).y, scroll.getHeight(),
+                scroll.getScrollHeight(), tree(studio).localToStageCoordinates(new Vector2()).y);
     }
 
     private static int parentAccent(StudioApplicationAdapter studio) throws Exception {
