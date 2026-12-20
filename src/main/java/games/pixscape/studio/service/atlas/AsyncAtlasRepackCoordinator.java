@@ -161,6 +161,13 @@ public final class AsyncAtlasRepackCoordinator<T extends AutoCloseable> {
         launchAsyncPack();
     }
 
+    /** Interactive demand promotes only the queued generation, without restarting a running pack. */
+    public synchronized void startPendingNow() {
+        if (!disposed && asyncPackRequested && !asyncPackRunning) {
+            launchAsyncPack();
+        }
+    }
+
     public synchronized Prepared<T> pollReadyAsyncPack() {
         if (!asyncPackReady || readyPrepared == null) return null;
 

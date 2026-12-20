@@ -3,14 +3,7 @@ package games.pixscape.studio.ui.main;
 import com.badlogic.gdx.files.FileHandle;
 import com.badlogic.gdx.graphics.OrthographicCamera;
 import com.badlogic.gdx.math.Rectangle;
-import games.pixscape.runtime.hud.HudScreenAsset;
-import games.pixscape.runtime.hud.document.HudDocumentV1;
-import games.pixscape.runtime.hud.document.HudNode;
-import games.pixscape.runtime.hud.document.HudNodeKind;
 import games.pixscape.studio.configuration.ProjectConfig;
-import games.pixscape.studio.document.EditorDocumentManager;
-import games.pixscape.studio.document.HudScreenEditorDocument;
-import games.pixscape.studio.service.hud.HudDocumentPersistenceService;
 import org.junit.Test;
 
 import java.util.ArrayList;
@@ -38,27 +31,6 @@ public class SceneHudCompositionRendererTest {
         assertEquals("project", association.projectRoot());
         assertEquals(sceneTag, association.sceneTag());
         assertEquals("hud/status", association.screenId());
-    }
-
-    @Test
-    public void openHudDocumentIsTheAuthoritativeCompositionSource() {
-        EditorDocumentManager documents = new EditorDocumentManager();
-        HudScreenAsset asset = new HudScreenAsset();
-        asset.documentId = "hud/status.json";
-        HudDocumentV1 original = new HudDocumentV1(new HudNode("root", HudNodeKind.GROUP));
-        HudScreenEditorDocument open = documents.openHudScreen(
-                new HudScreenEditorDocument("hud/status", "Status", asset, original));
-        open.editSession().edit("Unsaved HUD", ignored ->
-                new HudDocumentV1(new HudNode("unsaved-root", HudNodeKind.GROUP)));
-        HudDocumentPersistenceService diskMustNotBeRead = new HudDocumentPersistenceService();
-
-        HudDocumentPersistenceService.Loaded loaded =
-                SceneHudCompositionRenderer.loadAuthoritative(
-                        new FileHandle("project"), "hud/status", documents, diskMustNotBeRead);
-
-        assertEquals(open.asset().documentId, loaded.asset().documentId);
-        assertEquals("unsaved-root", loaded.document().root.id);
-        assertTrue(open.isDirty());
     }
 
     @Test
@@ -123,7 +95,7 @@ public class SceneHudCompositionRendererTest {
 
         association.set(association("scene-b", "hud/b"));
         renderer.render("scene-b", canvas, 0f);
-        assertTrue(first.closed);
+        assertFalse(first.closed);
         assertEquals(2, first.draws);
 
         fail.set(false);
@@ -133,9 +105,12 @@ public class SceneHudCompositionRendererTest {
         assertEquals(1, second.draws);
 
         association.set(null);
+        renderer.associationChanged("scene-b");
         renderer.render("scene-b", canvas, 0f);
         assertTrue(second.closed);
         assertEquals(1, second.draws);
+        renderer.close();
+        assertTrue(first.closed && second.closed);
     }
 
     @Test
@@ -166,12 +141,108 @@ public class SceneHudCompositionRendererTest {
 
         association.set(association("scene-a", "hud/a"));
         renderer.render("scene-a", canvas, 0f);
-        FakeView restoredSceneA = views.get(2);
-        assertEquals(0, restoredSceneA.draws);
+        assertEquals(2, views.size());
+        assertEquals(1, sceneA.draws);
         renderer.setVisible("scene-a", true);
         renderer.render("scene-a", canvas, 0f);
-        assertEquals(1, restoredSceneA.draws);
+        assertEquals(2, sceneA.draws);
         renderer.close();
+    }
+
+    @Test
+    public void rapidSwitchDrawsOnlyTheSelectedViewAndEvictsLeastRecentlyUsed() {
+        var target = new AtomicReference<SceneHudCompositionRenderer.Association>();
+        var prep = new FakePreparation();
+        List<FakeView> views = new ArrayList<>();
+        Rectangle bounds = new Rectangle(10, 20, 640, 480);
+        try (var renderer = renderer(target, prep, views, new AtomicBoolean(), new ArrayList<>())) {
+            for (int i = 0; i < 60; i++) {
+                String tag = i % 2 == 0 ? "a" : "b";
+                prep.generations.put(tag, 1L);
+                target.set(association(tag, "hud/" + tag));
+                renderer.render(tag, bounds, 0);
+                assertEquals(i / 2 + 1, views.get(i % 2).draws);
+                assertEquals(i + 1, views.stream().mapToInt(view -> view.draws).sum());
+            }
+            assertEquals(2, views.size());
+            for (String tag : List.of("c", "a", "d")) {
+                prep.generations.put(tag, 1L);
+                target.set(association(tag, "hud/" + tag));
+                renderer.render(tag, bounds, 0);
+            }
+            assertFalse(views.get(0).closed);
+            assertTrue(views.get(1).closed);
+            renderer.releaseScene("a");
+            assertTrue(views.get(0).closed);
+            renderer.onProjectChanging();
+            assertTrue(views.stream().allMatch(view -> view.closed));
+        }
+    }
+
+    @Test
+    public void sharedViewKeepsSeparateVisibilityAndLivesUntilLastSceneCloses() {
+        var target = new AtomicReference<>(association("a", "hud/shared"));
+        var prep = new FakePreparation();
+        prep.generations.put("a", 1L);
+        prep.sharedSource = "a";
+        List<FakeView> views = new ArrayList<>();
+        Rectangle bounds = new Rectangle(10, 20, 640, 480);
+        try (var renderer = renderer(target, prep, views, new AtomicBoolean(), new ArrayList<>())) {
+            renderer.render("a", bounds, 0);
+            renderer.setVisible("a", false);
+            target.set(association("b", "hud/shared"));
+            renderer.render("b", bounds, 0);
+            assertEquals(1, views.size());
+            assertEquals(2, views.get(0).draws);
+            renderer.releaseScene("a");
+            assertFalse(views.get(0).closed);
+            renderer.releaseScene("b");
+            assertTrue(views.get(0).closed);
+        }
+    }
+
+    @Test
+    public void reassociationInvalidatesSharedSourceAndNeverDrawsOldContent() {
+        var target = new AtomicReference<>(association("a", "hud/shared"));
+        var prep = new FakePreparation();
+        prep.generations.put("a", 1L);
+        prep.sharedSource = "a";
+        List<FakeView> views = new ArrayList<>();
+        Rectangle bounds = new Rectangle(10, 20, 640, 480);
+        try (var renderer = renderer(target, prep, views, new AtomicBoolean(), new ArrayList<>())) {
+            renderer.render("a", bounds, 0);
+            target.set(association("b", "hud/shared"));
+            renderer.render("b", bounds, 0);
+            renderer.associationChanged("a");
+            prep.sharedSource = null;
+            renderer.render("b", bounds, 0);
+            assertTrue(views.getFirst().closed);
+            assertEquals(2, views.getFirst().draws);
+            prep.generations.put("b", 1L);
+            renderer.render("b", bounds, 0);
+            assertEquals(1, views.getLast().draws);
+        }
+    }
+
+    @Test
+    public void returningFromHudEditingWaitsOnlyForTheActualReplacementGeneration() {
+        var target = new AtomicReference<>(association("scene", "hud/main"));
+        var prep = new FakePreparation();
+        prep.generations.put("scene", 1L);
+        List<FakeView> views = new ArrayList<>();
+        Rectangle bounds = new Rectangle(10, 20, 640, 480);
+        try (var renderer = renderer(target, prep, views, new AtomicBoolean(), new ArrayList<>())) {
+            renderer.render("scene", bounds, 0);
+            renderer.suspend();
+            prep.generations.put("scene", 0L);
+            renderer.render("scene", bounds, 0);
+            assertEquals(1, views.getFirst().draws);
+            assertEquals(List.of("scene", "scene"), prep.requests);
+            prep.generations.put("scene", 2L);
+            renderer.render("scene", bounds, 0);
+            assertTrue(views.getFirst().closed);
+            assertEquals(1, views.getLast().draws);
+        }
     }
 
     @Test
@@ -239,18 +310,21 @@ public class SceneHudCompositionRendererTest {
         private final Map<String, Long> resourceGenerations = new HashMap<>();
 
         @Override
-        public void ensureSceneRequested(String sceneTag) {
+        public String requestPreview(String sceneTag, String screenId) {
             requests.add(sceneTag);
+            return sharedSource == null ? sceneTag : sharedSource;
         }
 
+        private String sharedSource;
+
         @Override
-        public long publishedGeneration(String sceneTag) {
+        public long previewGeneration(String sceneTag, String screenId) {
             return generations.getOrDefault(sceneTag, 0L);
         }
 
         @Override
         public long resourceGeneration(String sceneTag) {
-            return resourceGenerations.getOrDefault(sceneTag, publishedGeneration(sceneTag));
+            return resourceGenerations.getOrDefault(sceneTag, generations.getOrDefault(sceneTag, 0L));
         }
     }
 

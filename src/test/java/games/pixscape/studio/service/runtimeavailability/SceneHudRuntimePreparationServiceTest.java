@@ -608,6 +608,62 @@ public class SceneHudRuntimePreparationServiceTest {
     }
 
     @Test
+    public void previewUsesUnsavedDocumentThenPublishedSnapshotWithoutRereadingDisk() throws Exception {
+        Fixture f = fixture();
+        f.persistence.save(f.root, f.a);
+        try (var service = f.service()) {
+            service.requestPreview("sceneA", "hud/a");
+            f.complete(service);
+            f.a.editSession().edit("Unsaved HUD", doc -> {
+                doc.root.id = "unsaved-root";
+                return doc;
+            });
+            assertTrue(f.a.isDirty());
+            assertEquals("unsaved-root", service.previewDocument("sceneA", "hud/a").document().root.id);
+            f.manager.closeNow(f.a.key());
+            assertTrue(f.root.child("hud/a.json").delete());
+            assertEquals("root", service.previewDocument("sceneA", "hud/a").document().root.id);
+            assertEquals(1, f.packs.get());
+            assertTrue(f.errors.toString(), f.errors.isEmpty());
+        }
+    }
+
+    @Test
+    public void interactivePreviewPromotesDebouncedWorkAndSharesOnlyTheSameScreen() throws Exception {
+        Fixture f = fixture();
+        f.debounce = 400;
+        f.sceneB.defaultHudScreenId = "hud/a";
+        try (var service = f.service()) {
+            service.invalidateScene("sceneA");
+            service.update();
+            assertEquals(0, f.executors.getFirst().queued());
+            assertEquals("sceneA", service.requestPreview("sceneA", "hud/a"));
+            assertEquals("sceneA", service.requestPreview("sceneB", "hud/a"));
+            assertEquals(1, f.executors.getFirst().queued());
+            assertEquals(0, f.packs.get());
+            f.complete(service);
+            assertEquals(1, f.packs.get());
+            long first = service.previewGeneration("sceneA", "hud/a");
+            assertTrue(first > 0);
+            f.a.editSession().edit("Unsaved", doc -> {
+                doc.root.visible = false;
+                return doc;
+            });
+            assertTrue(service.previewGeneration("sceneA", "hud/a") > first);
+            assertEquals(1, f.executors.size());
+            f.sceneA.defaultHudScreenId = "hud/b";
+            service.invalidateScene("sceneA");
+            assertEquals(0, service.previewGeneration("sceneA", "hud/a"));
+            assertEquals(0, service.previewGeneration("sceneA", "hud/b"));
+            assertEquals("sceneB", service.requestPreview("sceneB", "hud/a"));
+            f.complete(service);
+            assertTrue(service.previewGeneration("sceneB", "hud/a") > 0);
+            assertEquals(0, service.previewGeneration("sceneA", "hud/b"));
+            assertTrue(f.errors.toString(), f.errors.isEmpty());
+        }
+    }
+
+    @Test
     public void ensureRequestDeduplicatesPendingWorkAndPublishesObservableGeneration()
             throws Exception {
         Fixture f = fixture();
@@ -1382,6 +1438,7 @@ public class SceneHudRuntimePreparationServiceTest {
         HudScreenEditorDocument a, b;
         SceneHudAtlasBuilder.Packer packer = AtlasPackingService::packHud;
         boolean failBuilder, failPublication;
+        long debounce;
 
         Fixture(FileHandle root) {
             this.root = root;
@@ -1431,7 +1488,7 @@ public class SceneHudRuntimePreparationServiceTest {
             }, runner -> {
                 var executor = new ControlledAtlasExecutor();
                 executors.add(executor);
-                return new AsyncAtlasRepackCoordinator<>(runner, executor, () -> 0L, 0L);
+                return new AsyncAtlasRepackCoordinator<>(runner, executor, () -> 0L, debounce);
             });
             service.setErrorHandler(errors::add);
             service.bindProject(boundRoot);

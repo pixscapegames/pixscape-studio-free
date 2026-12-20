@@ -350,8 +350,6 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
         sceneHudCompositionRenderer = new SceneHudCompositionRenderer(
                 () -> StudioFs.requireStudioProjectDir(ProjectConfig.getInstance()),
                 ProjectConfig::getInstance,
-                editorDocumentManager,
-                hudDocumentPersistenceService,
                 sceneHudRuntimePreparationService);
         sceneHudAssociationService = new SceneHudAssociationService(
                 () -> StudioFs.requireStudioProjectDir(ProjectConfig.getInstance()),
@@ -359,6 +357,7 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
                 hudDocumentPersistenceService,
                 sceneHudRuntimePreparationService::invalidateScene,
                 (sceneTag, hudScreenId) -> {
+                    sceneHudCompositionRenderer.associationChanged(sceneTag);
                     EventFlow.i().publish(new EventFlow.SceneHudAssociationChanged(
                             sceneTag, hudScreenId, EventFlow.tag(this)));
                     if (layersPanel != null) {
@@ -1334,6 +1333,9 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
 
             @Override
             public void documentClosed(OpenEditorDocument document) {
+                if (document instanceof SceneEditorDocument && sceneHudCompositionRenderer != null) {
+                    sceneHudCompositionRenderer.releaseScene(document.key().domainId());
+                }
                 SceneEditorContext closedContext = documentContext(document);
                 if (closedContext != null) {
                     if (itemTreePanel != null) itemTreePanel.releaseSceneContext(closedContext);
@@ -1380,6 +1382,9 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
 
     private void applyDocumentActivation(OpenEditorDocument previous, OpenEditorDocument current) {
         if (disposing) return;
+        if (sceneHudCompositionRenderer != null && !(current instanceof SceneEditorDocument)) {
+            sceneHudCompositionRenderer.suspend();
+        }
         if (studioEditingModeService != null) studioEditingModeService.setHudTestMode(false);
         SceneEditorContext previousContext = documentContext(previous);
         if (previousContext != null && canvas.isAttached(previousContext)) {

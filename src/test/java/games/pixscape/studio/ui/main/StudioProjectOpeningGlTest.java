@@ -8,6 +8,7 @@ import com.badlogic.gdx.backends.lwjgl3.Lwjgl3Application;
 import com.badlogic.gdx.backends.lwjgl3.Lwjgl3ApplicationConfiguration;
 import com.badlogic.gdx.files.FileHandle;
 import com.badlogic.gdx.graphics.GL20;
+import com.badlogic.gdx.math.Rectangle;
 import com.badlogic.gdx.scenes.scene2d.Actor;
 import com.badlogic.gdx.scenes.scene2d.ui.SelectBox;
 import com.badlogic.gdx.scenes.scene2d.ui.Window;
@@ -28,6 +29,134 @@ import static org.junit.Assert.*;
 /** Uses the real backend loop, including buffer swaps. No render-thread sleeps, joins or manual render pumping. */
 public class StudioProjectOpeningGlTest {
     @Test
+    public void firstFrameAfterSceneReactivationContainsThePreparedHudPixels() throws Exception {
+        String oldHome = System.getProperty("user.home");
+        ProjectConfig previous = ProjectConfig.getInstance();
+        FileHandle root = new FileHandle(Files.createTempDirectory("studio-hud-switch").toFile());
+        Throwable[] failure = {null};
+        try (var scope = new StudioGlTestScope()) {
+            System.setProperty("user.home", root.child("home").path());
+            ProjectConfig.setInstance(new ProjectConfig());
+            com.badlogic.gdx.utils.GdxNativesLoader.load();
+            FileHandle project = root.child("fixture/project.json");
+            StudioStartupBenchmark.generate(project, 0);
+            ProjectConfig cfg = ProjectConfig.ProjectIO.loadProject(project);
+            cfg.getCurrentSceneMeta().defaultHudScreenId = "hud/game";
+            cfg.createSceneMeta("Other");
+            project.parent().child("scenes/scene1.json").copyTo(project.parent().child("scenes/scene2.json"));
+            cfg.setCurrentSceneByName("Scene");
+            ProjectConfig.ProjectIO.saveProject(cfg, project);
+            writeLabelHud(project);
+            var config = new Lwjgl3ApplicationConfiguration();
+            config.setWindowedMode(1200, 800);
+            config.setInitialVisible(false);
+            config.disableAudio(true);
+            config.useVsync(false);
+            config.setOpenGLEmulation(Lwjgl3ApplicationConfiguration.GLEmulation.GL30, 3, 3);
+            org.lwjgl.glfw.GLFW.nglfwSetErrorCallback(0L);
+            new Lwjgl3Application(new StudioApplicationAdapter() {
+                int frames;
+                int state;
+                byte[] visible;
+                byte[] hidden;
+                Object view;
+
+                @Override
+                public void create() {
+                    super.create();
+                    getSceneService().tryOpenProject(project, "test").ifPresent(error -> {
+                        throw new AssertionError(error.message(), error.cause());
+                    });
+                }
+
+                @Override
+                public void render() {
+                    try {
+                        super.render();
+                        assertTrue("HUD publication stalled", ++frames < 20000);
+                        switch (state) {
+                            case 0 -> {
+                                view = activeHudView(this);
+                                if (view == null) {
+                                    return;
+                                }
+                                visible = hudPixels(this);
+                                setSceneHudCompositionVisible("scene1", false);
+                            }
+                            case 1 -> {
+                                hidden = hudPixels(this);
+                                setSceneHudCompositionVisible("scene1", true);
+                                getSceneService().changeSceneNow("Other");
+                            }
+                            case 2 -> {
+                                assertNull(activeHudView(this));
+                                getSceneService().changeSceneNow("Scene");
+                            }
+                            case 3 -> {
+                                byte[] first = hudPixels(this);
+                                int changed = 0;
+                                for (int i = 0; i < visible.length; i++) {
+                                    if (visible[i] != hidden[i]) {
+                                        assertEquals("Missing first-frame HUD channel " + i, visible[i], first[i]);
+                                        changed++;
+                                    }
+                                }
+                                assertTrue("Label must change visible pixels", changed > 100);
+                                assertSame(view, activeHudView(this));
+                                setPreviewActive(true);
+                            }
+                            case 4 -> setPreviewActive(false);
+                            case 5 -> {
+                                assertSame(view, activeHudView(this));
+                                assertArrayEquals(visible, hudPixels(this));
+                                var resources = get(view, "resources");
+                                var bundle = (AtlasRuntimeService.TextureArrayBundle) get(resources, "textureArrayBundle");
+                                int handle = bundle.textureArray.getTextureObjectHandle();
+                                assertTrue(Gdx.gl.glIsTexture(handle));
+                                assertTrue(getEditorDocumentManager().closeNow(getEditorDocumentManager().activeDocument().key()));
+                                assertFalse(Gdx.gl.glIsTexture(handle));
+                                Gdx.app.exit();
+                            }
+                        }
+                        state++;
+                    } catch (Throwable ex) {
+                        failure[0] = ex;
+                        Gdx.app.exit();
+                    }
+                }
+            }, config);
+        } finally {
+            org.lwjgl.glfw.GLFW.nglfwSetErrorCallback(0L);
+            ProjectConfig.setInstance(previous);
+            System.setProperty("user.home", oldHome);
+            root.deleteDirectory();
+        }
+        if (failure[0] != null) {
+            throw new AssertionError("HUD reactivation failed", failure[0]);
+        }
+    }
+
+    private static byte[] hudPixels(StudioApplicationAdapter studio) throws Exception {
+        Rectangle bounds = (Rectangle) get(studio, "sceneHudBoundsLogical");
+        return com.badlogic.gdx.utils.ScreenUtils.getFrameBufferPixels(
+                (int) bounds.x, (int) bounds.y, (int) bounds.width, (int) bounds.height, false);
+    }
+
+    private static Object activeHudView(StudioApplicationAdapter studio) throws Exception {
+        Object active = get(get(studio, "sceneHudCompositionRenderer"), "active");
+        return active == null ? null : get(active, "view");
+    }
+
+    private static void writeLabelHud(FileHandle project) {
+        project.parent().child("hud/game.hudscreen").writeString(
+                "{\"schemaVersion\":1,\"documentId\":\"hud/game.json\"}", false);
+        project.parent().child("hud/game.json").writeString("""
+                {"schemaVersion":2,"root":{"id":"title","kind":"LABEL",
+                 "actor":{"width":220,"height":48},"label":{"text":"Pixscape 012345"}}}
+                """, false);
+    }
+
+    @Test
     public void startupRemainsVisibleThenPublishesOnceAndHandlesReopenFailureAndClose() throws Exception {
         String oldHome = System.getProperty("user.home");
         String oldDiagnostics = System.getProperty(StartupDiagnostics.PROPERTY);
@@ -43,12 +172,7 @@ public class StudioProjectOpeningGlTest {
         initialConfig.sceneAtlasMagFilter = AtlasFilter.Nearest;
         initialConfig.hudAtlasMinFilter = AtlasFilter.Nearest;
         initialConfig.getCurrentSceneMeta().defaultHudScreenId = "hud/game";
-        project.parent().child("hud/game.hudscreen").writeString(
-                "{\"schemaVersion\":1,\"documentId\":\"hud/game.json\"}", false);
-        project.parent().child("hud/game.json").writeString("""
-                {"schemaVersion":2,"root":{"id":"title","kind":"LABEL",
-                 "actor":{"width":220,"height":48},"label":{"text":"Pixscape 012345"}}}
-                """, false);
+        writeLabelHud(project);
         ProjectConfig.ProjectIO.saveProject(initialConfig, project);
         EditorSettings.load();
         EditorSettings.get().lastProjectPath = project.path();
@@ -148,7 +272,7 @@ public class StudioProjectOpeningGlTest {
                                 assertTrue("Actual UI frames separate context, scene preparation, document and rendering",
                                         activationFrames[i] > activationFrames[i - 1]);
                             }
-                            if (get(get(this, "sceneHudCompositionRenderer"), "activeView") == null && settled == 0) {
+                            if (activeHudView(this) == null && settled == 0) {
                                 return; // Wait for the asynchronously prepared HUD.
                             }
                             exerciseSettings(settled);
@@ -337,7 +461,7 @@ public class StudioProjectOpeningGlTest {
                 private void exerciseSettings(int step) throws Exception {
                     var gpu = getCanvas().getGpuSnapshotManager();
                     var bundle = (AtlasRuntimeService.TextureArrayBundle) get(gpu, "boundSnapshot");
-                    var view = get(get(this, "sceneHudCompositionRenderer"), "activeView");
+                    var view = activeHudView(this);
                     var resources = get(view, "resources");
                     var hud = (AtlasRuntimeService.TextureArrayBundle) get(resources, "textureArrayBundle");
                     if (step == 0) {

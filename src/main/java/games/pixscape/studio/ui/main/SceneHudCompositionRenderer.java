@@ -11,18 +11,14 @@ import games.pixscape.runtime.hud.document.HudDocumentV1;
 import games.pixscape.runtime.hud.document.HudDocumentValidator;
 import games.pixscape.runtime.hud.document.HudValidationResult;
 import games.pixscape.runtime.service.ShaderRegistry;
-import games.pixscape.studio.asset.AssetMetaDatabase;
-import games.pixscape.studio.asset.AssetType;
 import games.pixscape.studio.configuration.ProjectConfig;
 import games.pixscape.studio.configuration.SceneMeta;
-import games.pixscape.studio.document.EditorDocumentManager;
-import games.pixscape.studio.document.HudScreenEditorDocument;
-import games.pixscape.studio.service.hud.HudDocumentPersistenceService;
 import games.pixscape.studio.service.hud.HudEditRejectedException;
 import games.pixscape.studio.service.runtimeavailability.SceneHudEnvironmentPaths;
 import games.pixscape.studio.service.runtimeavailability.SceneHudRuntimePreparationService;
 
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -37,13 +33,11 @@ public final class SceneHudCompositionRenderer implements AutoCloseable {
     }
 
     interface PreparationAccess {
-        void ensureSceneRequested(String sceneTag);
+        String requestPreview(String sceneTag, String screenId);
 
-        long publishedGeneration(String sceneTag);
+        long previewGeneration(String sceneTag, String screenId);
 
-        default long resourceGeneration(String sceneTag) {
-            return publishedGeneration(sceneTag);
-        }
+        long resourceGeneration(String sceneTag);
     }
 
     interface View extends AutoCloseable {
@@ -79,10 +73,27 @@ public final class SceneHudCompositionRenderer implements AutoCloseable {
     private final ViewFactory viewFactory;
     private final Consumer<RuntimeException> errorHandler;
     private final Set<Association> hiddenAssociations = new HashSet<>();
+    // One owner per environment, shared by tabs using the same presentation root.
+    // Keep at most the current view and two recently displayed ones.
+    private static final int MAX_VIEWS = 3;
+    private static final class Presentation {
+        final Association source;
+        final Set<String> scenes = new HashSet<>();
+        View view;
+        long installedGeneration;
+        long resourceGeneration;
+
+        Presentation(Association source) {
+            this.source = source;
+        }
+    }
+
+    private final LinkedHashMap<Association, Presentation> presentations = new LinkedHashMap<>(4, .75f, true);
+    private String selectedScene;
     private Association association;
-    private View activeView;
+    private Presentation active;
     private long attemptedGeneration;
-    private long attemptedResourceGeneration;
+    private boolean drawnSinceSelection;
     private int screenX = Integer.MIN_VALUE;
     private int screenY = Integer.MIN_VALUE;
     private int screenWidth = -1;
@@ -91,25 +102,21 @@ public final class SceneHudCompositionRenderer implements AutoCloseable {
 
     public SceneHudCompositionRenderer(Supplier<FileHandle> projectDir,
                                        Supplier<ProjectConfig> configuration,
-                                       EditorDocumentManager documents,
-                                       HudDocumentPersistenceService persistence,
                                        SceneHudRuntimePreparationService preparation) {
         Objects.requireNonNull(projectDir, "projectDir");
         Objects.requireNonNull(configuration, "configuration");
-        Objects.requireNonNull(documents, "documents");
-        Objects.requireNonNull(persistence, "persistence");
         Objects.requireNonNull(preparation, "preparation");
         this.associationResolver = sceneIdentity -> resolveAssociation(
                 projectDir.get(), configuration.get(), sceneIdentity);
         this.preparation = new PreparationAccess() {
             @Override
-            public void ensureSceneRequested(String sceneTag) {
-                preparation.ensureSceneRequested(sceneTag);
+            public String requestPreview(String sceneTag, String screenId) {
+                return preparation.requestPreview(sceneTag, screenId);
             }
 
             @Override
-            public long publishedGeneration(String sceneTag) {
-                return preparation.compositionGeneration(sceneTag);
+            public long previewGeneration(String sceneTag, String screenId) {
+                return preparation.previewGeneration(sceneTag, screenId);
             }
 
             @Override
@@ -117,7 +124,7 @@ public final class SceneHudCompositionRenderer implements AutoCloseable {
                 return preparation.resourceGeneration(sceneTag);
             }
         };
-        this.viewFactory = next -> createRuntimeView(next, documents, persistence, configuration.get().hudFilters());
+        this.viewFactory = next -> createRuntimeView(next, preparation, configuration.get().hudFilters());
         this.errorHandler = failure -> {
             if (Gdx.app != null) {
                 Gdx.app.error("SceneHudComposition", failure.getMessage(), failure);
@@ -137,30 +144,38 @@ public final class SceneHudCompositionRenderer implements AutoCloseable {
 
     public void render(String sceneIdentity, Rectangle canvasBounds, float delta) {
         if (closed || canvasBounds == null) return;
-        Association next = associationResolver.resolve(sceneIdentity);
-        if (!Objects.equals(association, next)) {
-            clearView();
-            association = next;
-            attemptedGeneration = 0L;
-            attemptedResourceGeneration = 0L;
-            if (next != null) preparation.ensureSceneRequested(next.sceneTag());
+        // Association edits explicitly invalidate this selection, including a formerly empty slot.
+        if (!Objects.equals(selectedScene, sceneIdentity)) {
+            select(associationResolver.resolve(sceneIdentity));
+            selectedScene = sceneIdentity;
         }
-        if (association == null) return;
+        if (active == null) {
+            return;
+        }
 
-        long publishedGeneration = preparation.publishedGeneration(association.sceneTag());
-        if (publishedGeneration > 0L && publishedGeneration != attemptedGeneration) {
-            attemptedGeneration = publishedGeneration;
-            long resourceGeneration = preparation.resourceGeneration(association.sceneTag());
-            if (activeView != null && resourceGeneration == attemptedResourceGeneration) {
-                try {
-                    if (activeView.recompose(association)) attemptedResourceGeneration = resourceGeneration;
-                    else if (installCandidate(association)) attemptedResourceGeneration = resourceGeneration;
-                } catch (RuntimeException failure) {
-                    errorHandler.accept(failure);
+        Association source = active.source;
+        long generation = preparation.previewGeneration(source.sceneTag(), source.screenId());
+        if (generation > 0L && generation != attemptedGeneration) {
+            attemptedGeneration = generation;
+            long resources = preparation.resourceGeneration(source.sceneTag());
+            try {
+                if (active.view == null || resources != active.resourceGeneration || !active.view.recompose(source)) {
+                    installCandidate(source, resources);
                 }
-            } else if (installCandidate(association)) attemptedResourceGeneration = resourceGeneration;
+                active.installedGeneration = generation;
+            } catch (RuntimeException failure) {
+                errorHandler.accept(failure);
+            }
         }
-        if (activeView == null || hiddenAssociations.contains(association)) return;
+        View activeView = active.view;
+        // A failed refresh can keep the last good frame of the same visible HUD.
+        // Never introduce an outdated composition on entry to a different tab.
+        if (!drawnSinceSelection && (generation == 0L || generation != active.installedGeneration)) {
+            return;
+        }
+        if (activeView == null || hiddenAssociations.contains(association)) {
+            return;
+        }
 
         int x = Math.round(canvasBounds.x);
         int y = Math.round(canvasBounds.y);
@@ -177,9 +192,10 @@ public final class SceneHudCompositionRenderer implements AutoCloseable {
             }
             activeView.act(delta);
             activeView.draw();
+            drawnSinceSelection = true;
         } catch (RuntimeException failure) {
             try {
-                clearView();
+                clearView(active);
             } catch (RuntimeException cleanupFailure) {
                 failure.addSuppressed(cleanupFailure);
             }
@@ -187,11 +203,67 @@ public final class SceneHudCompositionRenderer implements AutoCloseable {
         }
     }
 
-    public void onProjectChanging() {
-        clearView();
+    private void select(Association next) {
+        drawnSinceSelection = false;
+        association = next;
+        active = null;
+        resetBounds();
+        if (next == null) {
+            return;
+        }
+        String tag = preparation.requestPreview(next.sceneTag(), next.screenId());
+        Association source = tag.equals(next.sceneTag()) ? next : new Association(next.projectRoot(), tag, next.screenId());
+        active = presentations.computeIfAbsent(source, Presentation::new);
+        active.scenes.add(next.sceneTag());
+        attemptedGeneration = active.view == null ? 0L : active.installedGeneration;
+        if (presentations.size() > MAX_VIEWS) {
+            clearView(presentations.pollFirstEntry().getValue());
+        }
+    }
+
+    void suspend() {
+        selectedScene = null;
         association = null;
-        attemptedGeneration = 0L;
-        attemptedResourceGeneration = 0L;
+        active = null;
+    }
+
+    void associationChanged(String sceneTag) {
+        releaseScene(sceneTag, true);
+    }
+
+    void releaseScene(String sceneTag) {
+        releaseScene(sceneTag, false);
+    }
+
+    private void releaseScene(String sceneTag, boolean changedRoot) {
+        if (sceneTag.equals(selectedScene)) {
+            suspend();
+        }
+        var entries = presentations.values().iterator();
+        while (entries.hasNext()) {
+            Presentation entry = entries.next();
+            // Replacing an atlas owner's root also invalidates any borrowing tabs.
+            entry.scenes.remove(sceneTag);
+            if (entry.scenes.isEmpty() || changedRoot && entry.source.sceneTag().equals(sceneTag)) {
+                entries.remove();
+                if (active == entry) {
+                    suspend();
+                }
+                clearView(entry);
+            }
+        }
+    }
+
+    public void onProjectChanging() {
+        suspend();
+        for (Presentation entry : presentations.values()) {
+            try {
+                clearView(entry);
+            } catch (RuntimeException failure) {
+                errorHandler.accept(failure);
+            }
+        }
+        presentations.clear();
         hiddenAssociations.clear();
     }
 
@@ -209,35 +281,29 @@ public final class SceneHudCompositionRenderer implements AutoCloseable {
     }
 
     public void applyFilter(AtlasFilter.Pair filter) {
-        if (activeView != null) {
-            activeView.applyFilter(filter);
+        for (Presentation entry : presentations.values()) {
+            if (entry.view != null) {
+                entry.view.applyFilter(filter);
+            }
         }
     }
 
-    private boolean installCandidate(Association next) {
-        View candidate = null;
-        try {
-            candidate = viewFactory.create(next);
-            View previous = activeView;
-            activeView = candidate;
-            candidate = null;
-            resetBounds();
-            if (previous != null) previous.close();
-            return true;
-        } catch (RuntimeException failure) {
-            if (candidate != null) candidate.close();
-            errorHandler.accept(failure);
-            return false;
+    private void installCandidate(Association next, long resources) {
+        View candidate = viewFactory.create(next);
+        View previous = active.view;
+        active.view = candidate;
+        active.resourceGeneration = resources;
+        resetBounds();
+        if (previous != null) {
+            previous.close();
         }
     }
 
     private static View createRuntimeView(Association association,
-                                          EditorDocumentManager documents,
-                                          HudDocumentPersistenceService persistence,
+                                          SceneHudRuntimePreparationService preparation,
                                           AtlasFilter.Pair filter) {
         FileHandle project = new FileHandle(association.projectRoot());
-        HudDocumentPersistenceService.Loaded loaded = loadAuthoritative(
-                project, association.screenId(), documents, persistence);
+        var loaded = preparation.previewDocument(association.sceneTag(), association.screenId());
         HudScreenAsset asset = loaded.asset();
         HudDocumentV1 document = loaded.document();
         asset.validate();
@@ -266,7 +332,7 @@ public final class SceneHudCompositionRenderer implements AutoCloseable {
                         SceneHudEnvironmentPaths.atlasId(association.sceneTag()),
                         HudTextureProfile.DEFAULT_ID,
                         skinId == null ? List.of() : List.of(skinId),
-                        authoringFontSpecs(project, requirements));
+                        preparation.previewFonts(association.sceneTag()));
             }
             resources.setAtlasFilter(filter);
             HudSelectedResources selected = resources.select(skinId);
@@ -280,46 +346,12 @@ public final class SceneHudCompositionRenderer implements AutoCloseable {
             session = HudSession.create(asset, resources, shader);
             session.install(new HudMaterializer().materialize(
                     resourceAware.validatedDocument(), selected));
-            return new RuntimeView(resources, session, documents, persistence);
+            return new RuntimeView(resources, session, preparation);
         } catch (RuntimeException failure) {
             if (session != null) session.dispose();
             if (resources != null) resources.dispose();
             throw failure;
         }
-    }
-
-    private static List<HudBitmapFontSpec> authoringFontSpecs(
-            FileHandle project, HudResourceRequirements requirements) {
-        AssetMetaDatabase database = AssetMetaDatabase.load(
-                project.child(games.pixscape.studio.io.StudioFs.FILE_ASSETS_JSON));
-        java.util.ArrayList<HudBitmapFontSpec> specs = new java.util.ArrayList<>();
-        for (Integer assetId : requirements.bitmapFontAssetIds()) {
-            var meta = database.findById(assetId);
-            if (meta == null || meta.type() != AssetType.FONT) {
-                throw new IllegalStateException("Unknown bitmap font Asset " + assetId + ".");
-            }
-            specs.add(new HudBitmapFontSpec(assetId, meta.sourceRelPath()));
-        }
-        return List.copyOf(specs);
-    }
-
-    static HudDocumentPersistenceService.Loaded loadAuthoritative(
-            FileHandle project,
-            String screenId,
-            EditorDocumentManager documents,
-            HudDocumentPersistenceService persistence) {
-        HudScreenEditorDocument open = null;
-        for (var candidate : documents.documents()) {
-            if (candidate instanceof HudScreenEditorDocument hud
-                    && screenId.equals(hud.screenId())) {
-                open = hud;
-                break;
-            }
-        }
-        if (open != null) {
-            return new HudDocumentPersistenceService.Loaded(open.asset(), open.document());
-        }
-        return persistence.load(project, screenId);
     }
 
     static Association resolveAssociation(FileHandle project,
@@ -360,11 +392,12 @@ public final class SceneHudCompositionRenderer implements AutoCloseable {
         }
     }
 
-    private void clearView() {
-        View previous = activeView;
-        activeView = null;
-        resetBounds();
-        if (previous != null) previous.close();
+    private static void clearView(Presentation entry) {
+        View previous = entry.view;
+        entry.view = null;
+        if (previous != null) {
+            previous.close();
+        }
     }
 
     private void resetBounds() {
@@ -384,21 +417,18 @@ public final class SceneHudCompositionRenderer implements AutoCloseable {
     private static final class RuntimeView implements View {
         private HudResources resources;
         private HudSession session;
-        private final EditorDocumentManager documents;
-        private final HudDocumentPersistenceService persistence;
+        private final SceneHudRuntimePreparationService preparation;
 
         private RuntimeView(HudResources resources, HudSession session,
-                            EditorDocumentManager documents, HudDocumentPersistenceService persistence) {
+                            SceneHudRuntimePreparationService preparation) {
             this.resources = resources;
             this.session = session;
-            this.documents = documents;
-            this.persistence = persistence;
+            this.preparation = preparation;
         }
 
         @Override
         public boolean recompose(Association association) {
-            var loaded = loadAuthoritative(new FileHandle(association.projectRoot()),
-                    association.screenId(), documents, persistence);
+            var loaded = preparation.previewDocument(association.sceneTag(), association.screenId());
             loaded.asset().validate();
             var validator = new HudDocumentValidator();
             var structural = validator.validate(loaded.document());
