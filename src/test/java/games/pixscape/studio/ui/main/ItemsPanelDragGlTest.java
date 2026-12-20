@@ -53,6 +53,23 @@ public class ItemsPanelDragGlTest {
             assertFalse(tree(studio).findNode(source).getLabel().getText().toString().contains("12x8"));
 
             int cursor = history.getCursor();
+            Vector2 mapDestination = point(studio, tree(studio).findNode(middleOne), .5f);
+            begin(studio, from, mapDestination);
+            assertEquals(context.identityRegistry().getStableId(middleOne), plan(studio).destination().layerStableId());
+            release(studio, mapDestination);
+            assertEquals(middleOne, layers.getEffectiveLayerEntity(source));
+            assertEquals(fromStable, parent(studio, source));
+            history.undo();
+            settle(studio);
+            assertEquals(ground, layers.getEffectiveLayerEntity(source));
+            assertEquals(cursor, history.getCursor());
+            history.redo();
+            settle(studio);
+            assertEquals(middleOne, layers.getEffectiveLayerEntity(source));
+            history.undo();
+            settle(studio);
+            assertEquals(ground, layers.getEffectiveLayerEntity(source));
+            assertEquals(cursor, history.getCursor());
             Vector2 end = point(studio, tree(studio).findNode(to), .5f);
             world.getMapper(TiledMapComponent.class).get(to).width++;
             begin(studio, source, end);
@@ -355,6 +372,295 @@ public class ItemsPanelDragGlTest {
     }
 
     @Test
+    public void multipleGhostsCrossAnInformativeRowBeforeChangingParent() throws Exception {
+        withStudio(900, (studio, root) -> {
+            open(studio, project(studio, root.child("continuous-preview")));
+            var context = studio.getSceneEditorContext();
+            int lantern = item(studio, "Lantern", 50);
+            int rope = item(studio, "Rope", 40);
+            int cart = item(studio, "Cart", 30);
+            int gate = item(studio, "Gate", 20);
+            int chest = item(studio, "Chest", 10);
+            context.world().getMapper(games.pixscape.runtime.component.physics.PhysicsBodyComponent.class).create(gate);
+            settle(studio);
+            var tree = tree(studio);
+            tree.findNode(gate).setExpanded(true);
+            tree.getSelection().clear();
+            tree.getSelection().addAll(com.badlogic.gdx.utils.Array.with(tree.findNode(lantern), tree.findNode(rope)));
+            settle(studio);
+            int cursor = context.historyManager().getCursor();
+            begin(studio, lantern, point(studio, tree.findNode(cart), .5f));
+            assertEquals(context.identityRegistry().getStableId(cart), plan(studio).destination().parentStableId());
+            var projection = field(tree, "preview");
+            var first = plan(studio);
+            assertEquals(List.of(context.identityRegistry().getStableId(rope),
+                    context.identityRegistry().getStableId(lantern)), first.sources());
+            assertEquals(false, field(tree, "muted"));
+            screenshot(studio, "dnd-1-cart");
+            Actor column = (Actor) field(studio.getItemTreePanel(), "visibilityColumn");
+            Vector2 gutter = studio.getUiStage().stageToScreenCoordinates(column.localToStageCoordinates(new Vector2(8, 0)));
+            Vector2 ghost = ghostPoint(studio, tree.findNode(rope), .5f);
+            drag(studio, gutter.set(gutter.x, ghost.y));
+            assertSame(projection, field(tree, "preview"));
+            assertEquals(true, field(tree, "muted"));
+            assertNull(plan(studio));
+            drag(studio, ghost);
+            assertSame(first, plan(studio));
+            assertEquals(false, field(tree, "muted"));
+            Vector2 forbidden = displayedPoint(studio, tree.findBodyNode(gate), .5f);
+            drag(studio, forbidden);
+            assertNull(plan(studio));
+            assertSame(projection, field(tree, "preview"));
+            assertEquals(true, field(tree, "muted"));
+            screenshot(studio, "dnd-2-refused");
+            drag(studio, displayedPoint(studio, tree.findNode(cart), .5f));
+            assertSame(first, plan(studio));
+            assertSame(projection, field(tree, "preview"));
+            assertEquals(false, field(tree, "muted"));
+            drag(studio, forbidden);
+            assertNull(plan(studio));
+            Vector2 destination = displayedPoint(studio, tree.findNode(chest), .5f);
+            drag(studio, destination);
+            assertEquals(context.identityRegistry().getStableId(chest), plan(studio).destination().parentStableId());
+            assertEquals(false, field(tree, "muted"));
+            screenshot(studio, "dnd-3-chest");
+            assertEquals(cursor, context.historyManager().getCursor());
+            release(studio, destination);
+            assertEquals(cursor + 1, context.historyManager().getCursor());
+            assertEquals(context.identityRegistry().getStableId(chest), parent(studio, lantern));
+            assertEquals(parent(studio, lantern), parent(studio, rope));
+            assertSame(tree.findNode(rope), tree.findNode(chest).getChildren().first());
+            assertSame(tree.findNode(lantern), tree.findNode(chest).getChildren().peek());
+            context.historyManager().undo();
+            settle(studio);
+            assertEquals(0, parent(studio, lantern));
+            assertEquals(0, parent(studio, rope));
+            context.historyManager().redo();
+            settle(studio);
+            assertEquals(context.identityRegistry().getStableId(chest), parent(studio, rope));
+            assertSame(tree.findNode(rope), tree.findNode(chest).getChildren().first());
+        });
+    }
+
+    @Test
+    public void lockedLayerDisablesDropUntilTheRetainedGhostIsRevalidated() throws Exception {
+        withStudio(900, (studio, root) -> {
+            open(studio, project(studio, root.child("retained-slot")));
+            var context = studio.getSceneEditorContext();
+            var ids = context.identityRegistry();
+            int source = item(studio, "Lantern", 50);
+            int group = item(studio, "Wagon", 40);
+            int target = item(studio, "Cabin", 30);
+            context.world().getMapper(GameObjectMemberComponent.class).create(target).parentStableId = ids.getStableId(group);
+            var layers = context.layerService();
+            int locked = layers.getLayerEntity(layers.addLayerTop("Locked layer"));
+            layers.setLayerLocked(locked, true);
+            settle(studio);
+            var tree = tree(studio);
+            tree.findNode(group).setExpanded(true);
+            settle(studio);
+            int cursor = context.historyManager().getCursor();
+            Vector2 inside = point(studio, tree.findNode(target), .5f);
+            begin(studio, source, inside);
+            assertEquals(ids.getStableId(target), plan(studio).destination().parentStableId());
+            Object projection = field(tree, "preview");
+            Vector2 lockedPoint = displayedPoint(studio, tree.findNode(locked), .5f);
+            drag(studio, lockedPoint);
+            assertNull(plan(studio));
+            assertSame(projection, field(tree, "preview"));
+            assertEquals(true, field(tree, "muted"));
+            var feedback = (com.kotcrab.vis.ui.widget.VisLabel) field(field(studio.getItemTreePanel(), "itemMoves"), "feedback");
+            assertTrue(feedback.getText().toString().toLowerCase(java.util.Locale.ROOT).contains("locked"));
+            release(studio, lockedPoint);
+            assertEquals(cursor, context.historyManager().getCursor());
+            assertEquals(0, parent(studio, source));
+            assertNull(field(tree, "preview"));
+
+            begin(studio, source, inside);
+            var original = plan(studio);
+            var rows = (List<?>) field(tree, "preview");
+            Vector2 ghost = ghostPoint(studio, tree.findNode(source), .5f);
+            drag(studio, lockedPoint);
+            assertNull(plan(studio));
+            drag(studio, ghost);
+            assertSame(original, plan(studio));
+            assertSame(rows, field(tree, "preview"));
+            assertEquals(false, field(tree, "muted"));
+            screenshot(studio, "dnd-4-restored");
+            release(studio, ghost);
+            assertEquals(cursor + 1, context.historyManager().getCursor());
+            assertEquals(ids.getStableId(target), parent(studio, source));
+        });
+    }
+
+    @Test
+    public void neutralDropRequiresDirectProximityToTheGhost() throws Exception {
+        withStudio(900, (studio, root) -> {
+            open(studio, project(studio, root.child("neutral")));
+            var context = studio.getSceneEditorContext();
+            int source = item(studio, "Source", 30);
+            int other = item(studio, "Other", 20);
+            int target = item(studio, "Last", 10);
+            settle(studio);
+            var tree = tree(studio);
+            int cursor = context.historyManager().getCursor();
+            Vector2 inside = point(studio, tree.findNode(target), .5f);
+            begin(studio, source, inside);
+            var original = plan(studio);
+            var rows = field(tree, "preview");
+            Vector2 near = ghostPoint(studio, tree.findNode(source), 0).add(0, 1);
+            drag(studio, near);
+            assertSame(original, plan(studio));
+            assertSame(rows, field(tree, "preview"));
+            assertEquals(false, field(tree, "muted"));
+            drag(studio, displayedPoint(studio, tree.findNode(other), .5f));
+            assertEquals(context.identityRegistry().getStableId(other), plan(studio).destination().parentStableId());
+            Vector2 far = near.cpy().add(0, 80);
+            rows = field(tree, "preview");
+            drag(studio, far);
+            assertSame(rows, field(tree, "preview"));
+            assertEquals(true, field(tree, "muted"));
+            assertNull(plan(studio));
+            release(studio, far);
+            assertEquals(cursor, context.historyManager().getCursor());
+            assertEquals(0, parent(studio, source));
+            begin(studio, source, inside);
+            drag(studio, near);
+            release(studio, near);
+            assertEquals(cursor + 1, context.historyManager().getCursor());
+            assertEquals(context.identityRegistry().getStableId(target), parent(studio, source));
+        });
+    }
+
+    @Test
+    public void verticalJitterKeepsTheSlotButBothInsertionQuartersRemainReachable() throws Exception {
+        withStudio(900, (studio, root) -> {
+            open(studio, project(studio, root.child("boundaries")));
+            var context = studio.getSceneEditorContext();
+            int target = item(studio, "Target", 30);
+            int source = item(studio, "Source", 20);
+            settle(studio);
+            var tree = tree(studio);
+            int cursor = context.historyManager().getCursor();
+            EntityNode node = tree.findNode(target);
+            begin(studio, source, point(studio, node, .5f));
+            var inside = plan(studio);
+            assertEquals(context.identityRegistry().getStableId(target), inside.destination().parentStableId());
+            Object rows = field(tree, "preview");
+            for (float boundary : new float[]{.75f, .25f}) {
+                for (int i = 0; i < 10; i++) {
+                    Vector2 jitter = displayedPoint(studio, node, boundary).add(i, i % 2 == 0 ? 1 : -1);
+                    drag(studio, jitter);
+                    assertSame(inside, plan(studio));
+                    assertSame(rows, field(tree, "preview"));
+                }
+            }
+            drag(studio, displayedPoint(studio, node, .9f));
+            var before = plan(studio);
+            assertEquals(0, before.destination().parentStableId());
+            assertEquals(0, before.destination().insertionIndex());
+            drag(studio, displayedPoint(studio, node, .71f));
+            assertSame(before, plan(studio));
+            drag(studio, displayedPoint(studio, node, .5f));
+            assertEquals(inside.destination(), plan(studio).destination());
+            drag(studio, displayedPoint(studio, node, .1f));
+            assertEquals(0, plan(studio).destination().parentStableId());
+            assertEquals(1, plan(studio).destination().insertionIndex());
+            studio.getUiStage().keyDown(Input.Keys.ESCAPE);
+            assertNull(plan(studio));
+            assertNull(field(tree, "preview"));
+            release(studio, point(studio, node, .1f));
+            assertEquals(cursor, context.historyManager().getCursor());
+        });
+    }
+
+    @Test
+    public void projectingAfterAnExpandedGroupDoesNotRetargetItsChildOnOnePixelMotion() throws Exception {
+        withStudio(900, (studio, root) -> {
+            open(studio, project(studio, root.child("expanded-boundary")));
+            var context = studio.getSceneEditorContext();
+            int source = item(studio, "Source", 30);
+            int group = item(studio, "Group", 20);
+            int child = item(studio, "Child", 10);
+            context.world().getMapper(GameObjectMemberComponent.class).create(child).parentStableId =
+                    context.identityRegistry().getStableId(group);
+            var indices = context.world().getMapper(EntityIndexComponent.class);
+            indices.get(source).zIndex = 30;
+            indices.get(group).zIndex = 20;
+            settle(studio);
+            var tree = tree(studio);
+            tree.findNode(group).setExpanded(true);
+            settle(studio);
+            Vector2 edge = point(studio, tree.findNode(group), .12f);
+            begin(studio, source, edge);
+            var afterGroup = plan(studio);
+            assertEquals(0, afterGroup.destination().parentStableId());
+            assertEquals(1, afterGroup.destination().insertionIndex());
+            Object rows = field(tree, "preview");
+            drag(studio, edge.cpy().add(0, -1));
+            assertSame(afterGroup, plan(studio));
+            assertSame(rows, field(tree, "preview"));
+            Vector2 inside = displayedPoint(studio, tree.findNode(child), .5f);
+            drag(studio, inside);
+            assertEquals(context.identityRegistry().getStableId(child), plan(studio).destination().parentStableId());
+            studio.getUiStage().keyDown(Input.Keys.ESCAPE);
+            release(studio, inside);
+            assertEquals(0, parent(studio, source));
+        });
+    }
+
+    @Test
+    public void losingTheSceneOrReleasingOnAnUnseenSlotCannotCommit() throws Exception {
+        withStudio(900, (studio, root) -> {
+            open(studio, project(studio, root.child("switch-tabs")));
+            var scene = studio.getEditorDocumentManager().activeDocument();
+            var history = studio.getSceneEditorContext().historyManager();
+            int source = item(studio, "Source", 30);
+            int target = item(studio, "Parent", 20);
+            int other = item(studio, "Other", 10);
+            settle(studio);
+            var tree = tree(studio);
+            int cursor = history.getCursor();
+            Vector2 inside = point(studio, tree.findNode(target), .5f);
+            begin(studio, source, inside);
+            assertNotNull(plan(studio));
+            release(studio, displayedPoint(studio, tree.findNode(other), .5f));
+            assertEquals(cursor, history.getCursor());
+            assertEquals(0, parent(studio, source));
+
+            begin(studio, source, inside);
+            assertNotNull(plan(studio));
+            drag(studio, inside.cpy().add(0, 170));
+            assertNull(plan(studio));
+            assertEquals(true, field(tree, "muted"));
+            studio.openHudScreen("hud/Screen");
+            settle(studio);
+            assertNull(field(tree, "preview"));
+            var moves = field(studio.getItemTreePanel(), "itemMoves");
+            assertNull(field(moves, "displayed"));
+            assertNull(field(moves, "candidate"));
+            assertNull(field(moves, "document"));
+            studio.getEditorDocumentManager().activate(scene.key());
+            settle(studio);
+            release(studio, inside);
+            assertEquals(cursor, history.getCursor());
+            assertEquals(0, parent(studio, source));
+
+            Vector2 removed = point(studio, tree.findNode(other), .5f);
+            begin(studio, source, removed);
+            assertNotNull(plan(studio));
+            history.undo();
+            settle(studio);
+            assertNull(tree.findNode(other));
+            assertNull(plan(studio));
+            assertNull(field(tree, "preview"));
+            release(studio, removed);
+            assertEquals(cursor - 1, history.getCursor());
+            assertEquals(0, parent(studio, source));
+        });
+    }
+
+    @Test
     public void expandedGroupDestinationSurvivesIntermediateHorizontalMotion() throws Exception {
         withStudio(900, (studio, root) -> {
             open(studio, project(studio, root.child("stable-target")));
@@ -392,6 +698,8 @@ public class ItemsPanelDragGlTest {
             Vector2 blank = studio.getUiStage().stageToScreenCoordinates(tree(studio).localToStageCoordinates(new Vector2(120, tree(studio).getHeight() - 5)));
             drag(studio, blank);
             assertNull(plan(studio));
+            assertNotNull(field(tree(studio), "preview"));
+            assertEquals(true, field(tree(studio), "muted"));
             for (int i = 0; i < 8; i++) {
                 blank.x++;
                 drag(studio, blank);
@@ -575,14 +883,23 @@ public class ItemsPanelDragGlTest {
             edge = studio.getUiStage().stageToScreenCoordinates(scroll.localToStageCoordinates(new Vector2(scroll.getWidth() * .5f, 12)));
             drag(studio, edge);
             screenshot(studio, "items-scroll-start");
-            for (int i = 0; i < 500; i++) studio.getUiStage().act(.02f);
+            var firstDrop = plan(studio);
+            assertNotNull(firstDrop);
+            for (int i = 0; i < 500; i++) {
+                studio.getUiStage().act(.02f);
+                assertNotNull(field(tree(studio), "preview"));
+            }
+            assertNotSame(firstDrop, plan(studio));
             assertTrue("scroll=" + scroll.getScrollY() + " max=" + scroll.getMaxY() + " active=" + field(field(studio.getItemTreePanel(), "itemMoves"), "document"), scroll.getScrollY() > 200);
             assertEquals(scroll.getMaxY(), scroll.getScrollY(), 1f);
             assertEquals(cursor, context.historyManager().getCursor());
             screenshot(studio, "items-scrolled-ghost");
             Vector2 upper = studio.getUiStage().stageToScreenCoordinates(scroll.localToStageCoordinates(new Vector2(scroll.getWidth() * .5f, scroll.getHeight() - 12)));
             drag(studio, upper);
-            for (int i = 0; i < 500; i++) studio.getUiStage().act(.02f);
+            for (int i = 0; i < 500; i++) {
+                studio.getUiStage().act(.02f);
+                assertNotNull(field(tree(studio), "preview"));
+            }
             assertEquals(0, scroll.getScrollY(), 1f);
             screenshot(studio, "items-scrolled-top-ghost");
             Vector2 outside = new Vector2(900, 400);
@@ -1035,10 +1352,10 @@ public class ItemsPanelDragGlTest {
             context.selectionService().selectOnly(car);
             context.selectionService().selectAdd(trailer);
             assertTrue(canvas.getClipboardService().copySelection());
-            Object previousClipboard = field(canvas.getClipboardService(), "graph");
+            Object previousClipboard = field(field(canvas.getClipboardService(), "content"), "graph");
             context.selectionService().selectOnly(car);
             assertFalse(canvas.getClipboardService().copySelection());
-            assertSame(previousClipboard, field(canvas.getClipboardService(), "graph"));
+            assertSame(previousClipboard, field(field(canvas.getClipboardService(), "content"), "graph"));
             finishDialogActions(studio);
             screenshot(studio, "composition-copy-diagnostic");
             for (Actor actor : new com.badlogic.gdx.utils.Array<>(studio.getUiStage().getActors())) {
@@ -1164,6 +1481,17 @@ public class ItemsPanelDragGlTest {
                 return studio.getUiStage().stageToScreenCoordinates(tree.localToStageCoordinates(new Vector2(node.getActor().getX() + 10, top - height * (1 - y))));
             }
         return point(studio, node, y);
+    }
+
+    private static Vector2 ghostPoint(StudioApplicationAdapter studio, EntityNode node, float fraction) throws Exception {
+        var tree = tree(studio);
+        for (Object row : (List<?>) field(tree, "preview")) {
+            if (field(row, "node") == node && (boolean) field(row, "ghost")) {
+                float y = (float) field(row, "top") - (float) field(row, "height") * (1 - fraction);
+                return studio.getUiStage().stageToScreenCoordinates(tree.localToStageCoordinates(new Vector2(110, y)));
+            }
+        }
+        throw new AssertionError("Missing ghost for " + node.getLabel().getText());
     }
 
     private static void settle(StudioApplicationAdapter studio) {

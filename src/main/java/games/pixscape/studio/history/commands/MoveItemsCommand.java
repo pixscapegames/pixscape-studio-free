@@ -2,6 +2,7 @@ package games.pixscape.studio.history.commands;
 
 import games.pixscape.runtime.component.EntityIndexComponent;
 import games.pixscape.runtime.component.GameObjectComponent;
+import games.pixscape.runtime.component.TiledLayerComponent;
 import games.pixscape.runtime.hierarchy.GameObjectHierarchyMutation;
 import games.pixscape.runtime.render.GeometryDirty;
 import games.pixscape.runtime.system.DirtyTrackerSystem;
@@ -85,6 +86,12 @@ public final class MoveItemsCommand implements Command, OutcomeAwareCommand {
                     dirty.geometry(entity, GeometryDirty.ALL);
                     dirty.layer(entity);
                     dirty.order(entity);
+                }
+                if (change.before().storedLayer() != change.after().storedLayer()) {
+                    var tiles = world.getMapper(TiledLayerComponent.class).getSafe(entity, null);
+                    if (tiles != null && tiles.data != null) {
+                        tiles.data.markAllChunksContentDirty();
+                    }
                 }
                 GameObjectHierarchyCommandSupport.notifyTransformChanged(entity,
                         change.before().pose().component(), change.after().pose().component(), EventFlow.tag(this));

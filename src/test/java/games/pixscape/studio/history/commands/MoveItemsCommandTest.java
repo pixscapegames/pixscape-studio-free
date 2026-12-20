@@ -328,12 +328,15 @@ public class MoveItemsCommandTest {
             assertTrue(f.result(0, map, 0, tiles).accepted());
             f.execute(f.prepare(1, 0, 0, map));
             assertEquals(1, f.index(map).layerIndex);
+            assertEquals(1, f.index(tiles).layerIndex);
             assertEquals(f.stable(map), f.parent(tiles));
             for (int i = 0; i < 3; i++) {
                 f.context.historyManager().undo();
                 assertEquals(0, f.index(map).layerIndex);
+                assertEquals(0, f.index(tiles).layerIndex);
                 f.context.historyManager().redo();
                 assertEquals(1, f.index(map).layerIndex);
+                assertEquals(1, f.index(tiles).layerIndex);
                 assertEquals(f.stable(map), f.parent(tiles));
             }
         }

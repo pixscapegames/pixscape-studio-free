@@ -13,6 +13,7 @@ final class ItemMoveTree extends IdVisTree {
     }
 
     private List<Row> preview;
+    private boolean muted;
     private Rectangle culling;
     private final java.util.ArrayList<EntityNode> visibleNodes = new java.util.ArrayList<>();
 
@@ -39,6 +40,11 @@ final class ItemMoveTree extends IdVisTree {
 
     void preview(List<Row> rows) {
         preview = rows;
+        muted = false;
+    }
+
+    void muteGhosts(boolean muted) {
+        this.muted = muted;
     }
 
     List<Row> preview() {
@@ -62,11 +68,20 @@ final class ItemMoveTree extends IdVisTree {
         return low;
     }
 
+    static float tolerance(float height) {
+        return Math.min(2f, height * .1f);
+    }
+
     Row previewRowAt(float y) {
         int index = firstAt(y);
-        if (index == preview.size()) return null;
-        Row row = preview.get(index);
-        return y <= row.top() ? row : null;
+        if (index < preview.size() && y <= preview.get(index).top()) {
+            return preview.get(index);
+        }
+        // Projected rows include spacing. Only extend a ghost into adjacent blank
+        // space, never over a real row (including an informative or forbidden one).
+        Row edge = index == preview.size() ? preview.getLast() : preview.getFirst();
+        float distance = Math.max(y - edge.top(), edge.top() - edge.height() - y);
+        return edge.ghost() && distance <= tolerance(edge.height()) ? edge : null;
     }
 
     @Override
@@ -99,7 +114,10 @@ final class ItemMoveTree extends IdVisTree {
             var node = row.node();
             float x = getX() + 18 + row.depth() * getIndentSpacing();
             float y = getY() + row.top() - row.height();
-            float alpha = parentAlpha * getColor().a * (row.ghost() ? .45f : 1f);
+            float alpha = parentAlpha * getColor().a;
+            if (row.ghost()) {
+                alpha *= muted ? .27f : .45f;
+            }
             if (row.ghost() || getSelection().contains(node)) {
                 batch.setColor(1, 1, 1, alpha);
                 if (getStyle().selection != null) getStyle().selection.draw(batch, getX(), y, getWidth(), row.height());
