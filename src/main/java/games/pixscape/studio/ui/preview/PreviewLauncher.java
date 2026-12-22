@@ -136,8 +136,9 @@ public final class PreviewLauncher {
                     + " runtime=" + games.pixscape.runtime.render.lighting.LightingRenderer.class
                     .getProtectionDomain().getCodeSource().getLocation());
             Path userRootPath = userRoot.file().toPath().toAbsolutePath().normalize();
-            session.logFile = PreviewDiagnosticLog.createParentLog(userRootPath, session.sessionId);
-            session.childLogFile = PreviewDiagnosticLog.createChildLog(userRootPath, session.sessionId);
+            PreviewDiagnosticLog logs = PreviewDiagnosticLog.create(cfg, session.sessionId);
+            session.logFile = logs.parent();
+            session.childLogFile = logs.child();
             PreviewDiagnosticLog.append(session.logFile, "STUDIO",
                     "pid=" + ProcessHandle.current().pid()
                             + " entryPoint=" + games.pixscape.studio.PixscapeStudioApplication.class.getName()

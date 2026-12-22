@@ -53,3 +53,4 @@ bin/
 /html-player/war/
 /tmp-gwt-src/
 /.idea/workspace.xml
+.pixscape/

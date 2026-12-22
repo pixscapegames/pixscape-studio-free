@@ -1,10 +1,15 @@
 package games.pixscape.studio.ui.preview;
 
+import com.badlogic.gdx.Gdx;
+import com.badlogic.gdx.backends.headless.HeadlessFiles;
 import com.badlogic.gdx.utils.JsonReader;
 import com.badlogic.gdx.utils.JsonValue;
 import com.sun.net.httpserver.HttpServer;
 import games.pixscape.runtime.hud.HudBuiltInLabelStyle;
+import games.pixscape.studio.configuration.ProjectConfig;
 import games.pixscape.studio.helper.RuntimeShaderResources;
+import org.junit.After;
+import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -29,18 +34,40 @@ public class HtmlPreviewPipelineTest {
     @Rule
     public TemporaryFolder temp = new TemporaryFolder();
 
+    private com.badlogic.gdx.Files previousFiles;
+
+    @Before
+    public void useHeadlessFiles() {
+        previousFiles = Gdx.files;
+        Gdx.files = new HeadlessFiles();
+    }
+
+    @After
+    public void restoreFiles() {
+        Gdx.files = previousFiles;
+    }
+
+    private static ProjectConfig project(Path studio) {
+        ProjectConfig cfg = new ProjectConfig();
+        cfg.projectDirectoryPath = studio.toString();
+        return cfg;
+    }
+
     @Test
     public void previewState_containsOnlyManifestAndNeverCopiesRuntimeOrPlayer() throws Exception {
-        Path studio = temp.newFolder("studio").toPath();
-        Path runtime = temp.newFolder("runtime").toPath();
+        Path studio = temp.newFolder("Studio project").toPath();
+        Path runtime = temp.newFolder("Runtime export").toPath();
         write(runtime, "project.json");
         write(runtime, "scenes/demo.json");
         write(runtime, "effects/fire.p");
         write(runtime, "gameobjects/enemy.gameobject");
 
-        Path first = HtmlPreviewLauncher.preparePreviewState(studio, runtime);
-        Path second = HtmlPreviewLauncher.preparePreviewState(studio, runtime);
+        Path first = HtmlPreviewLauncher.preparePreviewState(project(studio), runtime);
+        Path second = HtmlPreviewLauncher.preparePreviewState(project(studio), runtime);
+        assertEquals(studio.resolve(".pixscape/preview/html/assets/assets.txt"), first);
         assertEquals(first, second);
+        assertFalse(Files.exists(studio.resolve(".pixscape/preview/desktop")));
+        assertFalse(Files.exists(runtime.resolve(".pixscape")));
         assertTrue(Files.isRegularFile(first));
         try (Stream<Path> files = Files.walk(studio.resolve(".pixscape/preview/html"))) {
             assertEquals(List.of(first), files.filter(Files::isRegularFile).toList());
@@ -60,6 +87,39 @@ public class HtmlPreviewPipelineTest {
     }
 
     @Test
+    public void switchingProjectsKeepsLogsAndManifestsSeparate() throws Exception {
+        Path first = temp.newFolder("Studio A").toPath();
+        Path second = temp.newFolder("Studio B").toPath();
+        Path exportA = temp.newFolder("Assets A").toPath();
+        Path exportB = temp.newFolder("Assets B").toPath();
+        write(exportA, "scene-a.json");
+        write(exportB, "scene-b.json");
+        ProjectConfig cfg = project(first);
+        cfg.exportRootPathDir = exportA.toString();
+        PreviewDiagnosticLog logsA = PreviewDiagnosticLog.create(cfg, "same-session");
+        Path manifestA = HtmlPreviewLauncher.preparePreviewState(cfg, exportA);
+        String original = Files.readString(manifestA);
+
+        cfg.projectDirectoryPath = second.toString();
+        cfg.exportRootPathDir = exportB.toString();
+        PreviewDiagnosticLog logsB = PreviewDiagnosticLog.create(cfg, "same-session");
+        Path manifestB = HtmlPreviewLauncher.preparePreviewState(cfg, exportB);
+
+        assertEquals(first.resolve(".pixscape/preview/desktop"), logsA.parent().getParent());
+        assertEquals(second.resolve(".pixscape/preview/desktop"), logsB.parent().getParent());
+        assertEquals(logsA.parent().getParent(), logsA.child().getParent());
+        assertEquals(logsB.parent().getParent(), logsB.child().getParent());
+        assertEquals(first.resolve(".pixscape/preview/html/assets/assets.txt"), manifestA);
+        assertEquals(second.resolve(".pixscape/preview/html/assets/assets.txt"), manifestB);
+        assertEquals(original, Files.readString(manifestA));
+        assertTrue(original.contains("scene-a.json"));
+        assertTrue(Files.readString(manifestB).contains("scene-b.json"));
+        assertFalse(Files.readString(manifestB).contains("scene-a.json"));
+        assertFalse(Files.exists(exportA.resolve(".pixscape")));
+        assertFalse(Files.exists(exportB.resolve(".pixscape")));
+    }
+
+    @Test
     public void routedPreviewPreloadsAndServesCompleteRuntimeShaderCatalog() throws Exception {
         Path studio = temp.newFolder("shader-studio").toPath();
         Path runtime = temp.newFolder("shader-runtime").toPath();
@@ -67,7 +127,7 @@ public class HtmlPreviewPipelineTest {
         // A project override must neither hide nor replace the built-in catalog.
         Files.createDirectories(runtime.resolve("shaders/examples"));
         Files.writeString(runtime.resolve("shaders/examples/catalog.json"), "[]");
-        Path manifest = HtmlPreviewLauncher.preparePreviewState(studio, runtime);
+        Path manifest = HtmlPreviewLauncher.preparePreviewState(project(studio), runtime);
         Map<String, String[]> registered = new HashMap<>();
         for (String line : Files.readAllLines(manifest)) {
             String[] fields = line.split(":");
@@ -151,13 +211,17 @@ public class HtmlPreviewPipelineTest {
         Path runtime = temp.newFolder("encoded").toPath();
         String name = "été #1 + 20%.txt";
         write(runtime, name);
-        Path manifest = HtmlPreviewLauncher.preparePreviewState(temp.newFolder("source").toPath(), runtime);
+        Path manifest = HtmlPreviewLauncher.preparePreviewState(project(temp.newFolder("source").toPath()), runtime);
         assertTrue(Files.readAllLines(manifest).contains("i:b:pixscape-project/" + name + ":1:1"));
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", new HtmlPreviewLauncher.PreviewHttpHandler(runtime, manifest));
         server.start();
         try (HttpClient http = HttpClient.newHttpClient()) {
             String base = "http://127.0.0.1:" + server.getAddress().getPort() + "/";
+            var index = http.send(HttpRequest.newBuilder(URI.create(base + "assets/assets.txt")).build(),
+                    HttpResponse.BodyHandlers.ofByteArray());
+            assertEquals(200, index.statusCode());
+            assertArrayEquals(Files.readAllBytes(manifest), index.body());
             URI url = URI.create(base + "assets/pixscape-project/%C3%A9t%C3%A9%20%231%20%2B%2020%25.txt");
             var response = http.send(HttpRequest.newBuilder(url).build(), HttpResponse.BodyHandlers.ofString());
             assertEquals("x", response.body());

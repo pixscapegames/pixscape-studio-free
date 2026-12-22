@@ -10,7 +10,6 @@ import games.pixscape.studio.configuration.ProjectConfig;
 import games.pixscape.studio.configuration.RuntimeExportPaths;
 import games.pixscape.studio.exception.HtmlPreviewNotReadyException;
 import games.pixscape.studio.helper.RuntimeShaderResources;
-import games.pixscape.studio.io.StudioFs;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -49,14 +48,13 @@ public final class HtmlPreviewLauncher {
         Objects.requireNonNull(cfg, "cfg");
         try {
             stop();
-            Path studioProjectRoot = StudioFs.requireStudioProjectDir(cfg).file().toPath();
             Path runtimeRoot = getRequiredExportRoot(cfg).resolve(PixscapeEngine.RUNTIME_DIR_NAME);
             if (!Files.isDirectory(runtimeRoot)) {
                 throw new IOException(
                         "HTML preview failed: missing runtime project directory: " + runtimeRoot);
             }
 
-            Path manifest = preparePreviewState(studioProjectRoot, runtimeRoot);
+            Path manifest = preparePreviewState(cfg, runtimeRoot);
 
             HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             server.createContext("/", new PreviewHttpHandler(runtimeRoot, manifest));
@@ -76,10 +74,8 @@ public final class HtmlPreviewLauncher {
         }
     }
 
-    static Path preparePreviewState(Path studioProjectRoot, Path runtimeRoot) throws IOException {
-        Path manifest = studioProjectRoot.resolve(".pixscape").resolve("preview")
-                .resolve("html").resolve(MANIFEST_ROUTE);
-        Files.createDirectories(manifest.getParent());
+    static Path preparePreviewState(ProjectConfig cfg, Path runtimeRoot) throws IOException {
+        Path manifest = PreviewTarget.HTML.directory(cfg).resolve(MANIFEST_ROUTE);
         writeAssetsManifest(manifest, runtimeRoot);
         return manifest;
     }
