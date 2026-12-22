@@ -370,7 +370,7 @@ public class TopMenuBar extends MenuBar {
     }
 
     private void showAboutDialog(Stage stage) {
-        final Texture logoTexture = new Texture(Gdx.files.internal(PixscapeStudioApplication.PIXSCAPE_ICON));
+        final Texture logoTexture = new Texture(Gdx.files.classpath(PixscapeStudioApplication.ICON_48));
         final Image logo = new Image(new TextureRegionDrawable(new TextureRegion(logoTexture)));
 
         VisDialog dialog = new StudioDialog("About Pixscape Studio") {

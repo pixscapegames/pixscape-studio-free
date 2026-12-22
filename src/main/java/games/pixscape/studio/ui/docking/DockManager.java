@@ -266,7 +266,7 @@ public final class DockManager {
         );
 
         cfg.setWindowListener(new GenericWindowListener(panel, app));
-        cfg.setWindowIcon(PixscapeStudioApplication.PIXSCAPE_ICON);
+        PixscapeStudioApplication.configureWindowIcons(cfg);
         cfg.useVsync(true);
 
         GenericWindow window = new GenericWindow(panel);

@@ -1,7 +1,9 @@
 package games.pixscape.studio;
 
+import com.badlogic.gdx.Files.FileType;
 import com.badlogic.gdx.backends.lwjgl3.Lwjgl3Application;
 import com.badlogic.gdx.backends.lwjgl3.Lwjgl3ApplicationConfiguration;
+import com.badlogic.gdx.backends.lwjgl3.Lwjgl3WindowConfiguration;
 import com.badlogic.gdx.graphics.glutils.HdpiMode;
 import games.pixscape.studio.configuration.EditorSettings;
 import games.pixscape.studio.ui.crash.CrashDialog;
@@ -14,7 +16,16 @@ public class PixscapeStudioApplication {
     public static final int EDITOR_WIDTH = 1200;
     public static final int EDITOR_HEIGHT = 800;
     public static String STUDIO_TITLE = "Pixscape 2D Game Studio";
-    public static String PIXSCAPE_ICON = "icons/pixscape_icon.png";
+    public static final String ICON_48 = "icons/png/pixscape-48.png";
+
+    public static void configureWindowIcons(Lwjgl3WindowConfiguration configuration) {
+        configuration.setWindowIcon(FileType.Classpath,
+                "icons/png/pixscape-16.png", "icons/png/pixscape-20.png",
+                "icons/png/pixscape-24.png", "icons/png/pixscape-32.png",
+                "icons/png/pixscape-40.png", ICON_48,
+                "icons/png/pixscape-64.png", "icons/png/pixscape-96.png",
+                "icons/png/pixscape-128.png", "icons/pixscape_icon.png");
+    }
 
     public static void main(String[] args) {
         games.pixscape.studio.service.StartupDiagnostics.mark("main-entry");
@@ -67,7 +78,7 @@ public class PixscapeStudioApplication {
             }
         });
         configuration.setTitle(STUDIO_TITLE);
-        configuration.setWindowIcon(PIXSCAPE_ICON);
+        configureWindowIcons(configuration);
         configuration.setWindowedMode(EDITOR_WIDTH, EDITOR_HEIGHT);
         configuration.setHdpiMode(HdpiMode.Logical);
         configuration.setOpenGLEmulation(GL32, 3, 2);

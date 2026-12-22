@@ -100,6 +100,8 @@ tasks.named('processResources', Copy).configure {
     into 'assets'
   }
   from('icons') {
+    include '**/*.png'
+    exclude 'png/pixscape-512.png', 'png/pixscape-1024.png'
     into 'icons'
   }
 }
@@ -270,17 +272,13 @@ runtime {
       installerType = 'app-image'
 
       def iconFile = file('icons/pixscape_icon.ico')
-      if (iconFile.exists()) {
-        imageOptions += ['--icon', iconFile.absolutePath]
-      }
+      imageOptions += ['--icon', iconFile.absolutePath]
     } else if (isLinux) {
       installerType = 'deb'
 
       def iconFile = file('icons/pixscape_icon.png')
-      if (iconFile.exists()) {
-        imageOptions += ['--icon', iconFile.absolutePath]
-        installerOptions += ['--icon', iconFile.absolutePath]
-      }
+      imageOptions += ['--icon', iconFile.absolutePath]
+      installerOptions += ['--icon', iconFile.absolutePath]
 
       installerOptions += [
               '--linux-shortcut',
@@ -291,10 +289,8 @@ runtime {
       installerType = 'dmg'
 
       def iconFile = file('icons/icon.icns')
-      if (iconFile.exists()) {
-        imageOptions += ['--icon', iconFile.absolutePath]
-        installerOptions += ['--icon', iconFile.absolutePath]
-      }
+      imageOptions += ['--icon', iconFile.absolutePath]
+      installerOptions += ['--icon', iconFile.absolutePath]
 
       installerOptions += [
               '--mac-package-identifier', appId,
@@ -400,13 +396,15 @@ tasks.register('createAppDir', Sync) {
     exclude 'bin/*.bat'
   }
 
-  if (appIconFile.exists()) {
-    from(appIconFile) {
-      into '.'
-      rename { "${appDirDesktopId}.png" }
-    }
-    from(appIconFile) {
-      into 'usr/share/icons/hicolor/256x256/apps'
+  from(appIconFile) {
+    rename { "${appDirDesktopId}.png" }
+  }
+  from(appIconFile) {
+    rename { '.DirIcon' }
+  }
+  [16, 20, 24, 32, 40, 48, 64, 96, 128, 256, 512, 1024].each { size ->
+    from(size == 256 ? appIconFile : file("icons/png/pixscape-${size}.png")) {
+      into "usr/share/icons/hicolor/${size}x${size}/apps"
       rename { "${appDirDesktopId}.png" }
     }
   }
