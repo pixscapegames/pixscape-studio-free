@@ -1,6 +1,7 @@
 package games.pixscape.studio;
 
 import com.badlogic.gdx.Files.FileType;
+import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.backends.lwjgl3.Lwjgl3Application;
 import com.badlogic.gdx.backends.lwjgl3.Lwjgl3ApplicationConfiguration;
 import com.badlogic.gdx.backends.lwjgl3.Lwjgl3WindowConfiguration;
@@ -71,10 +72,18 @@ public class PixscapeStudioApplication {
 
     private static Lwjgl3ApplicationConfiguration getDefaultConfiguration() {
         Lwjgl3ApplicationConfiguration configuration = new Lwjgl3ApplicationConfiguration();
+        boolean deferShow = System.getProperty("os.name").startsWith("Windows");
+        if (deferShow) {
+            configuration.setInitialVisible(false);
+        }
         configuration.setWindowListener(new com.badlogic.gdx.backends.lwjgl3.Lwjgl3WindowAdapter() {
             @Override
             public void created(com.badlogic.gdx.backends.lwjgl3.Lwjgl3Window window) {
                 games.pixscape.studio.service.StartupDiagnostics.mark("window-created/GL-ready");
+                if (deferShow) {
+                    // Let the first frame finish so Windows can query the icon as soon as the taskbar button appears.
+                    Gdx.app.postRunnable(() -> window.setVisible(true));
+                }
             }
         });
         configuration.setTitle(STUDIO_TITLE);
