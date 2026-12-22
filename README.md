@@ -64,7 +64,7 @@ Studio and Runtime are both open source under Apache 2.0. LibGDX stays available
 
 The editor runs on **Windows, Linux and macOS**. Games target these desktop platforms, **Android** and **HTML5/WebGL2** through Pixscape Runtime.
 
-Studio desktop uses **Java 25**. Building the HTML player uses **JDK 21**. Runtime is published as Java 8-compatible bytecode. iOS/RoboVM is not currently an officially tested target.
+Studio desktop uses **Java 25**. Building the HTML player uses **JDK 21**. Both Runtime modules and the HTML player target **Java 21**. Older JVMs cannot load the Runtime. iOS/RoboVM is not currently an officially tested target.
 
 ## Build from source
 

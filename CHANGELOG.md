@@ -3,6 +3,9 @@
 
 ## Unreleased
 
+* Build the HTML preview player and both Runtime modules for Java 21.
+  The Studio desktop application continues to use Java 25.
+
 * HTML Preview opens in the system browser with a prebuilt TeaVM player. It uses WasmGC when available and can fall back to JavaScript before startup. Both targets require WebGL 2 and load the selected project from Studio.
 
 ## [0.4.3-SNAPSHOT]

@@ -9,17 +9,13 @@ apply from: rootProject.file('gradle/htmlPlayerLibreJs.gradle')
 
 java {
   toolchain.languageVersion = JavaLanguageVersion.of(htmlJavaVersion as int)
-  disableAutoTargetJvm()
 }
 tasks.named('compileJava') {
-  options.release = 8
+  options.release = htmlJavaVersion as int
   options.encoding = 'UTF-8'
 }
 configurations.configureEach {
   exclude group: 'com.badlogicgames.gdx', module: 'gdx-box2d'
-  if (name.endsWith('Classpath')) {
-    attributes.attribute(TargetJvmVersion.TARGET_JVM_VERSION_ATTRIBUTE, htmlJavaVersion as int)
-  }
 }
 
 dependencies {
