@@ -55,14 +55,18 @@ def discover = tasks.register('discoverArtemis', JavaExec) {
     }
 }
 def entries = { name -> providers.fileContents(output.map { it.file(name + '.txt') }).asText.map { it.readLines() } }
-tasks.matching { it.name in ['generateJavaScript', 'generateWasmGC'] }.configureEach { task ->
+// gdx-teavm creates a separate compiler task for every named web target.
+def wasmCompiler = { name -> name == 'generateWasmGC' || name ==~ /gdx_teavm_web_wasm_.+_compile/ }
+tasks.matching {
+    it.name == 'generateJavaScript' || it.name ==~ /gdx_teavm_web_js_.+_compile/ || wasmCompiler(it.name)
+}.configureEach { task ->
     dependsOn(discover)
     inputs.dir(output).withPropertyName('artemisTypes')
     preservedClasses.addAll(entries('kept'))
     ['models', 'owners', 'injection'].each { key ->
         task.getProperties().put('artemis.' + key, entries(key).map { it.join(',') })
     }
-    if (task.name == 'generateWasmGC') {
+    if (wasmCompiler(task.name)) {
         def enabled = providers.gradleProperty('pixscapeWasmFieldTypes').orElse('true')
         def compiler = task.classpath.elements.map { files ->
             files.collect { it.asFile.name }.findAll { it.startsWith('teavm-core-') }
