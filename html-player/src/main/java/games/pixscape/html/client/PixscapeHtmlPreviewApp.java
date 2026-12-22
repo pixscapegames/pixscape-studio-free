@@ -55,6 +55,7 @@ public final class PixscapeHtmlPreviewApp extends ApplicationAdapter {
     public void create() {
         Gdx.app.setLogLevel(Application.LOG_INFO);
         Gdx.input.setCatchKey(Input.Keys.SPACE, true);
+        TeaVMLauncher.focus();
         loadingUi = new PreviewLoadingUi();
         startupState = StartupState.FIRST_FRAME;
     }
@@ -78,7 +79,7 @@ public final class PixscapeHtmlPreviewApp extends ApplicationAdapter {
         engine = new PixscapeEngine()
                 .setWorldCamera(worldCamera)
                 .setConfigurationCustomizer(builder -> builder.with(dragSystem));
-        String lightingOverride = com.google.gwt.user.client.Window.Location.getParameter("lighting");
+        String lightingOverride = TeaVMLauncher.lighting();
         if (lightingOverride != null) {
             if (!"forward".equalsIgnoreCase(lightingOverride) && !"legacy".equalsIgnoreCase(lightingOverride))
                 throw new IllegalArgumentException("lighting must be forward or legacy");
@@ -171,6 +172,7 @@ public final class PixscapeHtmlPreviewApp extends ApplicationAdapter {
                     loadingUi.dispose();
                     loadingUi = null;
                     startupState = StartupState.RUNNING;
+                    Gdx.app.log("PixscapeHtmlPreviewApp", "Preview ready");
                     return;
                 case FAILED:
                     return;
@@ -179,6 +181,7 @@ public final class PixscapeHtmlPreviewApp extends ApplicationAdapter {
             }
         } catch (Throwable failure) {
             startupState = StartupState.FAILED;
+            TeaVMLauncher.showFailure("HTML preview startup failed: " + failure.getMessage());
             Gdx.app.error("PixscapeHtmlPreviewApp", "HTML preview startup failed.", failure);
             if (failure instanceof GdxRuntimeException) throw (GdxRuntimeException) failure;
             throw new GdxRuntimeException("HTML preview startup failed.", failure);

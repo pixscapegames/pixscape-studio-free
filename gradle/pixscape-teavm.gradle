@@ -1,0 +1,75 @@
+import java.util.zip.ZipFile
+
+def app = configurations.runtimeClasspath
+def gameClasses = sourceSets.main.output.classesDirs
+def libraries = app.incoming.artifactView {
+    componentFilter { id ->
+        !(id instanceof ModuleComponentIdentifier && id.group in [
+            'net.onedaybeard.artemis', 'com.badlogicgames.gdx', 'com.github.xpenatan.gdx-teavm',
+            'org.ow2.asm', 'org.teavm'
+        ])
+    }
+}.files
+def extraModels = providers.gradleProperty('pixscapeJsonModels').orElse('')
+def output = layout.buildDirectory.dir('discovery')
+def discover = tasks.register('discoverArtemis', JavaExec) {
+    classpath = app
+    mainClass.set('games.pixscape.runtime.teavm.Discover')
+    inputs.files(gameClasses, libraries).withPropertyName('gameBytecode').withNormalizer(ClasspathNormalizer)
+    inputs.property('extraModels', extraModels)
+    outputs.dir(output)
+    doFirst {
+        def runtime = []
+        def roots = gameClasses.files.findAll { it.exists() }
+        libraries.files.each { file ->
+            if (file.isDirectory()) {
+                roots.add(file)
+            } else if (file.name.endsWith('.jar')) {
+                new ZipFile(file).withCloseable { jar ->
+                    def entry = jar.getEntry('runtime-preserved.txt')
+                    if (entry && jar.getEntry('games/pixscape/runtime/teavm/RuntimeRules.class')) {
+                        logger.lifecycle("Preservation source: " + file)
+                        runtime.add(jar.getInputStream(entry).getText('UTF-8').readLines())
+                    } else if (!jar.getEntry('games/pixscape/runtime/engine/PixscapeEngine.class')) {
+                        roots.add(file)
+                    }
+                }
+            }
+        }
+        if (runtime.size() != 1) {
+            throw new GradleException('Expected exactly one Runtime Web JAR')
+        }
+        def dir = output.get().asFile
+        dir.mkdirs()
+        new File(dir, 'runtime.txt').setText(runtime.first().sort().join('\n') + '\n', 'UTF-8')
+        def paths = new File(temporaryDir, 'paths.txt')
+        paths.setText(roots.collect { it.absolutePath }.sort().join('\n'), 'UTF-8')
+        args paths.absolutePath, dir.absolutePath, extraModels.get()
+    }
+    doLast {
+        def dir = output.get().asFile
+        def names = new TreeSet(new File(dir, 'runtime.txt').readLines('UTF-8'))
+        names.addAll(new File(dir, 'models.txt').readLines('UTF-8'))
+        names.addAll(new File(dir, 'owners.txt').readLines('UTF-8'))
+        new File(dir, 'kept.txt').setText(names.join('\n') + '\n', 'UTF-8')
+    }
+}
+def entries = { name -> providers.fileContents(output.map { it.file(name + '.txt') }).asText.map { it.readLines() } }
+tasks.matching { it.name in ['generateJavaScript', 'generateWasmGC'] }.configureEach { task ->
+    dependsOn(discover)
+    inputs.dir(output).withPropertyName('artemisTypes')
+    preservedClasses.addAll(entries('kept'))
+    ['models', 'owners', 'injection'].each { key ->
+        task.getProperties().put('artemis.' + key, entries(key).map { it.join(',') })
+    }
+    if (task.name == 'generateWasmGC') {
+        def enabled = providers.gradleProperty('pixscapeWasmFieldTypes').orElse('true')
+        def compiler = task.classpath.elements.map { files ->
+            files.collect { it.asFile.name }.findAll { it.startsWith('teavm-core-') }
+        }
+        task.getProperties().put('artemis.fieldTypes', compiler.zip(enabled) { jars, flag ->
+            flag.toBoolean() && jars == ['teavm-core-0.17.1.jar'] ? '0.17.1' : 'off'
+        })
+        task.getProperties().put('artemis.annotated', entries('annotated').map { it.join(',') })
+    }
+}

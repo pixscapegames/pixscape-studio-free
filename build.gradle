@@ -86,7 +86,7 @@ sourceSets {
 
 tasks.named('processResources', Copy).configure {
   // Consume a freshly rebuilt HTML template only after its copy task completes.
-  mustRunAfter ':html-player:copyGwtDistToTemplate'
+  mustRunAfter ':html-player:copyTeaVMToTemplate'
   // The checked-in HTML preview template is reused during normal Studio runs.
   // Rebuild it explicitly with buildHtmlPreviewTemplate, or pass
   // -PrefreshHtmlPreviewTemplate=true when changing html-player sources.
@@ -682,7 +682,7 @@ static void writeSha256File(File input, File output) {
 tasks.register('buildHtmlPreviewTemplate') {
   group = 'build'
   description = 'Build html-player and copy output into html-preview-template.'
-  dependsOn ':html-player:copyGwtDistToTemplate'
+  dependsOn ':html-player:copyTeaVMToTemplate'
 }
 
 def htmlPreviewTemplateDir = file('src/main/resources/html-preview-template')
@@ -690,8 +690,9 @@ def htmlPreviewWebappDir = file('html-player/src/main/webapp')
 
 tasks.register('ensureHtmlPlayerLibreJsLicenses') {
   group = 'build'
-  description = 'Add Apache-2.0 SPDX and LibreJS markers to HTML player JavaScript.'
+  description = 'Add SPDX and LibreJS markers to HTML player JavaScript.'
 
+  mustRunAfter ':html-player:copyTeaVMToTemplate'
   inputs.dir(htmlPreviewTemplateDir)
   inputs.dir(htmlPreviewWebappDir)
 
@@ -703,8 +704,9 @@ tasks.register('ensureHtmlPlayerLibreJsLicenses') {
 
 tasks.register('checkHtmlPlayerLibreJsLicenses') {
   group = 'verification'
-  description = 'Verify HTML player JavaScript has Apache-2.0 SPDX and LibreJS markers.'
+  description = 'Verify HTML player JavaScript license markers.'
 
+  mustRunAfter ':html-player:copyTeaVMToTemplate'
   inputs.dir(htmlPreviewTemplateDir)
   inputs.dir(htmlPreviewWebappDir)
 

@@ -2,207 +2,140 @@ import java.security.MessageDigest
 
 plugins {
   id 'java'
+  id 'com.github.xpenatan.gdx-teavm' version '1.7.1'
 }
 
 apply from: rootProject.file('gradle/htmlPlayerLibreJs.gradle')
 
 java {
-  toolchain {
-    languageVersion = JavaLanguageVersion.of(htmlJavaVersion as int)
+  toolchain.languageVersion = JavaLanguageVersion.of(htmlJavaVersion as int)
+  disableAutoTargetJvm()
+}
+tasks.named('compileJava') {
+  options.release = 8
+  options.encoding = 'UTF-8'
+}
+configurations.configureEach {
+  exclude group: 'com.badlogicgames.gdx', module: 'gdx-box2d'
+  if (name.endsWith('Classpath')) {
+    attributes.attribute(TargetJvmVersion.TARGET_JVM_VERSION_ATTRIBUTE, htmlJavaVersion as int)
   }
 }
-
-configurations {
-  gwt
-  gwtSources {
-    // Match source classifiers to the binary versions selected through Runtime.
-    shouldResolveConsistentlyWith(configurations.runtimeClasspath)
-  }
-}
-
-def gwtVersion = "2.11.0"
 
 dependencies {
-  testImplementation "junit:junit:${junitVersion}"
-  testImplementation "com.badlogicgames.gdx:gdx-backend-headless:${gdxVersion}"
-  testRuntimeOnly "com.badlogicgames.gdx:gdx-platform:${gdxVersion}:natives-desktop"
-
-  implementation "games.pixscape:pixscape-runtime:${pixscapeRuntimeVersion}"
-
-  implementation "com.badlogicgames.gdx:gdx:${gdxVersion}"
-  implementation "com.badlogicgames.gdx:gdx-backend-gwt:${gdxVersion}"
-  implementation "com.badlogicgames.gdx:gdx-box2d:${gdxVersion}"
-  implementation "com.badlogicgames.gdx:gdx-box2d-gwt:${gdxVersion}"
-  implementation("net.onedaybeard.artemis:artemis-odb-gwt:${artemisOdbVersion}") {
-    exclude group: "com.google.gwt", module: "gwt-user"
-  }
-  implementation "net.onedaybeard.artemis:artemis-odb-serializer:${artemisOdbVersion}"
-  implementation "net.onedaybeard.artemis:artemis-odb-serializer-json-libgdx:${artemisOdbVersion}"
-
-  gwt "org.gwtproject:gwt-user:${gwtVersion}"
-  gwt "org.gwtproject:gwt-dev:${gwtVersion}"
-
-  gwt "games.pixscape:pixscape-runtime:${pixscapeRuntimeVersion}"
-  gwtSources("games.pixscape:pixscape-runtime:${pixscapeRuntimeVersion}") {
-    attributes {
-      attribute(Category.CATEGORY_ATTRIBUTE, objects.named(Category, Category.DOCUMENTATION))
-      attribute(DocsType.DOCS_TYPE_ATTRIBUTE, objects.named(DocsType, DocsType.SOURCES))
-    }
-  }
-
-  gwt "com.badlogicgames.gdx:gdx:${gdxVersion}:sources@jar"
-  gwt "com.badlogicgames.gdx:gdx-backend-gwt:${gdxVersion}:sources@jar"
-  gwt "com.badlogicgames.gdx:gdx-box2d-gwt:${gdxVersion}"
-  gwt "com.badlogicgames.gdx:gdx-box2d-gwt:${gdxVersion}:sources@jar"
-
-  gwt "net.onedaybeard.artemis:artemis-odb:${artemisOdbVersion}:sources@jar"
-  gwt "net.onedaybeard.artemis:artemis-odb-gwt:${artemisOdbVersion}:sources@jar"
-  gwt("net.onedaybeard.artemis:artemis-odb-gwt:${artemisOdbVersion}") {
-    exclude group: "com.google.gwt", module: "gwt-user"
-  }
-  gwt "net.onedaybeard.artemis:artemis-odb-serializer:${artemisOdbVersion}:sources@jar"
-  gwt "net.onedaybeard.artemis:artemis-odb-serializer-json-libgdx:${artemisOdbVersion}:sources@jar"
-  gwtSources "com.github.tommyettinger:textratypist::sources"
-  gwtSources "com.github.tommyettinger:regexodus::sources"
+  implementation "games.pixscape:pixscape-runtime-teavm:$pixscapeRuntimeVersion"
+  testImplementation "junit:junit:$junitVersion"
+  testImplementation "com.badlogicgames.gdx:gdx-backend-headless:$gdxVersion"
+  testRuntimeOnly "com.badlogicgames.gdx:gdx-platform:$gdxVersion:natives-desktop"
 }
 
-tasks.register('compileGwt', JavaExec) {
+gdxTeaVM {
+  assets(file('assets').absolutePath)
+  webDefaults {
+    mainClass = 'games.pixscape.html.client.TeaVMLauncher'
+    obfuscated = false
+  }
+  js { }
+  wasm { }
+}
+
+tasks.matching { it.name in ['generateJavaScript', 'generateWasmGC'] }.configureEach {
+  outOfProcess.set(false)
+  inputs.dir('assets')
+}
+
+apply from: rootProject.file('gradle/pixscape-teavm.gradle')
+
+
+def template = rootProject.file('src/main/resources/html-preview-template')
+def stamp = file('template.sha256')
+def convention = rootProject.file('gradle/pixscape-teavm.gradle')
+
+// Use the selected Maven components, even when a snapshot changes in place.
+def runtimeJars = {
+  def artifacts = configurations.runtimeClasspath.incoming.artifacts.artifacts
+  ['pixscape-runtime', 'pixscape-runtime-teavm'].collect { module ->
+    def id = "games.pixscape:$module:$pixscapeRuntimeVersion".toString()
+    def artifact = artifacts.find { it.id.componentIdentifier.displayName == id }
+    if (!artifact) throw new GradleException("Expected $id on the preview runtime classpath")
+    artifact.file
+  }
+}
+
+def publishedConvention = {
+  zipTree(runtimeJars().last()).matching { include 'gradle/pixscape-teavm.gradle' }.singleFile
+}
+
+tasks.register('refreshTeaVMConvention') {
   group = 'build'
-  description = 'Compile HTML player with GWT.'
-
-  dependsOn classes
-  minHeapSize = '128m'
-  maxHeapSize = providers.gradleProperty('htmlGwtMaxHeap').getOrElse('1024m')
-  mainClass = 'com.google.gwt.dev.Compiler'
-  javaLauncher = javaToolchains.launcherFor {
-    languageVersion = JavaLanguageVersion.of(htmlJavaVersion as int)
+  description = 'Extract the matching convention before a separate template build.'
+  doLast {
+    convention.bytes = publishedConvention().bytes
   }
-
-  classpath =
-          configurations.gwt +
-                  configurations.gwtSources +
-                  sourceSets.main.runtimeClasspath +
-                  sourceSets.main.output +
-                  files(sourceSets.main.java.srcDirs)
-
-  inputs.files(
-          sourceSets.main.java.srcDirs,
-          sourceSets.main.resources.srcDirs,
-          fileTree('src/main/webapp')
-  )
-
-  outputs.dir(layout.buildDirectory.dir('gwt-dist'))
-
-  doFirst {
-    delete layout.buildDirectory.dir('gwt-unitCache')
-    delete layout.buildDirectory.dir('gwt-dist')
-    mkdir layout.buildDirectory.dir('gwt-dist').get().asFile
-  }
-
-  args = [
-          '-war', layout.buildDirectory.dir('gwt-dist').get().asFile.absolutePath,
-          '-style', 'PRETTY',
-          '-localWorkers', '1',
-          '-logLevel', 'INFO',
-          'games.pixscape.html.GdxDefinition'
-  ]
 }
 
-def templateDir = rootProject.file('src/main/resources/html-preview-template')
-def templateStamp = file('template.sha256')
-
-// A snapshot can change without a version bump. Ignore ZIP dates and checkout line endings.
-def templateFingerprint = {
-  def runtime = configurations.gwtSources.files.find { it.name == "pixscape-runtime-${pixscapeRuntimeVersion}-sources.jar" }
-  if (!runtime) throw new GradleException('Missing Pixscape Runtime sources for the HTML player.')
+def fingerprint = {
   def digest = MessageDigest.getInstance('SHA-256')
-  def hashTree = { tree ->
-    def entries = new TreeMap<String, File>()
-    tree.visit { if (!it.directory) entries[it.relativePath.pathString] = it.file }
-    entries.each { path, source ->
-      digest.update((path + '\u0000').getBytes('UTF-8'))
+  def add = { String name, File source ->
+    digest.update(name.getBytes('UTF-8'))
+    digest.update((byte) 0)
+    if (name ==~ /.*\.(java|js|html|gradle|glsl|fnt|xml|txt|css)/) {
       digest.update(source.getText('UTF-8').replace('\r\n', '\n').getBytes('UTF-8'))
-      digest.update((byte) 0)
+    } else {
+      digest.update(source.bytes)
     }
+    digest.update((byte) 0)
   }
-  hashTree(zipTree(runtime).matching { include '**/*.java', '**/*.gwt.xml' })
-  hashTree(fileTree('src/main') { include '**/*.java', '**/*.xml', '**/*.html', '**/*.js' })
-  hashTree(fileTree(templateDir) { include 'htmlplayer/*.js' })
+  def jars = runtimeJars()
+  jars.each { add(it.name, it) }
+  def script = publishedConvention()
+  if (script.getText('UTF-8').replace('\r\n', '\n') != convention.getText('UTF-8').replace('\r\n', '\n')) {
+    throw new GradleException('Run :html-player:refreshTeaVMConvention first, then rebuild the template.')
+  }
+  [buildFile, convention, rootProject.file('gradle/htmlPlayerLibreJs.gradle')].each { add(it.name, it) }
+  [htmlJavaVersion, gdxVersion, artemisOdbVersion].each { digest.update(it.getBytes('UTF-8')) }
+  [file('src/main'), file('assets'), template].each { dir ->
+    def sorted = new TreeMap<String, File>()
+    fileTree(dir).visit {
+      if (!it.directory && it.name != '.keep' && it.name != 'README.md') {
+        sorted[it.relativePath.pathString] = it.file
+      }
+    }
+    sorted.each { path, source -> add(path, source) }
+  }
   digest.digest().encodeHex().toString()
 }
 
 tasks.register('checkHtmlPreviewTemplate') {
   group = 'verification'
-  description = 'Verify that the embedded GWT player matches its sources and Runtime.'
-  mustRunAfter 'copyGwtDistToTemplate'
+  description = 'Check both embedded TeaVM programs, their inputs and shared resources.'
+  mustRunAfter 'copyTeaVMToTemplate'
   doLast {
-    if (!templateStamp.isFile() || templateStamp.getText('UTF-8').trim() != templateFingerprint()) {
+    if (!stamp.isFile() || stamp.getText('UTF-8').trim() != fingerprint()) {
       throw new GradleException('Stale HTML preview template. Run buildHtmlPreviewTemplate and include the updated template and stamp.')
     }
   }
 }
 
-tasks.register('copyGwtDistToTemplate', Copy) {
-  dependsOn 'compileGwt'
-  duplicatesStrategy = DuplicatesStrategy.INCLUDE
-
-  outputs.file(templateStamp)
-  def templateJsFiles = project.fileTree(templateDir) { include '**/*.js' }
-
-  doFirst {
-    // The checked-in template assets/** tree is the authoritative static-player
-    // asset set. Refresh only production GWT output and preserve those assets.
-    delete(
-            new File(templateDir, 'htmlplayer'),
-            new File(templateDir, 'WEB-INF')
-    )
-    templateDir.mkdirs()
+def webOutput = layout.buildDirectory.dir('dist')
+tasks.register('copyTeaVMToTemplate', Copy) {
+  dependsOn 'gdx_teavm_web_js_build', 'gdx_teavm_web_wasm_build'
+  from(webOutput.map { it.dir('wasm/webapp') }) {
+    include 'app.wasm', 'app.wasm-runtime.js', 'scripts/howler.js', 'scripts/gdx.wasm.js'
+    include 'assets/com/badlogic/gdx/utils/lsans-15.*'
   }
-
-  from(layout.buildDirectory.dir('gwt-dist')) {
-    include 'htmlplayer/*.nocache.js'
-    include 'htmlplayer/*.cache.js'
-    include 'htmlplayer/clear.cache.gif'
-    include 'htmlplayer/gwt/chrome/chrome.css'
-    include 'htmlplayer/gwt/chrome/images/corner.png'
-    include 'htmlplayer/gwt/chrome/images/hborder.png'
-    include 'htmlplayer/gwt/chrome/images/vborder.png'
-    include 'htmlplayer/gwt/chrome/images/splitPanelThumb.png'
-  }
-
-  from('src/main/webapp') {
-    include '**/*'
-  }
-
-  // HTML-player-owned LibGDX assets overlay the preserved template assets/** set.
-  from(project.file('assets')) {
+  from(webOutput.map { it.dir('js/webapp') }) { include 'app.js' }
+  from('src/main/webapp')
+  from('assets') {
     into 'assets'
     exclude '**/.keep'
   }
-
-  // HUD labels use this descriptor from the LibGDX runtime jar in the preview.
-  from({
-    def gdxRuntimeJar = configurations.runtimeClasspath.find {
-      it.name == "gdx-${gdxVersion}.jar"
-    }
-    if (gdxRuntimeJar == null) {
-      throw new GradleException("Unable to locate gdx-${gdxVersion}.jar for the HTML preview template.")
-    }
-    zipTree(gdxRuntimeJar)
-  }) {
-    include 'com/badlogic/gdx/utils/lsans-15.fnt'
-    into 'assets'
-  }
-
-  into templateDir
-
+  into template
+  duplicatesStrategy = DuplicatesStrategy.FAIL
+  outputs.file(stamp)
+  outputs.upToDateWhen { false }
   doLast {
-    htmlPlayerLibreJs.wrapJavaScriptFiles(templateJsFiles)
-    templateStamp.setText(templateFingerprint() + '\n', 'UTF-8')
+    htmlPlayerLibreJs.wrapJavaScriptFiles(fileTree(template))
+    stamp.setText(fingerprint() + '\n', 'UTF-8')
   }
-}
-
-// Headless JVM tests need the real libGDX classes, not GWT compilation stubs.
-tasks.named('test', Test) {
-  classpath = classpath.filter { !it.name.startsWith('gdx-backend-gwt-') }
 }

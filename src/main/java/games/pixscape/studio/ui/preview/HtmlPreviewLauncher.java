@@ -102,14 +102,14 @@ public final class HtmlPreviewLauncher {
         addStaticTemplateAssets(entries);
         // Gdx.files.internal("shaders/...") resolves engine resources outside the
         // project tree. Register and serve the same Runtime dependency as export.
-        entries.put("shaders", new ManifestEntry("shaders", 0L, true, true));
+        entries.put("shaders", new ManifestEntry(0L, true));
         for (RuntimeShaderResources.Resource resource : RuntimeShaderResources.bundledResources()) {
-            entries.put(resource.path(), new ManifestEntry(resource.path(), resource.size(),
-                    resource.directory(), true));
+            entries.put(resource.path(), new ManifestEntry(resource.size(),
+                    resource.directory()));
         }
         entries.put(PixscapeEngine.RUNTIME_DIR_NAME,
-                new ManifestEntry(PixscapeEngine.RUNTIME_DIR_NAME, 0L, true, true));
-        addTree(entries, runtimeRoot, PixscapeEngine.RUNTIME_DIR_NAME, false);
+                new ManifestEntry(0L, true));
+        addTree(entries, runtimeRoot, PixscapeEngine.RUNTIME_DIR_NAME);
         writeManifestAtomically(manifest, entries);
     }
 
@@ -118,7 +118,7 @@ public final class HtmlPreviewLauncher {
      */
     static void writeAssetsManifest(Path assetsRoot) throws IOException {
         Map<String, ManifestEntry> entries = new HashMap<>();
-        addTree(entries, assetsRoot, "", false);
+        addTree(entries, assetsRoot, "");
         entries.remove("assets.txt");
         writeManifestAtomically(assetsRoot.resolve("assets.txt"), entries);
     }
@@ -134,7 +134,7 @@ public final class HtmlPreviewLauncher {
             URL root = loader.getResource(TEMPLATE_ASSETS_RESOURCE);
             if (root == null) throw new IOException("Missing HTML preview assets directory.");
             try {
-                addTree(entries, Path.of(root.toURI()), "", true);
+                addTree(entries, Path.of(root.toURI()), "");
                 return;
             } catch (Exception ex) {
                 throw new IOException("Failed to enumerate HTML preview assets.", ex);
@@ -143,14 +143,18 @@ public final class HtmlPreviewLauncher {
 
         if ("jar".equalsIgnoreCase(anchor.getProtocol())) {
             JarURLConnection connection = (JarURLConnection) anchor.openConnection();
+            connection.setUseCaches(false);
             try (JarFile jar = connection.getJarFile()) {
                 Enumeration<JarEntry> jarEntries = jar.entries();
                 while (jarEntries.hasMoreElements()) {
                     JarEntry entry = jarEntries.nextElement();
                     if (!entry.getName().startsWith(TEMPLATE_ASSETS_RESOURCE)) continue;
                     String relative = entry.getName().substring(TEMPLATE_ASSETS_RESOURCE.length());
+                    if (relative.endsWith("/")) {
+                        relative = relative.substring(0, relative.length() - 1);
+                    }
                     if (relative.isEmpty()) continue;
-                    entries.put(relative, new ManifestEntry(relative, entry.getSize(), entry.isDirectory(), true));
+                    entries.put(relative, new ManifestEntry(entry.getSize(), entry.isDirectory()));
                 }
             }
             return;
@@ -160,17 +164,19 @@ public final class HtmlPreviewLauncher {
     }
 
     private static void addTree(Map<String, ManifestEntry> entries, Path root,
-                                String pathPrefix, boolean preload) throws IOException {
+                                String pathPrefix) throws IOException {
         try (Stream<Path> paths = Files.walk(root)) {
             for (Path path : paths.toList()) {
+                if (Files.isSymbolicLink(path)) {
+                    continue;
+                }
                 String relative = root.relativize(path).toString().replace('\\', '/');
                 if (relative.isEmpty()) continue;
                 String manifestPath = pathPrefix.isEmpty() ? relative : pathPrefix + "/" + relative;
                 boolean directory = Files.isDirectory(path);
                 long size = directory ? 0L : Files.size(path);
-                boolean eager = directory || preload || preloadAtBootstrap(manifestPath);
                 entries.put(manifestPath,
-                        new ManifestEntry(manifestPath, size, directory, eager));
+                        new ManifestEntry(size, directory));
             }
         }
     }
@@ -183,14 +189,13 @@ public final class HtmlPreviewLauncher {
         for (String path : paths) {
             ManifestEntry entry = entries.get(path);
             if (body.length() > 0) body.append('\n');
-            if (entry.directory) {
-                body.append("d:").append(path).append(':').append(path)
-                        .append(":0:text/plain:1");
-            } else {
-                body.append(assetType(path)).append(':').append(path).append(':').append(path)
-                        .append(':').append(entry.size).append(':').append(mimeType(path)).append(':')
-                        .append(entry.preload ? '1' : '0');
+            // gdx-teavm 1.7.1 AssetLoader.preload reads type, kind, path, size and overwrite.
+            if (path.indexOf(':') >= 0 || path.indexOf('\n') >= 0 || path.indexOf('\r') >= 0) {
+                throw new IOException("Unsupported HTML preview asset name: " + path);
             }
+            body.append(path.startsWith("com/badlogic/gdx/") ? "c:" : "i:")
+                    .append(entry.directory ? "d:" : "b:").append(path)
+                    .append(':').append(entry.size).append(":1");
         }
 
         Files.createDirectories(manifest.getParent());
@@ -202,18 +207,6 @@ public final class HtmlPreviewLauncher {
         } catch (AtomicMoveNotSupportedException ex) {
             Files.move(temporary, manifest, StandardCopyOption.REPLACE_EXISTING);
         }
-    }
-
-    private static boolean preloadAtBootstrap(String path) {
-        String runtimePrefix = PixscapeEngine.RUNTIME_DIR_NAME + "/";
-        if (!path.startsWith(runtimePrefix)) return true;
-        String runtimePath = path.substring(runtimePrefix.length());
-        if (runtimePath.equals("project.json") || runtimePath.equals("animations.json")
-                || runtimePath.equals("tiled-animations.json")
-                || runtimePath.equals("tileset-profiles.json")) {
-            return true;
-        }
-        return runtimePath.startsWith("shaders/");
     }
 
     public static synchronized void stop() {
@@ -244,22 +237,6 @@ public final class HtmlPreviewLauncher {
             System.err.println("HtmlPreviewLauncher: " + message);
             if (failure != null) failure.printStackTrace(System.err);
         }
-    }
-
-    private static String assetType(String path) {
-        String value = path.toLowerCase();
-        if (value.endsWith(".png") || value.endsWith(".jpg")
-                || value.endsWith(".jpeg") || value.endsWith(".webp")) return "i";
-        if (value.endsWith(".mp3") || value.endsWith(".ogg")
-                || value.endsWith(".wav")) return "a";
-        if (value.endsWith(".json") || value.endsWith(".atlas")
-                || value.endsWith(".frag") || value.endsWith(".vert")
-                || value.endsWith(".xml") || value.endsWith(".txt")
-                || value.endsWith(".glsl") || value.endsWith(".p")
-                || value.endsWith(".fnt") || value.endsWith(GameObjectAsset.EXTENSION)
-                || value.endsWith(".pixfragment")
-                || value.endsWith(".pixfragment.json")) return "t";
-        return "b";
     }
 
     private static String mimeType(String path) {
@@ -297,6 +274,7 @@ public final class HtmlPreviewLauncher {
 
         @Override
         public void handle(HttpExchange exchange) throws IOException {
+            exchange.getResponseHeaders().set("Cache-Control", "no-store");
             String method = exchange.getRequestMethod();
             if (!"GET".equalsIgnoreCase(method) && !"HEAD".equalsIgnoreCase(method)) {
                 sendMissing(exchange, 405);
@@ -307,6 +285,11 @@ public final class HtmlPreviewLauncher {
             String route = path == null || path.isBlank() || "/".equals(path)
                     ? "index.html" : path.substring(1);
 
+            if (route.contains("\\") || route.startsWith("/") || route.contains("../")
+                    || route.indexOf(':') >= 0 || route.indexOf('\0') >= 0) {
+                sendMissing(exchange, 404);
+                return;
+            }
             if (MANIFEST_ROUTE.equals(route)) {
                 serveFile(exchange, method, manifest);
                 return;
@@ -314,7 +297,8 @@ public final class HtmlPreviewLauncher {
             if (route.startsWith(RUNTIME_ROUTE)) {
                 Path candidate = runtimeRoot.resolve(route.substring(RUNTIME_ROUTE.length()))
                         .toAbsolutePath().normalize();
-                if (!candidate.startsWith(runtimeRoot)) {
+                if (!candidate.startsWith(runtimeRoot) || !Files.isRegularFile(candidate)
+                        || !candidate.toRealPath().startsWith(runtimeRoot.toRealPath())) {
                     sendMissing(exchange, 404);
                     return;
                 }
@@ -376,6 +360,6 @@ public final class HtmlPreviewLauncher {
         }
     }
 
-    private record ManifestEntry(String path, long size, boolean directory, boolean preload) {
+    private record ManifestEntry(long size, boolean directory) {
     }
 }

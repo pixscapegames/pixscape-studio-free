@@ -24,7 +24,7 @@ public class HtmlPreviewLauncherManifestTest {
     public TemporaryFolder temp = new TemporaryFolder();
 
     @Test
-    public void writeAssetsManifest_registersAllFilesAndDefersRuntimePayloads() throws Exception {
+    public void writeAssetsManifest_registersAllFilesForTeaVm() throws Exception {
         Path assets = temp.newFolder("assets").toPath();
         Path[] staticPlayerRoots = {
                 Path.of("src/main/resources/html-preview-template/assets"),
@@ -41,7 +41,7 @@ public class HtmlPreviewLauncherManifestTest {
                 "pixscape-project/shaders/es3.vert",
                 "pixscape-project/shaders/desktop.vert"
         };
-        String[] deferred = {
+        String[] payloads = {
                 "pixscape-project/scenes/a.json",
                 "pixscape-project/scenes/b.json",
                 "pixscape-project/atlases/a.atlas",
@@ -54,7 +54,7 @@ public class HtmlPreviewLauncherManifestTest {
         };
 
         for (String path : bootstrap) writeFile(assets, path);
-        for (String path : deferred) writeFile(assets, path);
+        for (String path : payloads) writeFile(assets, path);
 
         HtmlPreviewLauncher.writeAssetsManifest(assets);
 
@@ -80,14 +80,14 @@ public class HtmlPreviewLauncherManifestTest {
         for (String path : bootstrap) {
             assertEquals("bootstrap file must preload: " + path, "1", preloadByPath.get(path));
         }
-        for (String path : deferred) {
-            assertEquals("runtime payload must remain registered but deferred: " + path,
-                    "0", preloadByPath.get(path));
+        for (String path : payloads) {
+            assertEquals("runtime payload must be registered: " + path,
+                    "1", preloadByPath.get(path));
         }
 
         for (String path : bootstrap) assertTrue(preloadByPath.containsKey(path));
-        for (String path : deferred) assertTrue(preloadByPath.containsKey(path));
-        assertTrue(lines.stream().filter(line -> line.startsWith("d:")).allMatch(line -> line.endsWith(":1")));
+        for (String path : payloads) assertTrue(preloadByPath.containsKey(path));
+        assertTrue(lines.stream().filter(line -> line.startsWith("i:d:")).allMatch(line -> line.endsWith(":1")));
     }
 
     private static void writeFile(Path assets, String relative) throws Exception {
@@ -100,7 +100,8 @@ public class HtmlPreviewLauncherManifestTest {
         Map<String, String> out = new HashMap<>();
         for (String line : lines) {
             String[] fields = line.split(":");
-            out.put(fields[1], fields[5]);
+            assertEquals(5, fields.length);
+            out.put(fields[2], fields[4]);
         }
         return out;
     }

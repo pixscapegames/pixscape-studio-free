@@ -1,6 +1,10 @@
 # Changelog
 
 
+## Unreleased
+
+* HTML Preview opens in the system browser with a prebuilt TeaVM player. It uses WasmGC when available and can fall back to JavaScript before startup. Both targets require WebGL 2 and load the selected project from Studio.
+
 ## [0.4.3-SNAPSHOT]
 
 * In **Edit Animation Clips**, choose **Anchor** to position the orange cross in untrimmed source pixels from the bottom left, before Flip. Drag or enter X and Y. **Auto** centers each frame, **Bottom center** sets a fixed pair. Pin a frame or compare another saved clip at the same zoom. Undo and Redo edit the dialog draft. OK saves the shared asset, Cancel discards it.

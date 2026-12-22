@@ -2,6 +2,7 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 
 def apacheLicenseMarker = "@license magnet:?xt=urn:btih:8e4f440f4c65981c5bf93c76d35135ba5064d8b7&dn=apache-2.0.txt Apache-2.0"
+def expatMarker = "@license magnet:?xt=urn:btih:d3d9a9a6595521f9666a5e94cc830dab83b65699&dn=expat.txt Expat"
 def licenseEndMarker = "/* @license-end */"
 
 def htmlPlayerLibreJsApi = [
@@ -72,7 +73,18 @@ def htmlPlayerLibreJsApi = [
         wrapJavaScriptFile: { File file ->
           def api = project.ext.htmlPlayerLibreJs
           def original = Files.readString(file.toPath(), StandardCharsets.UTF_8)
-          def wrapped = api.ensureJavaScriptText(original)
+          def wrapped
+          if (file.name == "howler.js") {
+            if (!original.contains("MIT License")) throw new GradleException("Review the Howler license")
+            wrapped = original.contains(expatMarker) ? original :
+                    "/* SPDX-License-Identifier: MIT\n * $expatMarker\n */\n" + original + "\n" + licenseEndMarker
+          } else if (file.name in ["gdx.wasm.js", "app.wasm-runtime.js"]) {
+            // Preserve upstream content and attribution. These files are supplied by the backend.
+            wrapped = api.hasApacheLicenseMarker(original) ? original :
+                    "/* SPDX-License-Identifier: Apache-2.0\n * $apacheLicenseMarker\n */\n" + original + "\n" + licenseEndMarker
+          } else {
+            wrapped = api.ensureJavaScriptText(original)
+          }
           if (wrapped != original) {
             def attempts = 0
             while (true) {
@@ -114,8 +126,13 @@ def htmlPlayerLibreJsApi = [
           jsFiles.sort { a, b -> a.path <=> b.path }.each { File file ->
             def text = Files.readString(file.toPath(), StandardCharsets.UTF_8)
             def missing = []
-            if (!api.hasApacheSpdx(text)) missing += "SPDX-License-Identifier: Apache-2.0"
-            if (!api.hasApacheLicenseMarker(text)) missing += "@license Apache-2.0"
+            if (file.name == "howler.js") {
+              if (!text.contains(expatMarker) || !text.contains("SPDX-License-Identifier: MIT") ||
+                      !text.contains("MIT License")) missing += "Howler MIT notice"
+            } else {
+              if (!api.hasApacheSpdx(text)) missing += "SPDX-License-Identifier: Apache-2.0"
+              if (!api.hasApacheLicenseMarker(text)) missing += "@license Apache-2.0"
+            }
             if (!api.hasLicenseEnd(text)) missing += "@license-end"
             if (!(text ==~ /(?s).*\/\* @license-end \*\/\s*$/)) missing += "final @license-end"
             if (!missing.isEmpty()) {

@@ -9,10 +9,27 @@ dependencyResolutionManagement {
     repositoriesMode = RepositoriesMode.PREFER_SETTINGS
 
     repositories {
-        mavenLocal()
+        exclusiveContent {
+            forRepository { mavenLocal() }
+            filter {
+                includeModule('games.pixscape', 'pixscape-runtime')
+                includeModule('games.pixscape', 'pixscape-runtime-teavm')
+            }
+        }
         mavenCentral()
         maven { url = uri("https://oss.sonatype.org/content/repositories/snapshots/") }
-        maven { url = uri("https://jitpack.io") }
+        maven {
+            url = uri("https://jitpack.io")
+            content {
+                includeVersion("com.github.tommyettinger", "textratypist", "2.6.1")
+                includeVersion("com.github.tommyettinger", "regexodus", "0.1.22")
+                includeModule("com.github.tommyettinger", "libgdx-utils")
+                includeModule("com.github.tommyettinger", "libgdx-utils-box2d")
+                includeModule("com.github.tommyettinger", "libgdx-texturepacker")
+                includeModule("com.github.tommyettinger", "libgdx-textureunpacker")
+                includeModule("space.earlygrey", "shapedrawer")
+            }
+        }
     }
 }
 

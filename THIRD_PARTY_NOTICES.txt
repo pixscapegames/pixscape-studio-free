@@ -52,7 +52,6 @@ should be checked against the exact resolved artifacts before public release.
   com.badlogicgames.gdx:gdx
   com.badlogicgames.gdx:gdx-freetype
   com.badlogicgames.gdx:gdx-backend-lwjgl3
-  com.badlogicgames.gdx:gdx-backend-gwt
   com.badlogicgames.gdx:gdx-platform:natives-desktop
   com.badlogicgames.gdx:gdx-box2d
   com.badlogicgames.gdx:gdx-box2d-platform:natives-desktop
@@ -83,14 +82,14 @@ should be checked against the exact resolved artifacts before public release.
   com.kotcrab.vis:vis-ui
     VisUI. License confirmation required.
 
-  net.onedaybeard.artemis:artemis-odb-gwt
+  net.onedaybeard.artemis:artemis-odb
   net.onedaybeard.artemis:artemis-odb-serializer
   net.onedaybeard.artemis:artemis-odb-serializer-json-libgdx
     Artemis-ODB components. License confirmation required.
 
-  org.gwtproject:gwt-user
-  org.gwtproject:gwt-dev
-    GWT Project components. License confirmation required.
+  gdx-teavm 1.7.1 and TeaVM 0.17.1
+    Web backend and compiler runtime (Apache-2.0). The preview uses the
+    gdx-box2d-gwt binary implementation of Box2D without the GWT compiler.
 
   junit:junit
   com.badlogicgames.gdx:gdx-backend-headless
@@ -116,13 +115,33 @@ Known bundled/generated assets and resources
     Pixscape branding assets. Trademark rights are not granted by Apache 2.0.
 
   src/main/resources/html-preview-template/*
-    Intentionally versioned HTML preview template. Includes generated GWT
-    output, GWT chrome resources, LibGDX-related shader/font resources, and
-    Pixscape HTML preview files. Confirm generated third-party notices before
-    public release.
+    Generated TeaVM JavaScript and WasmGC programs, backend and runtime
+    scripts, bitmap fonts and Pixscape HTML preview files. Confirm generated
+    third-party notices before public release.
+
+  src/main/resources/html-preview-template/scripts/howler.js
+    howler.js 2.2.4, Copyright (c) 2013-2020 James Simpson of GoldFire Studios
+    MIT License
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
 
   html-player/src/main/webapp/index.html
-  html-player/src/main/resources/games/pixscape/html/GdxDefinition.gwt.xml
     HTML preview player source resources.
 
 Items requiring license confirmation before public release
@@ -133,13 +152,6 @@ assets/ui/skin/.
 
 Requires confirmation: exact origin and license of all files under
 assets/ui/scpm/.
-
-Requires confirmation: exact origin and license of the generated GWT chrome
-files under src/main/resources/html-preview-template/htmlplayer/gwt/chrome/.
-
-Requires confirmation: whether symbol maps and generated GWT JavaScript under
-src/main/resources/html-preview-template/ should be distributed as source,
-generated artifacts, or both.
 
 Requires confirmation: trademark/branding treatment for icons/pixscape_icon.ico
 and icons/pixscape_icon.png.

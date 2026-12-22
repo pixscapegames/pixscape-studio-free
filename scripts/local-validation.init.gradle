@@ -10,13 +10,4 @@ gradle.projectsEvaluated {
             new File(output.parentFile, 'test-classpath.txt').text = studio.sourceSets.test.runtimeClasspath.asPath
         }
     }
-    studio.allprojects { p ->
-        p.tasks.withType(JavaExec).configureEach { task ->
-            if (task.name == 'compileGwt') {
-                maxHeapSize = studio.findProperty('validationGwtHeap') ?: '512m'
-                jvmArgs '-Dgwt.jjs.maxThreads=1'
-                args '-localWorkers', '1'
-            }
-        }
-    }
 }

@@ -71,7 +71,7 @@ Studio desktop uses **Java 25**. Building the HTML player uses **JDK 21**. Runti
 <details>
 <summary><strong>Build, test and refresh HTML Preview</strong></summary>
 
-Use JDK 25 for Studio and JDK 21 for HTML/GWT, selected through Gradle toolchains.
+Use JDK 25 for Studio and JDK 21 for the TeaVM player, selected through Gradle toolchains.
 
 ```sh
 ./gradlew --console=plain compileJava test :html-player:compileJava
@@ -85,7 +85,7 @@ To rebuild the embedded HTML Preview template:
 
 On Windows, use `gradlew.bat` instead of `./gradlew`.
 
-The prebuilt player in `src/main/resources/html-preview-template/` is intentionally versioned so contributors can use HTML Preview without rebuilding GWT first. Temporary Gradle and build outputs are not committed.
+The prebuilt player in `src/main/resources/html-preview-template/` is intentionally versioned so contributors can use HTML Preview without rebuilding the player. Studio serves the current export to the system browser. WebGL 2 is required. See the [template notes](src/main/resources/html-preview-template/README.md) for WasmGC and JavaScript diagnostics. Temporary Gradle and build outputs are not committed.
 
 </details>
 

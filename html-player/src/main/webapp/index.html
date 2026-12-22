@@ -2,6 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
+  <link rel="icon" href="data:,">
   <title>Pixscape HTML Preview</title>
 
   <style>
@@ -40,6 +41,7 @@
       left: 50%;
       top: 50%;
       width: min(52vw, 420px);
+      z-index: 2;
       height: 10px;
       transform: translate(-50%, -50%);
       overflow: hidden;
@@ -56,9 +58,10 @@
 </head>
 
 <body>
-<div id="embed-html"></div>
+<div id="embed-html"><canvas id="canvas" tabindex="0"></canvas></div>
+<div class="pixscape-preloader-meter"><span class="pixscape-preloader-meter-fill"></span></div>
+<pre id="error" role="alert" hidden style="position:fixed;inset:0;z-index:3;white-space:pre-wrap;background:#141c24;color:white;padding:2em"></pre>
 
 <script src="pixscape-preview.js"></script>
-<script src="htmlplayer/htmlplayer.nocache.js"></script>
 </body>
 </html>
