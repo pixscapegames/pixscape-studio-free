@@ -9,13 +9,6 @@ dependencyResolutionManagement {
     repositoriesMode = RepositoriesMode.PREFER_SETTINGS
 
     repositories {
-        exclusiveContent {
-            forRepository { mavenLocal() }
-            filter {
-                includeModule('games.pixscape', 'pixscape-runtime')
-                includeModule('games.pixscape', 'pixscape-runtime-teavm')
-            }
-        }
         mavenCentral()
         maven { url = uri("https://oss.sonatype.org/content/repositories/snapshots/") }
         maven {
