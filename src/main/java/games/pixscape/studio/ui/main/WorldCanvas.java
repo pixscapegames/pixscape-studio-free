@@ -1,6 +1,9 @@
 package games.pixscape.studio.ui.main;
 
+import games.pixscape.runtime.configuration.AtlasFilter;
+import games.pixscape.studio.service.StandaloneTextureCache;
 import com.artemis.BaseSystem;
+import com.artemis.Aspect;
 import com.artemis.ComponentMapper;
 import com.artemis.World;
 import com.badlogic.gdx.Gdx;
@@ -143,7 +146,13 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
     private StudioAnimationPreviewRefresher animationPreviewRefresher;
     private final ShaderService shaderService;
     private AlignService alignService;
+    // Unlike the World-bound service this belongs to the project, outside SceneBinding.
+    private SceneClipboard sceneClipboard = new SceneClipboard();
     private ClipboardService clipboardService;
+
+    public void resetSceneClipboard() {
+        sceneClipboard = new SceneClipboard();
+    }
     private PolygonDrawSession polygonDrawSession;
     private String defaultShaderName;
     private GameObjectAssetService gameObjectAssetService;
@@ -242,8 +251,8 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
         gridStage.addActor(gridActor);
 
         inputState = new InputState();
-        actorShadowRectangleEditor = new games.pixscape.studio.ui.widget.ActorSpatialRectangleCanvasEditor(this, () -> worldInputAllowed() && !resourceImportBusy
-                && studioEditingModeService.getCurrentMode() == games.pixscape.studio.service.StudioEditingMode.NORMAL);
+        actorShadowRectangleEditor = new games.pixscape.studio.ui.widget.ActorSpatialRectangleCanvasEditor(
+                this, this::ordinaryEditingAllowed);
         app.getUiStage().addActor(actorShadowRectangleEditor);
         frameProfiler = StudioFrameProfiler.fromSystemProperties();
         systemProfiler = frameProfiler.createSystemProfiler();
@@ -374,11 +383,13 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
         SceneBinding.apply(this, binding);
         sceneEditorContext = context;
         if (contextMenu != null) contextMenu.bindSceneContext(this);
-        if (gpuSnapshotManager != null && context.sceneIdentity() != null) {
+        if (gpuSnapshotManager != null && context.documentType() == EditorDocumentType.SCENE
+                && context.sceneIdentity() != null) {
             gpuSnapshotManager.bindActiveSnapshot(context.sceneIdentity());
         }
         restoreView(context);
         context.attached();
+        synchronizeAtlasPublication(context);
         if (importedRebindPending.remove(context))
             RenderRebindHelper.rebindAfterAtlasChange(this, context.sceneIdentity(), assetVisualResolver);
         configureViewForAttachedSelection();
@@ -410,6 +421,9 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
         }
         cancelPointerInteraction();
         sceneEditorContext = null;
+        if (gpuSnapshotManager != null) {
+            gpuSnapshotManager.unbindActiveSnapshot();
+        }
         return detached;
     }
 
@@ -425,7 +439,8 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
             binding.box2dWorldService.dispose();
             binding.box2dWorldService = null;
         }
-        if (gpuSnapshotManager != null && context.sceneIdentity() != null) {
+        if (gpuSnapshotManager != null && context.documentType() == EditorDocumentType.SCENE
+                && context.sceneIdentity() != null) {
             gpuSnapshotManager.releaseScene(context.sceneIdentity());
         }
     }
@@ -437,6 +452,52 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
 
     public boolean isAttached(SceneEditorContext context) {
         return context != null && context == getAttachedSceneContext();
+    }
+
+    /** Cold request-time ownership lookup. Asset documents never own a Scene publication. */
+    public SceneEditorContext findAtlasOwner(String sceneTag) {
+        SceneEditorContext owner = null;
+        for (SceneEditorContext context : sceneBindings.keySet()) {
+            if (!context.isDisposed() && context.documentType() == EditorDocumentType.SCENE
+                    && Objects.equals(sceneTag, context.sceneIdentity())) {
+                if (owner != null) {
+                    throw new IllegalStateException("Multiple Scene contexts own atlas: " + sceneTag);
+                }
+                owner = context;
+            }
+        }
+        return owner;
+    }
+
+    public boolean ownsSceneContext(SceneEditorContext context) {
+        return context != null && !context.isDisposed() && sceneBindings.containsKey(context);
+    }
+
+    /** Publication/activation boundary only; an unchanged tab costs one revision comparison. */
+    public void synchronizeAtlasPublication(SceneEditorContext context) {
+        if (!isAttached(context) || context.documentType() != EditorDocumentType.SCENE) {
+            return;
+        }
+        String tag = context.sceneIdentity();
+        int revision = atlasStudioService.publicationRevision(tag);
+        // Revisions survive unload, including when a new project reuses this tag.
+        if (revision <= context.appliedAtlasPublicationRevision() || atlasStudioService.getAtlas(tag) == null) {
+            return;
+        }
+        context.synchronizeAtlasPublication(revision, () -> {
+            RenderRebindHelper.rebindAfterPreparedSnapshot(this, tag, assetVisualResolver);
+            var tiled = context.world().getMapper(TiledLayerComponent.class);
+            var entities = context.world().getAspectSubscriptionManager()
+                    .get(Aspect.all(TiledLayerComponent.class)).getEntities();
+            for (int i = 0; i < entities.size(); i++) {
+                var layer = tiled.get(entities.get(i));
+                if (layer.data != null) {
+                    layer.data.markAllChunksContentDirty();
+                }
+            }
+            requestTiledFallbackValidation();
+            rebindParticleAtlas(tag);
+        });
     }
 
     private void captureView(SceneEditorContext context) {
@@ -695,10 +756,12 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
         // Services
         keyboardNudgeService = new KeyboardNudgeService(world(), historyManager(), selectionService());
         gizmoSystem.setSelectionService(selectionService());
+        gizmoSystem.setCanvasVisuals(dynamicEntityState, this::ordinaryEditingAllowed);
         physicsService = new PhysicsService(world(), box2dWorldService, sceneMeta);
         alignService = new AlignService(this);
 
-        clipboardService = new ClipboardService(this, identityRegistry());
+        clipboardService = new ClipboardService(this, identityRegistry(),
+                targetContext.documentType() == EditorDocumentType.SCENE ? sceneClipboard : new SceneClipboard());
 
         gameObjectAssetService = new GameObjectAssetService(
                 world(), historyManager(), identityRegistry(),
@@ -762,6 +825,11 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
     }
 
     public void refreshProjectBoundServices() {
+        refreshProjectBoundServices(false);
+    }
+
+    /** A newly published complete snapshot already covers the refreshed project roots. */
+    public void refreshProjectBoundServices(boolean preparedSnapshotPublished) {
         ProjectConfig cfg = ProjectConfig.getInstance();
 
         FileHandle effectsRoot = resolveEffectsRoot(cfg);
@@ -781,7 +849,7 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
 
         refreshParticleRuntimeAvailability();
 
-        if (gpuSnapshotManager != null) {
+        if (gpuSnapshotManager != null && !preparedSnapshotPublished) {
             markSnapshotDirtyIfSceneLoaded("project-bound-services-refreshed");
         }
     }
@@ -799,6 +867,35 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
             studioParticleFallbackSystem.invalidateAll();
         }
 
+        prepareParticleRuntimeAvailability(runtimeParticleSystem, false);
+    }
+
+    private void rebindParticleAtlas(String tag) {
+        var runtime = world().getSystem(RenderParticleSyncSystem.class);
+        if (runtime == null) {
+            return;
+        }
+        prepareParticleRuntimeAvailability(runtime, true);
+        if (studioParticleFallbackSystem != null) {
+            studioParticleFallbackSystem.publishAtlas(tag, runtime);
+        }
+    }
+
+    /** New/history-restored emitters may enter the subscription after the publication barrier. */
+    private void prepareCreatedParticleResources() {
+        var runtime = world().getSystem(RenderParticleSyncSystem.class);
+        if (runtime == null) {
+            return;
+        }
+        prepareParticleRuntimeAvailability(runtime, false);
+        String tag = currentSceneTag();
+        if (studioParticleFallbackSystem != null && tag != null && atlasStudioService.getAtlas(tag) != null) {
+            studioParticleFallbackSystem.publishAtlas(tag, runtime);
+        }
+    }
+
+    private void prepareParticleRuntimeAvailability(RenderParticleSyncSystem runtimeParticleSystem,
+                                                    boolean atlasPublication) {
         SceneMeta sceneMeta = sceneEditorContext != null ? sceneEditorContext.sceneMeta() : null;
         if (sceneMeta == null) return;
 
@@ -810,6 +907,9 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
             }
         }
         String sceneTag = sceneEditorContext.sceneIdentity();
+        if (atlasPublication) {
+            runtimeParticleSystem.rebindAtlas(sceneTag, declaredEffectPaths);
+        }
         runtimeParticleSystem.prepareRuntimeAvailability(
                 sceneTag, declaredEffectPaths);
     }
@@ -895,6 +995,7 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
     }
 
     public void importedAssetPixelsChanged(java.util.Set<Integer> changedIds) {
+        EventFlow.i().publish(new EventFlow.AssetVisualsChanged(changedIds));
         assetVisualResolver.invalidateImportedPixels(changedIds);
         requestTiledFallbackValidation();
         for (SceneBinding binding : sceneBindings.values())
@@ -1000,6 +1101,25 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
             return null;
         }
         return StudioFs.requireStudioProjectDir(cfg).child(StudioFs.DIR_ORIG_IMAGES);
+    }
+
+    /** Called once between batches after Project Settings has committed the new preference. */
+    public void applySceneFilter(AtlasFilter.Pair filter) {
+        atlasStudioService.setSceneFilters(filter);
+        if (gpuSnapshotManager != null) {
+            gpuSnapshotManager.applySceneFilter(filter);
+        }
+        StandaloneTextureCache.applySceneFilter(filter);
+        for (var entry : sceneBindings.entrySet()) {
+            var lighting = entry.getKey().world().getSystem(games.pixscape.runtime.system.LightingGeometrySystem.class);
+            if (lighting != null) {
+                lighting.refreshAuthoringNormalFilter();
+            }
+            SceneBinding binding = entry.getValue();
+            if (binding.studioParticleFallbackSystem != null) {
+                binding.studioParticleFallbackSystem.applySceneFilter(filter);
+            }
+        }
     }
 
     public void invalidateStudioParticleFallbacks() {
@@ -1328,6 +1448,10 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
         app.getUiStage().addCaptureListener(new InputListener() {
             @Override
             public boolean keyDown(InputEvent event, int keycode) {
+                if (app.getSceneService() != null && app.getSceneService().isOpeningProject()) {
+                    event.stop();
+                    return true;
+                }
 
                 // Detect whether the user is editing text (custom widgets included)
                 Actor focus = event.getStage() != null ? event.getStage().getKeyboardFocus()
@@ -2320,9 +2444,29 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
             return;
         }
 
+        var context = requireBoundContext();
+        var selected = selectionService().getSelectionSnapshot();
+        boolean into = selected.size == 1
+                && (Gdx.input.isKeyPressed(Input.Keys.SHIFT_LEFT) || Gdx.input.isKeyPressed(Input.Keys.SHIFT_RIGHT))
+                && world().getMapper(games.pixscape.runtime.component.GameObjectComponent.class).has(selected.first());
         GameObjectAsset asset;
         try {
             asset = gameObjectAssetService.loadGameObjectAsset(assetFile);
+            if (into) {
+                int attachment = context.attachCount();
+                String tag = currentSceneTag();
+                int layer = games.pixscape.studio.service.entitygraph.CurrentGameObjectRelations
+                        .layerIndex(world(), selected.first());
+                coordSpaces.screenToWorldLogical(screenX, screenY, layer, layerService(), tmpWorldPos);
+                var intent = gameObjectAssetService.prepareInstanceInto(assetFile, assetFile.name(), selected.first(),
+                        tmpWorldPos.x, tmpWorldPos.y);
+                games.pixscape.studio.ui.modal.LightingConversionDialog.insert(app.getUiStage(), intent, "instantiate",
+                        () -> context == getSceneEditorContext() && context.isActive() && attachment == context.attachCount()
+                                && selected.equals(selectionService().getSelectionSnapshot())
+                                && getStudioEditingModeService().allowsWorldEditingActions(),
+                        created -> finishGameObjectDrop(asset, tag, created));
+                return;
+            }
             SpatialActorAdmission.requireAssetDestination(
                     world(), asset, selectionService().getActiveLayerIndex(), requireBoundContext().documentType());
         } catch (RuntimeException ex) {
@@ -2332,7 +2476,6 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
         }
 
         String sceneTag = currentSceneTag();
-        boolean atlasInputChanged = ensureGameObjectRenderAssetsInSceneAtlas(asset, sceneTag);
 
         EntityGraphInstantiationResult result;
         try {
@@ -2348,7 +2491,14 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
             return;
         }
 
+        finishGameObjectDrop(asset, sceneTag, result);
+    }
+
+    private void finishGameObjectDrop(GameObjectAsset asset, String sceneTag, EntityGraphInstantiationResult result) {
         if (sceneTag != null && !sceneTag.isBlank()) {
+            // Register derived inputs only after the history transaction accepted the hierarchy.
+            boolean atlasPackRequired = !result.createdIds().isEmpty()
+                    && ensureGameObjectRenderAssetsInSceneAtlas(asset, sceneTag);
             forceCreatedEntitiesSceneAtlasTag(result.createdIds(), sceneTag);
             RenderRebindHelper.rebindEntitiesAfterAtlasChange(
                     this,
@@ -2358,7 +2508,7 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
                     "game-object-render-assets-rebound"
             );
 
-            if (atlasInputChanged) {
+            if (atlasPackRequired) {
                 atlasStudioService.requestAsyncPack(sceneTag);
             }
         }
@@ -2370,7 +2520,8 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
         if (sceneService == null || sceneTag == null || sceneTag.isBlank()) {
             return false;
         }
-        boolean changed = false;
+        boolean packRequired = false;
+        boolean packIdle = !atlasStudioService.hasAsyncPackQueuedOrRunningFor(sceneTag);
         IntSet assetIds = new IntSet();
         for (GameObjectAsset.GameObjectEntityData data : asset.entities) {
             if (data.assetRef != null && data.assetRef.assetId > 0) {
@@ -2386,9 +2537,12 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
 
         for (IntSet.IntSetIterator it = assetIds.iterator(); it.hasNext; ) {
             int assetId = it.next();
-            changed |= sceneService.ensureSceneAtlasInputHasAsset(sceneTag, assetId);
+            packRequired |= sceneService.ensureSceneAtlasInputHasAsset(sceneTag, assetId);
+            // Failed packs keep their inputs/requests. A new drop must retry missing bindings,
+            // while repeated drops during debounce/packing must not restart identical work.
+            packRequired |= packIdle && atlasStudioService.resolveBinding(assetId, sceneTag) == null;
         }
-        return changed;
+        return packRequired;
     }
 
     private void forceCreatedEntitiesSceneAtlasTag(IntArray createdIds, String sceneTag) {
@@ -2408,7 +2562,12 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
 
     public void act(float dt) {
         if (resourceImportBusy) return;
-        if (getAttachedSceneContext() == null) return;
+        if (getAttachedSceneContext() == null) {
+            atlasStudioService.updateAsyncPack();
+            atlasStudioService.applyIfPackReady();
+            gpuSnapshotManager.flushDeferredDisposals();
+            return;
+        }
         if (frameProfiler.isEnabled()) {
             actProfiled(dt);
             return;
@@ -2455,6 +2614,8 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
     public void draw() {
         if (resourceImportBusy) return;
         if (getAttachedSceneContext() == null) return;
+        // A failed consumer must retry successfully before any stale handles reach submission.
+        synchronizeAtlasPublication(getAttachedSceneContext());
         // Deliver applied preview/restoration notifications even while drawing is paused.
         long eventStart = frameProfiler.begin(StudioFrameProfiler.EVENT_FLOW_FLUSH);
         EventFlow.i().flush();
@@ -2670,8 +2831,14 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
         }
     }
 
+    private boolean ordinaryEditingAllowed() {
+        return worldInputAllowed() && !resourceImportBusy
+                && studioEditingModeService.getCurrentMode() == StudioEditingMode.NORMAL;
+    }
+
     private boolean worldInputAllowed() {
         return getAttachedSceneContext() != null
+                && (app.getSceneService() == null || !app.getSceneService().isOpeningProject())
                 && !app.isPreviewActive()
                 && studioEditingModeService.allowsWorldEditingActions();
     }
@@ -2867,15 +3034,50 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
             selectionReconciliationPending = false;
             selectionService().reconcileActiveSelection();
         }
+        publishGraphVisuals(activeContext);
         particleAvailabilityRefresh.consumeIf(
                 canConsumeParticleAvailabilityRefresh(),
-                this::refreshParticleRuntimeAvailability);
+                this::prepareCreatedParticleResources);
+    }
+
+    public void validateClipboardAssets(games.pixscape.studio.service.entitygraph.EntityGraph graph) {
+        if (app != null && sceneEditorContext.documentType() == EditorDocumentType.SCENE) {
+            app.getSceneService().validateClipboardAssets(currentSceneTag(), graph);
+        }
+    }
+
+    private void publishGraphVisuals(SceneEditorContext owner) {
+        IntArray created = owner.takeGraphVisuals();
+        if (created == null) {
+            return;
+        }
+        try {
+            for (int i = created.size - 1; i >= 0; i--) {
+                if (!owner.world().getEntityManager().isActive(created.get(i))) {
+                    created.removeIndex(i);
+                }
+            }
+            refreshGraphVisuals(created);
+        } finally {
+            created.clear();
+        }
+    }
+
+    private void refreshGraphVisuals(IntArray created) {
+        String tag = currentSceneTag();
+        if (sceneEditorContext.documentType() == EditorDocumentType.SCENE) {
+            app.getSceneService().refreshSceneTextureAtlas(world(), sceneEditorContext.sceneMeta(), tag, false);
+        }
+        if (!created.isEmpty()) {
+            RenderRebindHelper.rebindEntitiesAfterAtlasChange(this, tag, assetVisualResolver, created);
+        }
     }
 
     private boolean canConsumeParticleAvailabilityRefresh() {
         String sceneTag = currentSceneTag();
         if (sceneTag == null || sceneTag.isBlank()) return true;
-        return !atlasStudioService.hasAsyncPackQueuedOrRunningFor(sceneTag);
+        return !atlasStudioService.hasAsyncPackQueuedOrRunningFor(sceneTag)
+                && !atlasStudioService.isPublicationPending(sceneTag);
     }
 
     /**

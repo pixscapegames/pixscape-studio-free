@@ -21,11 +21,11 @@ public final class TmxImportUiSupport {
         return new TmxImportPreparation(tmxFile, result);
     }
 
-    public static String resolveSceneName(String proposedSceneName, String rawInput) {
-        String candidate = rawInput == null ? proposedSceneName : rawInput;
+    public static String resolveMapName(String proposedMapName, String rawInput) {
+        String candidate = rawInput == null ? proposedMapName : rawInput;
         candidate = candidate != null ? candidate.trim() : "";
         if (candidate.isBlank()) {
-            throw new IllegalArgumentException("Scene name is required.");
+            throw new IllegalArgumentException("Map name is required.");
         }
         return candidate;
     }
@@ -65,15 +65,14 @@ public final class TmxImportUiSupport {
     }
 
     public static String formatSuccessMessage(TmxSceneImportResult result) {
-        String sceneName = result != null && result.sceneName() != null && !result.sceneName().isBlank()
-                ? result.sceneName()
-                : "Imported TMX";
-        int warnings = warningCount(result != null ? result.diagnostics() : List.of());
-        if (warnings > 0) {
-            return "Tiled map imported as scene '" + sceneName + "'. " + warnings + " warning"
-                    + (warnings == 1 ? "" : "s") + " reported.";
-        }
-        return "Tiled map imported as scene '" + sceneName + "'.";
+        return formatSuccessMessage(null, result.sceneName(), null, warningCount(result.diagnostics()));
+    }
+
+    public static String formatSuccessMessage(String name, String scene, String layer, int warnings) {
+        String map = name == null ? "Tiled map" : "Tiled map '" + name + "'";
+        String destination = layer == null ? scene : scene + " / " + layer;
+        return map + " imported into '" + destination + "'." + (warnings > 0
+                ? " " + warnings + " warning" + (warnings == 1 ? "" : "s") + " reported." : "");
     }
 
     public static String formatFailureMessage(TmxSceneImportResult result) {
@@ -128,7 +127,7 @@ public final class TmxImportUiSupport {
             return planResult.plan();
         }
 
-        public String proposedSceneName() {
+        public String proposedMapName() {
             return plan() != null && plan().scene() != null ? plan().scene().proposedSceneName() : "Imported TMX";
         }
 

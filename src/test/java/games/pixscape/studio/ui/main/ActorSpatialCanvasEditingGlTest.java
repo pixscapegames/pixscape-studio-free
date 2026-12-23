@@ -286,8 +286,21 @@ public class ActorSpatialCanvasEditingGlTest {
             ctx.historyManager().execute(new EditAnimationCommand(ctx.world(), ctx.historyManager().historyIds(),
                     animation, beforeClip, afterClip, null, null));
             studio.render();
-            assertEquals(1f, rectangle(ctx, animation).width, 0f);
+            var spatial = ctx.world().getMapper(SpatialRepresentationComponent.class).get(animation);
+            assertTrue(idle.same(rectangle(ctx, animation)));
+            assertNull(spatial.rectangles.get(asset.assetId, "walk"));
             numeric(studio, "actor-spatial-rectangle-0", 110);
+            assertNotNull(spatial.rectangles.get(asset.assetId, "walk"));
+            var editedWalk = idle.copy();
+            editedWalk.width = 110f / 160f;
+            assertTrue(editedWalk.same(rectangle(ctx, animation)));
+            ctx.historyManager().undo();
+            studio.render();
+            assertNull(spatial.rectangles.get(asset.assetId, "walk"));
+            assertTrue(idle.same(rectangle(ctx, animation)));
+            ctx.historyManager().redo();
+            studio.render();
+            assertTrue(editedWalk.same(spatial.rectangles.get(asset.assetId, "walk")));
             numeric(studio, "actor-spatial-rectangle-3", 60);
             numeric(studio, "actor-spatial-rectangle-4", -40);
             center(studio, overlay);
@@ -390,7 +403,7 @@ public class ActorSpatialCanvasEditingGlTest {
         var asset = ctx.world().getMapper(AssetRefComponent.class).get(entity);
         var animation = ctx.world().getMapper(AnimationComponent.class).getSafe(entity, null);
         return ctx.world().getMapper(SpatialRepresentationComponent.class).get(entity).rectangles
-                .get(asset.assetId, animation == null ? null : animation.currentClip);
+                .resolve(asset.assetId, animation == null ? null : animation.currentClip);
     }
 
     private static void assertRuntimePivot(StudioApplicationAdapter studio, SceneEditorContext ctx, int entity) throws Exception {

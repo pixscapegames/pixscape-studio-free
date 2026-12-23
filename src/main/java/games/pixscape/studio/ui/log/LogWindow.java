@@ -41,7 +41,7 @@ public final class LogWindow extends DockablePanel {
     private boolean listening;
 
     public LogWindow() {
-        super("Debug Console");
+        super("Debug console");
         setDockMode(DockMode.WINDOW_ONLY);
         setOpenOnRegister(false);
         setPreferredWindowSize(900, 420);

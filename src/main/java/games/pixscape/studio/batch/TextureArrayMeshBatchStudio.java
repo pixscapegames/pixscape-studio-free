@@ -42,7 +42,7 @@ public final class TextureArrayMeshBatchStudio implements MetricsBatch {
     private int quadCount = 0;
 
     // current color (packed RGBA8888 in float bits, like SpriteBatch)
-    private float colorPacked = Color.WHITE.toFloatBits();
+    private float colorPacked = Color.WHITE.toFloatBits(), color2 = colorPacked, color3 = colorPacked, color4 = colorPacked;
 
     /**
      * Current shader used for TextureArray quads.
@@ -242,12 +242,20 @@ public final class TextureArrayMeshBatchStudio implements MetricsBatch {
 
     @Override
     public void setColor(float r, float g, float b, float a) {
-        colorPacked = Color.toFloatBits(r, g, b, a);
+        colorPacked = color2 = color3 = color4 = Color.toFloatBits(r, g, b, a);
     }
 
     @Override
     public void setPackedColor(float packed) {
-        colorPacked = packed;
+        colorPacked = color2 = color3 = color4 = packed;
+    }
+
+    @Override
+    public void setPackedColors(float c1, float c2, float c3, float c4) {
+        colorPacked = c1;
+        color2 = c2;
+        color3 = c3;
+        color4 = c4;
     }
 
     @Override
@@ -256,7 +264,7 @@ public final class TextureArrayMeshBatchStudio implements MetricsBatch {
                      float x3, float y3, float x4, float y4,
                      float u, float v, float u2, float v2,
                      RenderStats stats) {
-        draw(textureHandle, x1, y1, x2, y2, x3, y3, x4, y4, u, v, u2, v2, v2, v, v, v2, stats);
+        draw(textureHandle, x1, y1, x2, y2, x3, y3, x4, y4, u, v, u2, v2, u, v2, u, v, u2, v, u2, v2, stats);
     }
 
     @Override
@@ -264,7 +272,7 @@ public final class TextureArrayMeshBatchStudio implements MetricsBatch {
                      float x1, float y1, float x2, float y2,
                      float x3, float y3, float x4, float y4,
                      float u, float v, float u2, float v2,
-                     float blV, float tlV, float trV, float brV, RenderStats stats) {
+                     float blU, float blV, float tlU, float tlV, float trU, float trV, float brU, float brV, RenderStats stats) {
 
         if (!hasBundle() || shader == null) return;
 
@@ -274,7 +282,7 @@ public final class TextureArrayMeshBatchStudio implements MetricsBatch {
         drawTextureArrayQuad(textureHandle, layer,
                 x1, y1, x2, y2, x3, y3, x4, y4,
                 u, v, u2, v2,
-                blV, tlV, trV, brV, stats);
+                blU, blV, tlU, tlV, trU, trV, brU, brV, stats);
     }
 
     @Override
@@ -429,7 +437,7 @@ public final class TextureArrayMeshBatchStudio implements MetricsBatch {
                                       float x1, float y1, float x2, float y2,
                                       float x3, float y3, float x4, float y4,
                                       float u, float v, float u2, float v2,
-                                      float blV, float tlV, float trV, float brV, RenderStats stats) {
+                                      float blU, float blV, float tlU, float tlV, float trU, float trV, float brU, float brV, RenderStats stats) {
         if (quadCount >= maxQuads) {
             if (stats != null) stats.flushCapacity++;
             flush(stats);
@@ -438,17 +446,12 @@ public final class TextureArrayMeshBatchStudio implements MetricsBatch {
         float fl = (float) layer;
         float paramId = parameterRows.currentId();
 
-        // Correct UVs if pages do not all have the same size
-
-        float uu = u;
-        float uu2 = u2;
-
         int o = vertCount * VERT_STRIDE;
 
         // BL
         verts[o++] = x1;
         verts[o++] = y1;
-        verts[o++] = uu;
+        verts[o++] = blU;
         verts[o++] = blV;
         verts[o++] = colorPacked;
         verts[o++] = fl;
@@ -461,9 +464,9 @@ public final class TextureArrayMeshBatchStudio implements MetricsBatch {
         // TL
         verts[o++] = x2;
         verts[o++] = y2;
-        verts[o++] = uu;
+        verts[o++] = tlU;
         verts[o++] = tlV;
-        verts[o++] = colorPacked;
+        verts[o++] = color2;
         verts[o++] = fl;
         verts[o++] = paramId;
         verts[o++] = Math.min(u, u2);
@@ -474,9 +477,9 @@ public final class TextureArrayMeshBatchStudio implements MetricsBatch {
         // TR
         verts[o++] = x3;
         verts[o++] = y3;
-        verts[o++] = uu2;
+        verts[o++] = trU;
         verts[o++] = trV;
-        verts[o++] = colorPacked;
+        verts[o++] = color3;
         verts[o++] = fl;
         verts[o++] = paramId;
         verts[o++] = Math.min(u, u2);
@@ -487,9 +490,9 @@ public final class TextureArrayMeshBatchStudio implements MetricsBatch {
         // BR
         verts[o++] = x4;
         verts[o++] = y4;
-        verts[o++] = uu2;
+        verts[o++] = brU;
         verts[o++] = brV;
-        verts[o++] = colorPacked;
+        verts[o++] = color4;
         verts[o++] = fl;
         verts[o++] = paramId;
         verts[o++] = Math.min(u, u2);

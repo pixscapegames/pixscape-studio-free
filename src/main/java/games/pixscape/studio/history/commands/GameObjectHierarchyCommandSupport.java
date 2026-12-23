@@ -14,6 +14,7 @@ import games.pixscape.runtime.hierarchy.GameObjectTransformMath;
 import games.pixscape.runtime.service.IdentityRegistry;
 import games.pixscape.runtime.system.GameObjectHierarchySystem;
 import games.pixscape.studio.service.entitygraph.CurrentGameObjectRelations;
+import games.pixscape.studio.service.spatial.SpatialActorAdmission;
 
 public final class GameObjectHierarchyCommandSupport {
     private static final int MAX_DEPTH = 1024;
@@ -41,6 +42,11 @@ public final class GameObjectHierarchyCommandSupport {
 
     static void requireReparentCandidate(World world, IdentityRegistry identities, int childEntityId,
                                          int parentEntityId, IntMap<IntArray> children) {
+        requireReparentCandidate(world, identities, childEntityId, parentEntityId, children, false);
+    }
+
+    static void requireReparentCandidate(World world, IdentityRegistry identities, int childEntityId,
+                                         int parentEntityId, IntMap<IntArray> children, boolean deferLighting) {
         requireActive(world, childEntityId, "child");
         requireActive(world, parentEntityId, "parent");
         TiledEntityRole.requireGenericMember(world, childEntityId);
@@ -65,6 +71,10 @@ public final class GameObjectHierarchyCommandSupport {
         GameObjectTransformMath.requirePositiveUniformParentScale(
                 world.getMapper(TransformComponent.class).get(parentEntityId));
         rejectCycle(world, identities, childEntityId, parentEntityId);
+        if (!deferLighting) {
+            SpatialActorAdmission.requireLightingSubtree(world, childEntityId,
+                    SpatialActorAdmission.authoredOwner(world, parentEntityId), children);
+        }
         requireProspectivePhysicsAncestry(world, identities, childEntityId, parentEntityId, children);
     }
 

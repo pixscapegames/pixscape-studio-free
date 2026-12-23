@@ -1,5 +1,6 @@
 package games.pixscape.studio.history.initializer;
 
+import games.pixscape.runtime.animation.AnimationReference;
 import com.badlogic.gdx.utils.Array;
 import com.badlogic.gdx.utils.IntArray;
 import games.pixscape.runtime.component.ShaderFloatParam;
@@ -8,6 +9,7 @@ import games.pixscape.runtime.property.PropertySet;
 
 public final class GenericEntitySnapshotData {
     public TiledEntitySnapshot tiledEntity;
+    public transient Integer tileAnimationId;
     /** In-memory snapshot only; null means the component was absent. */
     public PropertySet customProperties;
     public games.pixscape.runtime.component.SurfaceLightingComponent surfaceLighting;
@@ -49,6 +51,7 @@ public final class GenericEntitySnapshotData {
     public boolean hasTint;
     public int tintRgba = 0xFFFFFFFF;
     public boolean hasAnimation;
+    public AnimationReference reference;
     public IntArray animationAssetIds = new IntArray();
     public float animationFps = 12f;
     public boolean animationPlaying = true, animationLoop = true;

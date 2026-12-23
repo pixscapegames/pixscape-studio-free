@@ -173,6 +173,13 @@ public final class ItemMovePreparation {
             }
         }
 
+        boolean isCurrentForDrop() {
+            if (!sameDocument()) {
+                return false;
+            }
+            return isCurrent(new Current(owner, true));
+        }
+
         private boolean isCurrent(Current current) {
             Prepared p = prepare(owner, current, requested, destination, 0, false);
             return sources.equals(p.sources) && changes.equals(p.changes) && orders.equals(p.orders)
@@ -257,8 +264,19 @@ public final class ItemMovePreparation {
                 new Destination(document, layerStableId, parentStableId, 0), anchorStableId, after);
     }
 
+    /** Hover checks the structural projection only. Lighting is analyzed once on release. */
+    public static Result prepareDrop(OpenEditorDocument document, List<Integer> sources,
+                                     int layer, int parent, int anchor, boolean after) {
+        return prepare(document, sources, new Destination(document, layer, parent, 0), anchor, after, true);
+    }
+
     private static Result prepare(OpenEditorDocument document, List<Integer> sourceStableIds,
                                   Destination destination, int anchorStableId, boolean afterAnchor) {
+        return prepare(document, sourceStableIds, destination, anchorStableId, afterAnchor, false);
+    }
+
+    private static Result prepare(OpenEditorDocument document, List<Integer> sourceStableIds,
+                                  Destination destination, int anchorStableId, boolean afterAnchor, boolean deferLighting) {
         try {
             if (!(document instanceof SceneEditorDocument owner) || owner.isClosed() || !owner.context().isInitialized())
                 throw new IllegalArgumentException("Items moves require an open Scene document; HUD and Game Object assets are excluded.");
@@ -266,7 +284,7 @@ public final class ItemMovePreparation {
                 throw new IllegalArgumentException("Source and destination must belong to the same Scene document.");
             if (sourceStableIds == null || sourceStableIds.isEmpty())
                 throw new IllegalArgumentException("Select at least one item.");
-            return new Result(prepare(owner, new Current(owner), sourceStableIds, destination,
+            return new Result(prepare(owner, new Current(owner, deferLighting), sourceStableIds, destination,
                     anchorStableId, afterAnchor), null);
         } catch (IllegalArgumentException | IllegalStateException ex) {
             return new Result(null, ex.getMessage());
@@ -346,10 +364,7 @@ public final class ItemMovePreparation {
                     throw new IllegalArgumentException("Parent conversion exceeds world-pose tolerance.");
                 pose = Pose.read(local);
             }
-            // Tile rendering mirrors the effective scene layer into EntityIndex during composition.
-            // Capture that value in history now, so publication cannot invalidate the undo guard.
-            boolean tileLayer = current.world.getMapper(TiledLayerComponent.class).has(current.entity(id));
-            int storedLayer = parent == 0 || tileLayer ? targetLayer.index : old.storedLayer;
+            int storedLayer = parent == 0 ? targetLayer.index : old.storedLayer;
             updated.put(id, new State(id, parent, storedLayer, old.z, pose, old.composition));
         }
         for (var entry : before.entrySet()) {
@@ -377,10 +392,19 @@ public final class ItemMovePreparation {
         before.values().forEach(guarded::addAll);
         for (int id : sources) current.guardAncestors(id, guarded);
         if (parent != 0) current.guardAncestors(parent, guarded);
+        var tiledLayers = current.world.getMapper(TiledMapLayerComponent.class);
         for (int id : current.readingOrder) {
             State old = current.states.get(id), next = updated.get(id);
-            if (next != null && !old.equals(next)) changes.add(new Change(old, next,
-                    current.layerOf(id), moving.contains(id) ? targetLayer.stableId : current.layerOf(id)));
+            // Composition mirrors the effective scene layer into every Tiled layer, including
+            // descendants of a moved map. Capture that write before publication for exact undo.
+            if (covered.contains(id) && old.storedLayer != targetLayer.index && tiledLayers.has(current.entity(id))) {
+                State state = next == null ? old : next;
+                next = new State(id, state.parentStableId, targetLayer.index, state.z, state.pose, state.composition);
+            }
+            if (next != null && !old.equals(next)) {
+                changes.add(new Change(old, next, current.layerOf(id),
+                        covered.contains(id) ? targetLayer.stableId : current.layerOf(id)));
+            }
         }
         List<State> guards = guarded.stream().sorted().map(current.states::get).toList();
         Set<Integer> layerIds = new TreeSet<>();
@@ -405,7 +429,14 @@ public final class ItemMovePreparation {
         final IntMap<IntArray> children = new IntMap<>();
         private boolean tiledHierarchyValidated;
 
+        final boolean deferLighting;
+
         Current(SceneEditorDocument document) {
+            this(document, false);
+        }
+
+        Current(SceneEditorDocument document, boolean deferLighting) {
+            this.deferLighting = deferLighting;
             world = document.context().world();
             ids = document.context().identityRegistry();
             IntArray entities = new IntArray();
@@ -530,7 +561,7 @@ public final class ItemMovePreparation {
                     tiledHierarchyValidated = true;
                 }
             } else if (parent != 0) {
-                GameObjectHierarchyCommandSupport.requireReparentCandidate(world, ids, entity, entity(parent), children);
+                GameObjectHierarchyCommandSupport.requireReparentCandidate(world, ids, entity, entity(parent), children, deferLighting);
             } else if (world.getMapper(GameObjectComponent.class).has(entity)) {
                 GameObjectHierarchyCommandSupport.validateCurrentSubtree(world, ids, entity, children);
             }

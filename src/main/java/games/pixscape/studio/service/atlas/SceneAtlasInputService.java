@@ -12,12 +12,13 @@ import com.badlogic.gdx.utils.IntSet;
 import games.pixscape.runtime.component.AnimationComponent;
 import games.pixscape.runtime.component.AssetRefComponent;
 import games.pixscape.runtime.component.ParticleEmitterComponent;
+import games.pixscape.runtime.component.TiledAnimationComponent;
 import games.pixscape.runtime.component.TiledLayerComponent;
 import games.pixscape.runtime.tiled.TileChunk;
 import games.pixscape.studio.asset.AssetMeta;
 import games.pixscape.studio.asset.AssetMetaDatabase;
-import games.pixscape.studio.asset.TileAnimationProjectDefData;
 import games.pixscape.studio.asset.TileAnimationsMetaDatabase;
+import games.pixscape.studio.asset.TileAssetMeta;
 import games.pixscape.studio.configuration.ProjectConfig;
 import games.pixscape.studio.configuration.SceneMeta;
 import games.pixscape.studio.configuration.SceneRuntimeAvailabilityData;
@@ -33,6 +34,172 @@ import java.util.Set;
 public final class SceneAtlasInputService {
 
     private static final String TAG = "SceneAtlasInputService";
+
+    // Save/Preview retains deferred inputs covered by a compatible candidate. Authoritative
+    // membership still removes requests whose entities have been undone or deleted.
+    private final java.util.Map<String, Set<String>> deferredAnimations = new java.util.HashMap<>();
+    private final java.util.Map<String, Long> inputRevisions = new java.util.HashMap<>();
+
+    void clearProject() {
+        deferredAnimations.clear();
+        inputRevisions.clear();
+    }
+
+    private static String scope(FileHandle project, String tag) {
+        return project.file().toPath().toAbsolutePath().normalize() + "::" + tag;
+    }
+
+    public boolean deferAnimationInput(FileHandle project, String tag, String relativeDirectory) {
+        if (tag == null || tag.isBlank() || relativeDirectory == null || relativeDirectory.isBlank()) {
+            return false;
+        }
+        String key = scope(project, tag);
+        if (!deferredAnimations.computeIfAbsent(key, ignored -> new HashSet<>()).add(relativeDirectory)) {
+            return false;
+        }
+        inputRevisions.merge(key, 1L, Long::sum);
+        return true;
+    }
+
+    record InputRequest(FileHandle project, String tag, Set<String> animations, long revision) {
+    }
+
+    InputRequest capture(FileHandle project, String tag) {
+        String key = scope(project, tag);
+        return new InputRequest(project, tag, Set.copyOf(deferredAnimations.getOrDefault(key, Set.of())),
+                inputRevisions.getOrDefault(key, 0L));
+    }
+
+    boolean isCurrent(InputRequest request) {
+        return request.revision() == inputRevisions.getOrDefault(scope(request.project(), request.tag()), 0L);
+    }
+
+    void published(InputRequest request) {
+        String key = scope(request.project(), request.tag());
+        Set<String> pending = deferredAnimations.get(key);
+        if (isCurrent(request) && pending != null) {
+            pending.removeAll(request.animations());
+            if (pending.isEmpty()) {
+                deferredAnimations.remove(key);
+            }
+        }
+    }
+
+    /** Worker-only preparation. No World, mutable ProjectConfig, GL, or live input writes. */
+    static PreparedInputs prepare(InputRequest request) {
+        FileHandle live = inputDir(request.project(), request.tag());
+        FileHandle candidate = games.pixscape.studio.io.AtomicDirectoryPublication.createCandidate(live);
+        PreparedInputs prepared = new PreparedInputs(request, candidate);
+        try {
+            prepared.baseline = SceneAtlasCoverage.snapshot(live);
+            copyDirectory(live, candidate);
+            FileHandle normals = NormalAtlasPackingService.input(live);
+            if (normals.exists()) {
+                copyDirectory(normals, NormalAtlasPackingService.input(candidate));
+            }
+            Set<String> frameNames = new HashSet<>();
+            for (String relative : request.animations()) {
+                FileHandle directory = request.project().child(relative);
+                SceneAtlasCoverage.InputSnapshot sources = animationSnapshot(directory);
+                prepared.sources.add(sources);
+                for (SceneAtlasCoverage.InputFile frame : sources.files()) {
+                    checkInterrupted();
+                    if (!frameNames.add(frame.relativePath())) {
+                        throw new IllegalStateException("Duplicate animation frame: " + frame.relativePath());
+                    }
+                    directory.child(frame.relativePath()).copyTo(candidate.child(frame.relativePath()));
+                }
+            }
+            AtlasInputFileSync.ensureInternalWhitePixel(candidate);
+            if (!prepared.filesCurrent()) {
+                throw new SceneAtlasLoaderService.InputsChangedDuringPackException(request.tag());
+            }
+            return prepared;
+        } catch (RuntimeException | Error failure) {
+            prepared.close();
+            throw failure;
+        }
+    }
+
+    /** Animation playback and Save/Preview use direct PNG children, never nested backup frames. */
+    private static SceneAtlasCoverage.InputSnapshot animationSnapshot(FileHandle directory) {
+        if (!directory.exists() || !directory.isDirectory()) {
+            throw new IllegalStateException("Animation directory is missing: " + directory.path());
+        }
+        var frames = new java.util.ArrayList<SceneAtlasCoverage.InputFile>();
+        for (FileHandle frame : directory.list()) {
+            if (!frame.isDirectory() && "png".equalsIgnoreCase(frame.extension())) {
+                frames.add(new SceneAtlasCoverage.InputFile(frame.name(), SceneAtlasCoverage.FileStamp.of(frame)));
+            }
+        }
+        frames.sort(java.util.Comparator.comparing(SceneAtlasCoverage.InputFile::relativePath));
+        return new SceneAtlasCoverage.InputSnapshot(directory, java.util.List.copyOf(frames));
+    }
+
+    private static void copyDirectory(FileHandle source, FileHandle target) {
+        target.mkdirs();
+        for (FileHandle child : source.list()) {
+            checkInterrupted();
+            if (child.isDirectory()) {
+                copyDirectory(child, target.child(child.name()));
+            } else {
+                child.copyTo(target.child(child.name()));
+            }
+        }
+    }
+
+    private static void checkInterrupted() {
+        if (Thread.currentThread().isInterrupted()) {
+            throw new IllegalStateException("Atlas input preparation interrupted");
+        }
+    }
+
+    static final class PreparedInputs implements AutoCloseable {
+        final InputRequest request;
+        final FileHandle candidate;
+        SceneAtlasCoverage.InputSnapshot baseline;
+        final java.util.List<SceneAtlasCoverage.InputSnapshot> sources = new java.util.ArrayList<>();
+
+        PreparedInputs(InputRequest request, FileHandle candidate) {
+            this.request = request;
+            this.candidate = candidate;
+        }
+
+        boolean filesCurrent() {
+            if (!baseline.sameFiles(SceneAtlasCoverage.snapshot(baseline.directory()))) {
+                return false;
+            }
+            for (var source : sources) {
+                if (!source.sameFiles(animationSnapshot(source.directory()))) {
+                    return false;
+                }
+                // A deferred frame can still be absent from live inputs at Save. Check
+                // its bytes too, including replacements preserving length and timestamp.
+                for (var frame : source.files()) {
+                    try {
+                        if (java.nio.file.Files.mismatch(source.directory().child(frame.relativePath()).file().toPath(),
+                                candidate.child(frame.relativePath()).file().toPath()) != -1) {
+                            return false;
+                        }
+                    } catch (java.io.IOException failure) {
+                        throw new IllegalStateException("Cannot verify animation frame " + frame.relativePath(), failure);
+                    }
+                }
+            }
+            return true;
+        }
+
+        games.pixscape.studio.io.AtomicDirectoryPublication.Published publish() {
+            return games.pixscape.studio.io.AtomicDirectoryPublication.publish(candidate,
+                    inputDir(request.project(), request.tag()));
+        }
+
+        @Override
+        public void close() {
+            games.pixscape.studio.io.AtomicDirectoryPublication.discardCandidate(NormalAtlasPackingService.input(candidate));
+            games.pixscape.studio.io.AtomicDirectoryPublication.discardCandidate(candidate);
+        }
+    }
 
     public boolean containsImportedColorInput(FileHandle project, String tag, java.util.Set<String> previousPaths) {
         FileHandle input = inputDir(project, tag);
@@ -73,6 +240,12 @@ public final class SceneAtlasInputService {
 
     public AtlasInputSyncResult syncSceneAtlasInput(ProjectConfig cfg, String sceneTag, FileHandle projectDir,
                                                     Set<String> requiredProjectRelativePaths, AssetMetaDatabase assetDb) {
+        return syncSceneAtlasInput(cfg, sceneTag, projectDir, requiredProjectRelativePaths, assetDb, null);
+    }
+
+    AtlasInputSyncResult syncSceneAtlasInput(ProjectConfig cfg, String sceneTag, FileHandle projectDir,
+                                              Set<String> requiredProjectRelativePaths, AssetMetaDatabase assetDb,
+                                              InputRequest pending) {
         if (cfg == null) throw new IllegalArgumentException("cfg is null");
         if (sceneTag == null || sceneTag.isBlank()) throw new IllegalArgumentException("sceneTag is blank");
         if (projectDir == null) throw new IllegalArgumentException("projectDir is null");
@@ -81,10 +254,27 @@ public final class SceneAtlasInputService {
                 ? requiredProjectRelativePaths
                 : Set.of();
 
-        AtlasInputSyncResult result = AtlasInputFileSync.sync(
-                projectDir, inputDir(projectDir, sceneTag), required, false, true);
-        AtlasInputSyncResult normals = NormalAtlasPackingService.sync(projectDir, inputDir(projectDir, sceneTag), assetDb, required);
-        result = new AtlasInputSyncResult(result.changed() || normals.changed(), result.copiedCount() + normals.copiedCount(), result.deletedCount() + normals.deletedCount());
+        String key = scope(projectDir, sceneTag);
+        FileHandle live = inputDir(projectDir, sceneTag);
+        Set<String> deferred = new HashSet<>();
+        boolean retain = pending != null && !pending.animations().isEmpty()
+                && pending.equals(capture(projectDir, sceneTag))
+                && collectDeferredFrames(pending, required, live, deferred);
+        Set<String> materialized = required;
+        if (retain && !deferred.isEmpty()) {
+            materialized = new HashSet<>(required);
+            materialized.removeAll(deferred);
+        }
+        AtlasInputSyncResult colors = AtlasInputFileSync.sync(projectDir, live, materialized, false, true);
+        AtlasInputSyncResult normals = NormalAtlasPackingService.sync(projectDir, live, assetDb, required);
+        // Rechecking membership is not a mutation. Keep the captured revision through
+        // publication, including frames already owned by the generation's private inputs.
+        boolean superseded = !retain && deferredAnimations.remove(key) != null;
+        var result = new AtlasInputSyncResult(colors.changed() || normals.changed() || superseded,
+                colors.copiedCount() + normals.copiedCount(), colors.deletedCount() + normals.deletedCount());
+        if (result.changed()) {
+            inputRevisions.merge(key, 1L, Long::sum);
+        }
         Gdx.app.log(TAG,
                 "Atlas input synced: scene=" + sceneTag
                         + " changed=" + result.changed()
@@ -93,44 +283,144 @@ public final class SceneAtlasInputService {
         return result;
     }
 
+    // A worker overlays every direct frame. Only leave missing frames to it if all
+    // are still reachable. Undo/deletion must instead reconcile the entire live set.
+    private static boolean collectDeferredFrames(InputRequest request, Set<String> required,
+                                                 FileHandle live, Set<String> deferred) {
+        for (String relative : request.animations()) {
+            boolean found = false;
+            for (FileHandle frame : request.project().child(relative).list()) {
+                if (frame.isDirectory() || !"png".equalsIgnoreCase(frame.extension())) {
+                    continue;
+                }
+                String path = relative + "/" + frame.name();
+                if (!required.contains(path)) {
+                    return false;
+                }
+                found = true;
+                if (!live.child(frame.name()).exists()) {
+                    deferred.add(path);
+                }
+            }
+            if (!found) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     public AtlasInputSyncResult syncSceneAtlasInputForSave(ProjectConfig cfg,
                                                            World world,
                                                            AssetMetaDatabase assetDb,
                                                            TileAnimationsMetaDatabase tileAnimationsDb) {
+        return syncSceneAtlasInputForSave(cfg, world, assetDb, tileAnimationsDb, null);
+    }
+
+    AtlasInputSyncResult syncSceneAtlasInputForSave(ProjectConfig cfg, World world, AssetMetaDatabase assetDb,
+                                                    TileAnimationsMetaDatabase tileAnimationsDb, InputRequest pending) {
         if (cfg == null || world == null || assetDb == null) {
             return new AtlasInputSyncResult(false, 0, 0);
         }
         FileHandle projectDir = StudioFs.requireStudioProjectDir(cfg);
         Set<String> required = collectRequiredAtlasInputPathsForScene(cfg, world, cfg.getCurrentSceneMeta(), assetDb, tileAnimationsDb);
-        return syncSceneAtlasInput(cfg, cfg.canonicalSceneTagCurrent(), projectDir, required, assetDb);
+        return syncSceneAtlasInput(cfg, cfg.canonicalSceneTagCurrent(), projectDir, required, assetDb, pending);
+    }
+
+    /** Validate detached references against the live project catalog before allocating any IDs. */
+    public void validateClipboard(EntityGraph graph, FileHandle project, String tag, AssetMetaDatabase catalog,
+                                  TileAnimationsMetaDatabase animations) {
+        var dependencies = new TiledSceneDependencies(tag, TiledSceneDependencies.index(animations), catalog);
+        var effects = new HashSet<String>();
+        var assets = new IntSet();
+        for (var entry : graph.entries()) {
+            var data = entry.initializer().toSnapshotData(entry.sourceEntityId());
+            if (data.tileAnimationId != null) {
+                dependencies.entityAnimation(data.tileAnimationId, Integer.toString(entry.sourceEntityId()));
+            }
+            if (data.tiledEntity != null && data.tiledEntity.tiles != null) {
+                var ids = data.tiledEntity.tiles.tileAssetIds;
+                for (int i = 0; i < ids.size; i++) {
+                    dependencies.cell(ids.get(i));
+                }
+            }
+            if (data.hasAssetRef && data.assetRefAssetId > 0) {
+                assets.add(data.assetRefAssetId);
+            }
+            if (data.hasAnimation) {
+                assets.addAll(data.animationAssetIds);
+            }
+            String effect = entry.initializer().particleEffectPath();
+            if (effect != null && effects.add(effect)) {
+                var file = project.child(StudioFs.DIR_ORIG_EFFECTS).child(effect);
+                if (!file.exists() || file.isDirectory()) {
+                    throw new IllegalArgumentException("Missing particle effect " + effect);
+                }
+                var particle = new ParticleEffect();
+                particle.loadEmitters(file);
+                for (var emitter : particle.getEmitters()) {
+                    for (String image : emitter.getImagePaths()) {
+                        String path = resolveParticleImageProjectRelativePath(project, image);
+                        if (path == null || !project.child(path).exists()) {
+                            throw new IllegalArgumentException("Missing particle image " + image);
+                        }
+                    }
+                }
+            }
+        }
+        assets.addAll(dependencies.tiles());
+        for (var it = assets.iterator(); it.hasNext; ) {
+            int id = it.next();
+            var asset = catalog.findById(id);
+            if (asset == null || asset.sourceRelPath() == null || !project.child(asset.sourceRelPath()).exists()) {
+                throw new IllegalArgumentException("Cannot paste missing project asset #" + id + ".");
+            }
+            if (asset instanceof TileAssetMeta tile) {
+                if (!(catalog.findById(tile.tilesetId) instanceof games.pixscape.studio.asset.TilesetAssetMeta)) {
+                    throw new IllegalArgumentException("Missing tileset for tile #" + id + ".");
+                }
+                if (tile.normalSourceRelPath != null && !project.child(tile.normalSourceRelPath).file().isFile()) {
+                    throw new IllegalArgumentException("Missing normal for tile #" + id + ".");
+                }
+            }
+        }
     }
 
     public IntSet collectUsedTiledRenderableAssetIds(World world,
                                                      TileAnimationsMetaDatabase tileAnimationsDb) {
-        IntSet used = new IntSet();
-        if (world == null) return used;
+        var dependencies = new TiledSceneDependencies("active", TiledSceneDependencies.index(tileAnimationsDb), null);
+        collectTiledReferences(world, dependencies);
+        return dependencies.tiles();
+    }
+
+    private void collectTiledReferences(World world, TiledSceneDependencies dependencies) {
+        if (world == null) return;
+        var animations = world.getMapper(TiledAnimationComponent.class);
+        IntBag entities = world.getAspectSubscriptionManager().get(Aspect.all(TiledAnimationComponent.class)).getEntities();
+        for (int i = 0; i < entities.size(); i++) {
+            int entity = entities.get(i);
+            dependencies.entityAnimation(animations.get(entity).animationId, Integer.toString(entity));
+        }
+
         ComponentMapper<TiledLayerComponent> mTiled = world.getMapper(TiledLayerComponent.class);
         IntBag tiledLayers = world.getAspectSubscriptionManager().get(Aspect.all(TiledLayerComponent.class)).getEntities();
         int[] tiledData = tiledLayers.getData();
         for (int i = 0; i < tiledLayers.size(); i++) {
             TiledLayerComponent tiled = mTiled.get(tiledData[i]);
-            if (tiled == null || tiled.data == null) continue;
+            if (tiled == null) continue;
+            if (tiled.data == null) {
+                for (int j = 0; j < tiled.tileAssetIds.size; j++) {
+                    dependencies.cell(tiled.tileAssetIds.get(j));
+                }
+                continue;
+            }
             for (TileChunk chunk : tiled.data.getChunks()) {
-                for (int ly = 0; ly < chunk.chunkHeight; ly++)
+                for (int ly = 0; ly < chunk.chunkHeight; ly++) {
                     for (int lx = 0; lx < chunk.chunkWidth; lx++) {
-                        int logicalId = chunk.get(lx, ly);
-                        if (logicalId <= 0) continue;
-                        TileAnimationProjectDefData animDef = findTileAnimationProjectDef(tileAnimationsDb, logicalId);
-                        if (animDef != null && animDef.frameAssetIds != null) {
-                            if (animDef.baseTileAssetId > 0) used.add(animDef.baseTileAssetId);
-                            for (int frameAssetId : animDef.frameAssetIds) if (frameAssetId > 0) used.add(frameAssetId);
-                        } else {
-                            used.add(logicalId);
-                        }
+                        dependencies.cell(chunk.get(lx, ly));
                     }
+                }
             }
         }
-        return used;
     }
 
     public Set<String> collectRequiredAtlasInputPathsForScene(ProjectConfig cfg,
@@ -157,10 +447,14 @@ public final class SceneAtlasInputService {
                 addAssetMetaSourcePath(cfg, assetDb, required, animation.animationAssetIds.get(j));
             }
         }
-        IntSet tiledAssetIds = collectUsedTiledRenderableAssetIds(world, tileAnimationsDb);
+        var dependencies = new TiledSceneDependencies(scene != null ? scene.getName() : "active",
+                TiledSceneDependencies.index(tileAnimationsDb), null);
+        collectTiledReferences(world, dependencies);
+        if (scene != null) dependencies.availability(scene.runtimeAvailability);
+        IntSet tiledAssetIds = dependencies.tiles();
         IntSet.IntSetIterator it = tiledAssetIds.iterator();
         while (it.hasNext) addAssetMetaSourcePath(cfg, assetDb, required, it.next());
-        addRuntimeAvailabilitySourcePaths(cfg, world, scene, assetDb, tileAnimationsDb, required);
+        addRuntimeAvailabilitySourcePaths(cfg, world, scene, assetDb, required);
         addParticleImageSourcePaths(cfg, world, required);
         return required;
     }
@@ -169,7 +463,6 @@ public final class SceneAtlasInputService {
                                                    World world,
                                                    SceneMeta scene,
                                                    AssetMetaDatabase assetDb,
-                                                   TileAnimationsMetaDatabase tileAnimationsDb,
                                                    Set<String> required) {
         SceneRuntimeAvailabilityData availability = scene != null ? scene.runtimeAvailability : null;
         if (availability == null || required == null) return;
@@ -198,26 +491,6 @@ public final class SceneAtlasInputService {
 
         if (availability.gameObjectIds != null && !availability.gameObjectIds.isEmpty()) {
             addRuntimeAvailableGameObjectSources(cfg, world, assetDb, availability, required);
-        }
-
-        if (availability.tiledTileAssetIds != null) {
-            for (Integer assetId : availability.tiledTileAssetIds) {
-                if (assetId != null) {
-                    addAssetMetaSourcePath(cfg, assetDb, required, assetId);
-                }
-            }
-        }
-
-        if (availability.tiledAnimationIds != null) {
-            for (Integer tileAnimationId : availability.tiledAnimationIds) {
-                if (tileAnimationId == null || tileAnimationId <= 0) continue;
-                TileAnimationProjectDefData def = findTileAnimationProjectDef(tileAnimationsDb, tileAnimationId);
-                if (def == null || def.frameAssetIds == null) continue;
-                if (def.baseTileAssetId > 0) addAssetMetaSourcePath(cfg, assetDb, required, def.baseTileAssetId);
-                for (int frameAssetId : def.frameAssetIds) {
-                    addAssetMetaSourcePath(cfg, assetDb, required, frameAssetId);
-                }
-            }
         }
     }
 
@@ -337,12 +610,6 @@ public final class SceneAtlasInputService {
         FileHandle inOrigImages = projectDir.child(StudioFs.DIR_ORIG_IMAGES).child(fileName);
         if (inOrigImages.exists() && !inOrigImages.isDirectory())
             return StudioFs.DIR_ORIG_IMAGES + "/" + inOrigImages.name();
-        return null;
-    }
-
-    private static TileAnimationProjectDefData findTileAnimationProjectDef(TileAnimationsMetaDatabase db, int tileAnimationId) {
-        if (db == null || db.animations == null) return null;
-        for (TileAnimationProjectDefData def : db.animations) if (def != null && def.id == tileAnimationId) return def;
         return null;
     }
 

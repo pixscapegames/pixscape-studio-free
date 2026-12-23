@@ -92,6 +92,7 @@ public class TileDeletionGuardTest {
 
         // Only the graphical shells bypass construction. The service, documents and Worlds are real.
         canvas = shell(WorldCanvas.class);
+        set(canvas, "atlasStudioService", new games.pixscape.studio.service.atlas.AtlasStudioService(null));
         set(canvas, "tiledPaintService", new TiledPaintService());
         set(canvas, "tileAnimationRegistry", registry);
         set(canvas, "assetVisualResolver", new StudioAssetVisualResolver(new AtlasRuntimeService(),

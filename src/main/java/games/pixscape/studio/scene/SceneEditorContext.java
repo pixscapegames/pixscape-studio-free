@@ -2,6 +2,7 @@ package games.pixscape.studio.scene;
 
 import com.artemis.World;
 import com.badlogic.gdx.utils.Disposable;
+import com.badlogic.gdx.utils.IntArray;
 import games.pixscape.runtime.service.IdentityRegistry;
 import games.pixscape.studio.document.EditorDocumentType;
 import games.pixscape.studio.configuration.SceneMeta;
@@ -27,6 +28,23 @@ import java.util.Objects;
  */
 public final class SceneEditorContext implements Disposable {
     public static final int DEFAULT_HISTORY_CAPACITY = 1024;
+
+    private final IntArray pendingGraphVisuals = new IntArray(false, 16);
+    private boolean graphRefreshPending;
+
+    /** Graph creation and removal settle at the next ECS step of this document. */
+    public IntArray queueGraphVisuals() {
+        graphRefreshPending = true;
+        return pendingGraphVisuals;
+    }
+
+    public IntArray takeGraphVisuals() {
+        if (!graphRefreshPending) {
+            return null;
+        }
+        graphRefreshPending = false;
+        return pendingGraphVisuals;
+    }
 
     private final HistoryManager historyManager;
     private final EditorDocumentType documentType;
@@ -61,6 +79,8 @@ public final class SceneEditorContext implements Disposable {
     private int resetCount;
     private int disposeCount;
     private boolean disposed;
+    private int appliedAtlasPublicationRevision;
+    private long atlasSynchronizationCount;
 
     public SceneEditorContext(String initialSceneIdentity,
                               StudioEditingModeService editingModeService) {
@@ -125,9 +145,12 @@ public final class SceneEditorContext implements Disposable {
         spatialTileSelectionService.clear();
         editingModeService.reset(sourceTag);
         sceneSubmode = StudioEditingMode.NORMAL;
+        pendingGraphVisuals.clear();
+        graphRefreshPending = false;
         historyManager.clear();
         historyManager.historyIds().clear();
         sceneIdentity = null;
+        appliedAtlasPublicationRevision = 0;
         if (replacingMaterializedScene) {
             generation++;
             resetCount++;
@@ -153,6 +176,26 @@ public final class SceneEditorContext implements Disposable {
 
     public long generation() {
         return generation;
+    }
+
+    public int appliedAtlasPublicationRevision() {
+        return appliedAtlasPublicationRevision;
+    }
+
+    public long atlasSynchronizationCount() {
+        return atlasSynchronizationCount;
+    }
+
+    /** Applies a newer publication once, acknowledging it only after every consumer succeeds. */
+    public void synchronizeAtlasPublication(int revision, Runnable rebind) {
+        ensureInitialized();
+        if (!isActive() || documentType != EditorDocumentType.SCENE
+                || revision <= appliedAtlasPublicationRevision) {
+            return;
+        }
+        rebind.run();
+        appliedAtlasPublicationRevision = revision;
+        atlasSynchronizationCount++;
     }
 
     public int resetCount() {

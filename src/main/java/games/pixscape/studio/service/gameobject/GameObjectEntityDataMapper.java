@@ -159,6 +159,7 @@ final class GameObjectEntityDataMapper {
         if (data.animation != null) {
             snapshot.hasAnimation = true;
             snapshot.animationAssetIds.addAll(data.animation.animationAssetIds);
+            snapshot.reference = games.pixscape.runtime.animation.AnimationReference.copy(data.animation.reference);
             snapshot.animationFps = data.animation.fps;
             snapshot.animationPlaying = data.animation.playing;
             snapshot.animationLoop = data.animation.loop;
@@ -277,6 +278,7 @@ final class GameObjectEntityDataMapper {
         if (source.hasAnimation) {
             data.animation = new GameObjectAsset.AnimationData();
             data.animation.animationAssetIds.addAll(source.animationAssetIds);
+            data.animation.reference = games.pixscape.runtime.animation.AnimationReference.copy(source.reference);
             data.animation.fps = source.animationFps;
             data.animation.playing = source.animationPlaying;
             data.animation.loop = source.animationLoop;

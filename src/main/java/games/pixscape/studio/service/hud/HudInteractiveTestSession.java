@@ -9,6 +9,7 @@ import com.badlogic.gdx.scenes.scene2d.utils.Layout;
 import com.badlogic.gdx.scenes.scene2d.utils.ScissorStack;
 import com.badlogic.gdx.utils.Disposable;
 import com.badlogic.gdx.utils.viewport.ScreenViewport;
+import games.pixscape.runtime.configuration.AtlasFilter;
 import games.pixscape.runtime.hud.HudMaterializer;
 import games.pixscape.runtime.hud.HudScreenAsset;
 import games.pixscape.runtime.hud.MaterializedHud;
@@ -46,6 +47,10 @@ final class HudInteractiveTestSession implements Disposable {
             throw failure;
         }
         stage.setDebugAll(false);
+    }
+
+    void applyFilter(AtlasFilter.Pair filter) {
+        resources.applyFilter(filter);
     }
 
     static HudInteractiveTestSession create(FileHandle projectDir, AssetMetaDatabase database,

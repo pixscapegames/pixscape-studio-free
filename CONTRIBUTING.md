@@ -9,7 +9,7 @@ Free repository.
 
 ## Requirements
 
-- JDK 25 for Studio desktop and JDK 21 for HTML/GWT, matching `studioJavaVersion=25` and `htmlJavaVersion=21` in `gradle.properties`
+- JDK 25 for Studio desktop and JDK 21 for the TeaVM player, matching `studioJavaVersion=25` and `htmlJavaVersion=21` in `gradle.properties`
 - Gradle wrapper from this repository
 
 ## Build and Test
@@ -26,23 +26,30 @@ On Unix-like systems:
 ./gradlew --console=plain compileJava test :html-player:compileJava
 ```
 
-Generated directories such as `.gradle/`, `build/`, `html-player/build/`, and
-`html-player/war/` are local outputs and should not be committed.
+Generated directories such as `.gradle/`, `build/`, `html-player/build/`, and their contents are local outputs and should not be committed.
 
 ## HTML Preview Template
 
-The directory `src/main/resources/html-preview-template/` is intentionally
-versioned. It contains the prebuilt GWT HTML preview player used by Studio so a
-clean clone can run the preview flow without every contributor regenerating the
-GWT bundle manually.
+Keep the [prebuilt player](src/main/resources/html-preview-template/README.md)
+and `html-player/template.sha256` under version control. Previewing a project
+uses its latest export and the bundled player. Refresh the player when its
+inputs change, including the Runtime version.
 
-Do not remove or replace that template casually. Maintainers may refresh it
-when the HTML preview player changes.
+Both Runtime modules are resolved from Maven Central.
+From Studio Free, run each command separately with JDK 21 available.
 
-HTML player JavaScript must keep the Apache-2.0 SPDX notice and LibreJS
-`@license` / `@license-end` markers. Regenerate it with
-`buildHtmlPreviewTemplate` so generated GWT JavaScript is wrapped
-automatically, and run `checkHtmlPlayerLibreJsLicenses` before release.
+```powershell
+.\gradlew.bat --refresh-dependencies :html-player:refreshTeaVMConvention
+.\gradlew.bat buildHtmlPreviewTemplate
+.\gradlew.bat :html-player:checkHtmlPreviewTemplate checkHtmlPlayerLibreJsLicenses testHtmlPlayerLibreJsLicenseWrapping
+```
+
+The first command extracts the matching reflection and compilation convention.
+The next Gradle invocation applies it. Use `-PrefreshHtmlPreviewTemplate=true`
+to request a rebuild during resource processing. Packaging and `releaseValidation`
+check the player inputs, both Runtime JARs, the embedded programs and common files.
+Keep Apache-2.0 SPDX and LibreJS markers for Studio JavaScript and retain
+third-party notices and licenses when regenerating the template.
 
 ## Issues and Pull Requests
 

@@ -2,6 +2,7 @@ package games.pixscape.studio.service.atlas;
 
 import com.badlogic.gdx.files.FileHandle;
 import com.badlogic.gdx.graphics.g2d.TextureAtlas.TextureAtlasData;
+import com.badlogic.gdx.tools.texturepacker.ImageProcessor;
 import com.badlogic.gdx.tools.texturepacker.TexturePacker;
 import games.pixscape.runtime.hud.HudTextureProfile;
 
@@ -14,8 +15,34 @@ public final class AtlasPackingService {
     private AtlasPackingService() {
     }
 
-    static void packScene(FileHandle inputDir, FileHandle outputDir, String atlasName) {
-        TexturePacker.process(fixedPageSettings(), inputDir.path(), outputDir.path(), atlasName);
+    public static void packScene(FileHandle inputDir, FileHandle outputDir, String atlasName) {
+        packScene(inputDir, outputDir, atlasName, null);
+    }
+
+    static void packScene(FileHandle inputDir, FileHandle outputDir, String atlasName,
+                          TexturePacker.ProgressListener progress) {
+        TexturePacker packer = new TexturePacker(inputDir.file(), fixedPageSettings()) {
+            @Override
+            protected ImageProcessor newImageProcessor(Settings settings) {
+                return new AliasImageProcessor(settings);
+            }
+        };
+        if (progress != null) {
+            packer.setProgressListener(progress);
+        }
+        for (var input : SceneAtlasCoverage.snapshot(inputDir).files()) {
+            if (input.relativePath().startsWith(games.pixscape.runtime.service.NormalMapAtlas.PREFIX))
+                throw new IllegalArgumentException("Reserved normal path: " + input.relativePath());
+            packer.addImage(inputDir.child(input.relativePath()).file());
+        }
+        NormalAtlasPackingService.addNormals(inputDir, packer, null);
+        // TexturePacker.pack appends to existing descriptors. Replace only this scene in the candidate.
+        for (FileHandle previous : outputDir.list()) {
+            if (!previous.isDirectory() && games.pixscape.studio.service.ProjectFileCleanupService.isSceneAtlasFile(atlasName, previous.name())
+                    && !previous.delete())
+                throw new IllegalStateException("Cannot replace scene atlas file " + previous);
+        }
+        packer.pack(outputDir.file(), atlasName);
     }
 
     public static void packHud(FileHandle inputDir, FileHandle outputDir, String atlasName,

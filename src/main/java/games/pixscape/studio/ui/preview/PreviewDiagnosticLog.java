@@ -1,5 +1,7 @@
 package games.pixscape.studio.ui.preview;
 
+import games.pixscape.studio.configuration.ProjectConfig;
+
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -13,19 +15,23 @@ import java.time.Instant;
  * <p>The child writes its own file rather than relying on Studio's pipe drainer: when either
  * process is terminated, facts already reached by the child remain available for diagnosis.</p>
  */
-final class PreviewDiagnosticLog {
+record PreviewDiagnosticLog(Path parent, Path child) {
     static final String CHILD_LOG_PROPERTY = "pixscape.preview.diagnosticLog";
-    private static final String DIRECTORY = ".pixscape/preview-diagnostics";
 
-    private PreviewDiagnosticLog() {
-    }
-
-    static Path createParentLog(Path userRoot, String sessionId) throws IOException {
-        return create(userRoot, sessionId, "parent");
-    }
-
-    static Path createChildLog(Path userRoot, String sessionId) throws IOException {
-        return create(userRoot, sessionId, "child");
+    static PreviewDiagnosticLog create(ProjectConfig cfg, String sessionId) throws IOException {
+        if (sessionId == null || sessionId.isBlank()) {
+            throw new IllegalArgumentException("sessionId is blank");
+        }
+        Path directory = PreviewTarget.DESKTOP.directory(cfg);
+        try {
+            Files.createDirectories(directory);
+            String prefix = "preview-" + sessionId;
+            return new PreviewDiagnosticLog(
+                    Files.createFile(directory.resolve(prefix + "-parent.log")),
+                    Files.createFile(directory.resolve(prefix + "-child.log")));
+        } catch (IOException ex) {
+            throw new IOException("Cannot create Desktop preview logs in " + directory, ex);
+        }
     }
 
     static void append(Path file, String event, String detail) {
@@ -57,16 +63,6 @@ final class PreviewDiagnosticLog {
         return "javaHome=" + System.getProperty("java.home", "unknown")
                 + " javaVersion=" + System.getProperty("java.version", "unknown")
                 + " javaVendor=" + System.getProperty("java.vendor", "unknown");
-    }
-
-    private static Path create(Path userRoot, String sessionId, String role) throws IOException {
-        if (userRoot == null) throw new IllegalArgumentException("userRoot is null");
-        if (sessionId == null || sessionId.isBlank()) throw new IllegalArgumentException("sessionId is blank");
-        Path directory = userRoot.resolve(DIRECTORY).toAbsolutePath().normalize();
-        Files.createDirectories(directory);
-        Path file = directory.resolve("preview-" + sessionId + "-" + role + ".log");
-        Files.createFile(file);
-        return file;
     }
 
     private static String singleLine(String value) {

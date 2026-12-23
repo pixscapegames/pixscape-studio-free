@@ -718,15 +718,18 @@ public final class StudioContextMenu extends InputListener {
         boolean hasSelection = selection.size > 0;
         boolean hasDeletableTarget = hasSelection || selectedMap >= 0;
 
-        boolean canPaste = clipboardService != null && clipboardService.hasContent();
+        // The popup may outlive a canvas reattachment.
+        ClipboardService clipboard = clipboardService;
+        var current = clipboard.actionGuard();
+        boolean canPaste = clipboard.hasContent();
 
         MenuItem copy = new MenuItem("Copy");
         copy.setDisabled(!hasSelection);
         copy.addListener(new ClickListener() {
             @Override
             public void clicked(InputEvent event, float x, float y) {
-                if (clipboardService != null) {
-                    clipboardService.copySelection();
+                if (current.getAsBoolean()) {
+                    clipboard.copySelection();
                 }
                 event.handle();
             }
@@ -738,8 +741,8 @@ public final class StudioContextMenu extends InputListener {
         copyVisual.addListener(new ClickListener() {
             @Override
             public void clicked(InputEvent event, float x, float y) {
-                if (clipboardService != null) {
-                    clipboardService.copyVisualSelection();
+                if (current.getAsBoolean()) {
+                    clipboard.copyVisualSelection();
                 }
                 event.handle();
             }
@@ -751,8 +754,8 @@ public final class StudioContextMenu extends InputListener {
         cut.addListener(new ClickListener() {
             @Override
             public void clicked(InputEvent event, float x, float y) {
-                if (clipboardService != null) {
-                    clipboardService.cutSelection();
+                if (current.getAsBoolean()) {
+                    clipboard.cutSelection();
                 }
                 event.handle();
             }
@@ -764,13 +767,26 @@ public final class StudioContextMenu extends InputListener {
         paste.addListener(new ClickListener() {
             @Override
             public void clicked(InputEvent event, float x, float y) {
-                if (clipboardService != null) {
-                    clipboardService.paste();
+                if (current.getAsBoolean()) {
+                    clipboard.paste();
                 }
                 event.handle();
             }
         });
         menu.addItem(paste);
+        if (canPaste && clipboard.canPasteIntoSelection()) {
+            MenuItem into = new MenuItem("Paste into Game Object");
+            into.addListener(new ClickListener() {
+                @Override
+                public void clicked(InputEvent event, float x, float y) {
+                    if (current.getAsBoolean()) {
+                        clipboard.pasteIntoSelection(stage);
+                    }
+                    event.handle();
+                }
+            });
+            menu.addItem(into);
+        }
 
         GameObjectAssetService.SelectionClassification gameObjectSelection =
                 gameObjectAssetService.classifySelection(selection);

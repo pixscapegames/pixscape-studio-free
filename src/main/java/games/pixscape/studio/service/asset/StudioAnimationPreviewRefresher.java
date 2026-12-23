@@ -1,9 +1,10 @@
 package games.pixscape.studio.service.asset;
 
+import games.pixscape.runtime.service.TextureRegistry;
 import com.artemis.ComponentMapper;
 import com.artemis.World;
 import games.pixscape.runtime.component.*;
-import games.pixscape.runtime.render.DirtyBits;
+import games.pixscape.runtime.system.AnimationSystem;
 import games.pixscape.runtime.render.DynamicEntityRenderState;
 import games.pixscape.runtime.render.SortKey64;
 import games.pixscape.runtime.system.DirtyTrackerSystem;
@@ -74,31 +75,19 @@ public final class StudioAnimationPreviewRefresher {
         RenderMaterialComponent material = mMaterial.getSafe(entityId, null);
         if (textureRegion == null || material == null) return;
 
-        float u1 = visual.u1();
-        float v1 = visual.v1();
-        float u2 = visual.u2();
-        float v2 = visual.v2();
-        if (clip.flipX) {
-            float swap = u1;
-            u1 = u2;
-            u2 = swap;
+        AnimationComponent animation = world.getMapper(AnimationComponent.class).getSafe(entityId, null);
+        if (animation == null) {
+            return;
         }
-
-        textureRegion.u1 = u1;
-        textureRegion.v1 = v1;
-        textureRegion.u2 = u2;
-        textureRegion.v2 = v2;
-        textureRegion.pixW = visual.pixelWidth();
-        textureRegion.pixH = visual.pixelHeight();
-        textureRegion.valid = true;
-
-        int textureHandle = visual.textureHandle();
-        material.textureHandle = textureHandle;
+        boolean changed = AnimationSystem.publish(entityId, animation, textureRegion, material,
+                world.getSystem(DirtyTrackerSystem.class), visual.frame, visual.pixelWidth(), visual.pixelHeight(),
+                visual.u1(), visual.v1(), visual.u2(), visual.v2(), visual.textureHandle(),
+                clip.anchorX, clip.anchorY, clip.flipX, false);
         material.debugAtlasTag = atlasTag;
-        applyFrameToDynamicState(state, entityId, material, textureHandle, u1, v1, u2, v2);
-
-        DirtyTrackerSystem dirty = world.getSystem(DirtyTrackerSystem.class);
-        if (dirty != null) dirty.mark(entityId, DirtyBits.MATERIAL);
+        if (changed && world.getSystem(games.pixscape.runtime.system.RenderSpriteSyncSystem.class) == null) {
+            applyFrameToDynamicState(state, entityId, material, material.textureHandle,
+                    textureRegion.u1, textureRegion.v1, textureRegion.u2, textureRegion.v2);
+        }
     }
 
     private static void applyFrameToDynamicState(DynamicEntityRenderState state,
@@ -122,8 +111,9 @@ public final class StudioAnimationPreviewRefresher {
         // may still serialize a historical layer and a parent-relative Z index.
         int layerIndex = state.layerIndex[renderSlot];
         int z = state.z[renderSlot];
-        state.sortKey[renderSlot] = SortKey64.packForBlend(
-                material.getShaderIdx(), material.getBlendModeId(), textureHandle,
+        TextureRegistry.checkHandleRange(state.textureHandle[renderSlot]);
+        state.sortKey[renderSlot] = SortKey64.packLocalForBlend(
+                material.getShaderIdx(), material.getBlendModeId(),
                 layerIndex, z, state.runtimeOrder[renderSlot]);
     }
 }

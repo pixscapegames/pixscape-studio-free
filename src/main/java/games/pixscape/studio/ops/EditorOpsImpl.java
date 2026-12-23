@@ -4,7 +4,6 @@ import com.artemis.ComponentMapper;
 import com.artemis.World;
 import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.files.FileHandle;
-import com.badlogic.gdx.graphics.Pixmap;
 import com.badlogic.gdx.graphics.Texture;
 import com.badlogic.gdx.graphics.g2d.TextureAtlas;
 import com.badlogic.gdx.graphics.g2d.TextureRegion;
@@ -291,38 +290,23 @@ public class EditorOpsImpl implements EditorOps {
             String metaName,
             int parentEntityId) {
 
-        if (animationsRelPath == null || animationsRelPath.isBlank()) return -1;
-
-        ProjectConfig cfg = ProjectConfig.getInstance();
+        if (animationsRelPath == null || animationsRelPath.isBlank()) {
+            return -1;
+        }
 
         String animationRelPath = StudioFs.DIR_ORIG_ANIMATIONS + "/" + animationsRelPath;
-
-        FileHandle projectRoot = StudioFs.requireStudioProjectDir(cfg);
-        FileHandle animationDir = projectRoot.child(animationRelPath);
-        if (!animationDir.exists() || !animationDir.isDirectory()) return -1;
-
-        Array<FileHandle> frameFiles = new Array<>();
-        for (FileHandle child : animationDir.list()) {
-            if (child == null || child.isDirectory()) continue;
-            String ext = child.extension() != null ? child.extension().toLowerCase() : "";
-            if ("png".equals(ext)) frameFiles.add(child);
-        }
-        if (frameFiles.size == 0) return -1;
-
-        frameFiles.sort((a, b) -> a.name().compareToIgnoreCase(b.name()));
-
-        FileHandle firstFrame = frameFiles.first();
-        Pixmap pm = new Pixmap(firstFrame);
-        int frameW = pm.getWidth();
-        int frameH = pm.getHeight();
-        pm.dispose();
-
-        int frameCount = frameFiles.size;
         AnimationAssetMeta animationMeta = sceneService != null
                 ? sceneService.findAnimationAssetMetaBySourceRelPath(animationRelPath)
                 : null;
-        if (animationMeta == null || animationMeta.id() <= 0) return -1;
+        if (animationMeta == null || animationMeta.id() <= 0) {
+            return -1;
+        }
         int animationAssetId = animationMeta.id();
+        var visualResolver = canvas.getAssetVisualResolver();
+        int frameCount = visualResolver.standaloneAnimationFrameCount(animationAssetId);
+        if (frameCount == 0) {
+            return -1;
+        }
         String resolvedMetaName = AssetDisplayInfo.defaultEntityName(
                 metaName,
                 animationMeta,
@@ -332,29 +316,32 @@ public class EditorOpsImpl implements EditorOps {
 
         int activeLayerIndex = selectionService.getActiveLayerIndex();
 
-        float originX = frameW * 0.5f;
-        float originY = frameH * 0.5f;
-
         int shaderIdx = ShaderRegistry.indexOf(defaultShaderName);
         int blend = BlendMode.ALPHA.id;
-
-        String firstFrameRelPath = animationRelPath + "/" + firstFrame.name();
 
         String sceneTag = getCurrentSceneTag();
         AtlasAssetBinding animationBinding =
                 animationAssetId > 0 && sceneTag != null && !sceneTag.isBlank()
                         ? atlasStudioService.resolveBinding(animationAssetId, sceneTag)
                         : null;
+        var firstVisual = visualResolver.resolveFirst(animationAssetId, sceneTag);
         boolean alreadyPacked = animationBinding != null
-                && animationBinding.regionCount() >= frameCount;
+                && animationBinding.regionCount() >= frameCount
+                && firstVisual != null
+                && firstVisual.source() == games.pixscape.studio.service.asset.StudioAssetVisual.Source.ATLAS;
 
         String currentClip = resolveInitialClip(animationMeta);
-        if (currentClip == null) return -1;
+        if (currentClip == null) {
+            return -1;
+        }
         boolean loop = true;
 
         GenericEntityInitializer init = new GenericEntityInitializer(world);
+        var creationClip = animationMeta.clips.get(currentClip);
         if (alreadyPacked) {
-            TextureAtlas.AtlasRegion firstPackedFrame = animationBinding.firstRegion();
+            TextureAtlas.AtlasRegion firstPackedFrame = animationBinding.regionAt(creationClip.start);
+            float originX = firstPackedFrame.originalWidth * 0.5f;
+            float originY = firstPackedFrame.originalHeight * 0.5f;
             int textureHandle = TextureRegistry.handleOf(firstPackedFrame.getTexture());
             init.configureSprite(
                     animationAssetId,
@@ -372,9 +359,19 @@ public class EditorOpsImpl implements EditorOps {
                     resolvedMetaName,
                     activeLayerIndex
             );
+            init.configureAnimationReference(games.pixscape.runtime.animation.AnimationGeometry.reference(
+                    animationBinding.frameAt(creationClip.start), 0, 0,
+                    creationClip.anchorX, creationClip.anchorY, creationClip.flipX));
         } else {
-            Texture tex = StandaloneTextureCache.getOrLoadProjectRelative(firstFrameRelPath);
-            if (tex == null) return -1;
+            var visual = visualResolver.resolveFrame(animationAssetId, null, creationClip.start);
+            if (visual == null) {
+                return -1;
+            }
+            Texture tex = visual.texture();
+            int frameW = tex.getWidth();
+            int frameH = tex.getHeight();
+            float originX = frameW * 0.5f;
+            float originY = frameH * 0.5f;
             int textureHandle = TextureRegistry.handleOf(tex);
 
             init.configureStandaloneSprite(
@@ -387,6 +384,8 @@ public class EditorOpsImpl implements EditorOps {
                     resolvedMetaName,
                     activeLayerIndex
             );
+            init.configureAnimationReference(games.pixscape.runtime.animation.AnimationGeometry.reference(
+                    null, frameW, frameH, creationClip.anchorX, creationClip.anchorY, creationClip.flipX));
         }
 
         init.configureAnimation(animationAssetId, currentClip, fps, loop);

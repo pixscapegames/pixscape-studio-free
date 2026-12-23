@@ -1,10 +1,47 @@
 # Changelog
 
 
-## [0.4.3-SNAPSHOT]
+## [0.5.0]
 
 ### Compatibility
-* Uses Runtime `0.2.5-SNAPSHOT`, scene schema 8, Game Object definition schema 7, Runtime fragment schema 6, asset catalog 4 and tileset profiles 3. Older formats are rejected without historical readers, conversion or migration.
+* Studio Free and Pixscape Runtime now share version `0.5.0`. Studio desktop continues to use Java 25. Both Runtime modules and the HTML Preview player target Java 21.
+* TeaVM replaces GWT for HTML Preview. The bundled player opens the current export in the system browser and uses WasmGC when available. It can fall back to JavaScript before startup. Both targets require WebGL2.
+* Scene colors and normal maps now share the same texture array. Repack scenes with normal maps, export the project again and rebuild the game with Runtime 0.5.0. Older, smaller normal pages cannot be loaded into the array.
+
+### Added
+* Copy and paste entities between scenes in the same project. Studio preserves links within the selection, animation settings and physics properties. The first paste into another scene keeps the original position. Further pastes in that scene shift the selection by 16 pixels right and 16 pixels down.
+* Import TMX maps into the active scene layer with **File → Import → Tiled map (.tmx)**. Studio reuses matching tileset resources across imports.
+* The Assets panel shows static Game Object thumbnails. Studio generates missing previews on demand and excludes particle effects from the image.
+* In **Edit Animation Clips**, choose **Anchor** to drag the orange cross or enter X and Y in untrimmed source pixels from the bottom left, before flipping. **Auto** centers each frame. **Bottom center** sets a fixed anchor. Pin a frame or compare clips at the same zoom.
+* Use **Animation → Support X/Y** to align clips with an entity's reference frame. The creation frame sets the native reference size. For existing entities, match the reference clip's anchor, mirrored if necessary, to preserve placement. Zero is valid. The transform origin and logical dimensions remain independent.
+* Choose **Sprite** or **Ground** in the Lighting inspector. **Altitude (px)** raises a sprite above its reference pose or sets the height of a horizontal surface without moving its image. You can edit altitude even with lighting disabled.
+* Adjust the altitude of a single elevated sprite or animation with the on-canvas handle. An owned or inherited Spatial footprint takes precedence over the classic lighting settings.
+* Set **MIN** and **MAG** independently for scene and HUD atlases in **Project Settings**. Studio, Desktop Preview, HTML Preview and exported games share the saved values. Filter changes reuse the existing textures and atlases.
+
+### Changed
+* Dropping an animation gives the new entity the asset's default FPS. Editing the asset, changing animations or reloading the scene preserves each entity's playback speed.
+* Undo and Redo in the clip editor apply to the draft. **OK** saves changes to the shared animation asset. **Cancel** discards them.
+* Switching lighting surfaces preserves altitude and disables shadow casting. Ground surfaces can receive shadows. Studio validates Spatial hierarchies during conversion.
+* Saving a scene now waits for a matching atlas pack to finish and shows page progress without restarting the pack. Atlas packing now processes image rows when checking for duplicate images.
+* Studio reuses prepared HUDs when switching scene tabs. Desktop and HTML Preview files are stored under `.pixscape/preview/` in the active project.
+* Docked panels retain their sizes when the window changes size and across sessions. The item tree highlights the destination parent during a drag and delays group expansion.
+* Moved **Rulers** and **Grid on top** to **View**, renamed **Resources** to **Shader** and standardized shortcut labels. Updated the application and distribution icons.
+
+### Fixed
+* TMX import rejects duplicate `firstgid` values and overlapping tileset GID ranges before modifying the scene.
+* Tile Objects retain their image dependencies after saving, reopening and repacking without redundant entries in **Runtime Availability → Images**.
+* Tiled cell picking, corner handles and overlays follow the rendered order after edits, including ties between sprites.
+* Multipass lighting, ambient contributions and shadows use packed textures when available. Standalone previews remain visible during repacking. Particle previews release their sprite references after switching to the atlas.
+* Switching projects releases the previous project's atlases and cancels pending repacks. Switching documents restores the correct scene textures.
+* Undo and Redo track the saved state across history branches. Switching projects no longer triggers a false unsaved-changes prompt.
+* Improved startup and project loading responsiveness, stabilized drop targets and kept drag previews visible in the item tree.
+* Fixed the Windows taskbar icon by delaying the initial display of the Studio window.
+
+
+## [0.4.3]
+
+### Compatibility
+* Uses Runtime `0.2.5`, scene schema 8, Game Object definition schema 7, Runtime fragment schema 6, asset catalog 4 and tileset profiles 3. Older formats are rejected without historical readers, conversion or migration.
 * Occlusion zones now use normalized image-local storage and are edited in logical image pixels. Existing files using the previous rectangle coordinates must be adapted explicitly.
 * Shadow pivots now reference the footprint owner's origin. Footprint edits no longer compensate pivot offsets or visit dependent clips/descendants. Existing offsets load unchanged and may place old pivots differently; no migration or additional format change is introduced.
 

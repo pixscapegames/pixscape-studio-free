@@ -107,18 +107,37 @@ public class LightGizmoGeometryTest {
                     Vector2 handle = coords.worldToScreen(125, -75 - 32 * wpp, new Vector2());
                     assertEquals(32f, center.y - handle.y, .001f);
                     Vector2 pointer = coords.screenToWorld(handle.x, 800 - handle.y, new Vector2());
-                    assertTrue(LightGizmoGeometry.heightHit((pointer.x - 125) / wpp, (pointer.y + 75) / wpp));
+                    VerticalHandle arrow = new VerticalHandle();
+                    arrow.light(125, -75, -225, wpp);
+                    assertTrue(arrow.hit(pointer.x, pointer.y));
                     Vector2 start = coords.screenToWorld(center.x, 800 - center.y, new Vector2());
                     Vector2 moved = coords.screenToWorld(center.x, 800 - center.y - 20, new Vector2());
                     assertEquals(20 * zoom, moved.y - start.y, .001f);
-                    assertFalse(LightGizmoGeometry.heightHit(0, 0));
+                    assertFalse(arrow.hit(125, -75));
                     assertFalse(LightGizmoGeometry.intensityHit(0, 0));
-                    assertFalse(LightGizmoGeometry.heightHit(32, 24));
+                    assertFalse(arrow.hit(125 + 32 * wpp, -75 + 24 * wpp));
                     assertFalse(LightGizmoGeometry.intensityHit(0, -32));
-                    assertFalse(LightGizmoGeometry.heightHit(0, -14));
+                    assertFalse(arrow.hit(125, -75 - 14 * wpp));
                 }
         } finally {
             com.badlogic.gdx.Gdx.graphics = previous;
+        }
+    }
+
+    @Test
+    public void spriteArrowKeepsScreenSizeAndLeavesTheGroundCrossPassive() {
+        var arrow = new VerticalHandle();
+        for (float pixel : new float[]{.25f, 1, 3}) {
+            for (float altitude : new float[]{1, 150}) {
+                float y = altitude == 1 ? 15 * pixel : altitude - 32 * pixel;
+                arrow.sprite(42, altitude, altitude, pixel);
+                assertTrue(arrow.hit(42, y));
+                assertTrue(arrow.hit(42 + 7 * pixel, y - 10 * pixel));
+                assertFalse(arrow.hit(42 + 8 * pixel, y));
+                assertFalse(arrow.hit(42, y + 11 * pixel));
+                assertFalse(arrow.hit(42, 0));
+                assertFalse(arrow.hit(42, 2 * pixel));
+            }
         }
     }
 
@@ -141,7 +160,7 @@ public class LightGizmoGeometryTest {
                 Vector2 control = LightGizmoGeometry.radiusControl(100, 200,
                         100 + endpoint.x * wpp, 200 + endpoint.y * wpp, wpp, new Vector2());
                 float dx = (control.x - 100) / wpp, dy = (control.y - 200) / wpp;
-                assertFalse(LightGizmoGeometry.heightHit(dx, dy));
+                assertFalse(VerticalHandle.nearLightArrow(dx, dy, 8));
                 assertFalse(LightGizmoGeometry.intensityHit(dx, dy));
                 assertFalse(Math.abs(dx) <= 24 && Math.abs(dy) <= 24);
             }

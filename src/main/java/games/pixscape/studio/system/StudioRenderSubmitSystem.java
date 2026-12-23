@@ -5,6 +5,8 @@ import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.graphics.OrthographicCamera;
 import com.badlogic.gdx.graphics.Texture;
 import com.badlogic.gdx.graphics.glutils.ShaderProgram;
+import games.pixscape.runtime.system.CullingSystem;
+import games.pixscape.runtime.render.WorldRenderView;
 import games.pixscape.runtime.component.ShaderParamsComponent;
 import games.pixscape.runtime.profiling.ProfiledSystem;
 import games.pixscape.runtime.profiling.SystemProfilePhases;
@@ -97,8 +99,16 @@ public final class StudioRenderSubmitSystem extends BaseSystem implements Profil
         this.standaloneBatch = new MeshBatchStudio(2048);
     }
 
+    private WorldRenderView repeatView = new WorldRenderView();
+    private boolean sharedView;
+
     @Override
     protected void initialize() {
+        CullingSystem culling = world.getSystem(CullingSystem.class);
+        if (culling != null) {
+            repeatView = culling.frameView();
+            sharedView = true;
+        }
         var geometry = world.getSystem(games.pixscape.runtime.system.LightingGeometrySystem.class);
     }
 
@@ -210,8 +220,10 @@ public final class StudioRenderSubmitSystem extends BaseSystem implements Profil
 
     private void replaceLightingResources(boolean selectForward) {
         WorldLightComposition nextComposition = selectForward ? null : new WorldLightComposition();
-        AmbientContributionRenderer nextAmbient = selectForward ? null : new AmbientContributionRenderer();
-        games.pixscape.runtime.render.lighting.LightingRenderer nextLighting = new games.pixscape.runtime.render.lighting.LightingRenderer();
+        games.pixscape.runtime.render.lighting.LightingRenderer nextLighting = metricsBatch instanceof TextureArrayMeshBatchStudio
+                ? new games.pixscape.runtime.render.lighting.LightingRenderer(((TextureArrayMeshBatchStudio) metricsBatch)::getBundle, true)
+                : new games.pixscape.runtime.render.lighting.LightingRenderer();
+        AmbientContributionRenderer nextAmbient = selectForward ? null : new AmbientContributionRenderer(nextLighting);
         StudioForwardLightingRenderer nextForward = selectForward ? new StudioForwardLightingRenderer() : null;
         direct.begin();
         try {
@@ -331,6 +343,7 @@ public final class StudioRenderSubmitSystem extends BaseSystem implements Profil
         }
         Throwable failure = null;
         try {
+            lighting.currentPublication();
             ambientContribution.beginFrame(frameQueue);
             composition.beginOriginal();
             if (frameQueue.lighting.timer != null) frameQueue.lighting.timer.begin(0);
@@ -372,6 +385,9 @@ public final class StudioRenderSubmitSystem extends BaseSystem implements Profil
 
     private void renderPass(int pass, int first, int end) {
         cam.update();
+        if (!sharedView) {
+            repeatView.capture(cam);
+        }
 
         AtlasRuntimeService.TextureArrayBundle activeBundle = null;
         if (metricsBatch instanceof TextureArrayMeshBatchStudio taBatch) {
@@ -467,11 +483,7 @@ public final class StudioRenderSubmitSystem extends BaseSystem implements Profil
                     curBlendId = blendKey;
                 }
 
-                float packedColor = AmbientContributionRenderer.originalColor(frameQueue, i, pass);
-                if (packedColor != curPackedColor) {
-                    metricsBatch.setPackedColor(packedColor);
-                    curPackedColor = packedColor;
-                }
+                curPackedColor = AmbientContributionRenderer.applyColors(metricsBatch, frameQueue, i, pass, curPackedColor);
 
                 ShaderParamsComponent params = entityParameters(i);
                 metricsBatch.setEntityParameters(light ? lightParameters.bind(frameQueue.sourceEntity[i],
@@ -523,7 +535,7 @@ public final class StudioRenderSubmitSystem extends BaseSystem implements Profil
                 curBlendId = blendKey;
             }
 
-            standaloneBatch.setPackedColor(AmbientContributionRenderer.originalColor(frameQueue, i, pass));
+            AmbientContributionRenderer.applyColors(standaloneBatch, frameQueue, i, pass, Float.NaN);
 
             byte repeat = frameQueue.repeatFlags[i];
             if ((repeat & RenderRepeatFlags.ANY) == 0) {
@@ -543,16 +555,20 @@ public final class StudioRenderSubmitSystem extends BaseSystem implements Profil
     }
 
     private void drawAtlasEntry(int index, int texHandle) {
+        drawAtlasEntry(index, texHandle, 0f, 0f);
+    }
+
+    private void drawAtlasEntry(int index, int texHandle, float dx, float dy) {
         metricsBatch.draw(
                 texHandle,
-                frameQueue.x1[index], frameQueue.drawY(index, 0),
-                frameQueue.x2[index], frameQueue.drawY(index, 1),
-                frameQueue.x3[index], frameQueue.drawY(index, 2),
-                frameQueue.x4[index], frameQueue.drawY(index, 3),
+                frameQueue.x1[index] + dx, frameQueue.drawY(index, 0) + dy,
+                frameQueue.x2[index] + dx, frameQueue.drawY(index, 1) + dy,
+                frameQueue.x3[index] + dx, frameQueue.drawY(index, 2) + dy,
+                frameQueue.x4[index] + dx, frameQueue.drawY(index, 3) + dy,
                 frameQueue.u1[index], frameQueue.atlasTopV(index),
                 frameQueue.u2[index], frameQueue.atlasBottomV(index),
-                frameQueue.drawV(index, 0), frameQueue.drawV(index, 1),
-                frameQueue.drawV(index, 2), frameQueue.drawV(index, 3),
+                frameQueue.drawU(index, 0), frameQueue.drawV(index, 0), frameQueue.drawU(index, 1), frameQueue.drawV(index, 1),
+                frameQueue.drawU(index, 2), frameQueue.drawV(index, 2), frameQueue.drawU(index, 3), frameQueue.drawV(index, 3),
                 stats
         );
 
@@ -572,6 +588,10 @@ public final class StudioRenderSubmitSystem extends BaseSystem implements Profil
 
             for (int ix = repeatRange[0]; ix <= repeatRange[1]; ix++) {
                 float dx = ix * stepX;
+                if (frameQueue.hasVfxUvs(index)) {
+                    drawAtlasEntry(index, texHandle, dx, dy);
+                    continue;
+                }
 
                 metricsBatch.draw(
                         texHandle,
@@ -590,16 +610,20 @@ public final class StudioRenderSubmitSystem extends BaseSystem implements Profil
     }
 
     private void drawStandaloneEntry(int index, Texture tex) {
+        drawStandaloneEntry(index, tex, 0f, 0f);
+    }
+
+    private void drawStandaloneEntry(int index, Texture tex, float dx, float dy) {
         standaloneBatch.drawTex(
                 tex,
-                frameQueue.x1[index], frameQueue.drawY(index, 0),
-                frameQueue.x2[index], frameQueue.drawY(index, 1),
-                frameQueue.x3[index], frameQueue.drawY(index, 2),
-                frameQueue.x4[index], frameQueue.drawY(index, 3),
+                frameQueue.x1[index] + dx, frameQueue.drawY(index, 0) + dy,
+                frameQueue.x2[index] + dx, frameQueue.drawY(index, 1) + dy,
+                frameQueue.x3[index] + dx, frameQueue.drawY(index, 2) + dy,
+                frameQueue.x4[index] + dx, frameQueue.drawY(index, 3) + dy,
                 frameQueue.u1[index], frameQueue.atlasTopV(index),
                 frameQueue.u2[index], frameQueue.atlasBottomV(index),
-                frameQueue.drawV(index, 0), frameQueue.drawV(index, 1),
-                frameQueue.drawV(index, 2), frameQueue.drawV(index, 3),
+                frameQueue.drawU(index, 0), frameQueue.drawV(index, 0), frameQueue.drawU(index, 1), frameQueue.drawV(index, 1),
+                frameQueue.drawU(index, 2), frameQueue.drawV(index, 2), frameQueue.drawU(index, 3), frameQueue.drawV(index, 3),
                 stats
         );
 
@@ -619,6 +643,10 @@ public final class StudioRenderSubmitSystem extends BaseSystem implements Profil
 
             for (int ix = repeatRange[0]; ix <= repeatRange[1]; ix++) {
                 float dx = ix * stepX;
+                if (frameQueue.hasVfxUvs(index)) {
+                    drawStandaloneEntry(index, tex, dx, dy);
+                    continue;
+                }
 
                 standaloneBatch.drawTex(
                         tex,
@@ -665,12 +693,14 @@ public final class StudioRenderSubmitSystem extends BaseSystem implements Profil
             return true;
         }
 
-        float viewportW = cam.viewportWidth * cam.zoom;
-        float viewportH = cam.viewportHeight * cam.zoom;
-        float viewportMinX = cam.position.x - viewportW * 0.5f;
-        float viewportMaxX = cam.position.x + viewportW * 0.5f;
-        float viewportMinY = cam.position.y - viewportH * 0.5f;
-        float viewportMaxY = cam.position.y + viewportH * 0.5f;
+        if (!repeatView.bounded) {
+            setBaseRepeatRange();
+            return true;
+        }
+        float viewportMinX = repeatView.minX;
+        float viewportMaxX = repeatView.maxX;
+        float viewportMinY = repeatView.minY;
+        float viewportMaxY = repeatView.maxY;
 
         return calculateVisibleRange(
                 viewportMinX,

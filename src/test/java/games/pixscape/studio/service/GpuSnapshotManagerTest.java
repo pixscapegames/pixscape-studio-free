@@ -14,6 +14,23 @@ import static org.junit.Assert.*;
 public class GpuSnapshotManagerTest {
 
     @Test
+    public void boundSnapshotRequiresSceneTagAndExactActiveIdentity() {
+        GpuSnapshotManager manager = instrumentedManager(new ArrayList<>(), bundleWithHandle(17));
+        assertFalse(manager.hasBoundSnapshot(null));
+        assertFalse(manager.hasBoundSnapshot(" "));
+        assertFalse(manager.hasBoundSnapshot("scene"));
+        manager.markDirty("scene");
+        manager.syncIfDirty("scene");
+        assertTrue(manager.hasBoundSnapshot("scene"));
+        assertFalse(manager.hasBoundSnapshot("other"));
+        manager.replaceActiveSnapshot("scene", bundleWithHandle(17));
+        assertFalse(manager.hasBoundSnapshot("scene"));
+        assertFalse(manager.isHandlePublishedInCurrentBundle("scene", 17));
+        manager.bindActiveSnapshot("scene");
+        assertTrue(manager.hasBoundSnapshot("scene"));
+    }
+
+    @Test
     public void replacingSnapshotDefersPreviousBundle() {
         GpuSnapshotManager manager = new GpuSnapshotManager(null, null);
         AtlasRuntimeService.TextureArrayBundle first = bundle();

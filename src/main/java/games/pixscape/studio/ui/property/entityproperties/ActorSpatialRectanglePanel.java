@@ -68,7 +68,7 @@ final class ActorSpatialRectanglePanel {
         if (size == null || size.width <= 0 || size.height <= 0) {
             return null;
         }
-        return s == null || s.rectangles == null ? null : s.rectangles.get(asset, clip);
+        return s == null || s.rectangles == null ? null : s.rectangles.resolve(asset, clip);
     }
 
     void refresh(int e) {

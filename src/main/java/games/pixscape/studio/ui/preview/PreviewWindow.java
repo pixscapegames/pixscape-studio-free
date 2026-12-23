@@ -4,7 +4,6 @@ import com.badlogic.gdx.*;
 import com.badlogic.gdx.files.FileHandle;
 import com.badlogic.gdx.graphics.GL20;
 import com.badlogic.gdx.graphics.OrthographicCamera;
-import com.badlogic.gdx.graphics.Texture;
 import com.badlogic.gdx.graphics.glutils.HdpiUtils;
 import com.badlogic.gdx.scenes.scene2d.Stage;
 import com.badlogic.gdx.utils.GdxRuntimeException;
@@ -122,7 +121,6 @@ public final class PreviewWindow extends ApplicationAdapter {
     private void initializePreview() {
         dragSystem.setLayerState(engine.getLayerState());
 
-        applyPreviewNearestFiltering();
         box2d = engine.getBox2dWorldService();
 
         uiStage = new StudioStage(new ScreenViewport());
@@ -492,34 +490,4 @@ public final class PreviewWindow extends ApplicationAdapter {
                     || keycode == Input.Keys.NUMPAD_SUBTRACT || isCommand(keycode);
         }
     }
-
-    private void applyPreviewNearestFiltering() {
-        if (engine == null) return;
-
-        var atlasService = engine.getAtlasRuntimeService();
-        if (atlasService == null) return;
-
-        var tags = atlasService.listTags();
-        for (int i = 0; i < tags.size; i++) {
-            var atlas = atlasService.getAtlas(tags.get(i));
-            if (atlas == null) continue;
-
-            var textures = games.pixscape.runtime.service.AtlasRuntimeService.getPageTextures(atlas);
-            for (int t = 0; t < textures.size; t++) {
-                textures.get(t).setFilter(
-                        Texture.TextureFilter.Nearest,
-                        Texture.TextureFilter.Nearest
-                );
-            }
-
-            var bundle = atlasService.bundle(tags.get(i));
-            if (bundle != null && bundle.textureArray != null) {
-                bundle.textureArray.setFilter(
-                        Texture.TextureFilter.Nearest,
-                        Texture.TextureFilter.Nearest
-                );
-            }
-        }
-    }
-
 }

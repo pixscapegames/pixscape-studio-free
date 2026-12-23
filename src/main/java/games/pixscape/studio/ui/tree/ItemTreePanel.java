@@ -17,7 +17,6 @@ import com.kotcrab.vis.ui.widget.MenuItem;
 import com.kotcrab.vis.ui.widget.PopupMenu;
 import com.kotcrab.vis.ui.widget.VisScrollPane;
 import com.kotcrab.vis.ui.widget.VisTable;
-import com.kotcrab.vis.ui.widget.VisLabel;
 import games.pixscape.runtime.component.*;
 import games.pixscape.runtime.component.physics.PhysicsBodyComponent;
 import games.pixscape.runtime.component.physics.PhysicsJointComponent;
@@ -130,10 +129,7 @@ public class ItemTreePanel extends DockablePanel {
         scroller = StudioTreeUiSupport.createScrollPane(tree);
         scroller.setFlickScroll(false); // Row drags belong to Items; wheel and scrollbar scrolling remain available.
         scroller.setOverscroll(false, false);
-        VisLabel moveFeedback = new VisLabel(""); // Status only; existing label style, no input ownership.
-        moveFeedback.setEllipsis(true);
-        moveFeedback.setTouchable(com.badlogic.gdx.scenes.scene2d.Touchable.disabled);
-        itemMoves = new ItemTreeMoveController(app, tree, scroller, moveFeedback);
+        itemMoves = new ItemTreeMoveController(app, tree, scroller);
         visibilityColumn = new ItemVisibilityColumn(tree);
         visibilityColumn.bind(layerService);
 
@@ -151,9 +147,7 @@ public class ItemTreePanel extends DockablePanel {
             }
         };
 
-        root.add(scroller).grow().row();
-        // Status text uses the available width; a long refusal must not resize the drag viewport.
-        root.add(moveFeedback).minWidth(0).prefWidth(0).growX().height(0).row();
+        root.add(scroller).grow();
         // A sibling above the viewport keeps eye clicks outside ScrollPane's scrollbar capture listener.
         root.addActor(visibilityColumn);
 

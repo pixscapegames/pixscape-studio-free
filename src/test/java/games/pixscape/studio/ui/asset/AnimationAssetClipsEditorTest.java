@@ -37,6 +37,15 @@ public class AnimationAssetClipsEditorTest {
     }
 
     @Test
+    public void acceptingUnchangedDraftDoesNotRepublishOrDirtyScene() throws Exception {
+        AnimationAssetMeta source = animation();
+        AtomicReference<AnimationAssetMeta> saved = new AtomicReference<>();
+        AnimationClipsDialog dialog = AnimationAssetClipsEditor.create(source, 4, saved::set);
+        result(dialog, true);
+        assertNull(saved.get());
+    }
+
+    @Test
     public void validationPublishesOnlyTheEditedCopy() throws Exception {
         AnimationAssetMeta source = animation();
         AtomicReference<AnimationAssetMeta> saved = new AtomicReference<>();
@@ -46,6 +55,8 @@ public class AnimationAssetClipsEditorTest {
         assertNotSame(source, saved.get());
         assertNotSame(source.clips.get("walk"), saved.get().clips.get("walk"));
         assertEquals(24, saved.get().fps, 0);
+        assertEquals(0, saved.get().clips.get("walk").anchorX, 0);
+        assertEquals(12, saved.get().clips.get("walk").anchorY, 0);
         assertEquals(12, source.fps, 0);
     }
 
@@ -55,6 +66,8 @@ public class AnimationAssetClipsEditorTest {
         source.fps = 12;
         source.currentClip = "walk";
         source.clips.put("walk", new AnimationClipMeta(0, 3));
+        source.clips.get("walk").anchorX = 0f;
+        source.clips.get("walk").anchorY = 12f;
         return source;
     }
 

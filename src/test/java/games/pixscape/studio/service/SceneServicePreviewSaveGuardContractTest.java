@@ -2,6 +2,7 @@ package games.pixscape.studio.service;
 
 import com.badlogic.gdx.tools.texturepacker.TexturePacker;
 import games.pixscape.studio.configuration.ProjectConfig;
+import games.pixscape.runtime.configuration.AtlasFilter;
 import games.pixscape.runtime.loading.SceneMetaRuntime;
 import games.pixscape.studio.configuration.RuntimeExport;
 import games.pixscape.studio.service.atlas.AtlasStudioService;
@@ -51,6 +52,31 @@ public class SceneServicePreviewSaveGuardContractTest {
         writeUsableRuntimeExport(exportRoot);
 
         assertFalse(SceneService.isRuntimeExportMissingOrUnusableForPreview(cfg));
+    }
+
+    @Test
+    public void renamedProjectRequiresExportEvenWithAnUnchangedScene() throws Exception {
+        Path exportRoot = Files.createTempDirectory("preview-renamed");
+        ProjectConfig cfg = projectConfig(exportRoot);
+        writeUsableRuntimeExport(exportRoot);
+        cfg.projectFileName = "renamed";
+
+        assertTrue(SceneService.isRuntimeExportMissingOrUnusableForPreview(cfg));
+    }
+
+    @Test
+    public void movedExportRequiresSaveButChangingFiltersAloneDoesNot() throws Exception {
+        Path root = Files.createTempDirectory("preview-moved");
+        Path original = root.resolve("old");
+        Path moved = root.resolve("new");
+        ProjectConfig cfg = projectConfig(original);
+        writeUsableRuntimeExport(original);
+        cfg.sceneAtlasMagFilter = AtlasFilter.Nearest;
+        assertFalse(SceneService.isRuntimeExportMissingOrUnusableForPreview(cfg));
+
+        Files.move(original, moved);
+        cfg.exportRootPathDir = moved.toString();
+        assertTrue(SceneService.isRuntimeExportMissingOrUnusableForPreview(cfg));
     }
 
     @Test
@@ -267,7 +293,7 @@ public class SceneServicePreviewSaveGuardContractTest {
         ProjectConfig cfg = projectConfig(exportRoot);
         Path runtimeRoot = exportRoot.resolve(RuntimeExport.RUNTIME_DIR_NAME);
         Files.createDirectories(runtimeRoot);
-        Files.writeString(runtimeRoot.resolve(RuntimeExport.PROJECT_JSON), runtimeProjectJson("Main"));
+        Files.writeString(runtimeRoot.resolve(RuntimeExport.PROJECT_JSON), runtimeProjectJson(runtimeRoot, "Main"));
 
         assertTrue(SceneService.isRuntimeExportMissingOrUnusableForPreview(cfg));
     }
@@ -324,7 +350,7 @@ public class SceneServicePreviewSaveGuardContractTest {
                                                  String mainSceneJson) throws Exception {
         Path runtimeRoot = exportRoot.resolve(RuntimeExport.RUNTIME_DIR_NAME);
         Files.createDirectories(runtimeRoot.resolve("scenes"));
-        Files.writeString(runtimeRoot.resolve(RuntimeExport.PROJECT_JSON), runtimeProjectJson(currentSceneName));
+        Files.writeString(runtimeRoot.resolve(RuntimeExport.PROJECT_JSON), runtimeProjectJson(runtimeRoot, currentSceneName));
         Files.writeString(runtimeRoot.resolve("scenes").resolve("scene1.json"), mainSceneJson);
         Files.writeString(runtimeRoot.resolve("scenes").resolve("scene2.json"), "{\"entities\":{}}");
     }
@@ -422,13 +448,13 @@ public class SceneServicePreviewSaveGuardContractTest {
         );
     }
 
-    private static String runtimeProjectJson(String currentSceneName) {
+    private static String runtimeProjectJson(Path runtimeRoot, String currentSceneName) {
         return """
                 {
                   "projectKind": "pixscape-runtime-project",
                   "projectFileName": "preview-export",
                   "version": "1",
-                  "runtimeRootDir": "runtime",
+                  "runtimeRootDir": "%s",
                   "scenesDir": "scenes",
                   "atlasesDir": "atlases",
                   "effectsDir": "effects",
@@ -450,7 +476,8 @@ public class SceneServicePreviewSaveGuardContractTest {
                     }
                   }
                 }
-                """.formatted(currentSceneName, SceneMetaRuntime.CURRENT_SCENE_SCHEMA_VERSION,
+                """.formatted(runtimeRoot.toString().replace('\\', '/'),
+                        currentSceneName, SceneMetaRuntime.CURRENT_SCENE_SCHEMA_VERSION,
                         SceneMetaRuntime.CURRENT_SCENE_SCHEMA_VERSION);
     }
 

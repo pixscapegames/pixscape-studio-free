@@ -1,5 +1,6 @@
 package games.pixscape.studio.history.initializer;
 
+import games.pixscape.runtime.animation.AnimationReference;
 import com.artemis.ComponentMapper;
 import com.artemis.World;
 import com.badlogic.gdx.utils.Array;
@@ -38,6 +39,8 @@ import games.pixscape.studio.model.EntityKind;
  */
 public class GenericEntityInitializer extends AbstractCommonInitializer {
     private TiledEntitySnapshot tiledEntity;
+    // In-session undo only. Playback state belongs to the new component, never to the snapshot.
+    private Integer restoredTileAnimationId;
     // Null means absent; an empty set retains an authored component.
     private PropertySet customProperties;
     private PreparedPhysicsBodyCandidate preparedPhysicsCandidate;
@@ -94,6 +97,7 @@ public class GenericEntityInitializer extends AbstractCommonInitializer {
 
     // --- Animation ---
     protected boolean hasAnimation;
+    protected AnimationReference reference;
     protected final IntArray animationAssetIds = new IntArray();
     protected float animFps = 12f;
     protected boolean animPlaying = true;
@@ -203,6 +207,8 @@ public class GenericEntityInitializer extends AbstractCommonInitializer {
         }
         setCustomProperties(properties != null ? properties.properties : null);
         tiledEntity = TiledEntitySnapshot.capture(world, e);
+        var tiledAnimation = world.getMapper(TiledAnimationComponent.class).getSafe(e, null);
+        restoredTileAnimationId = tiledAnimation == null ? null : tiledAnimation.animationId;
 
         ComponentMapper<TextureRegionComponent> mTR = world.getMapper(TextureRegionComponent.class);
         ComponentMapper<DimensionsComponent> mDim = world.getMapper(DimensionsComponent.class);
@@ -357,6 +363,7 @@ public class GenericEntityInitializer extends AbstractCommonInitializer {
 
             animationAssetIds.clear();
             animationAssetIds.addAll(ac.animationAssetIds);
+            reference = AnimationReference.copy(ac.reference);
             animFps = ac.fps;
             animPlaying = ac.playing;
             animLoop = ac.loop;
@@ -366,6 +373,7 @@ public class GenericEntityInitializer extends AbstractCommonInitializer {
 
         } else {
             hasAnimation = false;
+            reference = null;
             animationAssetIds.clear();
         }
 
@@ -579,6 +587,9 @@ public class GenericEntityInitializer extends AbstractCommonInitializer {
         if (tiledEntity != null) {
             tiledEntity.restore(world, e);
         }
+        if (restoredTileAnimationId != null) {
+            world.getMapper(TiledAnimationComponent.class).create(e).animationId = restoredTileAnimationId;
+        }
 
         ComponentMapper<TextureRegionComponent> mTR = world.getMapper(TextureRegionComponent.class);
         ComponentMapper<DimensionsComponent> mDim = world.getMapper(DimensionsComponent.class);
@@ -714,6 +725,7 @@ public class GenericEntityInitializer extends AbstractCommonInitializer {
 
             ac.animationAssetIds.clear();
             ac.animationAssetIds.addAll(animationAssetIds);
+            ac.reference = AnimationReference.copy(reference);
             ac.fps = animFps;
             ac.playing = animPlaying;
             ac.loop = animLoop;
@@ -734,12 +746,15 @@ public class GenericEntityInitializer extends AbstractCommonInitializer {
                     : mSpatialRepresentation.create(e);
 
             spatial.rectangles = actorSpatialRectangles == null ? null : actorSpatialRectangles.copy();
+            if (spatial.rectangles != null && hasAnimation) {
+                spatial.rectangles.bindInitial(assetRefAssetId, animCurrentClip);
+            }
             if (dirty != null) dirty.order(e);
         }
 
         if (surfaceLighting != null) {
             SurfaceLightingComponent target = world.getMapper(SurfaceLightingComponent.class).create(e);
-            copySurface(surfaceLighting, target);
+            target.set(surfaceLighting);
         }
         // --- PointLight ---
         if (hasPointLight) {
@@ -966,6 +981,7 @@ public class GenericEntityInitializer extends AbstractCommonInitializer {
 
     public GenericEntitySnapshotData toSnapshotData(int sourceEntityId) {
         GenericEntitySnapshotData out = new GenericEntitySnapshotData();
+        out.tileAnimationId = restoredTileAnimationId;
         out.tiledEntity = tiledEntity != null ? tiledEntity.copy() : null;
         out.customProperties = customProperties != null ? customProperties.copy() : null;
         out.sourceEntityId = sourceEntityId;
@@ -1029,6 +1045,7 @@ public class GenericEntityInitializer extends AbstractCommonInitializer {
         out.hasAnimation = hasAnimation;
         out.animationAssetIds.clear();
         out.animationAssetIds.addAll(animationAssetIds);
+        out.reference = AnimationReference.copy(reference);
         out.animationFps = animFps;
         out.animationPlaying = animPlaying;
         out.animationLoop = animLoop;
@@ -1131,6 +1148,7 @@ public class GenericEntityInitializer extends AbstractCommonInitializer {
 
     public GenericEntityInitializer applySnapshotData(GenericEntitySnapshotData in) {
         setCustomProperties(in.customProperties);
+        restoredTileAnimationId = in.tileAnimationId;
         tiledEntity = in.tiledEntity != null ? in.tiledEntity.copy() : null;
         hasTransform = in.hasTransform;
         trX = in.x;
@@ -1193,6 +1211,7 @@ public class GenericEntityInitializer extends AbstractCommonInitializer {
         hasAnimation = in.hasAnimation;
         animationAssetIds.clear();
         if (in.animationAssetIds != null) animationAssetIds.addAll(in.animationAssetIds);
+        reference = AnimationReference.copy(in.reference);
         animFps = in.animationFps;
         animPlaying = in.animationPlaying;
         animLoop = in.animationLoop;
@@ -1457,6 +1476,15 @@ public class GenericEntityInitializer extends AbstractCommonInitializer {
         this.tintRgba = 0xFFFFFFFF;
 
         return this;
+    }
+
+    /** Packed dimensions belong to the texture region. Creation uses the whole source frame. */
+    public void configureAnimationReference(AnimationReference creation) {
+        reference = AnimationReference.copy(creation);
+        dimWidth = reference.width;
+        dimHeight = reference.height;
+        trOriginX = dimWidth * .5f;
+        trOriginY = dimHeight * .5f;
     }
 
     public GenericEntityInitializer configureAnimation(
@@ -1737,6 +1765,27 @@ public class GenericEntityInitializer extends AbstractCommonInitializer {
         return this;
     }
 
+    public String particleEffectPath() {
+        return hasParticleEmitter ? particleEffectPath : null;
+    }
+
+    /** Rebind only scene-owned tags. Named shared atlases keep their explicit binding. */
+    public void bindClipboardAtlas(String origin, String destination) {
+        if (hasAssetRef && sceneBinding(assetRefAtlasTag, origin)) {
+            assetRefAtlasTag = destination;
+        }
+        if (hasParticleEmitter && sceneBinding(particleAtlasTag, origin)) {
+            particleAtlasTag = destination;
+        }
+        if (tiledEntity != null && tiledEntity.tiles != null) {
+            tiledEntity.tiles.atlasTag = destination;
+        }
+    }
+
+    private static boolean sceneBinding(String tag, String origin) {
+        return tag == null || tag.isBlank() || "main".equals(tag) || tag.equals(origin);
+    }
+
     public GenericEntityInitializer duplicate() {
         return duplicateFor(world);
     }
@@ -1751,6 +1800,7 @@ public class GenericEntityInitializer extends AbstractCommonInitializer {
         copy.repeatX = repeatX;
         copy.repeatY = repeatY;
         copy.setCustomProperties(customProperties);
+        copy.restoredTileAnimationId = restoredTileAnimationId;
         copy.tiledEntity = tiledEntity != null ? tiledEntity.copy() : null;
 
         // --- TextureRegion ---
@@ -1783,8 +1833,8 @@ public class GenericEntityInitializer extends AbstractCommonInitializer {
         copy.hasRenderMaterial = this.hasRenderMaterial;
         copy.shaderIdx = this.shaderIdx;
         copy.blend = this.blend;
-        copy.textureHandle = this.textureHandle;
-        copy.materialDebugAtlasTag = this.materialDebugAtlasTag;
+        copy.textureHandle = destination == null ? 0 : textureHandle;
+        copy.materialDebugAtlasTag = destination == null ? null : materialDebugAtlasTag;
 
         // --- AssetRef ---
         copy.hasAssetRef = this.hasAssetRef;
@@ -1807,6 +1857,7 @@ public class GenericEntityInitializer extends AbstractCommonInitializer {
         copy.hasAnimation = this.hasAnimation;
         copy.animationAssetIds.clear();
         copy.animationAssetIds.addAll(this.animationAssetIds);
+        copy.reference = AnimationReference.copy(reference);
         copy.animFps = this.animFps;
         copy.animPlaying = this.animPlaying;
         copy.animLoop = this.animLoop;
@@ -1982,16 +2033,44 @@ public class GenericEntityInitializer extends AbstractCommonInitializer {
         return data;
     }
 
-    public static void copySurface(SurfaceLightingComponent source, SurfaceLightingComponent target) {
-        target.receiveLight = source.receiveLight;
-        target.shadowCaster = source.shadowCaster;
-        target.altitude = source.altitude;
-        target.anchorU = source.anchorU;
-        target.anchorV = source.anchorV;
-        target.directionX = source.directionX;
-        target.directionY = source.directionY;
-        target.alphaThreshold = source.alphaThreshold;
-        target.description = source.description == null ? null : source.description.copy();
+    /** Read-only checks on detached creation/clipboard candidates, without copying unrelated geometry. */
+    public boolean supportsObjectInsertion() {
+        return !hasParticleEmitter && tiledEntity == null;
+    }
+
+    /** Apply only the candidate fields to a private duplicate. Other authored data stays intact. */
+    public void prepareObjectInsertion(TransformComponent local, boolean convert,
+                                       games.pixscape.runtime.spatial.ActorSpatialRectangles rectangles) {
+        if (local != null) {
+            trX = local.x;
+            trY = local.y;
+            trRotationRad = local.rotationRad;
+            trScaleX = local.scaleX;
+            trScaleY = local.scaleY;
+            trOriginX = local.originX;
+            trOriginY = local.originY;
+        }
+        if (convert) {
+            if (hasPointLight || hasConeLight || !supportsObjectInsertion() || surfaceLighting.description != null
+                    || surfaceLighting.surface != SurfaceLightingComponent.Surface.GROUND
+                    || (metaKind != EntityKind.SPRITE && metaKind != EntityKind.ANIMATION)
+                    || !hasTextureRegion || !hasRenderMaterial) {
+                throw new IllegalArgumentException("Only image and animation Ground surfaces can be converted.");
+            }
+            surfaceLighting.surface = SurfaceLightingComponent.Surface.SPRITE;
+        }
+        if (rectangles != null) {
+            hasSpatialRepresentation = true;
+            actorSpatialRectangles = rectangles.copy();
+        }
+    }
+
+    public boolean hasFootprint() {
+        return spatialFootprint != null;
+    }
+
+    public String lightingIncompatibility(int owner) {
+        return surfaceLighting == null ? null : surfaceLighting.incompatibility(owner);
     }
 
     public static final class PreviewVisualData {

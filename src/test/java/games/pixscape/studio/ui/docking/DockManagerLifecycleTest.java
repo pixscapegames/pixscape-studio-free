@@ -107,10 +107,13 @@ public class DockManagerLifecycleTest {
             DockablePanel[] panels = {f.items, f.properties, f.layers, f.assets};
             VisTable[] slots = {f.left, f.rightTop, f.rightBottom, f.bottom};
             VisTextField[] fields = new VisTextField[4];
+            float leftWidth = f.left.getWidth();
+            float rightWidth = f.rightTop.getWidth();
+            float assetsHeight = f.bottom.getHeight();
+            f.rightSplit.setSplitAmount(.55f);
             for (int i = 0; i < 4; i++) {
                 fields[i] = new VisTextField("content " + i);
                 panels[i].add(fields[i]).grow();
-                f.splits[i].setSplitAmount(.35f + i * .1f);
             }
             for (int mask = 0; mask < 16; mask++) {
                 for (int i = 0; i < 4; i++) {
@@ -124,9 +127,18 @@ public class DockManagerLifecycleTest {
                         assertUsable(fields[i]);
                     } else assertNull(slots[i].getParent());
                     DockSplitPane split = f.splits[i];
-                    assertEquals(.35f + i * .1f, split.getSplit(), 0);
                     assertEquals(split.getParent() == null ? 0 : 2, split.getChildren().size);
                     for (Actor child : split.getChildren()) assertSame(split, child.getParent());
+                }
+                assertEquals(.55f, f.rightSplit.getSplit(), 0);
+                if ((mask & 1) != 0) {
+                    assertEquals(leftWidth, f.left.getWidth(), 0);
+                }
+                if ((mask & 6) != 0) {
+                    assertEquals(rightWidth, (mask & 2) != 0 ? f.rightTop.getWidth() : f.rightBottom.getWidth(), 0);
+                }
+                if ((mask & 8) != 0) {
+                    assertEquals(assetsHeight, f.bottom.getHeight(), 0);
                 }
                 if (mask == 0) assertSame(f.manager.getRoot(), f.editorHost.getParent());
                 assertTrue(f.editorHost.getWidth() > 0 && f.editorHost.getHeight() > 0);

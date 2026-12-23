@@ -2,11 +2,14 @@ package games.pixscape.studio.service.runtimeavailability;
 
 import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.files.FileHandle;
+import games.pixscape.runtime.hud.HudBitmapFontSpec;
 import games.pixscape.runtime.hud.HudScreenAssetId;
 import games.pixscape.studio.asset.AssetMetaDatabase;
 import games.pixscape.studio.configuration.ProjectConfig;
 import games.pixscape.studio.configuration.SceneMeta;
+import games.pixscape.studio.document.EditorDocumentKey;
 import games.pixscape.studio.document.EditorDocumentManager;
+import games.pixscape.studio.document.EditorDocumentType;
 import games.pixscape.studio.document.HudScreenEditorDocument;
 import games.pixscape.studio.document.OpenEditorDocument;
 import games.pixscape.studio.io.AtomicDirectoryPublication;
@@ -86,6 +89,8 @@ public final class SceneHudRuntimePreparationService implements AutoCloseable {
     private final Function<AsyncAtlasRepackCoordinator.PackRunner<PreparedSceneHudEnvironment>,
             AsyncAtlasRepackCoordinator<PreparedSceneHudEnvironment>> coordinatorFactory;
     private final Map<String, SceneWork> scenes = new LinkedHashMap<>();
+    // Interactive previews only. Each published atlas and worker remains owned by its Scene.
+    private final Map<String, String> previewSources = new HashMap<>();
     private final Map<HudScreenEditorDocument, HudDocumentEditSession.AuthoredPublicationListener> listeners =
             new IdentityHashMap<>();
     private final EditorDocumentManager.Listener lifecycle = new EditorDocumentManager.Listener() {
@@ -165,6 +170,7 @@ public final class SceneHudRuntimePreparationService implements AutoCloseable {
             work.coordinator.dispose();
         }
         scenes.clear();
+        previewSources.clear();
     }
 
     /**
@@ -196,6 +202,11 @@ public final class SceneHudRuntimePreparationService implements AutoCloseable {
         SceneHudDependencyClosure closure = new SceneHudDependencyCollector().collect(
                 root, snapshot.database, snapshot.roots, snapshot.screens);
         String packKey = packKey(root, snapshot, closure);
+        if (work.currentSnapshot != null && !work.currentSnapshot.roots.equals(snapshot.roots)) {
+            for (String id : work.currentSnapshot.roots) {
+                previewSources.remove(id, tag);
+            }
+        }
         work.currentSnapshot = snapshot;
         work.currentClosure = closure;
         work.currentPackKey = packKey;
@@ -231,9 +242,49 @@ public final class SceneHudRuntimePreparationService implements AutoCloseable {
         return descriptor.exists() && !descriptor.isDirectory();
     }
 
-    /**
-     * Requests the current Scene HUD snapshot unless that Scene already has work in flight.
-     */
+    /** A single-root HUD can use another Scene's environment in this project, including in-flight work. */
+    public String requestPreview(String sceneTag, String screenId) {
+        checkThread();
+        String source = scenes.containsKey(sceneTag) ? sceneTag : previewSources.getOrDefault(screenId, sceneTag);
+        ensureSceneRequested(source);
+        SceneWork work = scenes.get(source);
+        if (work != null && work.currentSnapshot != null && work.currentSnapshot.roots.equals(List.of(screenId))) {
+            previewSources.putIfAbsent(screenId, source);
+        }
+        return source;
+    }
+
+    /** Do not expose the previous association's publication while a different atlas is pending. */
+    public long previewGeneration(String sceneTag, String screenId) {
+        checkThread();
+        SceneWork work = scenes.get(sceneTag);
+        if (work == null || work.publishedGeneration == 0L || work.currentSnapshot == null
+                || !Objects.equals(work.currentPackKey, work.publishedPackKey)
+                || !work.currentSnapshot.roots.contains(screenId)) {
+            return 0L;
+        }
+        return work.compositionRevision;
+    }
+
+    /** Called only when installing a published revision. Never reread its HUD or asset catalog. */
+    public HudDocumentPersistenceService.Loaded previewDocument(String sceneTag, String screenId) {
+        checkThread();
+        var document = documents.find(new EditorDocumentKey(EditorDocumentType.HUD_SCREEN, screenId));
+        if (document instanceof HudScreenEditorDocument open) {
+            return new HudDocumentPersistenceService.Loaded(open.asset(), open.document());
+        }
+        SceneHudScreenSnapshot saved = scenes.get(sceneTag).currentSnapshot.screen(screenId);
+        return new HudDocumentPersistenceService.Loaded(saved.asset(), saved.document());
+    }
+
+    public List<HudBitmapFontSpec> previewFonts(String sceneTag) {
+        checkThread();
+        return scenes.get(sceneTag).currentClosure.fontDependencies().stream()
+                .map(font -> new HudBitmapFontSpec(font.assetId(), font.descriptorPath()))
+                .toList();
+    }
+
+    /** The request handoff must be complete before the worker can start. */
     public void ensureSceneRequested(String sceneTag) {
         checkThread();
         if (!currentProject()) return;
@@ -245,8 +296,14 @@ public final class SceneHudRuntimePreparationService implements AutoCloseable {
             return;
         }
         SceneWork work = scenes.get(tag);
-        if (work != null && (work.request != null || work.publishedGeneration > 0L)) return;
-        invalidateScene(tag);
+        if (work == null || work.request == null && (work.publishedGeneration == 0L
+                || !Objects.equals(work.currentPackKey, work.publishedPackKey))) {
+            invalidateScene(tag);
+            work = scenes.get(tag);
+        }
+        if (work != null && work.request != null) {
+            work.coordinator.startPendingNow();
+        }
     }
 
     /**
@@ -435,6 +492,11 @@ public final class SceneHudRuntimePreparationService implements AutoCloseable {
             try {
                 if (SceneHudRoots.collect(scene).contains(canonicalId)) {
                     String tag = cfg.canonicalSceneTagFor(scene);
+                    // The source Scene receives this same edit. A borrowing preview has no
+                    // independent atlas to invalidate and must not start a duplicate pack.
+                    if (!scenes.containsKey(tag) && previewSources.containsKey(canonicalId)) {
+                        continue;
+                    }
                     if (authored == null || !reuseResolvedReferences(tag, authored)) invalidateScene(tag);
                 }
             } catch (RuntimeException failure) {
@@ -601,15 +663,10 @@ public final class SceneHudRuntimePreparationService implements AutoCloseable {
         List<String> roots = SceneHudRoots.collect(scene);
         List<SceneHudScreenSnapshot> selected = new ArrayList<>();
         for (String root : roots) {
-            HudScreenEditorDocument open = null;
-            for (var document : documents.documents())
-                if (document instanceof HudScreenEditorDocument hud
-                        && hud.screenId().equals(root)) {
-                    open = hud;
-                    break;
-                }
-            if (open != null) selected.add(new SceneHudScreenSnapshot(root, open.asset(), open.document()));
-            else {
+            var document = documents.find(new EditorDocumentKey(EditorDocumentType.HUD_SCREEN, root));
+            if (document instanceof HudScreenEditorDocument open) {
+                selected.add(new SceneHudScreenSnapshot(root, open.asset(), open.document()));
+            } else {
                 var saved = persistence.load(new FileHandle(project.root), root);
                 selected.add(new SceneHudScreenSnapshot(root, saved.asset(), saved.document()));
             }

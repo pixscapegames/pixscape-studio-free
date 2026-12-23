@@ -18,7 +18,7 @@ public class EditorDocumentLifecycleContractTest {
         String source = read("src/main/java/games/pixscape/studio/service/SceneService.java");
         assertTrue(source.contains("canvas.createSceneContext(canonicalTag, meta)"));
         assertTrue(source.contains("openScene(canonicalTag, sceneName, candidate)"));
-        assertTrue(source.contains("if (open instanceof games.pixscape.studio.document.SceneEditorDocument)"));
+        assertTrue(source.contains("app.getEditorDocumentManager().find(key) instanceof games.pixscape.studio.document.SceneEditorDocument"));
         assertTrue(source.contains("canvas.releaseSceneContext(candidate)"));
     }
 

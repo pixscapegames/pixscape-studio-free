@@ -1,5 +1,7 @@
 package games.pixscape.studio.ui.crash;
 
+import games.pixscape.studio.PixscapeStudioApplication;
+
 import javax.swing.*;
 import java.io.PrintWriter;
 import java.io.StringWriter;
@@ -31,6 +33,10 @@ public final class CrashDialog {
             );
 
             JDialog dialog = optionPane.createDialog(null, title);
+            var icon = CrashDialog.class.getResource("/" + PixscapeStudioApplication.ICON_48);
+            if (icon != null) {
+                dialog.setIconImage(new ImageIcon(icon).getImage());
+            }
             dialog.setModal(true);
             // Keep crash reporting visible when opened, but never force OS-level
             // always-on-top; users must be able to switch to other applications.

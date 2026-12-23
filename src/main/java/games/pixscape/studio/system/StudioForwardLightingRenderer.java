@@ -76,7 +76,7 @@ final class StudioForwardLightingRenderer extends ForwardLightingRenderer {
      * Missing packed resources remain invalid in Runtime; Studio can resolve a live preview.
      */
     private static boolean standalone(int entity, int handle, TextureArrayBundle bundle) {
-        if (bundle.handle2layer.containsKey(handle)) {
+        if (bundle != null && bundle.handle2layer.containsKey(handle)) {
             ForwardAdmission.validateTexture(entity, handle, bundle);
             return false;
         }
@@ -98,7 +98,9 @@ final class StudioForwardLightingRenderer extends ForwardLightingRenderer {
 
     @Override
     protected void admitWorld(World world, TextureArrayBundle bundle) {
-        ForwardAdmission.validateBundle(bundle);
+        if (bundle != null) {
+            ForwardAdmission.validateBundle(bundle);
+        }
         var entities = world.getAspectSubscriptionManager().get(Aspect.all(RenderMaterialComponent.class)).getEntities();
         var materials = world.getMapper(RenderMaterialComponent.class);
         var repeats = world.getMapper(RenderRepeatComponent.class);
@@ -135,7 +137,9 @@ final class StudioForwardLightingRenderer extends ForwardLightingRenderer {
 
     @Override
     protected void admitQueue(FrameRenderQueue q, TextureArrayBundle bundle, boolean normals) {
-        ForwardAdmission.validateBundle(bundle);
+        if (bundle != null) {
+            ForwardAdmission.validateBundle(bundle);
+        }
         if (q.lighting.diagnostic != 0)
             throw new LightingAdmissionException("Forward lighting requires normal rendering; select the reference for historical diagnostics");
         if (q.lighting.lights.size > 1)
@@ -148,7 +152,7 @@ final class StudioForwardLightingRenderer extends ForwardLightingRenderer {
                 continue;
             }
             boolean preview = standalone(e, q.textureHandle[i], bundle);
-            hasStandalone |= preview;
+            hasStandalone |= preview || needsPreviewNormal(q, i);
             if (q.repeatFlags[i] != 0) throw refused(e, "repeat");
             material(e, q.shader[i], q.blend[i], q.sourceDomain[i] == FrameRenderQueue.SOURCE_VFX, preview);
             ForwardAdmission.validateSurface(e, surface(q, i), normals);
@@ -176,8 +180,8 @@ final class StudioForwardLightingRenderer extends ForwardLightingRenderer {
             int layer = q.layerIndex[i];
             if (layers.maxLayerIndex() >= 0 && (layer < 0 || layer > layers.maxLayerIndex() || !layers.enabled[layer]))
                 continue;
-            int handle = q.textureHandle[i], colorLayer = published.handle2layer.get(handle, -1);
-            if (colorLayer < 0) {
+            int handle = q.textureHandle[i], colorLayer = published == null ? -1 : published.handle2layer.get(handle, -1);
+            if (colorLayer < 0 || needsPreviewNormal(q, i)) {
                 if (boundPreview != handle) {
                     flush();
                     useReceiverShader(standalone, q, camera, shadows, r, g, b);
@@ -194,6 +198,12 @@ final class StudioForwardLightingRenderer extends ForwardLightingRenderer {
             }
             draw(q, i, surface(q, i), shadows, colorLayer);
         }
+    }
+
+    private boolean needsPreviewNormal(FrameRenderQueue q, int i) {
+        LightingSurface receiver = surface(q, i);
+        return normalMaps && receiver != null && receiver.normalMap != null
+                && (published == null || !published.handle2layer.containsKey(receiver.normalMap.textureHandle));
     }
 
     private static LightingSurface surface(FrameRenderQueue q, int i) {

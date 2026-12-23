@@ -6,6 +6,7 @@ import com.badlogic.gdx.graphics.TextureArray;
 import com.badlogic.gdx.utils.Array;
 import com.badlogic.gdx.utils.ObjectMap;
 import com.badlogic.gdx.utils.ObjectSet;
+import games.pixscape.runtime.configuration.AtlasFilter;
 import games.pixscape.runtime.render.batch.MetricsBatch;
 import games.pixscape.runtime.service.AtlasRuntimeService;
 import games.pixscape.studio.debug.StudioFrameProfiler;
@@ -66,6 +67,19 @@ public final class GpuSnapshotManager {
         this.diagnosticsEnabled = diagnosticsEnabled;
         this.diagnosticThresholdNs = Math.max(0L, diagnosticThresholdNs);
         this.logSink = logSink != null ? logSink : GpuSnapshotManager::logToGdx;
+    }
+
+    /** Includes detached scene tabs. A filter edit never dirties or rebuilds a snapshot. */
+    public void applySceneFilter(AtlasFilter.Pair filter) {
+        for (var snapshot : activeSnapshots.values()) {
+            filter.apply(snapshot.textureArray);
+        }
+    }
+
+    private void filterForPublication(AtlasRuntimeService.TextureArrayBundle next) {
+        if (atlasStudioService != null) {
+            atlasStudioService.sceneFilters().apply(next.textureArray);
+        }
     }
 
     public void markDirty(String sceneTag) {
@@ -136,6 +150,19 @@ public final class GpuSnapshotManager {
         }
     }
 
+    public PreparedAtlasPublication.UploadWork beginPreparedUpload(String sceneTag, long generation,
+                                                                  FileHandle directory, AtlasFilter.Pair filter) {
+        PreparedAtlasPublication candidate = preparedPublications.remove(sceneTag);
+        if (candidate == null) {
+            throw new IllegalStateException("No prepared atlas for " + sceneTag);
+        }
+        if (candidate.generation() != generation) {
+            candidate.close();
+            throw new IllegalStateException("Stale project atlas preparation");
+        }
+        return candidate.beginUpload(directory, filter);
+    }
+
     public boolean publishPreparedSnapshot(String sceneTag,
                                            long generation,
                                            long currentGeneration,
@@ -152,12 +179,16 @@ public final class GpuSnapshotManager {
         AtlasRuntimeService.TextureArrayBundle next = null;
         try {
             next = uploaded.buildBundle();
-            bindSnapshot(sceneTag, next);
+            filterForPublication(next);
+            if (sceneTag.equals(boundSceneTag)) {
+                bindSnapshot(sceneTag, next);
+            }
             ReplacementResult replacement = replaceActiveSnapshot(sceneTag, next, diagnosticsEnabled);
             next = null;
 
             dirtyTags.remove(sceneTag);
             dirtyInfos.remove(sceneTag);
+            StartupDiagnostics.count("prepared-snapshot-publication");
             rebuildCount++;
             rebuildCountByScene.put(sceneTag, rebuildCountByScene.get(sceneTag, 0) + 1);
             if (diagnosticsEnabled) {
@@ -171,6 +202,7 @@ public final class GpuSnapshotManager {
     }
 
     public void syncIfDirty(String sceneTag) {
+        long diagnosticStarted = games.pixscape.studio.service.StartupDiagnostics.start();
         verifyTag(sceneTag);
         totalSyncAttempts++;
 
@@ -192,10 +224,12 @@ public final class GpuSnapshotManager {
         long setupNs = diagnosticsEnabled ? System.nanoTime() - setupStartNs : 0L;
 
         long buildStartNs = diagnosticsEnabled ? System.nanoTime() : 0L;
+        StartupDiagnostics.count("snapshot-rebuild");
         SnapshotBuilder.BuildResult result =
                 snapshotSource.buildSnapshot(sceneTag, diagnosticsEnabled);
         long buildSnapshotNs = diagnosticsEnabled ? System.nanoTime() - buildStartNs : 0L;
         AtlasRuntimeService.TextureArrayBundle next = result.bundle;
+        filterForPublication(next);
 
         long metricsStartNs = diagnosticsEnabled ? System.nanoTime() : 0L;
         bindSnapshot(sceneTag, next);
@@ -231,6 +265,8 @@ public final class GpuSnapshotManager {
                     sinceLastSyncNs
             );
         }
+        games.pixscape.studio.service.StartupDiagnostics.record("snapshot-sync", diagnosticStarted);
+
     }
 
     /**
@@ -239,6 +275,11 @@ public final class GpuSnapshotManager {
     public void bindActiveSnapshot(String sceneTag) {
         verifyTag(sceneTag);
         bindSnapshot(sceneTag, activeSnapshots.get(sceneTag));
+    }
+
+    /** A detached canvas or standalone document has no Scene GPU binding. */
+    public void unbindActiveSnapshot() {
+        bindSnapshot(null, null);
     }
 
     /**
@@ -328,15 +369,24 @@ public final class GpuSnapshotManager {
     }
 
     /**
+     * O(1) check that this scene's published snapshot is the one currently bound for rendering.
+     * Standalone assets render immediately alongside it: a targeted drop/rebind must not rebuild
+     * the old TextureArray or wait for atlas preparation/publication. Failed packs keep this bundle.
+     */
+    public boolean hasBoundSnapshot(String sceneTag) {
+        if (sceneTag == null || sceneTag.isBlank()) {
+            return false;
+        }
+        AtlasRuntimeService.TextureArrayBundle sceneSnapshot = activeSnapshots.get(sceneTag);
+        return sceneSnapshot != null && sceneSnapshot == boundSnapshot && sceneTag.equals(boundSceneTag);
+    }
+
+    /**
      * Returns whether the scene's active snapshot is also bound for rendering and contains the handle.
      */
     public boolean isHandlePublishedInCurrentBundle(String sceneTag, int textureHandle) {
-        if (sceneTag == null || sceneTag.isEmpty() || textureHandle == 0) return false;
-        AtlasRuntimeService.TextureArrayBundle sceneSnapshot = activeSnapshots.get(sceneTag);
-        return sceneSnapshot != null
-                && sceneSnapshot == boundSnapshot
-                && sceneTag.equals(boundSceneTag)
-                && sceneSnapshot.handle2layer.containsKey(textureHandle);
+        return textureHandle != 0 && hasBoundSnapshot(sceneTag)
+                && boundSnapshot.handle2layer.containsKey(textureHandle);
     }
 
     private void bindSnapshot(String sceneTag, AtlasRuntimeService.TextureArrayBundle snapshot) {

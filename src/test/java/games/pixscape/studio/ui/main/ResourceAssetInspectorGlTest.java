@@ -32,7 +32,12 @@ import games.pixscape.studio.ui.property.PropertiesPanel;
 import games.pixscape.studio.ui.property.ResourceAssetProperties;
 import org.junit.Test;
 
+import java.io.IOException;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.function.Consumer;
 
 import static org.junit.Assert.*;
@@ -478,6 +483,7 @@ public class ResourceAssetInspectorGlTest {
             studio.render();
             var sequence = (games.pixscape.studio.ui.widget.InsertionPreviewGrid) panel.findActor("tileAnimationSequence");
             assertEquals(2, sequence.columns());
+            orderTilesAsDisplayed(studio, tiles);
             for (int position : new int[]{0, 1, 2, 4, 5}) {
                 Actor source = tileActor(studio, tiles[0]);
                 clickActor(studio, tileActor(studio, tiles[1]));
@@ -778,6 +784,7 @@ public class ResourceAssetInspectorGlTest {
             assertNotNull(panel.findActor("tileAnimationEmptyDrop"));
             screenshot(studio, "tile-animation-empty-edit");
             tree.selectFolder(new AssetNode(AssetNode.Kind.FOLDER, AssetNode.Root.TILES, "water", "water", null));
+            orderTilesAsDisplayed(studio, tiles);
             Actor first = tileActor(studio, tiles[0]), second = tileActor(studio, tiles[1]);
             clickActor(studio, second);
             Actor multiSource = first;
@@ -1004,6 +1011,19 @@ public class ResourceAssetInspectorGlTest {
         }
         db.save(project.child("assets.json"));
         return ids;
+    }
+
+    // Multi-drop follows the visible grid, whose file order varies across platforms.
+    private static void orderTilesAsDisplayed(StudioApplicationAdapter studio, int[] tiles) throws Exception {
+        studio.render();
+        studio.render();
+        var widgets = (Array<?>) field(field(studio.getAssetsPanel(), "thumbsView"), "tileWidgets");
+        assertEquals(2, widgets.size);
+        int first = ((AssetNode) ((Actor) widgets.get(0)).getUserObject()).assetId;
+        int second = ((AssetNode) ((Actor) widgets.get(1)).getUserObject()).assetId;
+        assertTrue((first == tiles[0] && second == tiles[1]) || (first == tiles[1] && second == tiles[0]));
+        tiles[0] = first;
+        tiles[1] = second;
     }
 
     private static Actor tileActor(StudioApplicationAdapter studio, int id) throws Exception {
@@ -3107,12 +3127,25 @@ public class ResourceAssetInspectorGlTest {
     private static java.util.Map<String, String> snapshot(FileHandle directory) throws Exception {
         var root = directory.file().toPath();
         var result = new java.util.TreeMap<String, String>();
-        try (var paths = Files.walk(root)) {
-            // Background HUD rendering owns these transient atlas files and may remove them at any time.
-            for (var path : paths.filter(path -> !root.relativize(path).toString().replace('\\', '/')
-                    .startsWith("atlases/.tmp/")).filter(Files::isRegularFile).toList())
-                result.put(root.relativize(path).toString(), java.util.Base64.getEncoder().encodeToString(Files.readAllBytes(path)));
-        }
+        // A pack may remove its work directory while the snapshot is being collected.
+        Files.walkFileTree(root, new SimpleFileVisitor<>() {
+            @Override
+            public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+                if (dir.equals(root.resolve("atlases/.tmp")) || dir.equals(root.resolve("atlases/hud/.tmp")))
+                    return FileVisitResult.SKIP_SUBTREE;
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFile(Path path, BasicFileAttributes attrs)
+                    throws IOException {
+                String name = path.getFileName().toString();
+                if (attrs.isRegularFile() && !(path.startsWith(root.resolve("gameobjects"))
+                        && (name.endsWith(".preview.png") || name.startsWith(".thumbnail-"))))
+                    result.put(root.relativize(path).toString(), java.util.Base64.getEncoder().encodeToString(Files.readAllBytes(path)));
+                return FileVisitResult.CONTINUE;
+            }
+        });
         return result;
     }
 

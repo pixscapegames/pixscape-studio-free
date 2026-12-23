@@ -68,10 +68,7 @@ public final class SceneAtlasLoaderService {
             final String packedTag = canonicalTag;
             SceneAtlasCoverage.Validation validation = packWithInputSnapshot(
                     inputDir, outputDir.child(canonicalTag + ".atlas"), canonicalTag,
-                    () -> {
-                        AtlasPackingService.packScene(inputDir, outputDir, packedTag);
-                        NormalAtlasPackingService.pack(inputDir, outputDir, packedTag);
-                    });
+                    () -> AtlasPackingService.packScene(inputDir, outputDir, packedTag));
             Gdx.app.log("SceneAtlasLoader", "Scene atlas packed: scene=" + canonicalTag);
             return validation;
         }
@@ -86,6 +83,13 @@ public final class SceneAtlasLoaderService {
         return SceneAtlasCoverage.validate(before, atlasFile);
     }
 
+    /** Generation-local inputs are already complete; this worker never reads mutable project state. */
+    static SceneAtlasCoverage.Validation packPreparedInputs(FileHandle input, String tag, FileHandle output,
+                                                            AtlasPackProgress progress) {
+        return packWithInputSnapshot(input, output.child(tag + ".atlas"), tag,
+                () -> AtlasPackingService.packScene(input, output, tag, progress));
+    }
+
     /**
      * Loads the scene atlas into AtlasService (load-only + rebind).
      * <p>
@@ -95,6 +99,7 @@ public final class SceneAtlasLoaderService {
                                       String canonicalTag,
                                       FileHandle projectDir,
                                       WorldCanvas canvas) {
+        long diagnosticStarted = games.pixscape.studio.service.StartupDiagnostics.start();
 
         FileHandle atlasesDir = projectDir.child(StudioFs.DIR_ATLASES);
         FileHandle atlasFile = atlasesDir.child(StudioFs.withExt(canonicalTag, StudioFs.EXT_ATLAS));
@@ -129,6 +134,8 @@ public final class SceneAtlasLoaderService {
                 canvas.getAssetVisualResolver(),
                 "scene-atlas-loaded"
         );
+        games.pixscape.studio.service.StartupDiagnostics.record("load-atlas", diagnosticStarted);
+
     }
 
 }

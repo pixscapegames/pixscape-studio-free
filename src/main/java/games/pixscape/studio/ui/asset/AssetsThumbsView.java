@@ -86,7 +86,7 @@ public final class AssetsThumbsView extends VisTable {
 
     private TiledAnimationDeleteListener tiledAnimationDeleteListener;
 
-    private final Array<Texture> ownedGameObjectThumbTextures = new Array<>();
+    private final Array<GameObjectThumbnail> ownedGameObjectThumbnails = new Array<>();
     private final Array<ParticleThumbnail> ownedParticleThumbnails = new Array<>();
 
     @FunctionalInterface
@@ -1015,6 +1015,22 @@ public final class AssetsThumbsView extends VisTable {
         }
 
         Array<AssetNode> deleteTargets = deleteTargetsFor(node);
+        if (node.kind == AssetNode.Kind.GAME_OBJECT && app != null && app.getGameObjectThumbnails() != null) {
+            MenuItem regenerate = new MenuItem(deleteTargets.size > 1 ? "Regenerate thumbnails" : "Regenerate thumbnail");
+            regenerate.setName("regenerateGameObjectThumbnails");
+            regenerate.addListener(new ClickListener() {
+                @Override
+                public void clicked(InputEvent event, float x, float y) {
+                    ProjectConfig cfg = ProjectConfig.getInstance();
+                    for (AssetNode target : deleteTargets) {
+                        app.getGameObjectThumbnails().regenerate(
+                                StudioFs.requireGameObjectFile(cfg, target.name),
+                                StudioFs.requireGameObjectPreviewFile(cfg, target.name));
+                    }
+                }
+            });
+            menu.addItem(regenerate);
+        }
         String deleteLabel = deleteLabelFor(node, deleteTargets);
         MenuItem delete = new MenuItem(deleteLabel);
         delete.addListener(new ClickListener() {
@@ -1450,17 +1466,10 @@ public final class AssetsThumbsView extends VisTable {
         ProjectConfig cfg = ProjectConfig.getInstance();
         FileHandle previewFile = StudioFs.requireGameObjectPreviewFile(cfg, node.name);
 
-        if (!previewFile.exists()) {
-            // Browsing must not create or repair project resources.
-            return new VisLabel("Game Object");
-        }
-
-        Texture texture = new Texture(previewFile);
-        ownedGameObjectThumbTextures.add(texture);
-
-        VisImage img = new VisImage(new TextureRegion(texture));
-        img.setScaling(Scaling.fit);
-        return img;
+        GameObjectThumbnail image = new GameObjectThumbnail(app != null ? app.getGameObjectThumbnails() : null,
+                StudioFs.requireGameObjectFile(cfg, node.name), previewFile);
+        ownedGameObjectThumbnails.add(image);
+        return image;
     }
 
     private void showDeleteGameObjectDialog(Array<AssetNode> nodes) {
@@ -2029,11 +2038,9 @@ public final class AssetsThumbsView extends VisTable {
     }
 
     private void disposeOwnedGameObjectThumbTextures() {
-        for (Texture texture : ownedGameObjectThumbTextures) {
-            if (texture != null) {
-                texture.dispose();
-            }
+        for (GameObjectThumbnail thumbnail : ownedGameObjectThumbnails) {
+            thumbnail.dispose();
         }
-        ownedGameObjectThumbTextures.clear();
+        ownedGameObjectThumbnails.clear();
     }
 }

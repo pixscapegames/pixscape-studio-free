@@ -4,6 +4,8 @@ import com.badlogic.gdx.utils.ObjectMap;
 
 public final class AnimationAssetMeta extends AssetMeta {
 
+    /** Only the modal draft carries renames until the catalog publication boundary. */
+    public final transient ObjectMap<String, String> renamedClips = new ObjectMap<>();
     public int frameCount;
     public float fps;
     public String currentClip;

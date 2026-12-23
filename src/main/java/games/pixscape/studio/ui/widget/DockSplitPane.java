@@ -16,7 +16,7 @@ import com.kotcrab.vis.ui.widget.VisSplitPane;
  * <p>If the handle cannot fit with positive remaining space, children have zero bounds and
  * this entire split is neither drawn nor hit. The ratio survives until space is available.
  * Any size change cancels this split's gesture: VisUI's private drag origin cannot be rebased.
- * Child minimum sizes are deliberately not enforced; small content is clipped by VisUI.
+ * Outer docks can retain one panel's logical size. Other splits keep their native ratio.
  * Use a separate instance for each orientation.</p>
  */
 public final class DockSplitPane extends VisSplitPane {
@@ -24,6 +24,15 @@ public final class DockSplitPane extends VisSplitPane {
     private final Rectangle handle = new Rectangle();
     private final Vector2 childPoint = new Vector2();
     private boolean resizeCancelled;
+    private boolean keepSize;
+    private boolean firstPanel;
+    private boolean sizePending;
+    private int panelMin;
+    private int otherMin;
+    private int desiredSize;
+    private boolean manuallySized;
+    private int dragStart;
+    private boolean dragged;
 
     {
         // Registered after VisUI's listener: observe only handle presses it accepted.
@@ -31,12 +40,31 @@ public final class DockSplitPane extends VisSplitPane {
         addListener(new InputListener() {
             @Override
             public boolean touchDown(InputEvent event, float x, float y, int pointer, int button) {
-                return event.getTarget() == DockSplitPane.this && event.isHandled();
+                if (event.getTarget() != DockSplitPane.this || !event.isHandled()) {
+                    return false;
+                }
+                dragged = false;
+                dragStart = panelSize(false);
+                return true;
+            }
+
+            @Override
+            public void touchDragged(InputEvent event, float x, float y, int pointer) {
+                if (keepSize) {
+                    dragged = true;
+                    // VisUI has just updated its ratio. Constrain the preview only.
+                    applySize(panelSize(true));
+                }
             }
 
             @Override
             public void touchUp(InputEvent event, float x, float y, int pointer, int button) {
                 resizeCancelled = event.isTouchFocusCancel();
+                if (dragged && !resizeCancelled && panelSize(false) != dragStart) {
+                    desiredSize = panelSize(false);
+                    manuallySized = true;
+                }
+                dragged = false;
             }
         });
     }
@@ -60,6 +88,58 @@ public final class DockSplitPane extends VisSplitPane {
         this.vertical = vertical;
     }
 
+    public void keepPanelSize(boolean firstPanel, int savedSize) {
+        this.firstPanel = firstPanel;
+        keepSize = true;
+        desiredSize = savedSize;
+        sizePending = true;
+    }
+
+    public void setPanelMinimums(float panel, float other) {
+        panelMin = (int) Math.ceil(panel);
+        otherMin = (int) Math.ceil(other);
+        sizePending = true;
+        invalidate();
+    }
+
+    public boolean isManuallySized() {
+        return manuallySized;
+    }
+
+    public int getDesiredSize() {
+        return desiredSize;
+    }
+
+    private int available() {
+        return (int) (vertical ? getHeight() - getStyle().handle.getMinHeight()
+                : getWidth() - getStyle().handle.getMinWidth());
+    }
+
+    private int panelSize(boolean dragging) {
+        int space = available();
+        // Recover the pointer position during a drag, otherwise match VisUI's truncation.
+        float position = space * getSplit();
+        int first = dragging ? Math.round(position) : (int) position;
+        return firstPanel ? first : space - first;
+    }
+
+    private void applySize(int requested) {
+        int space = available();
+        if (space <= 0) {
+            return;
+        }
+        // Below the combined minima, share the remaining space without losing the target.
+        int size = space < panelMin + otherMin
+                ? Math.round(space * (float) panelMin / (panelMin + otherMin))
+                : Math.clamp(requested, panelMin, space - otherMin);
+        int first = firstPanel ? size : space - size;
+        if ((int) (space * getSplit()) != first) {
+            // VisUI truncates the first extent. Guard against division rounding down.
+            float ratio = (float) first / space;
+            setSplitAmount(space * ratio < first ? Math.nextUp(ratio) : ratio);
+        }
+    }
+
     private boolean hasSpace() {
         return getWidth() > 0 && getHeight() > 0
                 && (vertical ? getHeight() > getStyle().handle.getMinHeight()
@@ -73,16 +153,22 @@ public final class DockSplitPane extends VisSplitPane {
             for (Actor child : getChildren()) child.setBounds(0, 0, 0, 0);
             return;
         }
+        if (keepSize && sizePending && available() > 0) {
+            sizePending = false;
+            if (desiredSize == 0) {
+                desiredSize = panelSize(false);
+            }
+            applySize(desiredSize);
+        }
         super.layout();
-        // Public snapshots of VisUI's actual geometry, not another layout calculation.
-        Rectangle first = getFirstWidgetBounds();
-        Rectangle second = getSecondWidgetBounds();
+        // Match VisUI's integer first extent without allocating its rectangle snapshots.
         if (vertical) {
-            float bottom = second.y + second.height;
-            handle.set(0, bottom, getWidth(), first.y - bottom);
+            float height = getStyle().handle.getMinHeight();
+            float space = getHeight() - height;
+            handle.set(0, space - (int) (space * getSplit()), getWidth(), height);
         } else {
-            float left = first.x + first.width;
-            handle.set(left, 0, second.x - left, getHeight());
+            float width = getStyle().handle.getMinWidth();
+            handle.set((int) ((getWidth() - width) * getSplit()), 0, width, getHeight());
         }
     }
 
@@ -115,6 +201,7 @@ public final class DockSplitPane extends VisSplitPane {
     @Override
     protected void sizeChanged() {
         super.sizeChanged();
+        sizePending = true;
         // Cancellation delivers native touchUp; removing focus alone would strand draggingPointer.
         if (getStage() != null) getStage().cancelTouchFocus(this);
     }

@@ -231,6 +231,55 @@ public class TiledFallbackSystemGateTest {
     }
 
     @Test
+    public void newlyAddedFallbackTileKeepsExistingRefsInOneGroupPerLayer() {
+        AssetFixture assets = assetFixture(7);
+        VisualResolverTestSupport.TrackingAtlasService atlas =
+                new VisualResolverTestSupport.TrackingAtlasService("main");
+        TiledRenderState tiledState = new TiledRenderState(4);
+        OrthographicCamera camera = new OrthographicCamera(128f, 128f);
+        camera.position.set(16f, 16f, 0f);
+        camera.update();
+        RenderTiledSyncSystem tiledSync = new RenderTiledSyncSystem(camera, tiledState, atlas, 0, null,
+                StudioTilesetProfileResolver.buildRuntimeProfiles(assets.database));
+        TiledFallbackSystem fallback = new TiledFallbackSystem(tiledState,
+                resolver(atlas, assets.database, texture(16, 16)), assets.database::findById, null);
+        World world = new World(new WorldConfigurationBuilder().with(tiledSync, fallback).build());
+        try {
+            int first = createMapWithTile(world, 0, 0, assets.tileAssetIds[0]);
+            TiledLayerData firstMap = new TiledLayerData(2, 1, 16, 16, 2);
+            world.getMapper(TiledLayerComponent.class).get(first).data = firstMap;
+            firstMap.setTile(0, 0, assets.tileAssetIds[0]);
+            int second = createMapWithTile(world, 0, 1, assets.tileAssetIds[0]);
+            TiledLayerData secondMap = world.getMapper(TiledLayerComponent.class).get(second).data;
+            world.process();
+            int originalRef = firstMap.tiledRenderRefForTile(0, 0);
+            int otherLayerRef = secondMap.tiledRenderRefForTile(0, 0);
+
+            firstMap.setTile(1, 0, assets.tileAssetIds[0]);
+            for (int frame = 0; frame < 3; frame++) {
+                world.process();
+
+                assertEquals(2, tiledState.getVisibleTileLayerCount());
+                assertEquals(3, tiledState.getVisibleRefCount());
+                int firstGroup = tiledState.visibleLayerForEntity(first);
+                int secondGroup = tiledState.visibleLayerForEntity(second);
+                assertEquals(2, tiledState.visibleTileLayerRefCount(firstGroup));
+                assertEquals(1, tiledState.visibleTileLayerRefCount(secondGroup));
+                int start = tiledState.visibleTileLayerRefStart(firstGroup);
+                assertArrayEquals(new int[]{originalRef, firstMap.tiledRenderRefForTile(1, 0)},
+                        java.util.Arrays.copyOfRange(tiledState.visibleTileLayerRefs(firstGroup), start, start + 2));
+                assertEquals(otherLayerRef,
+                        tiledState.visibleTileLayerRefs(secondGroup)[tiledState.visibleTileLayerRefStart(secondGroup)]);
+                assertEquals(first, tiledState.entityForVisibleRef(originalRef));
+                assertEquals(first, tiledState.entityForVisibleRef(firstMap.tiledRenderRefForTile(1, 0)));
+                assertEquals(second, tiledState.entityForVisibleRef(otherLayerRef));
+            }
+        } finally {
+            world.dispose();
+        }
+    }
+
+    @Test
     public void standaloneToAtlasValidationDisablesAfterPublication() {
         AssetFixture assets = assetFixture(7);
         VisualResolverTestSupport.TrackingAtlasService atlas =

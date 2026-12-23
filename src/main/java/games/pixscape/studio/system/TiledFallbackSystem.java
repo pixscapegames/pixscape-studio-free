@@ -210,19 +210,22 @@ public final class TiledFallbackSystem extends IteratingSystem implements Profil
         int fallbackVisibleRefCount = tiledState.getVisibleRefCount()
                 - fallbackVisibleRefStart;
         if (publishMap && fallbackVisibleRefCount > 0) {
-            long compositionKey = SortKey64.packForBlend(
+            if (tiledState.visibleLayerForEntity(e) >= 0) {
+                tiledState.appendVisibleTileLayerRefs(e, fallbackVisibleRefStart, fallbackVisibleRefCount);
+                return;
+            }
+            long localKey = SortKey64.packLocalForBlend(
                     0,
                     BlendMode.ALPHA.id,
-                    0,
                     index.layerIndex,
                     index.zIndex,
                     e
             );
-            tiledState.addVisibleTileLayer(
+            tiledState.addLocalTileLayer(
                     e,
                     index.layerIndex,
                     index.zIndex,
-                    compositionKey,
+                    localKey,
                     fallbackVisibleRefStart,
                     fallbackVisibleRefCount
             );
@@ -307,10 +310,9 @@ public final class TiledFallbackSystem extends IteratingSystem implements Profil
 
         int shader = 0;
         int blend = BlendMode.ALPHA.id;
-        long sortKey = SortKey64.packForBlend(
+        long sortKey = SortKey64.packLocalForBlend(
                 shader,
                 blend,
-                textureHandle,
                 layerIndex,
                 z,
                 tie
@@ -320,7 +322,7 @@ public final class TiledFallbackSystem extends IteratingSystem implements Profil
             return;
         }
 
-        tiledState.setRenderDataForRef(
+        tiledState.setLocalRenderDataForRef(
                 tiledRenderRef,
                 textureHandle,
                 shader,
@@ -390,7 +392,7 @@ public final class TiledFallbackSystem extends IteratingSystem implements Profil
 
     private static int clampSortTie(int value) {
         if (value < 0) return 0;
-        return Math.min(value, SortKey64.MAX_TIE);
+        return value;
     }
 
     @Override

@@ -10,7 +10,8 @@ import games.pixscape.runtime.component.spatial.SpatialFootprintComponent;
 import games.pixscape.studio.history.HistoryManager;
 import games.pixscape.studio.history.commands.Command;
 import games.pixscape.studio.history.commands.EditSpatialFootprintCommand;
-import games.pixscape.studio.history.commands.ToggleSpatialActorCommand;
+import games.pixscape.studio.history.commands.SpatialLightingTransaction;
+import games.pixscape.studio.ui.modal.LightingConversionDialog;
 import games.pixscape.studio.service.SpatialActorShapeSupport;
 import games.pixscape.studio.ui.config.CommonLayout;
 import games.pixscape.studio.ui.widget.CollapsibleVisTable;
@@ -235,7 +236,7 @@ public final class SpatialActorPanel extends CollapsibleWidget {
         refreshFromModel(entityId);
     }
 
-    public String activationRejection() {
+    String activationTargetRejection() {
         if (entityId < 0 || !ctx.world.getEntityManager().isActive(entityId) || !ctx.mTransform.has(entityId)) {
             return "A footprint requires an object with a transform.";
         }
@@ -249,7 +250,15 @@ public final class SpatialActorPanel extends CollapsibleWidget {
                 != games.pixscape.runtime.tiled.TiledEntityRole.NONE) {
             return "Tiled structures do not own actor footprints.";
         }
-        return ToggleSpatialActorCommand.activationRejection(ctx.world, entityId, ctx.layerService.documentType());
+        return null;
+    }
+
+    public String activationRejection() {
+        String rejection = activationTargetRejection();
+        if (rejection != null) {
+            return rejection;
+        }
+        return ctx.layerService.admitsSpatialActor(entityId) ? null : "Choose the Spatial actor layer first.";
     }
 
     public void addFootprint() {
@@ -258,9 +267,27 @@ public final class SpatialActorPanel extends CollapsibleWidget {
             showValidation(rejection);
             return;
         }
-        executeCommand(new ToggleSpatialActorCommand(ctx.world, ctx.history.historyIds(),
-                entityId, true, true, createDefaultFootprint(entityId), ctx.layerService.documentType()));
-        refreshFromModel(entityId);
+        var stage = getStage();
+        var document = ctx.document;
+        int attachment = document == null ? 0 : document.attachCount();
+        int stable = ctx.identityRegistry.getStableId(entityId);
+        var selection = ctx.selectionService.getSelectionSnapshot();
+        try {
+            var change = SpatialLightingTransaction.enable(ctx.world, ctx.history, entityId,
+                    createDefaultFootprint(entityId), ctx.layerService.documentType());
+            LightingConversionDialog.execute(stage, change, "enable Spatial", ctx.history,
+                    () -> getStage() == stage && (document == null || document.isActive()
+                            && document.attachCount() == attachment && document.world() == ctx.world)
+                            && ctx.identityRegistry.findByStableId(stable) == entityId
+                            && selection.equals(ctx.selectionService.getSelectionSnapshot()));
+            refreshFromModel(entityId);
+        } catch (IllegalArgumentException | IllegalStateException failure) {
+            if (stage == null) {
+                showValidation(failure.getMessage());
+            } else {
+                com.kotcrab.vis.ui.util.dialog.Dialogs.showOKDialog(stage, "Cannot enable Spatial", failure.getMessage());
+            }
+        }
     }
 
     private SpatialFootprintComponent createDefaultFootprint(int eid) {
@@ -350,8 +377,5 @@ public final class SpatialActorPanel extends CollapsibleWidget {
             return;
         }
         ctx.history.execute(command);
-        if (ctx.markCurrentSceneSaveRequired != null) {
-            ctx.markCurrentSceneSaveRequired.run();
-        }
     }
 }

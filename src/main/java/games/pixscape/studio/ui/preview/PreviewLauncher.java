@@ -1,7 +1,11 @@
 package games.pixscape.studio.ui.preview;
 
+import com.badlogic.gdx.utils.JsonReader;
+import com.badlogic.gdx.utils.JsonValue;
 import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.files.FileHandle;
+import com.badlogic.gdx.utils.JsonWriter;
+import games.pixscape.runtime.configuration.AtlasFilter;
 import games.pixscape.studio.configuration.EditorSettings;
 import games.pixscape.studio.configuration.ProjectConfig;
 import games.pixscape.studio.configuration.RuntimeExport;
@@ -15,6 +19,7 @@ import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
@@ -39,6 +44,51 @@ public final class PreviewLauncher {
         }
     }
 
+    /** Called after the normal Save/Preview freshness gate, before either player reads the export. */
+    static void preparePreviewExport(ProjectConfig cfg, FileHandle runtimeDir) throws IOException {
+        Path file = runtimeDir.child(RuntimeExport.PROJECT_JSON).file().toPath();
+        JsonValue root = new JsonReader().parse(Files.readString(file));
+        if (!RuntimeExportPaths.matchesPreviewExport(cfg, file.getParent(), root)) {
+            throw new IOException("Preview export does not match the project, scene or location. Save before Preview.");
+        }
+        RuntimeExport.validatePreviewGraphs(runtimeDir);
+        AtlasFilter.validate(cfg.sceneAtlasMinFilter, "sceneAtlasMinFilter");
+        AtlasFilter.validate(cfg.sceneAtlasMagFilter, "sceneAtlasMagFilter");
+        AtlasFilter.validate(cfg.hudAtlasMinFilter, "hudAtlasMinFilter");
+        AtlasFilter.validate(cfg.hudAtlasMagFilter, "hudAtlasMagFilter");
+        if (!root.has("sceneAtlasFilter") && !root.has("hudAtlasFilter")
+                && AtlasFilter.read(root, "sceneAtlasMinFilter") == cfg.sceneAtlasMinFilter
+                && AtlasFilter.read(root, "sceneAtlasMagFilter") == cfg.sceneAtlasMagFilter
+                && AtlasFilter.read(root, "hudAtlasMinFilter") == cfg.hudAtlasMinFilter
+                && AtlasFilter.read(root, "hudAtlasMagFilter") == cfg.hudAtlasMagFilter) {
+            return;
+        }
+
+        // Preserve the full exported tree, including availability and fields outside RuntimeConfig.
+        root.remove("sceneAtlasFilter");
+        root.remove("hudAtlasFilter");
+        root.remove("sceneAtlasMinFilter");
+        root.remove("sceneAtlasMagFilter");
+        root.remove("hudAtlasMinFilter");
+        root.remove("hudAtlasMagFilter");
+        root.addChild("sceneAtlasMinFilter", new JsonValue(cfg.sceneAtlasMinFilter.name()));
+        root.addChild("sceneAtlasMagFilter", new JsonValue(cfg.sceneAtlasMagFilter.name()));
+        root.addChild("hudAtlasMinFilter", new JsonValue(cfg.hudAtlasMinFilter.name()));
+        root.addChild("hudAtlasMagFilter", new JsonValue(cfg.hudAtlasMagFilter.name()));
+        Path pending = null;
+        try {
+            pending = Files.createTempFile(file.getParent(), ".project-", ".tmp");
+            Files.writeString(pending, root.prettyPrint(JsonWriter.OutputType.json, 1));
+            Files.move(pending, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException failure) {
+            throw new IOException("Cannot update Preview filters in " + file + ". " + failure.getMessage(), failure);
+        } finally {
+            if (pending != null) {
+                Files.deleteIfExists(pending);
+            }
+        }
+    }
+
     public static void open(
             ProjectConfig cfg,
             Runnable onOpened,
@@ -48,29 +98,31 @@ public final class PreviewLauncher {
             boolean landscape,
             PreviewTarget target, boolean desktopVsync
     ) throws IOException {
+        FileHandle userRoot = RuntimeExportPaths.userRootFileHandle(cfg);
+        if (userRoot == null) {
+            throw new IOException("Preview export root is not configured.");
+        }
+        FileHandle runtimeDir = userRoot.child(RuntimeExport.RUNTIME_DIR_NAME);
+        if (!runtimeDir.child(RuntimeExport.PROJECT_JSON).exists()) {
+            throw new IOException("Runtime export is unavailable. Save before Preview.");
+        }
+        String sceneName = cfg.getCurrentSceneName();
+        if (sceneName == null || sceneName.isBlank()) {
+            throw new IOException("Select a scene before Preview.");
+        }
+        preparePreviewExport(cfg, runtimeDir);
         if (target == PreviewTarget.HTML) {
             HtmlPreviewLauncher.open(cfg, null, null);
             return;
         }
 
-        FileHandle userRoot = RuntimeExportPaths.userRootFileHandle(cfg);
-        if (userRoot == null) {
-            throw new IllegalStateException("Desktop preview failed: export root is not configured.");
-        }
-        if (!userRoot.child(RuntimeExport.RUNTIME_DIR_NAME).child(RuntimeExport.PROJECT_JSON).exists()) {
-            throw new IllegalStateException("Desktop preview failed: the runtime export is unavailable.");
-        }
-        String sceneName = cfg == null ? null : cfg.getCurrentSceneName();
-        if (sceneName == null || sceneName.isBlank()) {
-            throw new IllegalStateException("Desktop preview failed: no current scene is selected.");
-        }
         if (resolution == null) throw new IllegalArgumentException("resolution is null");
 
         HtmlPreviewLauncher.stop();
         Session session = new Session(UUID.randomUUID().toString(), onOpened, onClosed, onFailure);
         synchronized (LOCK) {
             if (activeSession != null) {
-                throw new IllegalStateException("A Desktop Preview is already " + activeSession.lifecycle.state().name().toLowerCase() + ".");
+                throw new IOException("A Desktop Preview is already " + activeSession.lifecycle.state().name().toLowerCase() + ".");
             }
             activeSession = session;
         }
@@ -84,8 +136,9 @@ public final class PreviewLauncher {
                     + " runtime=" + games.pixscape.runtime.render.lighting.LightingRenderer.class
                     .getProtectionDomain().getCodeSource().getLocation());
             Path userRootPath = userRoot.file().toPath().toAbsolutePath().normalize();
-            session.logFile = PreviewDiagnosticLog.createParentLog(userRootPath, session.sessionId);
-            session.childLogFile = PreviewDiagnosticLog.createChildLog(userRootPath, session.sessionId);
+            PreviewDiagnosticLog logs = PreviewDiagnosticLog.create(cfg, session.sessionId);
+            session.logFile = logs.parent();
+            session.childLogFile = logs.child();
             PreviewDiagnosticLog.append(session.logFile, "STUDIO",
                     "pid=" + ProcessHandle.current().pid()
                             + " entryPoint=" + games.pixscape.studio.PixscapeStudioApplication.class.getName()

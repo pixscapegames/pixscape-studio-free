@@ -22,14 +22,14 @@ import com.kotcrab.vis.ui.widget.file.StreamingFileChooserListener;
 import games.pixscape.runtime.configuration.PlatformTarget;
 import games.pixscape.studio.BuildInfo;
 import games.pixscape.studio.PixscapeStudioApplication;
+import games.pixscape.studio.configuration.EditorSettings;
 import games.pixscape.studio.configuration.ProjectConfig;
 import games.pixscape.studio.document.EditorDocumentManager;
 import games.pixscape.studio.document.EditorDocumentType;
 import games.pixscape.studio.document.HudScreenEditorDocument;
 import games.pixscape.studio.document.OpenEditorDocument;
 import games.pixscape.studio.event.EventFlow;
-import games.pixscape.studio.importer.tmx.TmxSceneImportRequest;
-import games.pixscape.studio.importer.tmx.TmxSceneImportResult;
+import games.pixscape.studio.service.TmxDestination;
 import games.pixscape.studio.io.StudioFs;
 import games.pixscape.studio.service.ProjectOpenFailure;
 import games.pixscape.studio.service.RecentProjectsService;
@@ -71,7 +71,8 @@ public class TopMenuBar extends MenuBar {
     private final PopupMenu recentProjectsMenu;
 
     private final Menu editMenu;
-    private final Menu resourcesMenu;
+    private final Menu shaderMenu;
+    private final Menu viewMenu;
     private final MenuItem cut;
     private final MenuItem copy;
     private final MenuItem paste;
@@ -92,30 +93,19 @@ public class TopMenuBar extends MenuBar {
         final MenuItem newScene = new MenuItem("New");
         onClick(newScene, () -> runWithSaveIfDirty(this::newProject));
 
-        // --- Shared FileChooser for Open ---
-        final FileChooser chooser = getChooser();
-        chooser.setListener(new StreamingFileChooserListener() {
-            @Override
-            public void selected(FileHandle file) {
-                Optional<ProjectOpenFailure> failure = sceneService.tryOpenProject(file, "open project");
-                if (failure.isEmpty()) {
-                    refreshRecentProjectsMenu();
-                    beginProject();
-                } else {
-                    Gdx.app.error("TopMenuBar", "Project open failed: " + file, failure.get().cause());
-                    onStart();
-                    Dialogs.showOKDialog(
-                            app.getUiStage(),
-                            "Project not loaded",
-                            failure.get().message()
-                    );
-                }
-            }
-        });
-
         // --- Open Project ---
         final MenuItem open = new MenuItem("Open...");
         onClick(open, () -> runWithSaveIfDirty(() -> {
+            FileChooser chooser;
+            try (var timing = games.pixscape.studio.service.StartupDiagnostics.measure("open-file-chooser-construction")) {
+                chooser = getChooser();
+            }
+            chooser.setListener(new StreamingFileChooserListener() {
+                @Override
+                public void selected(FileHandle file) {
+                    openProjectWithProgress(file, "open project");
+                }
+            });
             chooser.setMode(FileChooser.Mode.OPEN);
             chooser.setSelectionMode(FileChooser.SelectionMode.FILES);
             chooser.setPrefsName(FILE_PREF_NAME);
@@ -152,6 +142,7 @@ public class TopMenuBar extends MenuBar {
         importMenu.addItem(importTmxItem);
 
         save = new MenuItem("Save");
+        save.setShortcut("Ctrl+S");
         onClick(save, () -> runSaveWithProgress(null));
 
         saveAs = new MenuItem("Save As...");
@@ -172,17 +163,22 @@ public class TopMenuBar extends MenuBar {
         // --------------------------------------------------------------------
         editMenu = new Menu("Edit");
 
-        cut = new MenuItem("Cut            ctrl+X");
+        cut = new MenuItem("Cut");
+        cut.setShortcut("Ctrl+X");
         onClick(cut, () -> app.getCanvas().getClipboardService().cutSelection());
-        copy = new MenuItem("Copy         ctrl+C");
+        copy = new MenuItem("Copy");
+        copy.setShortcut("Ctrl+C");
         onClick(copy, () -> app.getCanvas().getClipboardService().copySelection());
-        paste = new MenuItem("Paste         ctrl+V");
+        paste = new MenuItem("Paste");
+        paste.setShortcut("Ctrl+V");
         onClick(paste, () -> app.getCanvas().getClipboardService().paste());
 
-        undo = new MenuItem("Undo         ctrl+Z");
+        undo = new MenuItem("Undo");
+        undo.setShortcut("Ctrl+Z");
         onClick(undo, app::undoActiveDocument);
 
-        redo = new MenuItem("Redo          ctrl+Y");
+        redo = new MenuItem("Redo");
+        redo.setShortcut("Ctrl+Y");
         onClick(redo, () -> {
             app.redoActiveDocument();
         });
@@ -210,9 +206,9 @@ public class TopMenuBar extends MenuBar {
         });
 
         // --------------------------------------------------------------------
-        // RESOURCES
+        // SHADER
         // --------------------------------------------------------------------
-        resourcesMenu = new Menu("Resources");
+        shaderMenu = new Menu("Shader");
 
         MenuItem handleShadersItem = new MenuItem("Shader manager");
         onClick(handleShadersItem, this::onHandleShadersClicked);
@@ -221,7 +217,7 @@ public class TopMenuBar extends MenuBar {
         // --------------------------------------------------------------------
         // VIEW
         // --------------------------------------------------------------------
-        Menu viewMenu = new Menu("View");
+        viewMenu = new Menu("View");
 
         dockManager.register(new LogWindow(), null, false);
 
@@ -255,6 +251,40 @@ public class TopMenuBar extends MenuBar {
 
             viewMenu.addItem(cb);
         }
+
+        viewMenu.addSeparator();
+        CheckBoxMenuItem rulers = new CheckBoxMenuItem("Rulers", dockManager.isRulersVisible());
+        onClick(rulers.check, () -> app.setActiveCanvasRulersVisible(rulers.check.isChecked()));
+        viewMenu.addItem(rulers);
+
+        CheckBoxMenuItem gridOnTop = new CheckBoxMenuItem("Grid on top", EditorSettings.get().gridOnTop);
+        gridOnTop.check.setName("editor-grid-on-top");
+        onClick(gridOnTop.check, () -> {
+            EditorSettings.get().gridOnTop = gridOnTop.check.isChecked();
+            EditorSettings.save();
+        });
+        new Tooltip.Builder("Draw the editing grid above world content, below editing tools.")
+                .target(gridOnTop.check).build();
+        viewMenu.addItem(gridOnTop);
+
+        setMenuListener(new MenuBarListener() {
+            @Override
+            public void menuOpened(Menu menu) {
+                if (menu == viewMenu) {
+                    boolean enabled = app.getCanvas().getStudioEditingModeService().allowsWorldEditingActions()
+                            || app.hudCanvasActive();
+                    rulers.setDisabled(!enabled);
+                    rulers.check.setDisabled(!enabled);
+                    rulers.check.setProgrammaticChangeEvents(false);
+                    rulers.check.setChecked(dockManager.isRulersVisible());
+                    rulers.check.setProgrammaticChangeEvents(true);
+                }
+            }
+
+            @Override
+            public void menuClosed(Menu menu) {
+            }
+        });
 
         // Sync checkbox if dockManager changes visibility elsewhere
         dockManager.addListener((panel, visible) -> {
@@ -327,11 +357,11 @@ public class TopMenuBar extends MenuBar {
             }
         });
         addMenu(editMenu);
-
-        resourcesMenu.addItem(handleShadersItem);
-        addMenu(resourcesMenu);
-
         addMenu(viewMenu);
+
+        shaderMenu.addItem(handleShadersItem);
+        addMenu(shaderMenu);
+
         addMenu(helpMenu);
 
         EventFlow.i().subscribe(EventFlow.StudioEditingModeChanged.class,
@@ -340,7 +370,7 @@ public class TopMenuBar extends MenuBar {
     }
 
     private void showAboutDialog(Stage stage) {
-        final Texture logoTexture = new Texture(Gdx.files.internal(PixscapeStudioApplication.PIXSCAPE_ICON));
+        final Texture logoTexture = new Texture(Gdx.files.classpath(PixscapeStudioApplication.ICON_48));
         final Image logo = new Image(new TextureRegionDrawable(new TextureRegion(logoTexture)));
 
         VisDialog dialog = new StudioDialog("About Pixscape Studio") {
@@ -558,14 +588,12 @@ public class TopMenuBar extends MenuBar {
             new OssEntry("libgdx-textureunpacker", BuildInfo.TEXTUREUNPACKER_VERSION, "Apache-2.0")
     };
 
-    private boolean isProjectDirty() {
-        return sceneService.requiresSaveBeforePreview() || app.hasDirtyEditorDocuments();
-    }
-
     private void runWithSaveIfDirty(Runnable next) {
-        if (next == null) return;
+        if (next == null) {
+            return;
+        }
 
-        if (!isProjectDirty()) {
+        if (!app.hasDirtyEditorDocuments()) {
             next.run();
             return;
         }
@@ -673,7 +701,7 @@ public class TopMenuBar extends MenuBar {
         save.setDisabled(false);
         saveAs.setDisabled(false);
         refreshWorldEditingAvailability();
-        resourcesMenu.openButton.setDisabled(false);
+        shaderMenu.openButton.setDisabled(false);
     }
 
     public void onStart() {
@@ -683,7 +711,7 @@ public class TopMenuBar extends MenuBar {
         save.setDisabled(true);
         saveAs.setDisabled(true);
         refreshWorldEditingAvailability();
-        resourcesMenu.openButton.setDisabled(true);
+        shaderMenu.openButton.setDisabled(true);
     }
 
     private void refreshWorldEditingAvailability() {
@@ -783,12 +811,11 @@ public class TopMenuBar extends MenuBar {
     }
 
     private void openTmxImportChooser() {
-        if (!hasLoadedProjectForImport()) {
-            Dialogs.showOKDialog(
-                    app.getUiStage(),
-                    "Project not loaded",
-                    "Open or create a Pixscape project before importing a Tiled map."
-            );
+        final TmxDestination target;
+        try {
+            target = sceneService.captureTmxDestination();
+        } catch (IllegalStateException unavailable) {
+            Dialogs.showOKDialog(app.getUiStage(), "Cannot import Tiled map", unavailable.getMessage());
             return;
         }
 
@@ -806,21 +833,11 @@ public class TopMenuBar extends MenuBar {
         chooser.setListener(new StreamingFileChooserListener() {
             @Override
             public void selected(FileHandle file) {
-                prepareTmxImport(file);
+                prepareTmxImport(file, null, target);
             }
         });
 
         app.getUiStage().addActor(chooser.fadeIn());
-    }
-
-    private boolean hasLoadedProjectForImport() {
-        ProjectConfig cfg = ProjectConfig.getInstance();
-        return cfg != null
-                && cfg.projectFileName != null
-                && !cfg.projectFileName.isBlank()
-                && cfg.projectDirectoryPath != null
-                && !cfg.projectDirectoryPath.isBlank()
-                && cfg.getCurrentSceneMeta() != null;
     }
 
     private FileHandle studioProjectDirectoryOrDefault() {
@@ -831,11 +848,7 @@ public class TopMenuBar extends MenuBar {
         return StudioFs.defaultUserProjectsRoot();
     }
 
-    private void prepareTmxImport(FileHandle file) {
-        prepareTmxImport(file, null);
-    }
-
-    private void prepareTmxImport(FileHandle file, FileHandle tiledProject) {
+    private void prepareTmxImport(FileHandle file, FileHandle tiledProject, TmxDestination target) {
         if (file == null || file.isDirectory() || !"tmx".equalsIgnoreCase(file.extension())) {
             Dialogs.showOKDialog(
                     app.getUiStage(),
@@ -849,7 +862,7 @@ public class TopMenuBar extends MenuBar {
             TmxImportUiSupport.TmxImportPreparation preparation = TmxImportUiSupport.prepare(file, tiledProject);
             if (tiledProject == null && preparation.diagnostics().stream().anyMatch(d -> d.code().equals("TMX_PROJECT_REQUIRED"))) {
                 games.pixscape.studio.ui.importer.TiledProjectChooser.show(app.getUiStage(), file.parent(),
-                        project -> prepareTmxImport(file, project));
+                        project -> prepareTmxImport(file, project, target));
                 return;
             }
             if (!preparation.planResult().hasPlan() || preparation.hasBlockingDiagnostics()) {
@@ -862,8 +875,8 @@ public class TopMenuBar extends MenuBar {
             }
 
             new TmxImportDialog(
-                    preparation,
-                    sceneName -> importTmxAsNewScene(file, sceneName, tiledProject)
+                    preparation, target.scene().getName(), target.layerName(),
+                    mapName -> startTmxImport(preparation, mapName, target)
             ).show(app.getUiStage());
         } catch (RuntimeException ex) {
             Gdx.app.error("TopMenuBar", "TMX import preflight failed: " + file.path(), ex);
@@ -875,46 +888,16 @@ public class TopMenuBar extends MenuBar {
         }
     }
 
-    private void importTmxAsNewScene(FileHandle file, String sceneName, FileHandle tiledProject) {
-        app.runAfterCurrentSceneSaveDecision(
-                "Unsaved Project",
-                "Do you want to save before importing the Tiled map?",
-                () -> startTmxImport(file, sceneName, tiledProject),
-                null,
-                failure -> Dialogs.showOKDialog(
-                        app.getUiStage(),
-                        "Save failed",
-                        PreviewLaunchSupport.userMessageFor(failure)
-                )
-        );
-    }
-
-    private void startTmxImport(FileHandle file, String sceneName, FileHandle tiledProject) {
+    private void startTmxImport(TmxImportUiSupport.TmxImportPreparation preparation,
+                                String mapName, TmxDestination target) {
         try {
-            sceneService.importTmxAsNewSceneWithProgress(
-                    app.getUiStage(),
-                    new TmxSceneImportRequest(file, sceneName, true, tiledProject),
-                    result -> showTmxImportResult(result),
-                    failure -> showTmxImportFailure(file, failure)
-            );
+            sceneService.importTmxIntoLayerWithProgress(app.getUiStage(), target, preparation.plan(), mapName,
+                    () -> Dialogs.showOKDialog(app.getUiStage(), "Tiled map imported",
+                            TmxImportUiSupport.formatSuccessMessage(mapName, target.scene().getName(),
+                                    target.layerName(), preparation.warningCount())),
+                    failure -> showTmxImportFailure(preparation.tmxFile(), failure));
         } catch (RuntimeException ex) {
-            showTmxImportFailure(file, ex);
-        }
-    }
-
-    private void showTmxImportResult(TmxSceneImportResult result) {
-        if (result.imported()) {
-            Dialogs.showOKDialog(
-                    app.getUiStage(),
-                    "Tiled map imported",
-                    TmxImportUiSupport.formatSuccessMessage(result)
-            );
-        } else {
-            TmxImportMessageDialog.show(
-                    app.getUiStage(),
-                    "Tiled map import failed",
-                    TmxImportUiSupport.formatFailureMessage(result)
-            );
+            showTmxImportFailure(preparation.tmxFile(), ex);
         }
     }
 
@@ -925,6 +908,18 @@ public class TopMenuBar extends MenuBar {
                 "Tiled map import failed",
                 PreviewLaunchSupport.userMessageFor(failure)
         );
+    }
+
+    private void openProjectWithProgress(FileHandle file, String flow) {
+        sceneService.openProjectWithProgress(file, flow, () -> {
+            refreshRecentProjectsMenu();
+            beginProject();
+        }, failure -> {
+            refreshRecentProjectsMenu();
+            onStart();
+            Gdx.app.error("TopMenuBar", "Project open failed: " + file, failure.cause());
+            Dialogs.showOKDialog(app.getUiStage(), "Project not loaded", failure.message());
+        });
     }
 
     private void openRecentProject(String path) {
@@ -940,21 +935,7 @@ public class TopMenuBar extends MenuBar {
             return;
         }
 
-        runWithSaveIfDirty(() -> {
-            Optional<ProjectOpenFailure> failure = sceneService.tryOpenProject(projectFile, "open recent project");
-            refreshRecentProjectsMenu();
-            if (failure.isEmpty()) {
-                beginProject();
-            } else {
-                Gdx.app.error("TopMenuBar", "Recent project open failed: " + projectFile, failure.get().cause());
-                onStart();
-                Dialogs.showOKDialog(
-                        app.getUiStage(),
-                        "Project not loaded",
-                        failure.get().message()
-                );
-            }
-        });
+        runWithSaveIfDirty(() -> openProjectWithProgress(projectFile, "open recent project"));
     }
 
     private void refreshRecentProjectsMenu() {

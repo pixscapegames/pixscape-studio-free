@@ -144,6 +144,13 @@ public final class ToggleSpatialActorLayerCommand
         if (!after && !enabled && footprintOwners(world, layer.layerIndex).size != owners.length) {
             return CommandOutcome.REJECTED;
         }
+        if (enabled && owners.length > 0) {
+            try {
+                games.pixscape.studio.service.spatial.SpatialActorAdmission.requireRestoredOwners(world, owners);
+            } catch (IllegalArgumentException invalid) {
+                return CommandOutcome.REJECTED;
+            }
+        }
         // Everything is resolved and checked before publishing the one history operation.
         for (int i = 0; i < owners.length; i++) {
             if (enabled) {

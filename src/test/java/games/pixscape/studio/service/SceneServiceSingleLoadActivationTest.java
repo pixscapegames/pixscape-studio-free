@@ -38,6 +38,41 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.Assert.*;
 
 public class SceneServiceSingleLoadActivationTest {
+    @Test
+    public void stagedActivationDoesNotPublishRenderingBeforeTiledDataIsReady() throws Exception {
+        Fixture fixture = fixture("staged-activation", "Main");
+        writeScene(fixture.sceneFile("Main"), new int[]{37, 19}, new int[]{301, 302});
+        World world = serializationWorld();
+        AtomicInteger loads = new AtomicInteger();
+        AtomicInteger publications = new AtomicInteger();
+        SceneMeta meta = fixture.cfg.getSceneMeta("Main");
+        IdentityRegistry identities = new IdentityRegistry();
+        identities.bind(world, meta);
+        try {
+            var pipeline = new ResolvedSceneActivationPipeline(world, null, null, new HistoryManager(16),
+                    (cfg, tag, projectDir) -> {
+                        assertOccupiedCounts(world, 19, 37);
+                        publications.incrementAndGet();
+                    }, (targetWorld, file, editMode, targetMeta) -> {
+                        loads.incrementAndGet();
+                        SceneLoader.loadScene(targetWorld, file, editMode, targetMeta);
+                    });
+            var target = new ResolvedSceneActivationPipeline.ResolvedSceneTarget(fixture.cfg, meta,
+                    fixture.sceneFile("Main"), fixture.projectDir, fixture.cfg.projectTitle,
+                    "Main", fixture.cfg.canonicalSceneTag("Main"));
+            pipeline.deserialize(target);
+            assertEquals(1, loads.get());
+            assertEquals("Deserialization alone cannot publish the renderer", 0, publications.get());
+            pipeline.compile(target);
+            assertEquals("Frame pacing must not reload the scene", 1, loads.get());
+            assertEquals(1, publications.get());
+            assertOccupiedCounts(world, 19, 37);
+        } finally {
+            identities.bind(null, null);
+            world.dispose();
+        }
+    }
+
 
     @BeforeClass
     public static void loadVisUi() {

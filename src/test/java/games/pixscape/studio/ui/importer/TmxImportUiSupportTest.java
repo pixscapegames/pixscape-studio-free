@@ -16,15 +16,15 @@ import static org.junit.Assert.*;
 public class TmxImportUiSupportTest {
 
     @Test
-    public void resolveSceneName_usesTrimmedInputOrPlannerDefault() {
-        assertEquals("MapFromPlanner", TmxImportUiSupport.resolveSceneName("MapFromPlanner", null));
-        assertEquals("CustomName", TmxImportUiSupport.resolveSceneName("MapFromPlanner", "  CustomName  "));
+    public void resolveMapName_usesTrimmedInputOrPlannerDefault() {
+        assertEquals("MapFromPlanner", TmxImportUiSupport.resolveMapName("MapFromPlanner", null));
+        assertEquals("CustomName", TmxImportUiSupport.resolveMapName("MapFromPlanner", "  CustomName  "));
 
         try {
-            TmxImportUiSupport.resolveSceneName("MapFromPlanner", "   ");
+            TmxImportUiSupport.resolveMapName("MapFromPlanner", "   ");
             fail("Blank scene names must be rejected.");
         } catch (IllegalArgumentException ex) {
-            assertTrue(ex.getMessage().contains("Scene name"));
+            assertTrue(ex.getMessage().contains("Map name"));
         }
     }
 
@@ -122,7 +122,7 @@ public class TmxImportUiSupportTest {
         assertEquals(TmxImportPlanStatus.PLAN_CREATED, preparation.planResult().status());
         assertTrue(preparation.planResult().hasPlan());
         assertFalse(preparation.hasBlockingDiagnostics());
-        assertEquals("Map", preparation.proposedSceneName());
+        assertEquals("Map", preparation.proposedMapName());
         assertFalse(Files.exists(dir.resolve(StudioFs.FILE_ASSETS_JSON)));
         assertFalse(Files.exists(dir.resolve(StudioFs.DIR_SCENES)));
     }

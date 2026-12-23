@@ -1,6 +1,7 @@
 package games.pixscape.studio.ui.property;
 
 import com.artemis.World;
+import com.badlogic.gdx.math.Vector2;
 import com.kotcrab.vis.ui.widget.VisCheckBox;
 import games.pixscape.runtime.component.LayerComponent;
 import games.pixscape.runtime.service.IdentityRegistry;
@@ -14,6 +15,51 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class LayerPropertiesSpatialActivationTest {
+    @Test
+    public void parallaxControlsExpandBetweenParallaxAndSpatial() throws Exception {
+        VisUiTestBootstrap.loadSkin();
+        World world = new World();
+        try {
+            HistoryManager history = new HistoryManager(16);
+            IdentityRegistry ids = new IdentityRegistry();
+            ids.bind(world, new games.pixscape.runtime.loading.SceneMetaRuntime());
+            LayerService layers = new LayerService(world, null, history.historyIds(), ids);
+            int layer = layers.addLayerTop("Actors");
+            world.process();
+            LayerProperties panel = new LayerProperties(world, history, layers, () -> { });
+            panel.setLayerEntityId(layer);
+            var parallax = (VisCheckBox) field(panel, "parallaxCheckBox");
+            var spatial = (VisCheckBox) field(panel, "spatialCheckBox");
+            var options = (CollapsibleVisTable) field(panel, "layerOptions");
+            var spatialRow = (CollapsibleVisTable) field(panel, "spatialRow");
+            var controls = (CollapsibleVisTable) field(panel, "parallaxBlock");
+            for (boolean expanded : new boolean[]{false, true, false}) {
+                parallax.setChecked(expanded);
+                panel.pack();
+                options.content().validate();
+                spatialRow.content().validate();
+                var upper = parallax.localToAscendantCoordinates(panel, new Vector2());
+                var lower = spatial.localToAscendantCoordinates(panel, new Vector2());
+                assertEquals(upper.x, lower.x, 0.5f);
+                assertEquals(!expanded, controls.isCollapsed());
+                float spatialTop = lower.y + spatial.getHeight();
+                if (expanded) {
+                    float controlsBottom = controls.localToAscendantCoordinates(panel, new Vector2()).y;
+                    assertTrue(controls.getHeight() > 0);
+                    assertTrue(controlsBottom + controls.getHeight() <= upper.y);
+                    assertTrue(spatialTop <= controlsBottom);
+                } else {
+                    float gap = upper.y - spatialTop;
+                    assertTrue("Unexpected checkbox spacing: " + gap, gap >= 0 && gap < spatial.getHeight());
+                }
+            }
+        } finally {
+            world.dispose();
+            VisUiTestBootstrap.unloadSkin();
+            games.pixscape.studio.event.EventFlow.i().discardPending();
+        }
+    }
+
     @Test
     public void cancelEscapeAndConfirmationUseOneAtomicHistoryEntry() throws Exception {
         VisUiTestBootstrap.loadSkin();
@@ -115,14 +161,14 @@ public class LayerPropertiesSpatialActivationTest {
             world.process();
             LayerProperties properties = new LayerProperties(world, history, layers, () -> { });
             VisCheckBox checkbox = (VisCheckBox) field(properties, "spatialCheckBox");
-            CollapsibleVisTable section = (CollapsibleVisTable) field(properties, "spatialSection");
+            CollapsibleVisTable spatialRow = (CollapsibleVisTable) field(properties, "spatialRow");
             properties.setLayerEntityId(first);
-            assertFalse(section.isCollapsed());
+            assertFalse(spatialRow.isCollapsed());
             for (int cycle = 0; cycle < 2; cycle++) {
                 checkbox.setChecked(true);
                 assertTrue(world.getMapper(LayerComponent.class).get(first).spatialEnabled);
                 properties.setLayerEntityId(second);
-                assertTrue(section.isCollapsed());
+                assertTrue(spatialRow.isCollapsed());
                 int cursor = history.getCursor();
                 // A stale or programmatic request must still preserve the single-layer rule.
                 checkbox.setChecked(true);
@@ -131,7 +177,7 @@ public class LayerPropertiesSpatialActivationTest {
                 properties.setLayerEntityId(first);
                 checkbox.setChecked(false);
                 assertFalse(world.getMapper(LayerComponent.class).get(first).spatialEnabled);
-                assertFalse(section.isCollapsed());
+                assertFalse(spatialRow.isCollapsed());
             }
             history.undo();
             assertTrue(world.getMapper(LayerComponent.class).get(first).spatialEnabled);

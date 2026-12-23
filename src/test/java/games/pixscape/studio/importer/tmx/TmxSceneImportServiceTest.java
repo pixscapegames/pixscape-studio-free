@@ -2088,6 +2088,58 @@ public class TmxSceneImportServiceTest {
     }
 
     @Test
+    public void overlappingGidRangesAreRejectedBeforeAnyProjectAssetOrSceneMutation() throws Exception {
+        Harness h = harness("tmx-import-overlapping-ranges");
+        TmxSceneImportResult existing = h.importer().importScene(
+                request(simpleTmx(h, "existing.tmx", "1,2,3,4"), "Existing"));
+        assertTrue(String.valueOf(existing.failure()), existing.imported());
+        FileHandle tmx = writeTmx(h.root.resolve("overlap.tmx"), """
+                <map orientation="orthogonal" width="1" height="1" tilewidth="16" tileheight="16">
+                  <tileset firstgid="1" name="terrain" tilewidth="16" tileheight="16" tilecount="4" columns="2">
+                    <image source="terrain.png" width="32" height="32"/>
+                  </tileset>
+                  <tileset firstgid="3" name="objects" tilewidth="16" tileheight="16" tilecount="4" columns="2">
+                    <image source="terrain.png" width="32" height="32"/>
+                  </tileset>
+                  <layer name="Ground" width="1" height="1"><data encoding="csv">3</data></layer>
+                </map>
+                """);
+        String catalogBefore = h.db.toSnapshotJson();
+        int nextAssetIdBefore = h.db.nextId();
+        String currentSceneBefore = h.cfg.getCurrentSceneName();
+        var scenesBefore = new com.badlogic.gdx.utils.ObjectMap<>(h.cfg.getScenesMap());
+        var filesBefore = new java.util.TreeMap<Path, byte[]>();
+        List<Path> pathsBefore;
+        try (var paths = Files.walk(h.root)) {
+            pathsBefore = paths.sorted().toList();
+        }
+        for (Path path : pathsBefore) {
+            if (Files.isRegularFile(path)) {
+                filesBefore.put(path, Files.readAllBytes(path));
+            }
+        }
+
+        TmxSceneImportResult result = h.importer().importScene(request(tmx, "Overlap"));
+
+        assertEquals(TmxSceneImportStatus.PREFLIGHT_FAILED, result.status());
+        assertFalse(result.planResult().hasPlan());
+        assertTrue(result.planResult().preflightReport().diagnostics().stream().anyMatch(d ->
+                d.severity() == TmxDiagnosticSeverity.BLOCKING
+                        && d.code().equals("TMX_TILESET_GID_RANGE_OVERLAP")));
+        assertFalse(result.rollbackAttempted());
+        assertEquals(scenesBefore, h.cfg.getScenesMap());
+        assertEquals(currentSceneBefore, h.cfg.getCurrentSceneName());
+        assertEquals(catalogBefore, h.db.toSnapshotJson());
+        assertEquals(nextAssetIdBefore, h.db.nextId());
+        try (var paths = Files.walk(h.root)) {
+            assertEquals(pathsBefore, paths.sorted().toList());
+        }
+        for (var entry : filesBefore.entrySet()) {
+            assertArrayEquals(entry.getKey().toString(), entry.getValue(), Files.readAllBytes(entry.getKey()));
+        }
+    }
+
+    @Test
     public void importSceneRollsBackSceneProjectAndAssetsWhenMutationFails() throws Exception {
         Harness h = harness("tmx-import-rollback");
         h.projectDir.child("broken.png").writeString("not a png", false, "UTF-8");
@@ -2315,8 +2367,9 @@ public class TmxSceneImportServiceTest {
         assertFalse(world.getMapper(TiledAnimationComponent.class).has(shared));
         assertEquals(EntityKind.SPRITE, world.getMapper(EntityMetaComponent.class).get(shared).kind);
         assertEquals(firstTiled(world).tileAssetIds.get(0), sharedAsset.assetId);
-        assertTrue(h.cfg.getSceneMeta(result.sceneName()).runtimeAvailability.spriteAssetIds
-                .contains(sharedAsset.assetId));
+        var availability = h.cfg.getSceneMeta(result.sceneName()).runtimeAvailability;
+        assertTrue(availability.tiledTileAssetIds.contains(sharedAsset.assetId));
+        assertFalse(availability.spriteAssetIds.contains(sharedAsset.assetId));
 
         int center = visualEntityByName(world, "CenterRotated");
         TransformComponent centerTransform = world.getMapper(TransformComponent.class).get(center);
@@ -2409,6 +2462,8 @@ public class TmxSceneImportServiceTest {
 
         SceneMeta sceneMeta = h.cfg.getSceneMeta(result.sceneName());
         assertTrue(sceneMeta.runtimeAvailability.tiledAnimationIds.contains(def.id));
+        assertTrue(sceneMeta.runtimeAvailability.tiledTileAssetIds.contains(staticBaseAssetId));
+        assertFalse(sceneMeta.runtimeAvailability.spriteAssetIds.contains(staticBaseAssetId));
         for (int frameAssetId : def.frameAssetIds) {
             assertTrue(sceneMeta.runtimeAvailability.tiledTileAssetIds.contains(frameAssetId));
             AssetMeta frameAsset = h.db.findById(frameAssetId);
@@ -2513,6 +2568,65 @@ public class TmxSceneImportServiceTest {
         assertEquals("Tree", world.getMapper(PixscapeTagComponent.class).get(tree).tags.first());
         assertTrue(world.getMapper(CustomPropertiesComponent.class).get(tree)
                 .properties.getBoolean("solid", false));
+    }
+
+    @Test
+    public void incompatibleGridAnimationAndPropertiesNeverUpdateSharedAssets() throws Exception {
+        var h = harness("tmx-grid-conflicts");
+        var first = animatedTileTmx(h, "one.tmx", "1,2,3,4");
+        var imported = h.importer().importScene(request(first, "First"));
+        assertTrue(String.valueOf(imported.failure()), imported.imported());
+        String catalog = h.db.toSnapshotJson();
+        var animations = h.projectDir.child(RuntimeFs.FILE_TILE_ANIMATIONS_JSON);
+        String saved = animations.readString();
+        String changed = "<properties><property name='local' type='int' value='3'/></properties>";
+        for (String xml : List.of(first.readString().replace("100", "120"),
+                first.readString().replace("<animation>", changed + "<animation>"),
+                first.readString().replace("<image ", changed + "<image "))) {
+            var other = writeTmx(h.root.resolve("two.tmx"), xml);
+            var plan = new TmxImportPlanner().plan(new TmxImportPlanRequest(other));
+            assertTrue(plan.hasPlan());
+            try (var assets = new TmxProjectAssets(h.projectDir, h.db, TileAnimationsIO.load(animations))) {
+                var importer = new TmxSceneImportService(h.cfg, h.projectDir, assets.catalog);
+                assertThrows(IllegalArgumentException.class, () -> importer.prepareMap(plan.plan(),
+                        new SceneMeta(), assets.animations, assets.staging, "scene1", "Two", 1, 0));
+            }
+            assertEquals(catalog, h.db.toSnapshotJson());
+            assertEquals(saved, animations.readString());
+        }
+    }
+
+    @Test
+    public void abortedPublicationRestoresOnlyNewSourcesAndCatalogFiles() throws Exception {
+        var h = harness("tmx-append-rollback");
+        var file = animatedTileTmx(h, "one.tmx", "1,2,3,4");
+        var plan = new TmxImportPlanner().plan(new TmxImportPlanRequest(file));
+        var existing = h.projectDir.child(StudioFs.DIR_ORIG_TILES).child("existing/marker");
+        existing.writeString("local change", false);
+        var catalog = h.projectDir.child(StudioFs.FILE_ASSETS_JSON);
+        var backup = catalog.sibling(catalog.name() + ".bak");
+        backup.writeString("previous backup", false);
+        var previous = catalog.readBytes();
+        var live = h.db.registerIfAbsent(AssetType.IMAGE, "images/local", null, AssetMeta.AssetScope.USER);
+        var failure = assertThrows(IllegalStateException.class, () -> {
+            try (var assets = new TmxProjectAssets(h.projectDir, h.db, TileAnimationsIO.createEmpty())) {
+                var importer = new TmxSceneImportService(h.cfg, h.projectDir, assets.catalog);
+                importer.prepareMap(plan.plan(), new SceneMeta(), assets.animations, assets.staging,
+                        "scene1", "One", 1, 0);
+                assets.publish();
+                assertTrue(h.db.size() > 1);
+                throw new IllegalStateException("Injected after publication");
+            }
+        });
+        assertEquals("Injected after publication", failure.getMessage());
+        assertEquals(1, h.db.size());
+        assertSame(live, h.db.findById(live.id()));
+        assertEquals("local change", existing.readString());
+        assertEquals(1, existing.parent().parent().list().length);
+        assertArrayEquals(previous, catalog.readBytes());
+        assertEquals("previous backup", backup.readString());
+        assertFalse(h.projectDir.child(RuntimeFs.FILE_TILE_ANIMATIONS_JSON).exists());
+        assertEquals("{}", h.projectDir.child("scenes/scene1.json").readString());
     }
 
     private static Harness harness(String name) throws Exception {

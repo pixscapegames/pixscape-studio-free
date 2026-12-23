@@ -5,6 +5,7 @@ import com.badlogic.gdx.utils.Array;
 import com.badlogic.gdx.utils.Json;
 import com.badlogic.gdx.utils.JsonWriter;
 import com.badlogic.gdx.utils.ObjectMap;
+import games.pixscape.runtime.configuration.AtlasFilter;
 import games.pixscape.runtime.loading.SceneMetaRuntime;
 import games.pixscape.studio.io.StudioFs;
 import games.pixscape.studio.io.StudioIO;
@@ -36,11 +37,23 @@ public class ProjectConfig {
     // --- Project options ---------------------------------------------------
 
     public int glSamples = 0;
+    public AtlasFilter sceneAtlasMinFilter = AtlasFilter.Linear;
+    public AtlasFilter sceneAtlasMagFilter = AtlasFilter.Linear;
+    public AtlasFilter hudAtlasMinFilter = AtlasFilter.Linear;
+    public AtlasFilter hudAtlasMagFilter = AtlasFilter.Linear;
     public int previewWidth = 1280;
     public int previewHeight = 720;
     public boolean previewLandscape = true;
 
     private static ProjectConfig INSTANCE;
+
+    public AtlasFilter.Pair sceneFilters() {
+        return AtlasFilter.Pair.of(sceneAtlasMinFilter, sceneAtlasMagFilter);
+    }
+
+    public AtlasFilter.Pair hudFilters() {
+        return AtlasFilter.Pair.of(hudAtlasMinFilter, hudAtlasMagFilter);
+    }
 
     public static ProjectConfig getInstance() {
         if (INSTANCE == null) INSTANCE = new ProjectConfig();
@@ -225,12 +238,12 @@ public class ProjectConfig {
     // --- IO ---------------------------------------------------------------
 
     public static final class ProjectIO {
-        private static final Json json = new Json();
-
-        static {
+        private static Json newJson() {
+            Json json = new Json();
             json.setUsePrototypes(false);
             json.setOutputType(JsonWriter.OutputType.json);
             json.setIgnoreUnknownFields(true);
+            return json;
         }
 
         public static void saveProject(ProjectConfig cfg, FileHandle file) {
@@ -249,7 +262,7 @@ public class ProjectConfig {
 
             StudioIO.writeAtomic(file, out -> {
                 try (var w = new java.io.OutputStreamWriter(out, java.nio.charset.StandardCharsets.UTF_8)) {
-                    w.write(json.prettyPrint(cfg));
+                    w.write(newJson().prettyPrint(cfg));
                     w.flush();
                 }
             });
@@ -262,7 +275,7 @@ public class ProjectConfig {
             com.badlogic.gdx.utils.JsonValue root =
                     validateRawProjectOrThrow(text, file.path());
 
-            ProjectConfig cfg = json.readValue(ProjectConfig.class, root);
+            ProjectConfig cfg = newJson().readValue(ProjectConfig.class, root);
             if (cfg == null) {
                 throw new RuntimeException("Invalid project file (null): " + file.path());
             }
@@ -298,6 +311,10 @@ public class ProjectConfig {
                 throw new RuntimeException("Unsupported project kind '" + kind + "' in: " + path);
             }
 
+            AtlasFilter.read(root, "sceneAtlasMinFilter");
+            AtlasFilter.read(root, "sceneAtlasMagFilter");
+            AtlasFilter.read(root, "hudAtlasMinFilter");
+            AtlasFilter.read(root, "hudAtlasMagFilter");
             com.badlogic.gdx.utils.JsonValue scenes = root.get("scenes");
             if (scenes == null || !scenes.isObject()) {
                 throw new RuntimeException("Missing scenes map in: " + path);
@@ -322,6 +339,10 @@ public class ProjectConfig {
         }
 
         private static void validateOrThrow(ProjectConfig cfg, String path) {
+            AtlasFilter.validate(cfg.sceneAtlasMinFilter, "sceneAtlasMinFilter");
+            AtlasFilter.validate(cfg.sceneAtlasMagFilter, "sceneAtlasMagFilter");
+            AtlasFilter.validate(cfg.hudAtlasMinFilter, "hudAtlasMinFilter");
+            AtlasFilter.validate(cfg.hudAtlasMagFilter, "hudAtlasMagFilter");
             if (cfg.projectKind == null || cfg.projectKind.isBlank())
                 throw new RuntimeException("Missing project kind in: " + path);
             if (!STUDIO_PROJECT_KIND.equals(cfg.projectKind))

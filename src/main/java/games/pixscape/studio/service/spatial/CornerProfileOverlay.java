@@ -103,18 +103,16 @@ public final class CornerProfileOverlay {
         if (requestedMap != mapId) return null;
         Corner hit = null;
         int bestRef = -1;
-        long bestKey = 0;
         for (Corner corner : corners) {
             int ref = map.tiledRenderRefForTile(corner.target.gx(), corner.target.gy());
             if (!state.isRenderableRef(ref)) continue;
             for (int i = 0; i <= corner.support.segments; i++) {
                 float dx = x - corner.x(i), dy = y - corner.y(i);
                 if (dx * dx + dy * dy > tolerance * tolerance) continue;
-                long key = state.sortKey[ref];
-                if (hit == null || Long.compareUnsigned(key, bestKey) > 0 || key == bestKey && ref > bestRef) {
+                if (hit == null || state.drawsAfter(map, ref, corner.target.gx(), corner.target.gy(),
+                        bestRef, hit.target.gx(), hit.target.gy())) {
                     hit = corner;
                     bestRef = ref;
-                    bestKey = key;
                 }
                 break;
             }

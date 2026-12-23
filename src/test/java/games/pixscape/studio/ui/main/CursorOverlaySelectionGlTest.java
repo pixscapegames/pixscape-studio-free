@@ -12,6 +12,9 @@ import games.pixscape.runtime.component.GameObjectComponent;
 import games.pixscape.runtime.component.GameObjectMemberComponent;
 import games.pixscape.runtime.component.LayerComponent;
 import games.pixscape.runtime.component.PixscapeIdentityComponent;
+import games.pixscape.runtime.component.OrientedBoundsComponent;
+import games.pixscape.runtime.engine.PixscapeEngine;
+import games.pixscape.runtime.component.SurfaceLightingComponent;
 import games.pixscape.runtime.component.TransformComponent;
 import games.pixscape.runtime.component.physics.PhysicsBodyComponent;
 import games.pixscape.runtime.component.physics.PhysicsShapesComponent;
@@ -26,7 +29,15 @@ import games.pixscape.studio.asset.AssetMeta;
 import games.pixscape.studio.asset.AssetMetaDatabase;
 import games.pixscape.studio.asset.AssetType;
 import games.pixscape.studio.component.EntityMetaComponent;
+import games.pixscape.studio.configuration.ProjectConfig;
+import games.pixscape.studio.configuration.RuntimeExport;
 import games.pixscape.studio.event.EventFlow;
+import games.pixscape.studio.helper.ConeLightGizmoGeometry;
+import games.pixscape.studio.helper.GizmoDrawHelper;
+import games.pixscape.studio.helper.VerticalHandle;
+import games.pixscape.studio.ui.config.EditorOverlayPalette;
+import games.pixscape.studio.history.commands.EditLightingCommand;
+import games.pixscape.studio.history.commands.EditLightingSurfaceCommand;
 import games.pixscape.studio.history.commands.AddPhysicsBodyCommand;
 import games.pixscape.studio.history.commands.EditSpatialFootprintCommand;
 import games.pixscape.studio.history.commands.FixtureCommandSupport;
@@ -35,6 +46,7 @@ import games.pixscape.studio.history.commands.ToggleSpatialActorCommand;
 import games.pixscape.studio.input.InputManipulationContext;
 import games.pixscape.studio.scene.SceneEditorContext;
 import games.pixscape.studio.service.SpatialActorShapeSupport;
+import games.pixscape.studio.service.StudioEditingMode;
 import games.pixscape.studio.system.GizmoSystem;
 import games.pixscape.studio.system.PickingSystem;
 import games.pixscape.studio.ui.asset.dnd.DragContext;
@@ -58,6 +70,493 @@ public class CursorOverlaySelectionGlTest {
     private Object tree;
     private Object overlay;
     private int mouseX = 10, mouseY = 150;
+
+    private boolean escape, shift;
+
+    private SurfaceLightingComponent altitude(int e, float value) {
+        var history = ctx.historyManager();
+        history.execute(new EditLightingCommand(ctx.world(), history.historyIds(), e,
+                EditLightingCommand.Property.ALTITUDE, value));
+        ctx.selectionService().selectOnly(e);
+        refresh();
+        return ctx.world().getMapper(SurfaceLightingComponent.class).get(e);
+    }
+
+    private VerticalHandle arrow(int e) throws Exception {
+        return (VerticalHandle) invoke(gizmo, "altitudeHandle", new Class<?>[]{int.class}, e);
+    }
+
+    private Vector2 arrowScreen(int e) throws Exception {
+        var handle = arrow(e);
+        assertNotNull(handle);
+        return screen(new Vector2((float) field(handle, "x"), (float) field(handle, "arrowY")));
+    }
+
+    private void assertAltitude(int e, float expected) throws Exception {
+        assertEquals(expected, ctx.world().getMapper(SurfaceLightingComponent.class).get(e).altitude, .001f);
+        var inspector = app.getUiStage().getRoot().<games.pixscape.studio.ui.widget.FloatField>findActor("lighting-altitude");
+        assertNotNull(inspector);
+        assertEquals(expected, Float.parseFloat(inspector.getText()), .001f);
+        assertEquals(expected > 0, arrow(e) != null);
+    }
+
+    @Test
+    public void altitudeHandleTracksInspectorHistoryAndGroundThroughZero() throws Exception {
+        withFixture(() -> {
+            ctx.sceneMeta().physicsEnabled = false;
+            int other = canvas.getEditorOps().createStandaloneSprite("audit.png", 0, 0);
+            int e = canvas.getEditorOps().createStandaloneSprite("audit.png", 0, 0);
+            canvas.getWorldDrawCtx().cam.zoom = 1;
+            canvas.focusCameraAt(0, 60);
+            var surface = altitude(e, 150);
+            var history = ctx.historyManager();
+            var pose = ctx.world().getMapper(TransformComponent.class).get(e);
+            var bounds = ctx.world().getMapper(OrientedBoundsComponent.class).get(e);
+            float x = pose.x, y = pose.y, top = bounds.cy;
+            float ground = (float) field(arrow(e), "groundY");
+            assertAltitude(e, 150);
+            int before = history.getCursor();
+            history.markSaved();
+            Vector2 start = arrowScreen(e);
+            hover(start);
+            assertEquals(EditLightingCommand.Property.ALTITUDE, field(picking, "hoveredValueProperty"));
+            assertTrue(((com.kotcrab.vis.ui.widget.VisLabel) field(picking, "lightValueHint")).getText().toString().contains("px"));
+            press(start);
+            var high = start.cpy().add(28, -50);
+            drag(high);
+            assertAltitude(e, 200);
+            assertEquals(top + 50, bounds.cy, .001f);
+            assertEquals(ground, (float) field(arrow(e), "groundY"), .001f);
+            assertEquals(before, history.getCursor());
+            assertFalse(history.isDirty());
+            release(high);
+            assertEquals(before + 1, history.getCursor());
+            assertTrue(history.isDirty());
+            assertEquals(x, pose.x, 0);
+            assertEquals(y, pose.y, 0);
+            assertTrue(ctx.selectionService().isOnlySelected(e));
+            history.undo();
+            refresh();
+            assertAltitude(e, 150);
+            assertEquals(top, bounds.cy, .001f);
+            history.redo();
+            refresh();
+            assertAltitude(e, 200);
+            assertEquals(top + 50, bounds.cy, .001f);
+            history.undo();
+            refresh();
+
+            press(start);
+            release(start);
+            press(start);
+            var horizontal = start.cpy().add(36, 0);
+            drag(horizontal);
+            release(horizontal);
+            shift = true;
+            press(start);
+            drag(high);
+            assertAltitude(e, 155);
+            drag(start);
+            release(start);
+            shift = false;
+            assertEquals(before, history.getCursor());
+            assertFalse(history.isDirty());
+
+            var low = start.cpy().add(0, 160);
+            press(start);
+            drag(low);
+            assertAltitude(e, 0);
+            drag(high);
+            assertAltitude(e, 200);
+            drag(low);
+            escape = true;
+            refresh();
+            escape = false;
+            assertAltitude(e, 150);
+            release(low);
+            assertEquals(before, history.getCursor());
+            press(start);
+            drag(low);
+            release(low);
+            assertAltitude(e, 0);
+            hover(start);
+            assertNull(field(picking, "lightValueHint"));
+            history.undo();
+            refresh();
+            assertAltitude(e, 150);
+            assertEquals(150, surface.altitude, 0);
+            assertTrue(ctx.world().getEntityManager().isActive(other));
+        });
+    }
+
+    @Test
+    public void altitudeHandleRejectsFilteredSelectionAndCancelsOnContextLoss() throws Exception {
+        withFixture(() -> {
+            ctx.sceneMeta().physicsEnabled = false;
+            int other = canvas.getEditorOps().createStandaloneSprite("audit.png", -224, 0);
+            int e = canvas.getEditorOps().createStandaloneSprite("audit.png", -42, 0);
+            canvas.getWorldDrawCtx().cam.zoom = 1;
+            canvas.focusCameraAt(0, 60);
+            var surface = altitude(e, 150);
+            surface.receiveLight = false;
+            surface.shadowCaster = true;
+            refresh();
+            var start = arrowScreen(e);
+            int cursor = ctx.historyManager().getCursor();
+            capture("altitude-single");
+            press(start);
+            drag(start.cpy().add(0, -40));
+            assertEquals(190, surface.altitude, .001f);
+            ctx.selectionService().toggle(other);
+            refresh();
+            assertEquals(150, surface.altitude, 0);
+            assertNull(arrow(e));
+            assertNull(field(picking, "lightValueHint"));
+            release(start);
+            capture("altitude-multi");
+            ctx.world().getMapper(games.pixscape.runtime.component.VisibilityComponent.class).get(other).visible = false;
+            hover(start);
+            assertNull(arrow(e));
+            assertNull(field(picking, "lightValueHint"));
+            ctx.selectionService().clearSelection();
+            refresh();
+            assertNull(arrow(e));
+            ctx.selectionService().selectOnly(e);
+            refresh();
+            assertNotNull(arrow(e));
+            int layer = ctx.layerService().getLayerEntity(0);
+            ctx.layerService().setLayerLocked(layer, true);
+            hover(start);
+            assertNull(arrow(e));
+            assertNull(field(picking, "lightValueHint"));
+            ctx.layerService().setLayerLocked(layer, false);
+            ctx.selectionService().selectOnly(e);
+            refresh();
+            var modes = canvas.getStudioEditingModeService();
+            for (var mode : new StudioEditingMode[]{StudioEditingMode.PHYSICS, StudioEditingMode.TILED, StudioEditingMode.SPATIAL}) {
+                press(start);
+                drag(start.cpy().add(0, -25));
+                assertEquals(175, surface.altitude, .001f);
+                modes.setMode(mode, 0);
+                refresh();
+                assertEquals(mode, modes.getCurrentMode());
+                assertEquals(150, surface.altitude, 0);
+                release(start);
+                hover(start);
+                assertNull(arrow(e));
+                assertNull(field(picking, "lightValueHint"));
+                modes.reset(0);
+                ctx.selectionService().selectOnly(e);
+                refresh();
+                assertNotNull(arrow(e));
+            }
+            for (int reason = 0; reason < 3; reason++) {
+                press(start);
+                drag(start.cpy().add(0, -25));
+                assertEquals(175, surface.altitude, .001f);
+                if (reason == 0) {
+                    canvas.getGridStage().cancelTouchFocus();
+                } else if (reason == 1) {
+                    gizmo.setEntityGizmoEnabled(false);
+                } else {
+                    assertTrue(ctx.selectionService().enterQuadEdit(e));
+                }
+                refresh();
+                assertEquals(150, surface.altitude, 0);
+                assertNull(field(picking, "lightValueHint"));
+                release(start);
+                gizmo.setEntityGizmoEnabled(true);
+                ctx.selectionService().exitQuadEdit();
+                refresh();
+            }
+            awaitAtlas(app);
+            var scene = app.getEditorDocumentManager().activeDocument();
+            press(start);
+            drag(start.cpy().add(0, -25));
+            assertEquals(175, surface.altitude, .001f);
+            assertNotNull(app.openHudScreen("hud/Screen"));
+            refresh();
+            assertEquals(150, surface.altitude, 0);
+            assertNull(field(picking, "lightValueHint"));
+            assertEquals(cursor, ctx.historyManager().getCursor());
+            app.getEditorDocumentManager().activate(scene.key());
+            refresh();
+            assertAltitude(e, 150);
+            altitude(e, -1);
+            assertNull(arrow(e));
+            altitude(e, 150);
+            var history = ctx.historyManager();
+            history.execute(new EditLightingSurfaceCommand(ctx.world(), history.historyIds(), e,
+                    SurfaceLightingComponent.Surface.GROUND));
+            hover(start);
+            assertNull(arrow(e));
+            assertNull(field(picking, "lightValueHint"));
+            history.undo();
+            refresh();
+            assertNotNull(arrow(e));
+        });
+    }
+
+    @Test
+    public void altitudeHandleFollowsResolvedAnimationAtDifferentZooms() throws Exception {
+        withFixture(() -> {
+            ctx.sceneMeta().physicsEnabled = false;
+            var ops = canvas.getEditorOps();
+            int root = ops.createGameObject(50, -20);
+            var parent = ctx.world().getMapper(TransformComponent.class).get(root);
+            parent.rotationRad = .52f;
+            parent.scaleX = parent.scaleY = 1.25f;
+            int e = ops.createAnimationSpriteInGameObject(root, "audit-clips", "Flight");
+            var layer = ctx.world().getMapper(games.pixscape.runtime.component.LayerParallaxComponent.class)
+                    .create(ctx.layerService().getLayerEntity(0));
+            layer.factorX = .2f;
+            layer.factorY = .4f;
+            refresh();
+            var surface = altitude(e, 150);
+            surface.anchorU = .24f;
+            surface.anchorV = .32f;
+            var animation = ctx.world().getMapper(games.pixscape.runtime.component.AnimationComponent.class).get(e);
+            animation.playing = false;
+            var history = ctx.historyManager();
+            var camera = canvas.getWorldDrawCtx().cam;
+            for (float zoom : new float[]{.5f, 1, 2}) {
+                camera.zoom = zoom;
+                canvas.focusCameraAt(50 + 120 * zoom, 90);
+                refresh();
+                var handle = arrow(e);
+                assertNotNull(handle);
+                float groundX = (float) field(handle, "x"), groundY = (float) field(handle, "groundY");
+                float topY = (float) field(handle, "topY");
+                assertEquals(150, topY - groundY, .001f);
+                assertEquals(32 * zoom, topY - (float) field(handle, "arrowY"), .001f);
+                int oldFrame = animation.frame;
+                animation.frame = oldFrame == 0 ? 1 : 0;
+                animation.stateTime = animation.frame / (double) animation.fps;
+                canvas.getAnimationPreviewRefresher().refreshSelectedFrame(e);
+                refresh();
+                assertNotEquals(oldFrame, animation.frame);
+                assertEquals(groundY, (float) field(arrow(e), "groundY"), .001f);
+                var start = arrowScreen(e);
+                press(start);
+                var end = start.cpy().add(-12, -20);
+                drag(end);
+                assertEquals(150 + 20 * zoom, surface.altitude, .001f);
+                assertEquals(groundX, (float) field(arrow(e), "x"), .001f);
+                assertEquals(groundY, (float) field(arrow(e), "groundY"), .001f);
+                release(end);
+                history.undo();
+                refresh();
+                assertEquals(150, surface.altitude, 0);
+            }
+            altitude(e, 1);
+            var start = arrowScreen(e);
+            press(start);
+            var end = start.cpy().add(0, -10);
+            drag(end);
+            release(end);
+            assertEquals(21, surface.altitude, .001f);
+            ctx.selectionService().selectOnly(root);
+            refresh();
+            assertNull(arrow(root));
+            ctx.selectionService().selectOnly(e);
+            refresh();
+            assertNotNull(arrow(e));
+            spatial(root);
+            refresh();
+            assertNull(arrow(e));
+            history.undo();
+            refresh();
+            assertNotNull(arrow(e));
+            spatial(e);
+            refresh();
+            assertNull(arrow(e));
+        });
+    }
+
+    @Test
+    public void altitudeHandleSharesLightHeightColorsPrecisionAndCancellation() throws Exception {
+        withFixture(() -> {
+            ctx.sceneMeta().physicsEnabled = false;
+            int point = canvas.getEditorOps().createPointLight(0, 0);
+            int cone = canvas.getEditorOps().createConeLight(0, 0);
+            var history = ctx.historyManager();
+            canvas.getWorldDrawCtx().cam.zoom = 1;
+            canvas.focusCameraAt(120, 80);
+            for (int e : new int[]{point, cone}) {
+                ctx.selectionService().selectOnly(e);
+                refresh();
+                var t = ctx.world().getMapper(TransformComponent.class).get(e);
+                var source = new Vector2();
+                invoke(picking, "computeLightRadiusAnchorWorld", new Class<?>[]{int.class, TransformComponent.class, Vector2.class},
+                        e, t, source);
+                var height = EditLightingCommand.Property.HEIGHT;
+                float initial = EditLightingCommand.read(ctx.world(), e, height);
+                var start = screen(source.cpy().add(0, -32));
+                var end = start.cpy().add(20, -40);
+                hover(start);
+                assertSame(EditorOverlayPalette.WALL_HOVER_COLOR, valueColor(e, height));
+                shift = true;
+                press(start);
+                drag(end);
+                assertSame(EditorOverlayPalette.WALL_SELECTED_COLOR, valueColor(e, height));
+                assertEquals(initial + 4, EditLightingCommand.read(ctx.world(), e, height), .001f);
+                release(end);
+                shift = false;
+                history.undo();
+                refresh();
+                assertEquals(initial, EditLightingCommand.read(ctx.world(), e, height), 0);
+                history.redo();
+                refresh();
+                assertEquals(initial + 4, EditLightingCommand.read(ctx.world(), e, height), .001f);
+                history.undo();
+                refresh();
+                var intensity = EditLightingCommand.Property.INTENSITY;
+                float oldIntensity = EditLightingCommand.read(ctx.world(), e, intensity);
+                start = screen(source.cpy().add(32, 24));
+                press(start);
+                end = start.cpy().add(20, 0);
+                drag(end);
+                assertEquals(oldIntensity + .2f, EditLightingCommand.read(ctx.world(), e, intensity), .001f);
+                escape = true;
+                refresh();
+                escape = false;
+                release(end);
+                assertEquals(oldIntensity, EditLightingCommand.read(ctx.world(), e, intensity), .001f);
+                assertSame(EditorOverlayPalette.SPATIAL_NEUTRAL_COLOR, valueColor(e, height));
+                if (e == cone) {
+                    var inclination = EditLightingCommand.Property.INCLINATION;
+                    float oldAngle = EditLightingCommand.read(ctx.world(), e, inclination);
+                    start = screen(ConeLightGizmoGeometry.inclinationArcPoint(source.x, source.y,
+                            t.rotationRad, oldAngle, 1, new Vector2()));
+                    press(start);
+                    end = start.cpy().add(0, -12);
+                    drag(end);
+                    release(end);
+                    assertNotEquals(oldAngle, EditLightingCommand.read(ctx.world(), e, inclination), .01f);
+                    history.undo();
+                    refresh();
+                    assertEquals(oldAngle, EditLightingCommand.read(ctx.world(), e, inclination), 0);
+                }
+            }
+        });
+    }
+
+    private Object valueColor(int e, EditLightingCommand.Property property) throws Exception {
+        return invoke(picking, "valueColor", new Class<?>[]{int.class, EditLightingCommand.Property.class}, e, property);
+    }
+
+    @Test
+    public void altitudeHandleMovesTheCasterAndLeavesTransformControlsUsable() throws Exception {
+        withFixture(() -> {
+            ctx.sceneMeta().physicsEnabled = false;
+            canvas.getWorldDrawCtx().cam.zoom = 1;
+            canvas.focusCameraAt(120, 80);
+            int e = canvas.getEditorOps().createStandaloneSprite("audit.png", 0, 0);
+            canvas.getEditorOps().createPointLight(-170, 140);
+            var history = ctx.historyManager();
+            var submit = ctx.world().getSystem(games.pixscape.studio.system.StudioRenderSubmitSystem.class);
+            history.execute(new games.pixscape.studio.history.commands.SetSceneLightingCommand(
+                    ctx.world(), ctx.sceneMeta(), true, submit::setLightingEnabled, null));
+            altitude(e, 150);
+            history.execute(new EditLightingCommand(ctx.world(), history.historyIds(), e,
+                    EditLightingCommand.Property.CAST, 1));
+            refresh();
+            var queue = (games.pixscape.runtime.render.FrameRenderQueue) field(canvas, "frameQueue");
+            assertEquals(1, queue.lighting.casters.size);
+            var caster = queue.lighting.casters.first();
+            float z = caster.minZ, x = caster.minX, y = caster.minY;
+            var start = arrowScreen(e);
+            press(start);
+            var end = start.cpy().add(0, -50);
+            drag(end);
+            caster = queue.lighting.casters.first();
+            assertEquals(z + 50, caster.minZ, .001f);
+            assertEquals(x, caster.minX, .001f);
+            assertEquals(y, caster.minY, .001f);
+            release(end);
+            history.undo();
+            refresh();
+            assertEquals(z, queue.lighting.casters.first().minZ, .001f);
+
+            var pose = ctx.world().getMapper(TransformComponent.class).get(e);
+            var bounds = ctx.world().getMapper(OrientedBoundsComponent.class).get(e);
+            float rotation = pose.rotationRad, scale = pose.scaleX;
+            start = screen(new Vector2(bounds.cx, bounds.cy + bounds.hy + GizmoDrawHelper.ROTATE_OFFSET_PX));
+            end = start.cpy().add(24, 0);
+            press(start);
+            drag(end);
+            release(end);
+            assertNotEquals(rotation, pose.rotationRad, .001f);
+            history.undo();
+            refresh();
+            assertEquals(rotation, pose.rotationRad, 0);
+            start = screen(new Vector2(bounds.cx + bounds.hx, bounds.cy));
+            end = start.cpy().add(24, 0);
+            press(start);
+            drag(end);
+            release(end);
+            assertNotEquals(scale, pose.scaleX, .001f);
+            history.undo();
+            refresh();
+            assertEquals(scale, pose.scaleX, 0);
+            assertAltitude(e, 150);
+        });
+    }
+
+    @Test
+    public void elevatedSpritePicksDragsConvertsAndReopensAtItsAuthoredAltitude() throws Exception {
+        withFixture(() -> {
+            ctx.sceneMeta().physicsEnabled = false;
+            int e = canvas.getEditorOps().createStandaloneSprite("audit.png", 0, 0);
+            refresh();
+            var history = ctx.historyManager();
+            var pose = ctx.world().getMapper(TransformComponent.class).get(e);
+            var bounds = ctx.world().getMapper(OrientedBoundsComponent.class).get(e);
+            float x = pose.x, y = pose.y, baseline = bounds.cy;
+            history.execute(new EditLightingCommand(ctx.world(), history.historyIds(), e,
+                    EditLightingCommand.Property.ALTITUDE, 150));
+            ctx.selectionService().clearSelection();
+            canvas.focusCameraAt(bounds.cx, baseline + 150);
+            refresh();
+            assertEquals(baseline + 150, bounds.cy, .001f);
+            assertEquals(y + 150, (float) invoke(picking, "manipulationPivotY",
+                    new Class<?>[]{int.class, TransformComponent.class}, e, pose), .001f);
+            Vector2 start = screen(new Vector2(bounds.cx, bounds.cy));
+            press(start);
+            release(start);
+            assertEquals(e, ctx.selectionService().getFirstSelectedEntityId());
+            press(start);
+            var end = start.cpy().add(23, -15);
+            drag(end);
+            release(end);
+            assertTrue(pose.x > x && pose.y > y);
+            assertEquals(baseline + 150 + pose.y - y, bounds.cy, .001f);
+            history.undo();
+            refresh();
+            assertEquals(x, pose.x, 0);
+            assertEquals(y, pose.y, 0);
+            history.execute(new EditLightingSurfaceCommand(ctx.world(), history.historyIds(), e,
+                    SurfaceLightingComponent.Surface.GROUND));
+            refresh();
+            assertEquals(baseline, bounds.cy, .001f);
+            history.execute(new EditLightingSurfaceCommand(ctx.world(), history.historyIds(), e,
+                    SurfaceLightingComponent.Surface.SPRITE));
+            refresh();
+            assertEquals(baseline + 150, bounds.cy, .001f);
+            awaitAtlas(app);
+            int stable = ctx.identityRegistry().getStableId(e);
+            app.getSceneService().saveProjectAndCurrentScene();
+            var cfg = ProjectConfig.getInstance();
+            var runtime = new FileHandle(cfg.exportRootPathDir).child(PixscapeEngine.RUNTIME_DIR_NAME);
+            RuntimeExport.validatePreviewGraphs(runtime);
+            open(app, new FileHandle(cfg.projectDirectoryPath).child("project.json"));
+            refresh();
+            var restored = app.getSceneEditorContext();
+            int id = restored.identityRegistry().findByStableId(stable);
+            assertEquals(150, restored.world().getMapper(SurfaceLightingComponent.class).get(id).altitude, 0);
+            assertEquals(baseline + 150, restored.world().getMapper(OrientedBoundsComponent.class).get(id).cy, .001f);
+        });
+    }
 
     @Test
     public void lightsNeverDrawOrPickGenericRectanglesButKeepTheirOwnControls() throws Exception {
@@ -249,7 +748,9 @@ public class CursorOverlaySelectionGlTest {
                     (proxy, method, args) -> switch (method.getName()) {
                         case "getX" -> mouseX;
                         case "getY" -> mouseY;
-                        case "isKeyPressed", "isKeyJustPressed", "isButtonPressed", "isButtonJustPressed" -> false;
+                        case "isKeyPressed" -> shift && (int) args[0] == Input.Keys.SHIFT_LEFT;
+                        case "isKeyJustPressed" -> escape && (int) args[0] == Input.Keys.ESCAPE;
+                        case "isButtonPressed", "isButtonJustPressed" -> false;
                         default -> method.invoke(original, args);
                     });
             try {

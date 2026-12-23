@@ -74,6 +74,47 @@ public class RecentProjectsServiceTest {
     }
 
     @Test
+    public void openingTheSameFileNameInAnotherDirectoryReplacesItsPath() throws Exception {
+        Path first = Files.createFile(Files.createDirectory(tempHome.resolve("first")).resolve("demo.json"));
+        Path latest = Files.createFile(Files.createDirectory(tempHome.resolve("latest")).resolve("demo.json"));
+        RecentProjectsService service = new RecentProjectsService();
+        service.addRecentProject(first.toString());
+        service.addRecentProject(projectPath("other"));
+        service.addRecentProject(latest.toString());
+        EditorSettings.load();
+
+        assertEquals(List.of(RecentProjectsService.normalize(latest.toString()), normalizedProjectPath("other")),
+                service.getRecentProjects());
+    }
+
+    @Test
+    public void savedDuplicatesKeepTheMostRecentPositionAndOrder() {
+        String first = normalizedProjectPath("first");
+        String second = normalizedProjectPath("second");
+        String oldPath = first.replace("/projects/", "/old/");
+        EditorSettings.get().recentProjectPaths.addAll(List.of(first, second, oldPath, first));
+        EditorSettings.save();
+        EditorSettings.load();
+
+        assertEquals(List.of(first, second), new RecentProjectsService().getRecentProjects());
+    }
+
+    @Test
+    public void reopeningRemovesAllOlderReferencesBeforeApplyingTheLimit() {
+        String project = normalizedProjectPath("one");
+        EditorSettings.get().recentProjectPaths.addAll(List.of(
+                project, normalizedProjectPath("two"), project, normalizedProjectPath("three"),
+                normalizedProjectPath("four")));
+        RecentProjectsService service = new RecentProjectsService();
+        service.addRecentProject(project);
+        service.addRecentProject(projectPath("five"));
+        EditorSettings.load();
+
+        assertEquals(List.of(normalizedProjectPath("five"), project, normalizedProjectPath("two"),
+                normalizedProjectPath("three"), normalizedProjectPath("four")), service.getRecentProjects());
+    }
+
+    @Test
     public void recentProjects_persistAfterReloadingSettings() {
         RecentProjectsService service = new RecentProjectsService();
         String project = projectPath("persisted");
@@ -106,7 +147,7 @@ public class RecentProjectsServiceTest {
     }
 
     private String projectPath(String name) {
-        return tempHome.resolve("projects").resolve(name).resolve("project.json").toString();
+        return tempHome.resolve("projects").resolve(name + ".json").toString();
     }
 
     private String normalizedProjectPath(String name) {

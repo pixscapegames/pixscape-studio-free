@@ -1,5 +1,7 @@
 package games.pixscape.studio.service.hud;
 
+import games.pixscape.runtime.configuration.AtlasFilter;
+import games.pixscape.studio.configuration.ProjectConfig;
 import com.badlogic.gdx.files.FileHandle;
 import com.badlogic.gdx.graphics.Color;
 import com.badlogic.gdx.graphics.Pixmap;
@@ -101,10 +103,46 @@ public final class HudAuthoringResources implements HudVisualResources, HudResou
                     }
                 });
             }
+            resources.applyFilter(ProjectConfig.getInstance().hudFilters());
             return resources;
         } catch (RuntimeException failure) {
             resources.dispose();
             throw failure;
+        }
+    }
+
+    /** Only the document's own textures and game Skin. The Studio Skin is independent. */
+    void applyFilter(AtlasFilter.Pair filter) {
+        for (Texture texture : texturesBySource.values()) {
+            filter.apply(texture);
+        }
+        filter.apply(builtInTextButtonTexture);
+        filterFont(builtInLabelFont, filter);
+        if (skin == null) {
+            return;
+        }
+        if (skin.getAtlas() != null) {
+            for (Texture page : skin.getAtlas().getTextures()) {
+                filter.apply(page);
+            }
+        }
+        var textures = skin.getAll(Texture.class);
+        if (textures != null) {
+            for (Texture texture : textures.values()) {
+                filter.apply(texture);
+            }
+        }
+        var fonts = skin.getAll(BitmapFont.class);
+        if (fonts != null) {
+            for (BitmapFont font : fonts.values()) {
+                filterFont(font, filter);
+            }
+        }
+    }
+
+    private static void filterFont(BitmapFont font, AtlasFilter.Pair filter) {
+        for (TextureRegion page : font.getRegions()) {
+            filter.apply(page.getTexture());
         }
     }
 

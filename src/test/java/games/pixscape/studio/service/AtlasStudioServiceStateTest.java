@@ -15,6 +15,9 @@ import games.pixscape.studio.service.atlas.AtlasStudioService;
 import games.pixscape.studio.system.TiledFallbackSystem;
 import games.pixscape.studio.ui.main.WorldCanvas;
 import org.junit.BeforeClass;
+import org.junit.Before;
+import org.junit.After;
+import games.pixscape.studio.configuration.ProjectConfig;
 import org.junit.Test;
 import sun.misc.Unsafe;
 
@@ -24,8 +27,23 @@ import java.nio.file.Path;
 
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.assertThrows;
 
 public class AtlasStudioServiceStateTest {
+    private ProjectConfig previous;
+
+    @Before
+    public void projectScope() throws Exception {
+        previous = ProjectConfig.getInstance();
+        ProjectConfig config = new ProjectConfig();
+        config.projectDirectoryPath = Files.createTempDirectory("atlas-request-scope").toString();
+        ProjectConfig.setInstance(config);
+    }
+
+    @After
+    public void restoreScope() {
+        ProjectConfig.setInstance(previous);
+    }
 
     @BeforeClass
     public static void ensureHeadlessApplication() {
@@ -39,27 +57,28 @@ public class AtlasStudioServiceStateTest {
     }
 
     @Test
-    public void requestAsyncPack_tracksQueuedScene_andScopedQueueVisibility() {
+    public void requestAsyncPackRejectsUnownedSceneWithoutQueuingWork() {
         AtlasStudioService service = new AtlasStudioService(null);
 
-        service.requestAsyncPack("main");
+        assertThrows(IllegalStateException.class, () -> service.requestAsyncPack("main"));
 
-        assertTrue(service.isPackRequested());
+        assertFalse(service.isPackRequested());
         assertFalse(service.isPackInProgress());
-        assertTrue(service.hasAsyncPackQueuedOrRunningFor("main"));
+        assertFalse(service.hasAsyncPackQueuedOrRunningFor("main"));
         assertFalse(service.hasAsyncPackQueuedOrRunningFor("other"));
-        assertTrue(service.hasAsyncPackQueuedOrRunningFor(null));
-        assertTrue(service.isPublicationPending("main"));
+        assertFalse(service.hasAsyncPackQueuedOrRunningFor(null));
+        assertFalse(service.isPublicationPending("main"));
+        service.disposeAsyncPack();
     }
 
     @Test
-    public void markDirty_delegatesToAsyncPackRequest() {
+    public void markDirtyAlsoRequiresARealSceneOwner() {
         AtlasStudioService service = new AtlasStudioService(null);
 
-        service.markDirty("scene-a");
-
-        assertTrue(service.isPackRequested());
-        assertTrue(service.hasAsyncPackQueuedOrRunningFor("scene-a"));
+        assertThrows(IllegalStateException.class, () -> service.markDirty("scene-a"));
+        assertFalse(service.isPackRequested());
+        assertFalse(service.hasAsyncPackQueuedOrRunningFor("scene-a"));
+        service.disposeAsyncPack();
     }
 
     @Test

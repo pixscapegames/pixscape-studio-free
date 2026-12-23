@@ -87,15 +87,7 @@ public final class AddEntityToGameObjectCommand implements Command {
         if (world.getMapper(PixscapeIdentityComponent.class).get(parent).stableId != parentStableId) {
             throw new IllegalStateException("Game Object parent stable identity changed.");
         }
-        representations.apply(false);
-        if (promoteParent) {
-            world.getMapper(GameObjectComponent.class).create(parent);
-            GameObjectHierarchyCommandSupport.apply(world.getMapper(TransformComponent.class).get(parent), afterParentLocal);
-            dirty(parent, beforeParentLocal, afterParentLocal);
-        }
-        GameObjectHierarchyMutation.applyPreparedLocalPose(world, child, parentStableId, afterLocal);
-        world.getMapper(EntityIndexComponent.class).get(child).zIndex = afterLocalZ;
-        dirty(child, beforeWorld, afterLocal);
+        apply(child, parent, false);
     }
 
     @Override
@@ -106,18 +98,35 @@ public final class AddEntityToGameObjectCommand implements Command {
         if (member == null || member.parentStableId != parentStableId) {
             throw new IllegalStateException("Game Object membership changed before attach undo.");
         }
-        representations.apply(true);
-        GameObjectHierarchyMutation.applyPreparedLocalPose(world, child, 0, beforeWorld);
+        apply(child, resolve(parentHistoryId, "parent"), true);
+    }
+
+    private void apply(int child, int parent, boolean undo) {
+        try {
+            representations.apply(undo);
+            write(child, parent, undo);
+            if (promoteParent) dirty(parent, beforeParentLocal, afterParentLocal);
+            dirty(child, beforeWorld, afterLocal);
+        } catch (RuntimeException | Error failure) {
+            write(child, parent, !undo);
+            representations.apply(!undo);
+            throw failure;
+        }
+    }
+
+    private void write(int child, int parent, boolean undo) {
+        if (promoteParent) {
+            var groups = world.getMapper(GameObjectComponent.class);
+            if (undo) groups.remove(parent);
+            else groups.create(parent);
+            GameObjectHierarchyCommandSupport.apply(world.getMapper(TransformComponent.class).get(parent),
+                    undo ? beforeParentLocal : afterParentLocal);
+        }
+        GameObjectHierarchyMutation.applyPreparedLocalPose(world, child,
+                undo ? 0 : parentStableId, undo ? beforeWorld : afterLocal);
         EntityIndexComponent index = world.getMapper(EntityIndexComponent.class).get(child);
         index.layerIndex = beforeLayer;
-        index.zIndex = beforeZ;
-        if (promoteParent) {
-            int parent = resolve(parentHistoryId, "parent");
-            world.getMapper(GameObjectComponent.class).remove(parent);
-            GameObjectHierarchyCommandSupport.apply(world.getMapper(TransformComponent.class).get(parent), beforeParentLocal);
-            dirty(parent, beforeParentLocal, afterParentLocal);
-        }
-        dirty(child, beforeWorld, afterLocal);
+        index.zIndex = undo ? beforeZ : afterLocalZ;
     }
 
     private int resolve(long historyId, String role) {

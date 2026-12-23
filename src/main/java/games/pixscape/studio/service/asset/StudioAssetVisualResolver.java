@@ -3,11 +3,9 @@ package games.pixscape.studio.service.asset;
 import com.badlogic.gdx.files.FileHandle;
 import com.badlogic.gdx.graphics.Texture;
 import com.badlogic.gdx.graphics.g2d.TextureAtlas;
-import com.badlogic.gdx.utils.Array;
 import com.badlogic.gdx.utils.IntMap;
 import com.badlogic.gdx.utils.ObjectMap;
 import games.pixscape.runtime.service.AtlasAssetBinding;
-import games.pixscape.runtime.service.AtlasRegionMetadata;
 import games.pixscape.runtime.service.AtlasRuntimeService;
 import games.pixscape.runtime.service.TextureRegistry;
 import games.pixscape.studio.asset.AssetMeta;
@@ -19,6 +17,10 @@ import games.pixscape.studio.service.StandaloneTextureCache;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.function.IntFunction;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.FileVisitOption;
 
 /**
  * Resolves a Studio {@code assetId + atlasTag} to an immutable visual view.
@@ -149,22 +151,37 @@ public final class StudioAssetVisualResolver {
             return NO_FRAME_PATHS;
         }
 
-        Array<FileHandle> pngFrames = new Array<>();
-        for (FileHandle child : directory.list()) {
-            if (child == null || child.isDirectory()) continue;
-            if ("png".equalsIgnoreCase(child.extension())) {
-                pngFrames.add(child);
-            }
+        // Files.find reuses attributes supplied by directory enumeration (notably on Windows).
+        // FileHandle.list + child.isDirectory performs another filesystem query for every frame.
+        // Depth one and FOLLOW_LINKS retain the existing flat directory/file-link semantics.
+        try (var frames = Files.find(directory.file().toPath(), 1,
+                (path, attributes) -> attributes.isRegularFile()
+                        && path.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".png"),
+                FileVisitOption.FOLLOW_LINKS)) {
+            return frames.map(path -> path.getFileName().toString())
+                    .sorted(String.CASE_INSENSITIVE_ORDER)
+                    .map(name -> projectRelativeDirectory + "/" + name)
+                    .toArray(String[]::new);
+        } catch (IOException | UncheckedIOException failure) {
+            // Match FileHandle.list's empty result for a missing or unreadable directory.
+            return NO_FRAME_PATHS;
         }
-        if (pngFrames.size == 0) return NO_FRAME_PATHS;
+    }
 
-        pngFrames.sort((left, right) ->
-                left.name().compareToIgnoreCase(right.name()));
-        String[] paths = new String[pngFrames.size];
-        for (int i = 0; i < pngFrames.size; i++) {
-            paths[i] = projectRelativeDirectory + "/" + pngFrames.get(i).name();
+    /**
+     * Shares the complete standalone frame manifest with creation, history rebind and playback.
+     * Enumerates once on a cold animation; subsequent counts are O(1), without loading textures.
+     * Metadata/source changes and the existing import/project invalidation boundaries rebuild it.
+     */
+    public int standaloneAnimationFrameCount(int assetId) {
+        if (assetId <= 0) {
+            return 0;
         }
-        return paths;
+        AssetMeta meta = assetMetaLookup.apply(assetId);
+        if (meta == null || meta.type() != AssetType.ANIMATION) {
+            return 0;
+        }
+        return standaloneEntry(assetId, meta).framePaths.length;
     }
 
     public StudioAssetVisual resolveFirst(int assetId, String atlasTag) {
@@ -244,47 +261,14 @@ public final class StudioAssetVisualResolver {
         if (visual != null) return visual;
 
         TextureAtlas.AtlasRegion region = entry.binding.regionAt(clamped);
-        if (clamped == 0) {
-            AtlasRegionMetadata metadata = entry.binding.metadata();
-            visual = new StudioAssetVisual(
-                    StudioAssetVisual.Source.ATLAS,
-                    region.getTexture(),
-                    metadata.textureHandle(),
-                    metadata.u1(),
-                    metadata.v1(),
-                    metadata.u2(),
-                    metadata.v2(),
-                    metadata.pixelWidth(),
-                    metadata.pixelHeight(),
-                    clamped
-            );
-        } else {
-            Texture texture = region.getTexture();
-            visual = new StudioAssetVisual(
-                    StudioAssetVisual.Source.ATLAS,
-                    texture,
-                    TextureRegistry.handleOf(texture),
-                    region.getU(),
-                    region.getV(),
-                    region.getU2(),
-                    region.getV2(),
-                    region.getRegionWidth(),
-                    region.getRegionHeight(),
-                    clamped
-            );
-        }
+        visual = new StudioAssetVisual(region.getTexture(), entry.binding.frameAt(clamped), clamped);
         entry.frames[clamped] = visual;
         return visual;
     }
 
     private StudioAssetVisual resolveStandaloneFrame(int assetId, int frameIndex) {
         AssetMeta meta = assetMetaLookup.apply(assetId);
-        StandaloneVisualEntry entry = standaloneByAssetId.get(assetId);
-        if (entry == null || !entry.matches(meta)) {
-            standaloneColdResolutions++;
-            entry = buildStandaloneEntry(meta);
-            standaloneByAssetId.put(assetId, entry);
-        }
+        StandaloneVisualEntry entry = standaloneEntry(assetId, meta);
 
         if (entry.type == AssetType.ANIMATION) {
             if (entry.framePaths.length == 0) return null;
@@ -298,6 +282,17 @@ public final class StudioAssetVisualResolver {
             return entry.frameVisuals[clamped];
         }
         return entry.staticVisual;
+    }
+
+    private StandaloneVisualEntry standaloneEntry(int assetId, AssetMeta meta) {
+        StandaloneVisualEntry entry = standaloneByAssetId.get(assetId);
+        if (entry == null || !entry.matches(meta)) {
+            standaloneColdResolutions++;
+            entry = buildStandaloneEntry(meta);
+            standaloneByAssetId.put(assetId, entry);
+        }
+
+        return entry;
     }
 
     private StandaloneVisualEntry buildStandaloneEntry(AssetMeta meta) {

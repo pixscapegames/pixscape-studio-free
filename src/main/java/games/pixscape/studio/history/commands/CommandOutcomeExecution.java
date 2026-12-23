@@ -8,31 +8,30 @@ public final class CommandOutcomeExecution {
     }
 
     public static boolean executeApplied(Command command) {
-        if (command instanceof OutcomeAwareCommand outcomeAware) {
-            return outcomeAware.executeOutcome() == CommandOutcome.APPLIED;
-        }
-        if (command instanceof PreExecutionNoopCommand noopCommand
-                && noopCommand.isNoop()) {
-            return false;
-        }
-        command.redo();
-        return true;
+        return apply(command, false, true) == CommandOutcome.APPLIED;
     }
 
     public static boolean undoApplied(Command command) {
-        if (command instanceof OutcomeAwareCommand outcomeAware) {
-            return outcomeAware.undoOutcome() == CommandOutcome.APPLIED;
-        }
-        command.undo();
-        return true;
+        return apply(command, true, false) == CommandOutcome.APPLIED;
     }
 
     public static boolean redoApplied(Command command) {
-        if (command instanceof OutcomeAwareCommand outcomeAware) {
-            return outcomeAware.redoOutcome() == CommandOutcome.APPLIED;
+        return apply(command, false, false) == CommandOutcome.APPLIED;
+    }
+
+    static CommandOutcome apply(Command command, boolean undo, boolean first) {
+        if (command instanceof OutcomeAwareCommand aware) {
+            return first ? aware.executeOutcome() : undo ? aware.undoOutcome() : aware.redoOutcome();
         }
-        command.redo();
-        return true;
+        if (first && command instanceof PreExecutionNoopCommand noop && noop.isNoop()) {
+            return CommandOutcome.NO_CHANGE;
+        }
+        if (undo) {
+            command.undo();
+        } else {
+            command.redo();
+        }
+        return CommandOutcome.APPLIED;
     }
 }
 

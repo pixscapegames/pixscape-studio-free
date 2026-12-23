@@ -42,7 +42,6 @@ import games.pixscape.studio.service.spatial.SpatialActorAdmission;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.BooleanSupplier;
-import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 
 /**
@@ -145,6 +144,7 @@ public final class GameObjectAssetService {
         }
         GameObjectAsset asset = createAsset(graph);
         loader.save(file, asset);
+        notifySaved(file);
     }
 
     public GameObjectAsset loadGameObjectAsset(FileHandle file) {
@@ -204,20 +204,10 @@ public final class GameObjectAssetService {
      */
     public void convertSelectionToGameObject(
             FileHandle gameObjectFile, FileHandle previewFile, String logicalAssetId) {
-        convertSelectionToGameObject(gameObjectFile, previewFile, logicalAssetId,
-                GameObjectPreviewWriter::writePlaceholder);
-    }
-
-    /**
-     * Package-visible preview writer seam keeps conversion publication testable without a native Pixmap backend.
-     */
-    void convertSelectionToGameObject(
-            FileHandle gameObjectFile, FileHandle previewFile, String logicalAssetId,
-            Consumer<FileHandle> previewWriter) {
         if (historyManager == null || identityRegistry == null || selectionService == null) {
             throw new IllegalStateException("Game Object conversion dependencies are not configured.");
         }
-        if (gameObjectFile == null || previewFile == null || previewWriter == null) {
+        if (gameObjectFile == null || previewFile == null) {
             throw new IllegalArgumentException("Game Object asset and preview paths are required.");
         }
         if (gameObjectFile.exists()) {
@@ -236,13 +226,12 @@ public final class GameObjectAssetService {
                 plan.rootOriginX, plan.rootOriginY, canonicalId);
         try {
             loader.save(gameObjectFile, asset);
-            previewWriter.accept(previewFile);
             historyManager.execute(command);
         } catch (RuntimeException | Error failure) {
-            if (previewFile.exists()) previewFile.delete();
             if (gameObjectFile.exists()) gameObjectFile.delete();
             throw failure;
         }
+        notifySaved(gameObjectFile);
     }
 
     /**
@@ -251,20 +240,10 @@ public final class GameObjectAssetService {
      */
     public void saveExistingGameObjectAsAsset(
             FileHandle gameObjectFile, FileHandle previewFile, String logicalAssetId) {
-        saveExistingGameObjectAsAsset(gameObjectFile, previewFile, logicalAssetId,
-                GameObjectPreviewWriter::writePlaceholder);
-    }
-
-    /**
-     * Package-visible writer seam keeps publication semantics testable without a native Pixmap backend.
-     */
-    void saveExistingGameObjectAsAsset(
-            FileHandle gameObjectFile, FileHandle previewFile, String logicalAssetId,
-            Consumer<FileHandle> previewWriter) {
         if (selectionService == null) {
             throw new IllegalStateException("Game Object save dependencies are not configured.");
         }
-        if (gameObjectFile == null || previewFile == null || previewWriter == null) {
+        if (gameObjectFile == null || previewFile == null) {
             throw new IllegalArgumentException("Game Object asset and preview paths are required.");
         }
         if (gameObjectFile.exists()) {
@@ -282,12 +261,15 @@ public final class GameObjectAssetService {
         }
         try {
             saveGameObject(gameObjectFile, graph);
-            previewWriter.accept(previewFile);
         } catch (RuntimeException | Error failure) {
-            if (previewFile.exists()) previewFile.delete();
             if (gameObjectFile.exists()) gameObjectFile.delete();
             throw failure;
         }
+    }
+
+    private static void notifySaved(FileHandle file) {
+        games.pixscape.studio.event.EventFlow.i().publish(
+                new games.pixscape.studio.event.EventFlow.GameObjectSaved(file));
     }
 
     /**
@@ -305,14 +287,58 @@ public final class GameObjectAssetService {
             throw new IllegalStateException(
                     "Cannot instantiate a Game Object with authored Physics while scene Physics is disabled.");
         }
+        int activeLights = activeLights(asset);
+        if (!historyManager.prepareLightCreation(activeLights,
+                () -> instantiateGameObject(file, logicalAssetId, destinationLayer, rootWorldX, rootWorldY)))
+            return EntityGraphInstantiationResult.empty();
+        return createInstance(asset, logicalAssetId, destinationLayer, rootWorldX, rootWorldY, null);
+    }
+
+    private static int activeLights(GameObjectAsset asset) {
         int activeLights = 0;
         for (var data : asset.entities)
             if (games.pixscape.runtime.render.lighting.ActiveLights.isActive(
                     data.visibility == null || data.visibility.visible, data.pointLight != null, data.pointLight != null && data.pointLight.enabled,
                     data.coneLight != null, data.coneLight != null && data.coneLight.enabled)) activeLights++;
-        if (!historyManager.prepareLightCreation(activeLights,
-                () -> instantiateGameObject(file, logicalAssetId, destinationLayer, rootWorldX, rootWorldY)))
-            return EntityGraphInstantiationResult.empty();
+        return activeLights;
+    }
+
+    public SpatialInsertion.Intent prepareInstanceInto(FileHandle file, String logicalId, int parent,
+                                                        float worldX, float worldY) {
+        String canonical = GameObjectAssetId.normalize(logicalId);
+        byte[] source = file.readBytes();
+        var asset = loader.load(file);
+        boolean physics = containsAuthoredPhysics(asset);
+        if (physics && (!scenePhysicsEnabled.getAsBoolean() || physicsService == null)) {
+            throw new IllegalArgumentException("Game Object requires scene Physics.");
+        }
+        List<EntityGraphEntry> entries = new ArrayList<>();
+        float dx = worldX;
+        float dy = worldY;
+        for (var data : topologicalOrder(asset)) {
+            if (data.sourceEntityId == asset.rootSourceEntityId) {
+                dx -= data.transform.x;
+                dy -= data.transform.y;
+            }
+            var generic = mapper.toGraphEntry(world, data).initializerFor(world);
+            if (data.physicsBody != null) generic.preparePhysicsCandidate();
+            entries.add(new EntityGraphEntry(data.sourceEntityId, data.parentSourceEntityId,
+                    data.gameObject != null, generic, data.customProperties));
+        }
+        var plan = new SpatialInsertion(world, historyManager, documentType, parent, new EntityGraph(entries),
+                dx, dy, activeLights(asset));
+        return plan.intent(() -> {
+            if (!file.exists() || !java.util.Arrays.equals(source, file.readBytes())
+                    || physics && !scenePhysicsEnabled.getAsBoolean()) {
+                throw new IllegalArgumentException("Game Object source or scene Physics changed.");
+            }
+            return createInstance(asset, canonical, plan.layer(), worldX, worldY, plan);
+        });
+    }
+
+    private EntityGraphInstantiationResult createInstance(GameObjectAsset asset, String logicalAssetId,
+                                                          int destinationLayer, float rootWorldX, float rootWorldY,
+                                                          SpatialInsertion plan) {
         String canonicalId = GameObjectAssetId.normalize(logicalAssetId);
         IntIntMap sourceToStable = new IntIntMap(asset.entities.size);
         for (GameObjectAsset.GameObjectEntityData data : asset.entities) {
@@ -320,13 +346,14 @@ public final class GameObjectAssetService {
         }
 
         List<GameObjectAsset.GameObjectEntityData> ordered = topologicalOrder(asset);
-        IntArray createdIds = new IntArray(false, ordered.size());
+        IntArray createdIds = new IntArray(false, ordered.size() + asset.joints.size);
+        createdIds.setSize(ordered.size() + asset.joints.size);
         IntIntMap sourceToCreated = new IntIntMap(ordered.size());
         IntIntMap jointToCreated = new IntIntMap(asset.joints.size);
         List<Command> commands = new ArrayList<>(ordered.size() + asset.joints.size + 2);
         for (GameObjectAsset.GameObjectEntityData data : ordered) {
-            EntityGraphEntry entry = mapper.toGraphEntry(world, data);
-            GenericEntityInitializer generic = entry.initializerFor(world);
+            GenericEntityInitializer generic = plan == null ? mapper.toGraphEntry(world, data).initializerFor(world)
+                    : plan.initializer(data.sourceEntityId);
             if (data.physicsBody != null) {
                 if (physicsService == null) {
                     throw new IllegalStateException(
@@ -338,11 +365,11 @@ public final class GameObjectAssetService {
             generic.setIdentityStableId(sourceToStable.get(data.sourceEntityId, -1));
             generic.overrideLayerIndex(destinationLayer);
             if (data.sourceEntityId == asset.rootSourceEntityId) {
-                generic.translate(rootWorldX - data.transform.x, rootWorldY - data.transform.y);
+                if (plan == null) generic.translate(rootWorldX - data.transform.x, rootWorldY - data.transform.y);
                 generic.overrideZIndex(SortKey64.MAX_Z);
             }
             int parentStableId = data.parentSourceEntityId == -1
-                    ? -1 : sourceToStable.get(data.parentSourceEntityId, -1);
+                    ? (plan == null ? -1 : plan.parentStableId()) : sourceToStable.get(data.parentSourceEntityId, -1);
             PropertySet properties = data.customProperties != null
                     ? remapProperties(data.customProperties, sourceToStable) : null;
             GameObjectAssetEntityInitializer initializer =
@@ -350,18 +377,20 @@ public final class GameObjectAssetService {
                             world, generic, data, parentStableId,
                             data.sourceEntityId == asset.rootSourceEntityId ? canonicalId : "",
                             properties);
+            int slot = commands.size();
             commands.add(new CreateEntityCommand(
                     world, historyManager.historyIds(), initializer, entityId -> {
-                createdIds.add(entityId);
-                sourceToCreated.put(data.sourceEntityId, entityId);
-                if (onCreatedEntity != null) onCreatedEntity.accept(entityId);
-            }));
+                        createdIds.set(slot, entityId);
+                        sourceToCreated.put(data.sourceEntityId, entityId);
+                        if (onCreatedEntity != null) onCreatedEntity.accept(entityId);
+                    }));
         }
         for (GameObjectAsset.GameObjectJointData data : asset.joints) {
             GenericEntityInitializer generic = jointMapper.toInitializer(world, data);
             generic.setIdentityStableId(identityRegistry.allocateStableId());
+            int slot = commands.size();
             commands.add(new CreateEntityCommand(world, historyManager.historyIds(), generic, entityId -> {
-                createdIds.add(entityId);
+                createdIds.set(slot, entityId);
                 jointToCreated.put(data.jointLocalId, entityId);
                 if (onCreatedEntity != null) onCreatedEntity.accept(entityId);
             }));
@@ -392,7 +421,9 @@ public final class GameObjectAssetService {
                 }
             });
         }
-        historyManager.execute(new CompositeCommand("Instantiate Game Object", commands));
+        var creation = new CompositeCommand("Instantiate Game Object", commands);
+        if (plan == null) historyManager.execute(creation);
+        else plan.execute(creation, commands);
         return new EntityGraphInstantiationResult(createdIds, sourceToCreated);
     }
 
@@ -899,26 +930,33 @@ public final class GameObjectAssetService {
     private static List<GameObjectAsset.GameObjectEntityData> topologicalOrder(
             GameObjectAsset asset) {
         IntMap<GameObjectAsset.GameObjectEntityData> byId = new IntMap<>();
-        for (GameObjectAsset.GameObjectEntityData data : asset.entities) {
+        IntMap<IntArray> children = new IntMap<>();
+        for (var data : asset.entities) {
             byId.put(data.sourceEntityId, data);
+            IntArray siblings = children.get(data.parentSourceEntityId);
+            if (siblings == null) {
+                siblings = new IntArray();
+                children.put(data.parentSourceEntityId, siblings);
+            }
+            siblings.add(data.sourceEntityId);
         }
         List<GameObjectAsset.GameObjectEntityData> ordered = new ArrayList<>(asset.entities.size);
-        appendChildren(asset.rootSourceEntityId, byId, asset.entities, ordered);
-        return ordered;
-    }
-
-    private static void appendChildren(
-            int sourceId, IntMap<GameObjectAsset.GameObjectEntityData> byId,
-            Array<GameObjectAsset.GameObjectEntityData> all,
-            List<GameObjectAsset.GameObjectEntityData> ordered) {
-        ordered.add(byId.get(sourceId));
-        // Recursion must not nest libGDX Array's reused iterator over the same array.
-        for (int i = 0; i < all.size; i++) {
-            GameObjectAsset.GameObjectEntityData candidate = all.get(i);
-            if (candidate.parentSourceEntityId == sourceId) {
-                appendChildren(candidate.sourceEntityId, byId, all, ordered);
+        IntArray pending = IntArray.with(asset.rootSourceEntityId);
+        while (!pending.isEmpty()) {
+            int id = pending.pop();
+            if (ordered.size() >= asset.entities.size || !byId.containsKey(id)) {
+                throw new IllegalArgumentException("Invalid Game Object hierarchy.");
             }
+            ordered.add(byId.get(id));
+            var descendants = children.get(id);
+            if (descendants == null) continue;
+            // Stack order preserves the asset's original depth-first sibling order.
+            for (int i = descendants.size - 1; i >= 0; i--) pending.add(descendants.get(i));
         }
+        if (ordered.size() != asset.entities.size) {
+            throw new IllegalArgumentException("Disconnected Game Object hierarchy.");
+        }
+        return ordered;
     }
 
     private static PropertySet remapProperties(

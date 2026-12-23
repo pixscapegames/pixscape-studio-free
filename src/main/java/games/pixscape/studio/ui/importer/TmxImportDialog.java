@@ -17,11 +17,11 @@ public final class TmxImportDialog extends StudioDialog {
 
     private final TmxImportUiSupport.TmxImportPreparation preparation;
     private final Consumer<String> onImport;
-    private final SimpleTextField sceneNameField = new SimpleTextField();
+    private final SimpleTextField mapNameField = new SimpleTextField();
     private final VisLabel inlineError = new VisLabel("");
 
     public TmxImportDialog(TmxImportUiSupport.TmxImportPreparation preparation,
-                           Consumer<String> onImport) {
+                           String scene, String layer, Consumer<String> onImport) {
         super("Import Tiled map");
         this.preparation = preparation;
         this.onImport = onImport;
@@ -29,10 +29,10 @@ public final class TmxImportDialog extends StudioDialog {
         setModal(true);
         setMovable(true);
         closeOnEscape();
-        build();
+        build(scene, layer);
     }
 
-    private void build() {
+    private void build(String destinationScene, String destinationLayer) {
         VisTable root = new VisTable();
         root.defaults().left().padBottom(5);
         root.pad(12);
@@ -40,6 +40,8 @@ public final class TmxImportDialog extends StudioDialog {
         FileHandle tmxFile = preparation.tmxFile();
         TmxScenePlan scene = preparation.plan().scene();
 
+        addRow(root, "Destination scene", destinationScene);
+        addRow(root, "Destination layer", destinationLayer);
         addRow(root, "Source", tmxFile != null ? tmxFile.name() : "(unknown)");
         addRow(root, "Orientation / projection", scene.orientation() + " / " + scene.tiledProjection());
         addRow(root, "Map size", scene.mapWidthCells() + " x " + scene.mapHeightCells() + " cells");
@@ -49,9 +51,9 @@ public final class TmxImportDialog extends StudioDialog {
         addRow(root, "Non-empty tiles", Long.toString(scene.nonEmptyTileCount()));
         addRow(root, "Required tiled cells", Long.toString(scene.requiredTiledCells()));
 
-        root.add(new VisLabel("Scene name")).padTop(8).padRight(12);
-        sceneNameField.setText(preparation.proposedSceneName());
-        root.add(sceneNameField).width(320).growX().row();
+        root.add(new VisLabel("Map name")).padTop(8).padRight(12);
+        mapNameField.setText(preparation.proposedMapName());
+        root.add(mapNameField).width(320).growX().row();
 
         inlineError.setColor(1f, 0.35f, 0.35f, 1f);
         inlineError.setVisible(false);
@@ -90,9 +92,9 @@ public final class TmxImportDialog extends StudioDialog {
     }
 
     private void importRequested() {
-        final String sceneName;
+        final String mapName;
         try {
-            sceneName = TmxImportUiSupport.resolveSceneName(preparation.proposedSceneName(), sceneNameField.getText());
+            mapName = TmxImportUiSupport.resolveMapName(preparation.proposedMapName(), mapNameField.getText());
         } catch (IllegalArgumentException ex) {
             inlineError.setText(ex.getMessage());
             inlineError.setVisible(true);
@@ -101,7 +103,7 @@ public final class TmxImportDialog extends StudioDialog {
 
         hide();
         if (onImport != null) {
-            onImport.accept(sceneName);
+            onImport.accept(mapName);
         }
     }
 }

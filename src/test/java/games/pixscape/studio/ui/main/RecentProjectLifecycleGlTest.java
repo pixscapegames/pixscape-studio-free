@@ -14,6 +14,9 @@ import com.badlogic.gdx.scenes.scene2d.ui.TextButton;
 import com.badlogic.gdx.scenes.scene2d.ui.Window;
 import com.badlogic.gdx.scenes.scene2d.utils.ChangeListener;
 import com.badlogic.gdx.utils.Array;
+import games.pixscape.runtime.particle.MissingParticleAtlasRegionException;
+import games.pixscape.runtime.particle.ParticleEmitter;
+import games.pixscape.runtime.service.AtlasRuntimeService;
 import games.pixscape.runtime.system.RenderParticleSyncSystem;
 import games.pixscape.studio.asset.AnimationAssetMeta;
 import games.pixscape.studio.asset.AssetMeta;
@@ -42,6 +45,87 @@ import static org.junit.Assume.assumeTrue;
  * Real desktop UI and project lifecycle, isolated from the user's projects and settings.
  */
 public class RecentProjectLifecycleGlTest {
+    @Test
+    public void dockSizesSurviveProjectSwitchAndNarrowStudioViewport() throws Exception {
+        withStudio((studio, root) -> {
+            var shell = (com.badlogic.gdx.scenes.scene2d.ui.Table) field(studio, "root");
+            var docks = studio.getDockManager();
+            float left = studio.getItemTreePanel().getParent().getWidth();
+            float right = inspector(studio).getParent().getWidth();
+            float assets = studio.getAssetsPanel().getParent().getHeight();
+            for (String name : new String[]{"First", "Second"}) {
+                openProject(studio.getSceneService(), project(studio, root.child(name), name));
+                studio.render();
+                studio.resize(550, 340);
+                shell.validate();
+                assertEquals(550, docks.getRoot().getWidth(), 0);
+                assertTrue(docks.getCenterStack().getWidth() > 0);
+                studio.resize(1000, 700);
+                shell.validate();
+                assertEquals(left, studio.getItemTreePanel().getParent().getWidth(), 0);
+                assertEquals(right, inspector(studio).getParent().getWidth(), 0);
+                assertEquals(assets, studio.getAssetsPanel().getParent().getHeight(), 0);
+            }
+        });
+    }
+
+    @Test
+    public void switchingProjectsPreparesParticlesOnlyWithTheIncomingAtlas() throws Exception {
+        withStudio((studio, root) -> {
+            FileHandle first = particleProject(studio, root.child("first"), "First", "leaf");
+            FileHandle next = particleProject(studio, root.child("next"), "Next", "circle");
+            var service = studio.getSceneService();
+            var atlas = studio.getCanvas().getAtlasService();
+            openProject(service, first);
+            assertNotNull(atlas.getAtlas("scene1").createSprite("leaf"));
+            service.markCurrentSceneSaveRequired();
+            openRecentAndAnswerNo(studio, next);
+            assertEquals("Next", ProjectConfig.getInstance().projectTitle);
+            assertNotNull(atlas.getAtlas("scene1").createSprite("circle"));
+            assertNull(atlas.getAtlas("scene1").findRegion("leaf"));
+
+            openProject(service, first);
+            assertNotNull(atlas.getAtlas("scene1").createSprite("leaf"));
+            assertNull(atlas.getAtlas("scene1").findRegion("circle"));
+        });
+    }
+
+    @Test
+    public void projectWithoutAtlasCannotInheritAPublicationOrPendingPack() throws Exception {
+        withStudio((studio, root) -> {
+            FileHandle first = particleProject(studio, root.child("first"), "First", "leaf");
+            FileHandle empty = project(studio, root.child("empty"), "Empty");
+            var service = studio.getSceneService();
+            var atlas = studio.getCanvas().getAtlasService();
+            openProject(service, first);
+            var previousPage = atlas.getAtlas("scene1").getTextures().first();
+            atlas.requestAsyncPack("scene1");
+            assertTrue(atlas.hasAsyncPackQueuedOrRunningFor("scene1"));
+
+            openProject(service, empty);
+            assertFalse(atlas.hasAsyncPackQueuedOrRunningFor("scene1"));
+            assertFalse(atlas.isPublicationPending("scene1"));
+            assertNull(atlas.getAtlas("scene1"));
+            assertEquals(0, previousPage.getTextureObjectHandle());
+            assertEquals(0, studio.getSceneEditorContext().atlasSynchronizationCount());
+        });
+    }
+
+    @Test
+    public void missingParticleRegionStillRejectsTheIncomingProject() throws Exception {
+        withStudio((studio, root) -> {
+            FileHandle broken = particleProject(studio, root.child("broken"), "Broken", "circle");
+            FileHandle descriptor = broken.parent().child("atlases/scene1.atlas");
+            descriptor.writeString(descriptor.readString().replace("circle", "other"), false);
+            Throwable cause = studio.getSceneService().tryOpenProject(broken, "test").orElseThrow().cause();
+            while (cause.getCause() != null) {
+                cause = cause.getCause();
+            }
+            assertTrue(cause.toString(), cause instanceof MissingParticleAtlasRegionException);
+            assertNull(studio.getCanvas().getAtlasService().getAtlas("scene1"));
+        });
+    }
+
     @Test
     public void startupAndAssetDeselectionNeedNoProjectOrCatalog() throws Exception {
         withStudio((studio, root) -> {
@@ -327,6 +411,34 @@ public class RecentProjectLifecycleGlTest {
         }
     }
 
+    private static FileHandle particleProject(StudioApplicationAdapter studio, FileHandle dir,
+                                              String name, String region) throws Exception {
+        FileHandle file = project(studio, dir, name);
+        dir.child("atlases").mkdirs();
+        int size = AtlasRuntimeService.fixedLayerSize();
+        Pixmap page = new Pixmap(size, size, Pixmap.Format.RGBA8888);
+        try {
+            page.setColor(1, 1, 1, 1);
+            page.fillRectangle(0, 0, 2, 2);
+            PixmapIO.writePNG(dir.child("atlases/scene1.png"), page);
+        } finally {
+            page.dispose();
+        }
+        dir.child("atlases/scene1.atlas").writeString("scene1.png\nsize:" + size + "," + size
+                + "\n" + region + "\nbounds:0,0,2,2\n", false);
+        ParticleEmitter emitter = new ParticleEmitter();
+        emitter.setName("spark");
+        emitter.setMaxParticleCount(1);
+        emitter.setImagePaths(Array.with(region + ".png"));
+        try (var writer = dir.child("orig/effects/spark.p").writer(false)) {
+            emitter.save(writer);
+        }
+        ProjectConfig cfg = ProjectConfig.ProjectIO.loadProject(file);
+        cfg.getCurrentSceneMeta().runtimeAvailability.particleEffectPaths.add("spark.p");
+        ProjectConfig.ProjectIO.saveProject(cfg, file);
+        return file;
+    }
+
     private static FileHandle project(StudioApplicationAdapter studio, FileHandle dir, String name) {
         ProjectConfig cfg = new ProjectConfig();
         cfg.projectDirectoryPath = dir.path();
@@ -368,20 +480,59 @@ public class RecentProjectLifecycleGlTest {
     }
 
     private static void openRecentAndAnswerNo(StudioApplicationAdapter studio, FileHandle project) throws Exception {
-        var open = TopMenuBar.class.getDeclaredMethod("openRecentProject", String.class);
-        open.setAccessible(true);
-        open.invoke(field(studio, "topMenuBar"), project.path());
-        Dialog confirmation = (Dialog) dialog(studio, "Unsaved changes");
-        assertNotNull(confirmation);
-        for (Actor actor : confirmation.getButtonTable().getChildren()) {
-            if (actor instanceof TextButton button && "No".contentEquals(button.getText())) {
-                button.fire(new ChangeListener.ChangeEvent());
-                confirmation.remove();
-                EventFlow.i().flush();
-                return;
+        var originalApp = Gdx.app;
+        var callbacks = new java.util.concurrent.ConcurrentLinkedQueue<Runnable>();
+        var executorField = SceneService.class.getDeclaredField("projectOpenExecutor");
+        executorField.setAccessible(true);
+        Object previousExecutor = executorField.get(studio.getSceneService());
+        // These lifecycle assertions control scheduling; StudioProjectOpeningGlTest covers real worker/frame interleaving.
+        var executor = new java.util.concurrent.AbstractExecutorService() {
+            public void execute(Runnable action) { action.run(); }
+            public void shutdown() { }
+            public java.util.List<Runnable> shutdownNow() { return java.util.List.of(); }
+            public boolean isShutdown() { return false; }
+            public boolean isTerminated() { return false; }
+            public boolean awaitTermination(long timeout, java.util.concurrent.TimeUnit unit) { return true; }
+        };
+        executorField.set(studio.getSceneService(), executor);
+        Gdx.app = (com.badlogic.gdx.Application) java.lang.reflect.Proxy.newProxyInstance(
+                com.badlogic.gdx.Application.class.getClassLoader(), new Class<?>[]{com.badlogic.gdx.Application.class},
+                (proxy, method, arguments) -> {
+                    if (method.getName().equals("postRunnable")) {
+                        callbacks.add((Runnable) arguments[0]);
+                        return null;
+                    }
+                    return method.invoke(originalApp, arguments);
+                });
+        try {
+            var open = TopMenuBar.class.getDeclaredMethod("openRecentProject", String.class);
+            open.setAccessible(true);
+            open.invoke(field(studio, "topMenuBar"), project.path());
+            Dialog confirmation = (Dialog) dialog(studio, "Unsaved changes");
+            assertNotNull(confirmation);
+            boolean answered = false;
+            for (Actor actor : confirmation.getButtonTable().getChildren()) {
+                if (actor instanceof TextButton button && "No".contentEquals(button.getText())) {
+                    button.fire(new ChangeListener.ChangeEvent());
+                    confirmation.remove();
+                    answered = true;
+                    break;
+                }
             }
+            assertTrue("No button not found", answered);
+            for (int frame = 0; frame < 100 && studio.getSceneService().isOpeningProject(); frame++) {
+                studio.render();
+                int pending = callbacks.size();
+                for (int i = 0; i < pending; i++) {
+                    callbacks.remove().run();
+                }
+            }
+            assertFalse(studio.getSceneService().isOpeningProject());
+            EventFlow.i().flush();
+        } finally {
+            Gdx.app = originalApp;
+            executorField.set(studio.getSceneService(), previousExecutor);
         }
-        fail("No button not found");
     }
 
     private static Window dialog(StudioApplicationAdapter studio, String title) {

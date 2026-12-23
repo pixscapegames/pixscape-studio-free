@@ -105,9 +105,7 @@ public final class ActorSpatialRectangleCanvasEditor extends Actor {
                 if (handle >= 1 && handle <= 3) {
                     var d = canvas.getDynamicEntityState();
                     int slot = d.renderSlotForEntity(entity);
-                    dragGeometry.update(before, d.x1[slot], d.y1[slot], d.x2[slot], d.y2[slot],
-                            d.x3[slot], d.y3[slot], d.x4[slot], d.y4[slot],
-                            d.u1[slot] > d.u2[slot], d.v1[slot] > d.v2[slot]);
+                    d.updateActorSpatialGeometry(slot, before, dragGeometry);
                     float u = before.x + before.width * (handle == 2 ? 1f : .5f);
                     float v = before.y + before.height * (handle == 3 ? 1f : .5f);
                     dragTriangle = dragGeometry.triangleAt(u, v);
@@ -238,7 +236,7 @@ public final class ActorSpatialRectangleCanvasEditor extends Actor {
             return false;
         }
         var h = spatial(ctx, e);
-        current = h == null || h.rectangles == null ? null : h.rectangles.get(asset(ctx, e), clip(ctx, e));
+        current = h == null || h.rectangles == null ? null : h.rectangles.resolve(asset(ctx, e), clip(ctx, e));
         var d = canvas.getDynamicEntityState();
         int slot = d == null ? -1 : d.renderSlotForEntity(e);
         visual = !inspectingFootprint(ctx) && current != null && slot >= 0 && d.visible[slot] && d.enabled[slot]

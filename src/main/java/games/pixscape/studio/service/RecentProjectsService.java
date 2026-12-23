@@ -2,37 +2,41 @@ package games.pixscape.studio.service;
 
 import games.pixscape.studio.configuration.EditorSettings;
 
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 
 public final class RecentProjectsService {
     public static final int MAX_RECENT_PROJECTS = 5;
 
     public List<String> getRecentProjects() {
-        ensureList();
-        return Collections.unmodifiableList(new ArrayList<>(EditorSettings.get().recentProjectPaths));
+        ArrayList<String> projects = ensureList();
+        keepMostRecentByName(projects);
+        return List.copyOf(projects);
     }
 
     public void addRecentProject(String path) {
         String normalized = normalize(path);
-        if (normalized.isBlank()) return;
+        if (normalized.isBlank()) {
+            return;
+        }
 
         ArrayList<String> projects = ensureList();
-        projects.remove(normalized);
         projects.add(0, normalized);
-        while (projects.size() > MAX_RECENT_PROJECTS) {
-            projects.remove(projects.size() - 1);
-        }
+        keepMostRecentByName(projects);
         EditorSettings.save();
     }
 
     public void removeRecentProject(String path) {
         String normalized = normalize(path);
-        if (normalized.isBlank()) return;
+        if (normalized.isBlank()) {
+            return;
+        }
 
         ArrayList<String> projects = ensureList();
+        keepMostRecentByName(projects);
         if (projects.remove(normalized)) {
             EditorSettings.save();
         }
@@ -50,6 +54,22 @@ public final class RecentProjectsService {
         String trimmed = path.trim();
         if (trimmed.isEmpty()) return "";
         return Path.of(trimmed).toAbsolutePath().normalize().toString().replace('\\', '/');
+    }
+
+    // Paths are newest first. Keep the full path of the first occurrence of each menu name.
+    private static void keepMostRecentByName(ArrayList<String> projects) {
+        var names = new HashSet<Path>();
+        projects.removeIf(path -> {
+            if (names.size() >= MAX_RECENT_PROJECTS || path == null || path.isBlank()) {
+                return true;
+            }
+            try {
+                Path name = Path.of(path).getFileName();
+                return name == null || !names.add(name);
+            } catch (InvalidPathException invalid) {
+                return true;
+            }
+        });
     }
 
     private ArrayList<String> ensureList() {

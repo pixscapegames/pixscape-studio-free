@@ -308,6 +308,24 @@ public final class AssetMetaDatabase implements Json.Serializable {
         nextId = Math.max(nextId, allocatedThrough);
     }
 
+    /** Publish only new resources. Existing inspector and history references must remain live. */
+    public void appendImportedAssets(AssetMetaDatabase candidate) {
+        Array<AssetMeta> combined = new Array<>(assets);
+        for (int i = assets.size; i < candidate.size(); i++) {
+            combined.add(candidate.assetAt(i));
+        }
+        var indexes = buildValidatedIndexes(combined);
+        assets.clear();
+        assets.addAll(combined);
+        nextId = Math.max(nextId, candidate.nextId());
+        publishIndexes(indexes);
+    }
+
+    public void rollbackAppendedAssets(int previousSize) {
+        assets.truncate(previousSize);
+        publishIndexes(buildValidatedIndexes(assets));
+    }
+
     private static AssetMeta copyAsset(AssetMeta source) {
         AssetMeta copy = newMeta(
                 source.id(),
@@ -442,7 +460,6 @@ public final class AssetMetaDatabase implements Json.Serializable {
 
     private static final AssetMetaJsonSerializer ASSET_META_SERIALIZER =
             new AssetMetaJsonSerializer();
-    private static final Json JSON = buildJson();
 
     private static Json buildJson() {
         Json json = new Json();
@@ -503,7 +520,8 @@ public final class AssetMetaDatabase implements Json.Serializable {
         if (file == null || !file.exists()) {
             return new AssetMetaDatabase();
         }
-        AssetMetaDatabase db = JSON.fromJson(AssetMetaDatabase.class, file);
+        games.pixscape.studio.service.StartupDiagnostics.count("assets-registry-read");
+        AssetMetaDatabase db = buildJson().fromJson(AssetMetaDatabase.class, file);
         return db != null ? db : new AssetMetaDatabase();
     }
 
@@ -511,11 +529,11 @@ public final class AssetMetaDatabase implements Json.Serializable {
      * Canonical metadata-only snapshot for background jobs; capture on the editor thread.
      */
     public String toSnapshotJson() {
-        return JSON.toJson(this);
+        return buildJson().toJson(this);
     }
 
     public static AssetMetaDatabase fromSnapshotJson(String content) {
-        return JSON.fromJson(AssetMetaDatabase.class, content);
+        return buildJson().fromJson(AssetMetaDatabase.class, content);
     }
 
     public void save(FileHandle file) {
@@ -525,7 +543,7 @@ public final class AssetMetaDatabase implements Json.Serializable {
         normalizeAssetDefaults();
         verifyInternalState();
 
-        String text = JSON.prettyPrint(this);
+        String text = buildJson().prettyPrint(this);
         byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
         StudioIO.writeAtomic(file, out -> out.write(bytes));
     }
@@ -1050,6 +1068,10 @@ public final class AssetMetaDatabase implements Json.Serializable {
                     json.writeValue("start", clip.start);
                     json.writeValue("end", clip.end);
                     json.writeValue("flipX", clip.flipX);
+                    if (clip.anchorX != null) {
+                        json.writeValue("anchorX", clip.anchorX);
+                        json.writeValue("anchorY", clip.anchorY);
+                    }
                     json.writeObjectEnd();
                 }
             }
@@ -1073,6 +1095,8 @@ public final class AssetMetaDatabase implements Json.Serializable {
                         child.getInt("end", 0)
                 );
                 clip.flipX = child.getBoolean("flipX", false);
+                clip.anchorX = child.has("anchorX") ? child.getFloat("anchorX") : null;
+                clip.anchorY = child.has("anchorY") ? child.getFloat("anchorY") : null;
                 clips.put(name, clip);
             }
             return clips;

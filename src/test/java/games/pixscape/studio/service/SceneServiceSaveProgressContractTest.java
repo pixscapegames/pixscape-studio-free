@@ -18,7 +18,7 @@ public class SceneServiceSaveProgressContractTest {
 
         assertTrue(methodBody.contains("\"Preparing save...\""));
         assertTrue(methodBody.contains("\"Saving project file...\""));
-        assertTrue(methodBody.contains("\"Repacking atlas...\""));
+        assertTrue(methodBody.contains("\"Checking atlas inputs...\""));
         assertTrue(methodBody.contains("\"Rebuilding tiled sparse data...\""));
         assertTrue(methodBody.contains("\"Saving scene...\""));
         assertTrue(methodBody.contains("\"Saving tiled animations...\""));
@@ -42,7 +42,8 @@ public class SceneServiceSaveProgressContractTest {
         assertTrue(methodBody(source, "public void saveSceneDocumentWithProgress(").contains("saveSceneDocumentsWithProgress(app.getUiStage(), List.of(document), onSuccess, onError)"));
         assertTrue(methodBody(source, "public void saveAllDirtyScenesWithProgress(").contains("saveSceneDocumentsWithProgress(uiStage, dirty, onSuccess, onError)"));
         String batch = methodBody(source, "private void saveSceneDocumentsWithProgress(");
-        assertTrue(batch.contains("() -> saveSceneDocument(document)"));
+        assertTrue(batch.contains("saveSceneDocument(document,"));
+        assertTrue(methodBody(source, "private void saveSceneDocument(").contains("maybeRepackAtlasAsync("));
         assertTrue(batch.contains("runSaveSteps(uiStage, steps,"));
         assertTrue(batch.contains("\"Finalizing...\""));
     }
@@ -53,7 +54,7 @@ public class SceneServiceSaveProgressContractTest {
         String saveBody = methodBody(source, "public void saveProjectAndCurrentSceneWithProgress(");
         String waitBody = methodBody(source, "private void waitForAsyncPackCompletion(");
 
-        assertTrue(saveBody.contains("(progress, next, fail) -> maybeRepackAtlasAsync(plan, progress, next, fail)"));
+        assertTrue(saveBody.contains("maybeRepackAtlasAsync(plan, progress, next, fail)"));
         assertTrue(waitBody.contains("catch (Throwable t)"));
         assertTrue(waitBody.contains("onError.accept(t)"));
     }
@@ -66,66 +67,40 @@ public class SceneServiceSaveProgressContractTest {
 
         assertTrue(methodBody.contains("exportRuntime(plan.cfg(), plan.studioDir())"));
         assertFalse(methodBody.contains("exportRuntimeBestEffort(plan.cfg(), plan.studioDir())"));
-        assertTrue(fallbackBody.contains("exportRuntime(plan.cfg(), plan.studioDir())"));
+        assertTrue(fallbackBody.contains("persistAndExport(plan)"));
+        assertTrue(methodBody(source, "private void persistAndExport(")
+                .contains("exportRuntime(plan.cfg(), plan.studioDir())"));
         assertFalse(fallbackBody.contains("exportRuntimeBestEffort(plan.cfg(), plan.studioDir())"));
     }
 
     @Test
-    public void tmxImportProgress_declaresRealMonotonicPhasesAndActivatesAfterPersistence() throws Exception {
+    public void tmxImportProgress_validatesAndCommitsBeforeCompletion() throws Exception {
         String source = readSceneServiceSource();
-        String methodBody = methodBody(source, "public void importTmxAsNewSceneWithProgress(");
-        String[] expectedSteps = {
-                "0.00f, \"Preparing import...\"",
-                "0.08f, \"Reading and validating Tiled map...\"",
-                "0.18f, \"Creating imported scene...\"",
-                "0.30f, \"Importing tilesets and images...\"",
-                "0.62f, \"Creating layers and tiles...\"",
-                "0.82f, \"Updating scene atlas...\"",
-                "0.94f, \"Saving project metadata...\"",
-                "0.98f, \"Opening imported scene...\"",
-                "1.00f, \"Import complete\""
-        };
-
-        int previous = -1;
-        for (String expectedStep : expectedSteps) {
-            int index = methodBody.indexOf(expectedStep);
-            assertTrue("Missing progress step: " + expectedStep, index > previous);
-            previous = index;
-        }
-        assertTrue(methodBody.indexOf("context.session.persistAndFinish()")
-                < methodBody.indexOf("activateImportedTmxScene("));
-        assertTrue(methodBody.indexOf("activateImportedTmxScene(")
-                < methodBody.indexOf("1.00f, \"Import complete\""));
-        assertTrue(methodBody.contains("new SaveProgressRunner("));
-        assertTrue(methodBody.contains("\"Importing Tiled map\""));
-        assertTrue(methodBody.contains("() -> context.terminal"));
+        String progress = methodBody(source, "public void importTmxIntoLayerWithProgress(");
+        int check = progress.indexOf("0.10f,");
+        int insert = progress.indexOf("0.35f,");
+        int complete = progress.indexOf("1.00f,");
+        assertTrue(check >= 0 && insert > check && complete > insert);
+        assertTrue(progress.contains("new SaveProgressRunner("));
+        assertTrue(progress.contains("target.validate(app)"));
+        assertTrue(progress.contains("importTmxIntoLayer(target, plan, mapName)"));
+        assertFalse(progress.contains("saveCurrentSceneOnly("));
+        assertFalse(progress.contains("activateImportedTmxScene("));
+        String body = methodBody(source, "public void importTmxIntoLayer(");
+        assertTrue(body.contains("try (var assets = new TmxProjectAssets("));
+        assertTrue(body.indexOf("target.validate(app)") < body.indexOf("assets.publish()"));
+        assertTrue(body.indexOf("assets.publish()") < body.indexOf("historyManager().execute("));
+        assertTrue(body.indexOf("historyManager().execute(") < body.indexOf("assets.commit()"));
+        assertFalse(body.contains("saveCurrentSceneOnly("));
     }
 
     @Test
-    public void tmxImportProgress_preservesRollbackAndActivationRecoveryBoundaries() throws Exception {
-        String source = readSceneServiceSource();
-        String progressBody = methodBody(source, "public void importTmxAsNewSceneWithProgress(");
-        String phaseBody = methodBody(source, "private SaveProgressRunner.Step tmxImportStep(");
-
-        assertTrue(progressBody.contains("recoverTmxImportActivationFailure("));
-        assertTrue(progressBody.contains("restorePreviousSceneAfterTmxActivationFailure("));
-        assertTrue(phaseBody.contains("context.session.rollback(failure)"));
-        assertTrue(phaseBody.contains("context.terminal = true;"));
-        assertTrue(phaseBody.contains("fail.accept(failure);"));
-    }
-
-    @Test
-    public void tmxImportAssumesCallerAlreadyResolvedCurrentSceneSaveDecision() throws Exception {
-        String source = readSceneServiceSource();
-        String synchronousBody = methodBody(source, "public TmxSceneImportResult importTmxAsNewScene(");
-        String progressBody = methodBody(source, "public void importTmxAsNewSceneWithProgress(");
-
-        assertFalse(synchronousBody.contains("requiresSaveBeforeLeavingCurrentScene()"));
-        assertFalse(synchronousBody.contains("saveCurrentSceneOnly("));
-        assertTrue(progressBody.contains("context.previousSceneName = context.cfg.getCurrentSceneName()"));
-        assertFalse(progressBody.contains("requiresSaveBeforeLeavingCurrentScene()"));
-        assertFalse(progressBody.contains("saveCurrentSceneOnly("));
-        assertFalse(progressBody.contains("\"Saving current scene and repacking atlas...\""));
+    public void internalNewSceneImport_preservesActivationRecovery() throws Exception {
+        String body = methodBody(readSceneServiceSource(), "public TmxSceneImportResult importTmxAsNewScene(");
+        assertTrue(body.contains("recoverTmxImportActivationFailure("));
+        assertTrue(body.contains("restorePreviousSceneAfterTmxActivationFailure("));
+        assertFalse(body.contains("requiresSaveBeforeLeavingCurrentScene()"));
+        assertFalse(body.contains("saveCurrentSceneOnly("));
     }
 
     private static String readSceneServiceSource() throws Exception {

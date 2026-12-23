@@ -24,66 +24,57 @@ public class TopMenuBarTmxImportContractTest {
     }
 
     @Test
-    public void tmxImportUi_preflightsThenCallsSceneServiceForNewSceneImport() throws Exception {
+    public void tmxImportUi_preflightsThenCallsSceneServiceForActiveLayerImport() throws Exception {
         String source = topMenuBarSource();
 
         String chooserBody = methodBody(source, "private void openTmxImportChooser()");
         assertTrue(chooserBody.contains("new StudioFileChooser(studioProjectDirectoryOrDefault(), FileChooser.Mode.OPEN)"));
         assertTrue(chooserBody.contains("FileChooser.SelectionMode.FILES"));
         assertTrue(chooserBody.contains("typeFilter.addRule(\"Tiled map (*.tmx)\", \"tmx\");"));
-        assertTrue(chooserBody.contains("prepareTmxImport(file);"));
+        assertTrue(chooserBody.contains("prepareTmxImport(file, null, target);"));
 
-        assertTrue(methodBody(source, "private void prepareTmxImport(FileHandle file)")
-                .contains("prepareTmxImport(file, null)"));
-        String prepareBody = methodBody(source, "private void prepareTmxImport(FileHandle file, FileHandle tiledProject)");
+        assertTrue(chooserBody.contains("sceneService.captureTmxDestination()"));
+        String prepareBody = methodBody(source, "private void prepareTmxImport(");
         assertTrue(prepareBody.contains("TMX_PROJECT_REQUIRED"));
         assertTrue(prepareBody.contains("TiledProjectChooser.show("));
-        assertTrue(prepareBody.contains("project -> prepareTmxImport(file, project)"));
+        assertTrue(prepareBody.contains("project -> prepareTmxImport(file, project, target)"));
         assertTrue(prepareBody.contains("TmxImportUiSupport.prepare(file, tiledProject)"));
         assertTrue(prepareBody.contains("!preparation.planResult().hasPlan() || preparation.hasBlockingDiagnostics()"));
         assertTrue(prepareBody.contains("TmxImportUiSupport.formatDiagnostics(preparation.diagnostics())"));
         assertTrue(prepareBody.contains("TmxImportMessageDialog.show("));
         assertTrue(prepareBody.contains("new TmxImportDialog("));
-        assertTrue(prepareBody.contains("sceneName -> importTmxAsNewScene(file, sceneName, tiledProject)"));
+        assertTrue(prepareBody.contains("mapName -> startTmxImport(preparation, mapName, target)"));
         assertFalse(prepareBody.contains("runAfterCurrentSceneSaveDecision("));
-
-        String importBody = methodBody(source, "private void importTmxAsNewScene(FileHandle file, String sceneName, FileHandle tiledProject)");
-        assertTrue(importBody.contains("app.runAfterCurrentSceneSaveDecision("));
-        assertTrue(importBody.contains("() -> startTmxImport(file, sceneName, tiledProject)"));
-        assertTrue(importBody.contains("\"Save failed\""));
-        assertFalse(importBody.contains("sceneService.importTmxAsNewSceneWithProgress("));
-
-        String startBody = methodBody(source, "private void startTmxImport(FileHandle file, String sceneName, FileHandle tiledProject)");
-        assertTrue(startBody.contains("sceneService.importTmxAsNewSceneWithProgress("));
-        assertTrue(startBody.contains("new TmxSceneImportRequest(file, sceneName, true, tiledProject)"));
-        assertTrue(startBody.contains("result -> showTmxImportResult(result)"));
-        assertTrue(startBody.contains("failure -> showTmxImportFailure(file, failure)"));
-        assertFalse(startBody.contains("sceneService.importTmxAsNewScene("));
-
-        String resultBody = methodBody(source, "private void showTmxImportResult(TmxSceneImportResult result)");
-        assertTrue(resultBody.contains("TmxImportUiSupport.formatSuccessMessage(result)"));
-        assertTrue(resultBody.contains("TmxImportUiSupport.formatFailureMessage(result)"));
-        assertTrue(resultBody.contains("TmxImportMessageDialog.show("));
+        String startBody = methodBody(source, "private void startTmxImport(");
+        assertTrue(startBody.contains("sceneService.importTmxIntoLayerWithProgress("));
+        assertTrue(startBody.contains("target, preparation.plan(), mapName"));
+        assertTrue(startBody.contains("failure -> showTmxImportFailure("));
+        assertTrue(startBody.contains("TmxImportUiSupport.formatSuccessMessage("));
+        assertFalse(source.contains("importTmxAsNewScene"));
+        assertFalse(startBody.contains("runAfterCurrentSceneSaveDecision("));
         assertFalse(source.contains("new TmxSceneImportService("));
     }
 
     @Test
-    public void tmxImportDialog_isModalSummaryWithEditableSceneName() throws Exception {
+    public void tmxImportDialog_isModalSummaryWithEditableMapName() throws Exception {
         String source = Files.readString(
                 Path.of("src/main/java/games/pixscape/studio/ui/importer/TmxImportDialog.java"),
                 StandardCharsets.UTF_8
         );
 
         assertTrue(source.contains("setModal(true);"));
-        assertTrue(source.contains("private final SimpleTextField sceneNameField"));
+        assertTrue(source.contains("Destination scene"));
+        assertTrue(source.contains("Destination layer"));
+        assertTrue(source.contains("Map name"));
+        assertTrue(source.contains("private final SimpleTextField mapNameField"));
         assertTrue(source.contains("addRow(root, \"Source\""));
         assertTrue(source.contains("addRow(root, \"Orientation / projection\""));
         assertTrue(source.contains("addRow(root, \"Map size\""));
         assertTrue(source.contains("addRow(root, \"Tile layers\""));
-        assertTrue(source.contains("sceneNameField.setText(preparation.proposedSceneName());"));
-        assertTrue(source.contains("TmxImportUiSupport.resolveSceneName("));
-        assertTrue(source.contains("onImport.accept(sceneName);"));
-        assertTrue(source.indexOf("hide();") < source.indexOf("onImport.accept(sceneName);"));
+        assertTrue(source.contains("mapNameField.setText(preparation.proposedMapName());"));
+        assertTrue(source.contains("TmxImportUiSupport.resolveMapName("));
+        assertTrue(source.contains("onImport.accept(mapName);"));
+        assertTrue(source.indexOf("hide();") < source.indexOf("onImport.accept(mapName);"));
     }
 
     @Test

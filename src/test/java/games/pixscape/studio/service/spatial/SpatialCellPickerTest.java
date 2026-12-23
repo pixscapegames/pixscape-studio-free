@@ -131,7 +131,7 @@ public class SpatialCellPickerTest {
                                        float pointerY,
                                        long sortKey) {
         int ref = map.tiledRenderRefForTile(gx, gy);
-        state.setRenderDataForRef(ref, 1, 0, 0, 0, 0, 0, sortKey,
+        state.setLocalRenderDataForRef(ref, 1, 0, 0, 0, 0, 0, sortKey,
                 pointerX - 20f, pointerY - 20f,
                 pointerX - 20f, pointerY + 20f,
                 pointerX + 20f, pointerY + 20f,

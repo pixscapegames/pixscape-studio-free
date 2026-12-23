@@ -7,6 +7,10 @@ import com.badlogic.gdx.backends.lwjgl3.Lwjgl3ApplicationConfiguration;
 import org.junit.Test;
 
 public class StudioForwardDropGlSmokeTest {
+    protected int pages() {
+        return 1;
+    }
+
     @Test
     public void realCanvasDropsWhilePackingIsBlocked() {
         final Throwable[] failure = {null};
@@ -22,7 +26,7 @@ public class StudioForwardDropGlSmokeTest {
             public void create() {
                 try {
                     check = new StudioForwardDropGlCheck();
-                    check.run();
+                    check.run(pages());
                 } catch (Throwable error) {
                     failure[0] = error;
                 } finally {

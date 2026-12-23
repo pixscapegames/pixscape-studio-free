@@ -4,6 +4,10 @@ import games.pixscape.studio.asset.AssetMetaDatabase;
 import games.pixscape.studio.asset.TileAnimationProjectDefData;
 import games.pixscape.studio.asset.TileAnimationsMetaDatabase;
 
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Locale;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -18,6 +22,14 @@ public final class TiledAnimationImportSupport {
                                                              String tilesetName,
                                                              List<TsxTilesetDescriptor.TileAnimation> animations,
                                                              Map<Integer, Integer> tileAssetIdsByLocalTileId) {
+        return importTileAnimations(assetDb, tileAnimationsDb, tilesetName, animations, tileAssetIdsByLocalTileId, false);
+    }
+
+    /** Map insertion never updates project definitions, including definitions edited in Studio. */
+    public static Map<Integer, Integer> importTileAnimations(AssetMetaDatabase assetDb,
+            TileAnimationsMetaDatabase tileAnimationsDb, String tilesetName,
+            List<TsxTilesetDescriptor.TileAnimation> animations,
+            Map<Integer, Integer> tileAssetIdsByLocalTileId, boolean preserveExisting) {
         Map<Integer, Integer> animationIdsByBaseLocalTileId = new LinkedHashMap<>();
         if (assetDb == null || tileAnimationsDb == null || animations == null || animations.isEmpty()) {
             return animationIdsByBaseLocalTileId;
@@ -26,6 +38,19 @@ public final class TiledAnimationImportSupport {
             tileAnimationsDb.animations = new com.badlogic.gdx.utils.Array<>();
         }
 
+        var byBase = new HashMap<Integer, TileAnimationProjectDefData>();
+        var ambiguous = new HashSet<Integer>();
+        var names = new HashSet<String>();
+        for (var existing : tileAnimationsDb.animations) {
+            if (existing != null) {
+                if (existing.name != null) {
+                    names.add(existing.name.toLowerCase(Locale.ROOT));
+                }
+                if (byBase.putIfAbsent(existing.baseTileAssetId, existing) != null) {
+                    ambiguous.add(existing.baseTileAssetId);
+                }
+            }
+        }
         for (TsxTilesetDescriptor.TileAnimation animation : animations) {
             if (animation == null || animation.frames() == null || animation.frames().isEmpty()) {
                 continue;
@@ -60,13 +85,33 @@ public final class TiledAnimationImportSupport {
             }
 
             String desiredName = animationName(tilesetName, animation.baseLocalTileId());
-            TileAnimationProjectDefData def = findByName(tileAnimationsDb, desiredName);
+            TileAnimationProjectDefData def = byBase.get(baseTileAssetId);
+            if (preserveExisting && def != null) {
+                if (ambiguous.contains(baseTileAssetId) || !Arrays.equals(def.frameAssetIds, frameAssetIds)
+                        || !Arrays.equals(def.frameDurationsMs, frameDurationsMs)) {
+                    throw new IllegalArgumentException("Incompatible Tiled animation for " + desiredName);
+                }
+                animationIdsByBaseLocalTileId.put(animation.baseLocalTileId(), def.id);
+                continue;
+            }
+            if (!preserveExisting) {
+                def = findByName(tileAnimationsDb, desiredName);
+            }
             if (def == null) {
                 def = new TileAnimationProjectDefData();
                 def.id = assetDb.allocateNextId();
                 tileAnimationsDb.animations.add(def);
             }
-            def.name = uniqueName(tileAnimationsDb, desiredName, def);
+            if (preserveExisting) {
+                byBase.put(baseTileAssetId, def);
+                String name = desiredName;
+                for (int suffix = 2; !names.add(name.toLowerCase(Locale.ROOT)); suffix++) {
+                    name = desiredName + " " + suffix;
+                }
+                def.name = name;
+            } else {
+                def.name = uniqueName(tileAnimationsDb, desiredName, def);
+            }
             def.frameAssetIds = frameAssetIds;
             def.baseTileAssetId = tileAssetIdsByLocalTileId.get(animation.baseLocalTileId());
             def.frameDurationsMs = frameDurationsMs;

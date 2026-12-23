@@ -7,6 +7,9 @@ import com.artemis.utils.IntBag;
 import games.pixscape.runtime.component.AnimationComponent;
 import games.pixscape.runtime.component.AssetRefComponent;
 import games.pixscape.runtime.render.DirtyBits;
+import games.pixscape.runtime.component.spatial.SpatialRepresentationComponent;
+import games.pixscape.runtime.spatial.ActorSpatialRectangleData;
+import com.badlogic.gdx.utils.ObjectMap;
 import games.pixscape.runtime.system.DirtyTrackerSystem;
 import games.pixscape.studio.asset.AnimationAssetMeta;
 import games.pixscape.studio.asset.AssetMeta;
@@ -16,7 +19,7 @@ import java.util.function.IntConsumer;
 import java.util.function.IntFunction;
 
 /**
- * Repairs loaded entities whose active authored animation definition changed.
+ * Repairs missing clips while preserving each entity's playback speed.
  */
 public final class AnimationAssetEntityReconciler {
     private AnimationAssetEntityReconciler() {
@@ -43,16 +46,67 @@ public final class AnimationAssetEntityReconciler {
         for (int i = 0; i < entities.size(); i++) {
             int entityId = ids[i];
             AssetRefComponent assetRef = assetRefs.get(entityId);
-            if (assetRef.assetId != editedAssetId) continue;
             AnimationComponent animation = animations.get(entityId);
+            if (animation.animationAssetIds != null && animation.animationAssetIds.contains(editedAssetId)) {
+                reconcileRectangles(world, entityId, editedAssetId, editedAsset);
+            }
+            if (assetRef.assetId != editedAssetId) {
+                continue;
+            }
+            String renamed = animation.currentClip == null ? null : editedAsset.renamedClips.get(animation.currentClip);
+            if (renamed != null) {
+                animation.currentClip = renamed;
+                if (previewRefresh != null) {
+                    previewRefresh.accept(entityId);
+                }
+                if (changeNotification != null) {
+                    changeNotification.accept(entityId);
+                }
+                reconciled++;
+                continue;
+            }
             if (reconcileEntity(world, entityId, animation, assetRef, editedAsset,
                     previewRefresh, changeNotification)) reconciled++;
         }
         return reconciled;
     }
 
+    /** Cold edit. Preserve authored variants across simultaneous renames, including swaps. */
+    private static void reconcileRectangles(World world, int entity, int asset, AnimationAssetMeta edited) {
+        var representation = world.getMapper(SpatialRepresentationComponent.class).getSafe(entity, null);
+        if (representation == null || representation.rectangles == null || edited.clips == null) {
+            return;
+        }
+        var rectangles = representation.rectangles;
+        var previous = rectangles.clips.get(asset);
+        ObjectMap<String, ActorSpatialRectangleData> next = new ObjectMap<>();
+        if (previous != null) {
+            for (var entry : previous) {
+                String name = edited.renamedClips.get(entry.key, entry.key);
+                if (edited.clips.containsKey(name) && (!next.containsKey(name) || !name.equals(entry.key))) {
+                    next.put(name, entry.value);
+                }
+            }
+        }
+        if (rectangles.referenceAssetId == asset) {
+            String renamed = edited.renamedClips.get(rectangles.referenceClip, rectangles.referenceClip);
+            if (next.containsKey(renamed) && previous != null
+                    && next.get(renamed) == previous.get(rectangles.referenceClip)) {
+                rectangles.referenceClip = renamed;
+            } else {
+                rectangles.referenceAssetId = -1;
+                rectangles.referenceClip = null;
+            }
+        }
+        if (next.size > 0) {
+            rectangles.clips.put(asset, next);
+        } else {
+            rectangles.clips.remove(asset);
+        }
+    }
+
     /**
-     * Re-establishes active-definition clip and fps invariants after scene activation.
+     * Checks active clip references after scene activation.
      */
     public static int reconcileAll(World world,
                                    IntFunction<AssetMeta> assetMetaLookup,
@@ -98,23 +152,19 @@ public final class AnimationAssetEntityReconciler {
                             + assetRef.assetId);
         }
 
-        boolean clipChanged = animation.currentClip == null
-                || authored.clips == null
-                || authored.clips.get(animation.currentClip) == null;
-        boolean fpsChanged = Float.compare(animation.fps, authored.fps) != 0;
-        if (!clipChanged && !fpsChanged) return false;
-
-        if (clipChanged) {
-            String replacement = StudioAnimationAssets.initialClip(authored);
-            if (replacement == null) {
-                throw new IllegalArgumentException(
-                        "Animation asset has no valid authored clip: " + authored.id());
-            }
-            animation.currentClip = replacement;
-            animation.stateTime = 0f;
-            animation.frame = -1;
+        if (animation.currentClip != null && authored.clips != null
+                && authored.clips.get(animation.currentClip) != null) {
+            return false;
         }
-        animation.fps = authored.fps;
+
+        String replacement = StudioAnimationAssets.initialClip(authored);
+        if (replacement == null) {
+            throw new IllegalArgumentException(
+                    "Animation asset has no valid authored clip: " + authored.id());
+        }
+        animation.currentClip = replacement;
+        animation.stateTime = 0f;
+        animation.frame = -1;
 
         DirtyTrackerSystem dirty = world.getSystem(DirtyTrackerSystem.class);
         if (dirty != null) dirty.mark(entityId, DirtyBits.MATERIAL);

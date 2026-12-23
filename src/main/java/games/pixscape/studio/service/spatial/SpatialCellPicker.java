@@ -87,7 +87,6 @@ public final class SpatialCellPicker {
         int minGy = Math.max(0, centerGy - radius);
         int maxGy = Math.min(map.mapHeight - 1, centerGy + radius);
         boolean found = false;
-        long bestSortKey = Long.MIN_VALUE;
         int bestRef = -1;
         int bestGx = 0;
         int bestGy = 0;
@@ -98,11 +97,8 @@ public final class SpatialCellPicker {
                 int ref = map.tiledRenderRefForTile(gx, gy);
                 if (!tiledState.isRenderableRef(ref)
                         || !containsRenderedQuad(tiledState, ref, worldX, worldY)) continue;
-                long sortKey = tiledState.sortKey[ref];
-                if (!found || compareUnsigned(sortKey, bestSortKey) > 0
-                        || sortKey == bestSortKey && ref > bestRef) {
+                if (!found || tiledState.drawsAfter(map, ref, gx, gy, bestRef, bestGx, bestGy)) {
                     found = true;
-                    bestSortKey = sortKey;
                     bestRef = ref;
                     bestGx = gx;
                     bestGy = gy;
@@ -126,11 +122,5 @@ public final class SpatialCellPicker {
         float minY = Math.min(Math.min(state.y1[ref], state.y2[ref]), Math.min(state.y3[ref], state.y4[ref]));
         float maxY = Math.max(Math.max(state.y1[ref], state.y2[ref]), Math.max(state.y3[ref], state.y4[ref]));
         return worldX >= minX && worldX <= maxX && worldY >= minY && worldY <= maxY;
-    }
-
-    private static int compareUnsigned(long first, long second) {
-        long biasedFirst = first ^ Long.MIN_VALUE;
-        long biasedSecond = second ^ Long.MIN_VALUE;
-        return biasedFirst < biasedSecond ? -1 : biasedFirst == biasedSecond ? 0 : 1;
     }
 }

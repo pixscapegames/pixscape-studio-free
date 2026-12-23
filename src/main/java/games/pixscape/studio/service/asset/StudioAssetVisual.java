@@ -1,6 +1,7 @@
 package games.pixscape.studio.service.asset;
 
 import com.badlogic.gdx.graphics.Texture;
+import games.pixscape.runtime.service.AtlasRegionMetadata;
 
 /**
  * Immutable Studio view of one drawable asset representation.
@@ -16,6 +17,21 @@ public final class StudioAssetVisual {
     }
 
     private final Source source;
+    final AtlasRegionMetadata frame;
+
+    StudioAssetVisual(Texture texture, AtlasRegionMetadata frame, int frameIndex) {
+        this.source = Source.ATLAS;
+        this.frame = frame;
+        this.texture = texture;
+        this.textureHandle = frame.textureHandle();
+        this.u1 = frame.u1();
+        this.v1 = frame.v1();
+        this.u2 = frame.u2();
+        this.v2 = frame.v2();
+        this.pixelWidth = frame.pixelWidth();
+        this.pixelHeight = frame.pixelHeight();
+        this.frameIndex = frameIndex;
+    }
     private final Texture texture;
     private final int textureHandle;
     private final float u1;
@@ -36,6 +52,7 @@ public final class StudioAssetVisual {
                       int pixelWidth,
                       int pixelHeight,
                       int frameIndex) {
+        this.frame = null;
         this.source = source;
         this.texture = texture;
         this.textureHandle = textureHandle;

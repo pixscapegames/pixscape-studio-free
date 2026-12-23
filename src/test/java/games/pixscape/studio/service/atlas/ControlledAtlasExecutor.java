@@ -32,7 +32,11 @@ public final class ControlledAtlasExecutor extends AbstractExecutorService {
     }
 
     public static void join(Thread worker) throws InterruptedException {
-        worker.join(10000);
+        join(worker, 10000);
+    }
+
+    public static void join(Thread worker, long timeoutMs) throws InterruptedException {
+        worker.join(timeoutMs);
         if (worker.isAlive()) throw new AssertionError("Atlas worker did not finish");
     }
 

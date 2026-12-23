@@ -21,6 +21,7 @@ public class EditAnimationCommandTest {
         AnimationComponent animation = world.getMapper(AnimationComponent.class).create(entityId);
         animation.animationAssetIds.add(17);
         animation.animationAssetIds.add(31);
+        animation.reference = new games.pixscape.runtime.animation.AnimationReference(128, 170, 64, 85);
         animation.currentClip = "idle";
         animation.fps = 12f;
         animation.frame = 2;
@@ -32,6 +33,7 @@ public class EditAnimationCommandTest {
                 EditAnimationCommand.Snapshot.capture(animation, assetRef);
         EditAnimationCommand.Snapshot after = before.copy();
         after.activeAssetId = 31;
+        after.reference.y = 12;
         after.currentClip = "run";
         after.fps = 24f;
         after.stateTime = 0f;
@@ -46,7 +48,9 @@ public class EditAnimationCommandTest {
         assertEquals("run", animation.currentClip);
         assertEquals(24f, animation.fps, 0f);
 
+        assertEquals(12, animation.reference.y, 0);
         history.undo();
+        assertEquals(85, animation.reference.y, 0);
         assertEquals(17, assetRef.assetId);
         assertArrayEquals(new int[]{17, 31}, animation.animationAssetIds.toArray());
         assertEquals("idle", animation.currentClip);
@@ -54,6 +58,7 @@ public class EditAnimationCommandTest {
         assertEquals(100344.640123d, animation.stateTime, 0d);
 
         history.redo();
+        assertEquals(12, animation.reference.y, 0);
         assertEquals(31, assetRef.assetId);
         assertEquals(3, refreshes.get());
     }

@@ -136,6 +136,11 @@ public final class SceneAtlasCoverage {
         Set<String> packed = new HashSet<>();
         Set<Integer> colorIds = new HashSet<>();
         for (TextureAtlasData.Region region : data.getRegions()) {
+            if (games.pixscape.runtime.service.NormalMapAtlas.isEmbedded(region.name)) {
+                if (!packedNormals.add(Integer.parseInt(region.name.substring(games.pixscape.runtime.service.NormalMapAtlas.PREFIX.length()))))
+                    throw new IllegalStateException("Duplicate normal identity: " + region.name);
+                continue;
+            }
             packed.add(key(region.name, region.index));
             int marker = region.name.lastIndexOf("__a");
             if (marker >= 0) colorIds.add(Integer.parseInt(region.name.substring(marker + 3)));
@@ -172,7 +177,7 @@ public final class SceneAtlasCoverage {
         return name + '#' + index;
     }
 
-    private static boolean isFullyTransparent(FileHandle imageFile) {
+    static boolean isFullyTransparent(FileHandle imageFile) {
         try {
             BufferedImage image = ImageIO.read(imageFile.file());
             if (image == null || !image.getColorModel().hasAlpha()) return false;

@@ -22,6 +22,152 @@ import static org.junit.Assert.*;
 
 public class EntityGraphGameObjectInstantiationTest {
     @Test
+    public void destinationConversionIsPrivateAndUndoRedoKeepTheClipboardIndependent() {
+        Fixture f = new Fixture();
+        try {
+            int owner = f.root(98, -1, 30, 0, 0, 1, 0, 0, 1, "");
+            int root = f.root(100, -1, 10, 0, 0, 1, 0, 0, 0, "");
+            int child = f.member(200, 100, 4, 0, 0, 1, 0, 0, 1);
+            var layer = f.world.getMapper(LayerComponent.class).create(f.world.create());
+            layer.layerIndex = 0;
+            layer.spatialEnabled = true;
+            f.world.getMapper(games.pixscape.runtime.component.spatial.SpatialFootprintComponent.class).create(owner);
+            f.world.getMapper(games.pixscape.studio.component.EntityMetaComponent.class).create(child).kind =
+                    games.pixscape.studio.model.EntityKind.SPRITE;
+            f.world.getMapper(TextureRegionComponent.class).create(child);
+            f.world.getMapper(RenderMaterialComponent.class).create(child);
+            var surfaces = f.world.getMapper(SurfaceLightingComponent.class);
+            var light = surfaces.create(child);
+            light.surface = SurfaceLightingComponent.Surface.GROUND;
+            light.altitude = 81;
+            f.process();
+            f.identityRegistry.rebuild();
+            var source = f.capture(root);
+            int count = f.activeEntityCount();
+            int next = f.sceneMeta.nextEntityStableId;
+            var stale = f.instantiator.preparePasteInto(source, owner, 5, 0);
+            assertEquals(1, stale.visuals().size());
+            assertEquals(next, f.sceneMeta.nextEntityStableId);
+            assertEquals(count, f.activeEntityCount());
+            f.transforms.get(owner).x++;
+            assertThrows(IllegalArgumentException.class, () -> stale.accept().get());
+            assertEquals(next, f.sceneMeta.nextEntityStableId);
+            assertFalse(f.history.canUndo());
+            f.transforms.get(owner).x--;
+            int[] initialized = {0};
+            var failing = new EntityGraphInstantiationService(f.world, f.history, f.identityRegistry,
+                    null, () -> true, entity -> {
+                        if (++initialized[0] == 2) throw new IllegalStateException("Injected child failure");
+                    });
+            var interrupted = failing.preparePasteInto(source, owner, 5, 0);
+            assertThrows(IllegalStateException.class, () -> interrupted.accept().get());
+            f.process();
+            assertEquals(2, initialized[0]);
+            assertEquals(count, f.activeEntityCount());
+            assertEquals(-1, f.identityRegistry.findByStableId(next));
+            assertFalse(f.history.isDirty());
+            assertEquals(SurfaceLightingComponent.Surface.GROUND, surfaces.get(child).surface);
+            var intent = f.instantiator.preparePasteInto(source, owner, 5, 0);
+            var placed = intent.accept().get();
+            f.process();
+            assertEquals(count + 2, f.activeEntityCount());
+            assertEquals(98, f.members.get(placed.createdRootIds().first()).parentStableId);
+            assertEquals(-15, f.transforms.get(placed.createdRootIds().first()).x, .001f);
+            int created = placed.sourceToCreated().get(child, -1);
+            assertEquals(SurfaceLightingComponent.Surface.SPRITE, surfaces.get(created).surface);
+            assertEquals(81, surfaces.get(created).altitude, 0);
+            assertEquals(1, f.history.getCursor());
+            surfaces.get(created).altitude = 82;
+            f.history.undo();
+            assertEquals(1, f.history.getCursor());
+            assertEquals(count + 2, f.activeEntityCount());
+            surfaces.get(created).altitude = 81;
+            f.history.undo();
+            f.process();
+            assertEquals(count, f.activeEntityCount());
+            f.history.redo();
+            f.process();
+            assertEquals(count + 2, f.activeEntityCount());
+            assertEquals(SurfaceLightingComponent.Surface.SPRITE,
+                    surfaces.get(placed.sourceToCreated().get(child, -1)).surface);
+            var ordinary = f.instantiate(source, 0, 0, 0);
+            f.process();
+            assertEquals(SurfaceLightingComponent.Surface.GROUND,
+                    surfaces.get(ordinary.sourceToCreated().get(child, -1)).surface);
+            assertEquals(SurfaceLightingComponent.Surface.GROUND, surfaces.get(child).surface);
+        } finally {
+            f.dispose();
+        }
+    }
+
+    @Test
+    public void groundSurvivesIndependentPastesAndHistory() {
+        assertAuthoredClipboardState(3);
+    }
+
+    @Test
+    public void duplicateInitializerAndSnapshotKeepIndependentSurfaceSettings() {
+        for (var mode : SurfaceLightingComponent.Surface.values()) {
+            checkDuplicate(mode);
+        }
+    }
+
+    private void checkDuplicate(SurfaceLightingComponent.Surface mode) {
+        Fixture f = new Fixture();
+        try {
+            int id = f.root(100, -1, 0, 0, 0, 1, 0, 0, 0, "");
+            setAuthoredState(f.world, id, 1, 3);
+            f.world.getMapper(SurfaceLightingComponent.class).get(id).surface = mode;
+            f.process();
+            var initializer = new GenericEntityInitializer(f.world);
+            initializer.syncFrom(id);
+            var duplicate = initializer.duplicate();
+            setAuthoredState(f.world, id, 9, 3);
+            initializer.syncFrom(id);
+            var snapshot = duplicate.toSnapshotData(id);
+            assertEquals(mode, snapshot.surfaceLighting.surface);
+            assertTrue(snapshot.surfaceLighting.receiveLight);
+            assertEquals(.375f, snapshot.surfaceLighting.altitude, 0);
+            snapshot.surfaceLighting.altitude = 35;
+            assertEquals(.375f, duplicate.toSnapshotData(id).surfaceLighting.altitude, 0);
+        } finally {
+            f.dispose();
+        }
+    }
+
+    @Test
+    public void incompatibleClipboardIsRejectedBeforeAllocationEvenForAnAutonomousDocument() {
+        Fixture f = new Fixture();
+        try {
+            int root = f.root(100, -1, 0, 0, 0, 1, 0, 0, 0, "");
+            int child = f.member(200, 100, 0, 0, 0, 1, 0, 0, 1);
+            f.process();
+            var footprints = f.world.getMapper(games.pixscape.runtime.component.spatial.SpatialFootprintComponent.class);
+            footprints.create(root);
+            var surfaces = f.world.getMapper(SurfaceLightingComponent.class);
+            surfaces.create(child).surface = SurfaceLightingComponent.Surface.GROUND;
+            EntityGraph graph = f.capture(root);
+            footprints.remove(root);
+            int next = f.sceneMeta.nextEntityStableId;
+            var all = f.world.getAspectSubscriptionManager().get(Aspect.all()).getEntities();
+            int count = all.size();
+            var failure = assertThrows(IllegalArgumentException.class, () -> f.instantiate(graph, 1, 0, 0));
+            assertTrue(failure.getMessage(), failure.getMessage().contains("Ground"));
+            assertThrows(IllegalArgumentException.class,
+                    () -> games.pixscape.studio.service.spatial.SpatialActorAdmission.requireGraphDestination(
+                            f.world, graph, -1, games.pixscape.studio.document.EditorDocumentType.GAME_OBJECT));
+            f.process();
+            assertEquals(count, all.size());
+            assertEquals(next, f.sceneMeta.nextEntityStableId);
+            assertFalse(f.history.canUndo());
+            assertFalse(footprints.has(root));
+            assertEquals(SurfaceLightingComponent.Surface.GROUND, surfaces.get(child).surface);
+        } finally {
+            f.dispose();
+        }
+    }
+
+    @Test
     public void clipboardPreservesRepeatAcrossIndependentPastesAndHistory() {
         assertAuthoredClipboardState(0);
     }
@@ -110,6 +256,16 @@ public class EntityGraphGameObjectInstantiationTest {
             tags.tags.clear();
             tags.tags.add("tag-" + value);
             tags.tags.add("shared");
+        } else if (field == 3) {
+            var s = world.getMapper(SurfaceLightingComponent.class).create(entity);
+            s.surface = SurfaceLightingComponent.Surface.GROUND;
+            s.receiveLight = value == 1;
+            s.altitude = value - .625f;
+            s.alphaThreshold = .31f;
+            s.anchorU = .42f;
+            s.anchorV = .25f;
+            s.directionX = 7;
+            s.directionY = -4;
         } else {
             world.getMapper(EntityMetaComponent.class).create(entity).note = "note-" + value;
         }
@@ -127,6 +283,17 @@ public class EntityGraphGameObjectInstantiationTest {
             assertEquals(2, tags.tags.size);
             assertEquals("tag-" + value, tags.tags.get(0));
             assertEquals("shared", tags.tags.get(1));
+        } else if (field == 3) {
+            var s = world.getMapper(SurfaceLightingComponent.class).get(entity);
+            assertEquals(SurfaceLightingComponent.Surface.GROUND, s.surface);
+            assertEquals(value == 1, s.receiveLight);
+            assertFalse(s.shadowCaster);
+            assertEquals(value - .625f, s.altitude, 0);
+            assertEquals(.31f, s.alphaThreshold, 0);
+            assertEquals(.42f, s.anchorU, 0);
+            assertEquals(.25f, s.anchorV, 0);
+            assertEquals(7, s.directionX, 0);
+            assertEquals(-4, s.directionY, 0);
         } else {
             assertEquals("note-" + value, world.getMapper(EntityMetaComponent.class).get(entity).note);
         }

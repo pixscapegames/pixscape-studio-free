@@ -197,7 +197,7 @@ public class SceneSaveContextIsolationTest {
         AtomicBoolean done = new AtomicBoolean();
         AtomicReference<Throwable> failure = new AtomicReference<>();
         // No atlas service or Gdx.app: reaching publication/rescheduling would fail this assertion.
-        call("waitForAsyncPackCompletion", plan, "scene1", 1L,
+        call("waitForAsyncPackCompletion", plan, "scene1", 1L, false,
                 (SaveProgressRunner.ProgressHandle) (p, m) -> {
                 }, (Runnable) () -> done.set(true),
                 (Consumer<Throwable>) failure::set);

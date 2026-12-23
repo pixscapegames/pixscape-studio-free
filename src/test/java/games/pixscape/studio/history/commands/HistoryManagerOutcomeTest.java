@@ -1,10 +1,228 @@
 package games.pixscape.studio.history.commands;
 
+import com.artemis.World;
+import games.pixscape.runtime.component.TransformComponent;
 import games.pixscape.studio.history.HistoryManager;
 import org.junit.Assert;
 import org.junit.Test;
 
 public class HistoryManagerOutcomeTest {
+    @Test
+    public void differentEditAtTheSavedCursorMustStillBeDirty() {
+        HistoryManager history = new HistoryManager(8);
+        history.execute(new TestCommand("First edit"));
+        history.markSaved();
+        history.undo();
+        Assert.assertTrue(history.isDirty());
+        history.execute(new TestCommand("Divergent edit"));
+        Assert.assertEquals(history.getSavedCursor(), history.getCursor());
+        Assert.assertFalse(history.canRedo());
+        Assert.assertTrue("The saved state was discarded when the redo branch was replaced", history.isDirty());
+    }
+
+    @Test
+    public void divergentBranchRemainsDirtyUntilANewSave() {
+        HistoryManager history = new HistoryManager(8);
+        history.execute(new TestCommand("A"));
+        history.markSaved();
+        history.undo();
+        history.execute(new TestCommand("B"));
+        history.undo();
+        Assert.assertTrue(history.isDirty());
+        history.redo();
+        Assert.assertTrue(history.isDirty());
+
+        history.markSaved();
+        Assert.assertFalse(history.isDirty());
+        history.execute(new TestCommand("C"));
+        Assert.assertTrue(history.isDirty());
+        history.undo();
+        Assert.assertFalse(history.isDirty());
+        history.redo();
+        Assert.assertTrue(history.isDirty());
+        history.markSaved();
+        Assert.assertFalse(history.isDirty());
+    }
+
+    @Test
+    public void replacingOnlyLaterEditsKeepsTheSavedPrefixReachable() {
+        HistoryManager history = new HistoryManager(8);
+        history.execute(new TestCommand("Saved"));
+        history.markSaved();
+        history.execute(new TestCommand("Kept"));
+        history.execute(new TestCommand("Discarded"));
+        history.undo();
+        history.execute(new TestCommand("Replacement"));
+        history.undo();
+        Assert.assertTrue(history.isDirty());
+        history.undo();
+        Assert.assertFalse(history.isDirty());
+        history.execute(new TestCommand("Directly from save"));
+        history.undo();
+        Assert.assertFalse(history.isDirty());
+    }
+
+    @Test
+    public void trimmingPreservesTheOldestReachableStateAndCannotReviveADiscardedSave() {
+        HistoryManager history = new HistoryManager(2);
+        history.execute(new TestCommand("A"));
+        history.markSaved();
+        history.execute(new TestCommand("B"));
+        history.execute(new TestCommand("C"));
+        history.undo();
+        history.undo();
+        Assert.assertFalse(history.canUndo());
+        Assert.assertFalse(history.isDirty());
+
+        history.redo();
+        history.redo();
+        history.execute(new TestCommand("D"));
+        history.undo();
+        history.undo();
+        Assert.assertFalse(history.canUndo());
+        Assert.assertTrue(history.isDirty());
+        history.clear();
+        Assert.assertFalse(history.isDirty());
+        history.execute(new TestCommand("New document"));
+        history.undo();
+        Assert.assertFalse(history.isDirty());
+    }
+
+    @Test
+    public void rejectedOrFailedOperationsKeepTheSavedRedoReachable() {
+        HistoryManager history = new HistoryManager(8);
+        OutcomeCommand saved = new OutcomeCommand("Saved", CommandOutcome.APPLIED);
+        history.execute(saved);
+        history.markSaved();
+        saved.undoOutcome = CommandOutcome.REJECTED;
+        history.undo();
+        Assert.assertFalse(history.isDirty());
+        saved.undoOutcome = CommandOutcome.APPLIED;
+        history.undo();
+        long revision = history.getMutationRevision();
+
+        history.execute(new OutcomeCommand("Rejected", CommandOutcome.REJECTED));
+        history.execute(new OutcomeCommand("No change", CommandOutcome.NO_CHANGE));
+        history.execute(new MarkedCommand("No-op", true, new int[1]));
+        OutcomeCommand failure = new OutcomeCommand("Failure", CommandOutcome.APPLIED);
+        failure.throwExecute = true;
+        assertThrows(() -> history.execute(failure));
+        saved.redoOutcome = CommandOutcome.REJECTED;
+        history.redo();
+        Assert.assertTrue(history.isDirty());
+        Assert.assertEquals("Saved", history.peekRedoLabel());
+        Assert.assertEquals(revision, history.getMutationRevision());
+        saved.redoOutcome = CommandOutcome.APPLIED;
+        history.redo();
+        Assert.assertFalse(history.isDirty());
+    }
+
+    @Test
+    public void failedUndoAndRedoLeaveTheSavePointIntact() {
+        HistoryManager history = new HistoryManager(8);
+        TestCommand command = new TestCommand("Saved");
+        history.execute(command);
+        history.markSaved();
+        command.throwUndo = true;
+        assertThrows(history::undo);
+        Assert.assertFalse(history.isDirty());
+        command.throwUndo = false;
+        history.undo();
+        command.throwRedo = true;
+        assertThrows(history::redo);
+        Assert.assertTrue(history.isDirty());
+        command.throwRedo = false;
+        history.redo();
+        Assert.assertFalse(history.isDirty());
+    }
+
+    @Test
+    public void continuousMovesAreCoalescedWithinEachCaptureAndUndoStopsAtSave() {
+        HistoryManager history = new HistoryManager(8);
+        World world = new World();
+        try {
+            int id = world.create();
+            var transform = world.getMapper(TransformComponent.class).create(id);
+            long key = history.historyIds().ensureForEntity(id);
+            for (int end : new int[]{10, 20}) {
+                var before = GizmoTransformCommand.Snapshot.of(transform);
+                var after = GizmoTransformCommand.Snapshot.of(transform);
+                history.beginCapture(new GizmoTransformCommand(world, history.historyIds(), TransformOp.MOVE));
+                history.updateCapture(c -> after.x = end - 1);
+                history.updateCapture(c -> {
+                    after.x = end;
+                    ((GizmoTransformCommand) c).addEntry(key, before, after);
+                });
+                history.commitCapture();
+                Assert.assertEquals(end, transform.x, 0);
+                if (end == 10) {
+                    history.markSaved();
+                }
+            }
+            Assert.assertEquals(2, history.getCursor());
+            Assert.assertTrue(history.isDirty());
+            history.undo();
+            Assert.assertEquals(10, transform.x, 0);
+            Assert.assertFalse(history.isDirty());
+            history.beginCapture(new GizmoTransformCommand(world, history.historyIds(), TransformOp.MOVE));
+            history.commitCapture();
+            Assert.assertFalse(history.isDirty());
+            history.redo();
+            Assert.assertEquals(20, transform.x, 0);
+            Assert.assertTrue(history.isDirty());
+        } finally {
+            world.dispose();
+        }
+    }
+
+    @Test
+    public void saveInsideNestedGroupKeepsTheAppliedPrefixUndoable() {
+        HistoryManager history = new HistoryManager(8);
+        int[] state = {0};
+        history.withGroup("Outer", () -> {
+            history.execute(new MarkedCommand("First", false, state));
+            Assert.assertTrue(history.isDirty());
+            history.withGroup("Inner", () -> {
+                history.execute(new MarkedCommand("Second", false, state));
+                history.markSaved();
+                Assert.assertFalse(history.isDirty());
+                history.execute(new MarkedCommand("Third", false, state));
+                Assert.assertTrue(history.isDirty());
+            });
+        });
+        Assert.assertEquals(3, state[0]);
+        history.undo();
+        Assert.assertEquals(2, state[0]);
+        Assert.assertFalse(history.isDirty());
+        history.undo();
+        Assert.assertEquals(0, state[0]);
+        history.redo();
+        Assert.assertFalse(history.isDirty());
+        history.withGroup("Replacement", () -> history.execute(new MarkedCommand("New", false, state)));
+        history.undo();
+        Assert.assertFalse(history.isDirty());
+    }
+
+    @Test
+    public void undoDuringAGroupDoesNotUndoTheSavedPrefixUnderneathIt() {
+        HistoryManager history = new HistoryManager(8);
+        int[] state = {0};
+        history.execute(new MarkedCommand("Saved", false, state));
+        history.markSaved();
+        history.withGroup("Group", () -> {
+            history.execute(new MarkedCommand("First", false, state));
+            history.execute(new MarkedCommand("Second", false, state));
+            Assert.assertTrue(history.canUndo());
+            Assert.assertEquals("Group", history.peekUndoLabel());
+            history.undo();
+            Assert.assertEquals(1, state[0]);
+            Assert.assertFalse(history.isDirty());
+        });
+        history.redo();
+        Assert.assertEquals(3, state[0]);
+        Assert.assertTrue(history.isDirty());
+    }
+
     @Test
     public void rejectedAndNoChangeExecutePreserveExistingRedo() {
         HistoryManager history = new HistoryManager(8);

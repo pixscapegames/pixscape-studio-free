@@ -56,7 +56,7 @@ public class SaveProgressRunnerContractTest {
         String runBody = methodBody(source, "BooleanSupplier finishAfterCurrentStep) {");
 
         int showIndex = runBody.indexOf("dialog.show(uiStage);");
-        int scheduleIndex = runBody.indexOf("Gdx.app.postRunnable(() -> runStep(");
+        int scheduleIndex = runBody.indexOf("schedule.accept(() -> runStep(");
         assertTrue(showIndex >= 0);
         assertTrue(scheduleIndex > showIndex);
         assertTrue(runBody.substring(showIndex, scheduleIndex).contains("dialog.show(uiStage);"));

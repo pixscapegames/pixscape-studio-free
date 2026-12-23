@@ -9,7 +9,7 @@ import games.pixscape.studio.io.StudioFs;
 public final class GameObjectBrowserService {
 
     public FileHandle requireGameObjectsDir(ProjectConfig cfg) {
-        return StudioFs.requireGameObjectsDir(cfg);
+        return StudioFs.requireStudioProjectDir(cfg).child(StudioFs.DIR_GAME_OBJECTS);
     }
 
     public Array<GameObjectAssetItem> scan(ProjectConfig cfg) {

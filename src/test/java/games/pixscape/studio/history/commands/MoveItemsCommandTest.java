@@ -1,5 +1,6 @@
 package games.pixscape.studio.history.commands;
 
+import games.pixscape.runtime.component.SurfaceLightingComponent;
 import games.pixscape.runtime.component.spatial.SpatialFootprintComponent;
 
 import com.artemis.World;
@@ -220,6 +221,77 @@ public class MoveItemsCommandTest {
     }
 
     @Test
+    public void dropDefersConversionAndMovesOverlappingSelectionOnlyOnce() {
+        try (F f = new F()) {
+            int owner = f.root(0, 0), parent = f.root(1, 0), group = f.root(0, 1);
+            int child = f.sprite(0, 0), other = f.sprite(0, 3);
+            f.attach(parent, owner, 0);
+            f.attach(child, group, 0);
+            f.world.getMapper(SpatialFootprintComponent.class).create(owner);
+            int layer = f.context.layerService().getLayerEntity(0);
+            f.world.getMapper(LayerComponent.class).get(layer).spatialEnabled = true;
+            var surfaces = f.world.getMapper(SurfaceLightingComponent.class);
+            surfaces.create(child).surface = SurfaceLightingComponent.Surface.GROUND;
+            surfaces.create(other).surface = SurfaceLightingComponent.Surface.GROUND;
+            f.publish();
+            var history = f.context.historyManager();
+            var pose = f.pose(other);
+            int z = f.z(other);
+            var hover = ItemMovePreparation.prepareDrop(f.document,
+                    List.of(f.stable(group), f.stable(child), f.stable(other)), f.stable(layer),
+                    f.stable(parent), 0, false);
+            assertTrue(hover.refusal(), hover.accepted());
+            var plan = SpatialLightingTransaction.move(hover.move());
+            assertEquals(2, plan.visuals().size());
+            assertEquals(0, f.parent(group));
+            assertEquals(z, f.z(other));
+            assertFalse(history.canUndo());
+            history.execute(plan);
+            assertEquals(1, history.getCursor());
+            assertEquals(f.stable(parent), f.parent(group));
+            assertEquals(f.stable(parent), f.parent(other));
+            assertEquals(f.stable(group), f.parent(child));
+            assertEquals(SurfaceLightingComponent.Surface.SPRITE, surfaces.get(child).surface);
+            assertEquals(SurfaceLightingComponent.Surface.SPRITE, surfaces.get(other).surface);
+            assertEquals(pose.x(), f.pose(other).x(), .001f);
+            history.undo();
+            assertEquals(0, f.parent(group));
+            assertEquals(0, f.parent(other));
+            assertEquals(z, f.z(other));
+            assertEquals(pose, f.pose(other));
+            assertEquals(SurfaceLightingComponent.Surface.GROUND, surfaces.get(child).surface);
+            assertFalse(f.world.getMapper(SpatialRepresentationComponent.class).has(child));
+            history.redo();
+            assertEquals(f.stable(parent), f.parent(other));
+            assertEquals(SurfaceLightingComponent.Surface.SPRITE, surfaces.get(child).surface);
+        }
+    }
+
+    @Test
+    public void movingGroundBelowAnInheritedOwnerRejectsTheWholeBatchEvenAfterPreparation() {
+        try (F f = new F()) {
+            int owner = f.root(0, 0), parent = f.root(1, 0), group = f.root(0, 1);
+            int child = f.sprite(0, 0), other = f.sprite(0, 3);
+            f.attach(parent, owner, 0);
+            f.attach(child, group, 0);
+            f.world.getMapper(SpatialFootprintComponent.class).create(owner);
+            f.world.getMapper(LayerComponent.class).get(f.context.layerService().getLayerEntity(0)).spatialEnabled = true;
+            f.publish();
+            var prepared = f.prepare(0, parent, 0, group, other);
+            f.world.getMapper(SurfaceLightingComponent.class).create(child).surface = SurfaceLightingComponent.Surface.GROUND;
+            var refusal = f.result(0, parent, 0, group, other);
+            assertFalse(refusal.accepted());
+            assertTrue(refusal.refusal(), refusal.refusal().contains("Ground"));
+            assertFalse(prepared.validateExecution());
+            f.execute(prepared);
+            assertEquals(0, f.parent(group));
+            assertEquals(0, f.parent(other));
+            assertFalse(f.world.getMapper(SpatialRepresentationComponent.class).has(child));
+            assertEquals(0, f.context.historyManager().getCursor());
+        }
+    }
+
+    @Test
     public void attachingVisualSubtreeInitializesOnlyMissingRepresentationsInTheMoveHistory() {
         try (F f = new F()) {
             int owner = f.root(0, 0), parent = f.root(1, 0), group = f.root(0, 1), child = f.sprite(0, 0);
@@ -256,12 +328,15 @@ public class MoveItemsCommandTest {
             assertTrue(f.result(0, map, 0, tiles).accepted());
             f.execute(f.prepare(1, 0, 0, map));
             assertEquals(1, f.index(map).layerIndex);
+            assertEquals(1, f.index(tiles).layerIndex);
             assertEquals(f.stable(map), f.parent(tiles));
             for (int i = 0; i < 3; i++) {
                 f.context.historyManager().undo();
                 assertEquals(0, f.index(map).layerIndex);
+                assertEquals(0, f.index(tiles).layerIndex);
                 f.context.historyManager().redo();
                 assertEquals(1, f.index(map).layerIndex);
+                assertEquals(1, f.index(tiles).layerIndex);
                 assertEquals(f.stable(map), f.parent(tiles));
             }
         }

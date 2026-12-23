@@ -16,6 +16,7 @@ import games.pixscape.runtime.service.PhysicsService;
 import games.pixscape.studio.document.EditorDocumentType;
 import games.pixscape.studio.history.HistoryManager;
 import games.pixscape.studio.history.commands.Command;
+import games.pixscape.studio.history.commands.SpatialInsertion;
 import games.pixscape.studio.history.commands.CompositeCommand;
 import games.pixscape.studio.history.commands.CreateEntityCommand;
 import games.pixscape.studio.history.initializer.GenericEntityInitializer;
@@ -78,6 +79,30 @@ public final class EntityGraphInstantiationService {
                 || !EntityGraphPhysicsSupport.containsAuthoredPhysics(graph);
     }
 
+    public SpatialInsertion.Intent preparePasteInto(EntityGraph source, int parent, float dx, float dy) {
+        if (source == null || source.isEmpty() || !isInstantiationAllowed(source)) {
+            throw new IllegalArgumentException("The clipboard is empty or requires scene Physics.");
+        }
+        var plan = new SpatialInsertion(world, historyManager, documentType, parent, source, dx, dy,
+                source.activeLightCount());
+        IntMap<GenericEntitySnapshotData> snapshots = new IntMap<>();
+        var prepared = prepareEntities(plan.graph(), plan.layer(), 0, 0, snapshots);
+        for (var entry : prepared) {
+            var data = snapshots.get(entry.sourceEntityId);
+            if (data.hasPhysicsBody && physicsService == null) {
+                throw new IllegalArgumentException("Pasting this object requires PhysicsService.");
+            }
+            entry.initializer.preparePhysicsCandidate();
+        }
+        prepareJointRemaps(snapshots);
+        return plan.intent(() -> {
+            if (!isInstantiationAllowed(plan.graph())) {
+                throw new IllegalArgumentException("This clipboard content requires scene Physics.");
+            }
+            return create(plan.graph(), plan.layer(), 0, 0, "Paste into Game Object", plan);
+        });
+    }
+
     public EntityGraphInstantiationResult instantiate(
             EntityGraph graph,
             int activeLayerIndex,
@@ -95,13 +120,61 @@ public final class EntityGraphInstantiationService {
         if (!historyManager.prepareLightCreation(graph.activeLightCount(),
                 () -> instantiate(graph, activeLayerIndex, dx, dy, commandName)))
             return EntityGraphInstantiationResult.empty();
+        return create(graph, activeLayerIndex, dx, dy, commandName, null);
+    }
+
+    private EntityGraphInstantiationResult create(EntityGraph graph, int activeLayerIndex, float dx, float dy,
+                                                   String commandName, SpatialInsertion plan) {
+        PreparedCreation prepared = prepare(graph, activeLayerIndex, dx, dy, commandName, plan);
+        if (plan == null) {
+            historyManager.execute(prepared.command());
+        } else {
+            plan.execute(prepared.command(), prepared.children());
+        }
+        return prepared.result();
+    }
+
+    /** The result slots are populated by the command on every redo. */
+    public record PreparedCreation(CompositeCommand command, List<Command> children,
+                                   EntityGraphInstantiationResult result) {
+    }
+
+    public PreparedCreation prepareMap(EntityGraph graph, int layer) {
+        SpatialActorAdmission.requireGraphDestination(world, graph, layer, documentType);
+        if (graph.isEmpty() || !isInstantiationAllowed(graph)) {
+            throw new IllegalArgumentException("The map cannot be inserted into this scene.");
+        }
+        return prepare(graph, layer, 0, 0, "Import Tiled map", null);
+    }
+
+    private PreparedCreation prepare(EntityGraph graph, int activeLayerIndex, float dx, float dy,
+                                     String commandName, SpatialInsertion plan) {
         IntIntMap sourceToCreated = new IntIntMap();
         IntMap<GenericEntitySnapshotData> snapshots = new IntMap<>();
         List<PreparedEntity> preparedEntities = prepareEntities(
                 graph, activeLayerIndex, dx, dy, snapshots);
-        finalizePreparedEntities(preparedEntities, snapshots);
         List<PreparedJointRemap> preparedJointRemaps =
                 prepareJointRemaps(snapshots);
+        // Validate the entire graph before reserving any persistent identity.
+        IntIntMap sources = new IntIntMap();
+        for (var entry : preparedEntities) {
+            sources.put(entry.sourceEntityId, entry.sourceEntityId);
+        }
+        for (var entry : preparedEntities) {
+            remapProperties(entry.customProperties, sources);
+            var data = snapshots.get(entry.sourceEntityId);
+            validatePreparedPhysics(data, entry.sourceEntityId);
+            if (data.hasPhysicsBody || data.shapes != null && data.shapes.size > 0) {
+                if (physicsService == null) {
+                    throw new IllegalArgumentException("Pasting this object requires PhysicsService.");
+                }
+                entry.initializer.preparePhysicsCandidate();
+            }
+        }
+        for (var entry : preparedEntities) {
+            entry.initializer.allocateFreshPhysicsShapeIds(physicsService);
+            entry.initializer.preparePhysicsCandidate();
+        }
         IntIntMap sourceToStable = prepareStableIdentities(preparedEntities);
         for (PreparedEntity prepared : preparedEntities) {
             prepared.initializer.setIdentityStableId(
@@ -115,7 +188,8 @@ public final class EntityGraphInstantiationService {
             PreparedEntity prepared = preparedEntities.get(entitySlot);
             int resultEntitySlot = entitySlot;
             int parentStableId = prepared.parentSourceEntityId == -1
-                    ? -1 : sourceToStable.get(prepared.parentSourceEntityId, -1);
+                    ? (plan == null || snapshots.get(prepared.sourceEntityId).hasJoint ? -1 : plan.parentStableId())
+                    : sourceToStable.get(prepared.parentSourceEntityId, -1);
             EntityGraphHierarchyInitializer initializer =
                     new EntityGraphHierarchyInitializer(
                             world,
@@ -147,13 +221,12 @@ public final class EntityGraphInstantiationService {
             commands.add(cmd);
         }
 
-        if (commands.isEmpty()) return EntityGraphInstantiationResult.empty();
         commands.add(new ApplyPreparedJointRemapsCommand(
                 preparedJointRemaps, sourceToCreated));
         String label = isBlank(commandName) ? "Instantiate Entity Graph" : commandName;
-        historyManager.execute(new CompositeCommand(label, commands));
-
-        return new EntityGraphInstantiationResult(createdIds, sourceToCreated, createdRootIds);
+        var creation = new CompositeCommand(label, commands);
+        return new PreparedCreation(creation, commands,
+                new EntityGraphInstantiationResult(createdIds, sourceToCreated, createdRootIds));
     }
 
     private static IntArray fixedSlots(int count) {
@@ -256,24 +329,6 @@ public final class EntityGraphInstantiationService {
         });
     }
 
-    private void finalizePreparedEntities(
-            List<PreparedEntity> prepared,
-            IntMap<GenericEntitySnapshotData> snapshots) {
-        snapshots.clear();
-        for (PreparedEntity entity : prepared) {
-            entity.initializer.allocateFreshPhysicsShapeIds(physicsService);
-            GenericEntitySnapshotData snapshot =
-                    entity.initializer.toSnapshotData(entity.sourceEntityId);
-            validatePreparedPhysics(snapshot, entity.sourceEntityId);
-            entity.initializer.preparePhysicsCandidate();
-            snapshots.put(entity.sourceEntityId, snapshot);
-        }
-    }
-
-
-
-
-
     private static List<PreparedJointRemap> prepareJointRemaps(
             IntMap<GenericEntitySnapshotData> snapshots) {
         List<PreparedJointRemap> remaps = new ArrayList<>();
@@ -345,37 +400,27 @@ public final class EntityGraphInstantiationService {
         }
         IntIntMap visitState = new IntIntMap(graph.size());
         List<EntityGraphEntry> ordered = new ArrayList<>(graph.size());
+        IntArray path = new IntArray();
         for (EntityGraphEntry entry : graph.entries()) {
-            appendParentBeforeChild(entry, entriesBySourceId, visitState, ordered);
+            int source = entry.sourceEntityId();
+            while (source >= 0 && visitState.get(source, 0) != 2) {
+                if (visitState.get(source, 0) == 1) {
+                    throw new IllegalArgumentException("Entity graph hierarchy contains a cycle.");
+                }
+                visitState.put(source, 1);
+                path.add(source);
+                source = entriesBySourceId.get(source).parentSourceEntityId();
+                if (source >= 0 && !entriesBySourceId.get(source).gameObjectRoot()) {
+                    throw new IllegalArgumentException("Entity graph member parent must be a Game Object root.");
+                }
+            }
+            while (!path.isEmpty()) {
+                source = path.pop();
+                visitState.put(source, 2);
+                ordered.add(entriesBySourceId.get(source));
+            }
         }
         return ordered;
-    }
-
-    private static void appendParentBeforeChild(
-            EntityGraphEntry entry,
-            IntMap<EntityGraphEntry> entriesBySourceId,
-            IntIntMap visitState,
-            List<EntityGraphEntry> ordered) {
-        int sourceId = entry.sourceEntityId();
-        int state = visitState.get(sourceId, 0);
-        if (state == 2) return;
-        if (state == 1) {
-            throw new IllegalArgumentException("Entity graph hierarchy contains a cycle.");
-        }
-        visitState.put(sourceId, 1);
-        if (entry.parentSourceEntityId() != -1) {
-            EntityGraphEntry parent = entriesBySourceId.get(entry.parentSourceEntityId());
-            if (parent == null) {
-                throw new IllegalArgumentException("Entity graph member references a missing parent.");
-            }
-            if (!parent.gameObjectRoot()) {
-                throw new IllegalArgumentException(
-                        "Entity graph member parent must be a Game Object root.");
-            }
-            appendParentBeforeChild(parent, entriesBySourceId, visitState, ordered);
-        }
-        visitState.put(sourceId, 2);
-        ordered.add(entry);
     }
 
     private static void validateHierarchyEntry(
@@ -441,13 +486,8 @@ public final class EntityGraphInstantiationService {
     private static void validateGameObjectHierarchyPhysics(
             List<EntityGraphEntry> entries,
             IntMap<GenericEntitySnapshotData> snapshots) {
-        IntMap<EntityGraphEntry> bySourceId = new IntMap<EntityGraphEntry>(entries.size());
-        boolean containsGameObjectHierarchy = false;
-        for (EntityGraphEntry entry : entries) {
-            bySourceId.put(entry.sourceEntityId(), entry);
-            containsGameObjectHierarchy |= entry.gameObjectRoot() || entry.parentSourceEntityId() != -1;
-        }
-        if (!containsGameObjectHierarchy) return;
+        // Parent-before-child order lets all siblings share the same ancestry check.
+        var unit = new com.badlogic.gdx.utils.IntSet();
         for (EntityGraphEntry entry : entries) {
             GenericEntitySnapshotData snapshot = snapshots.get(entry.sourceEntityId());
             if (snapshot == null) continue;
@@ -462,18 +502,13 @@ public final class EntityGraphInstantiationService {
                     }
                 }
             }
-            if (!snapshot.hasPhysicsBody) continue;
-            int parentSourceId = entry.parentSourceEntityId();
-            while (parentSourceId != -1) {
-                EntityGraphEntry parent = bySourceId.get(parentSourceId);
-                GenericEntitySnapshotData parentSnapshot = snapshots.get(parentSourceId);
-                if (parent == null || parentSnapshot == null || !parent.gameObjectRoot()
-                        || Float.compare(parentSnapshot.scaleX, 1f) != 0
-                        || Float.compare(parentSnapshot.scaleY, 1f) != 0) {
-                    throw new IllegalArgumentException(
-                            "Physics in a Game Object hierarchy requires every ancestor scale to be (1,1).");
-                }
-                parentSourceId = parent.parentSourceEntityId();
+            boolean allowed = entry.parentSourceEntityId() == -1 || unit.contains(entry.parentSourceEntityId());
+            if (snapshot.hasPhysicsBody && !allowed) {
+                throw new IllegalArgumentException(
+                        "Physics in a Game Object hierarchy requires every ancestor scale to be (1,1).");
+            }
+            if (allowed && entry.gameObjectRoot() && snapshot.scaleX == 1f && snapshot.scaleY == 1f) {
+                unit.add(entry.sourceEntityId());
             }
         }
     }

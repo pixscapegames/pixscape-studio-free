@@ -21,6 +21,11 @@ public final class AsyncAtlasRepackCoordinator<T extends AutoCloseable> {
     @FunctionalInterface
     public interface PackRunner<T extends AutoCloseable> {
         T pack(String targetKey, long generation, RepackReason reason) throws Exception;
+
+        /** Capture immutable request inputs on the caller thread, before scheduling worker work. */
+        default PackRunner<T> capture(String targetKey, long generation) {
+            return this;
+        }
     }
 
     public record PackFailure(String targetKey, long generation, Exception cause) {
@@ -73,7 +78,7 @@ public final class AsyncAtlasRepackCoordinator<T extends AutoCloseable> {
     }
 
     private static final String TAG = "AtlasRepackCoordinator";
-    private static final long PACK_DEBOUNCE_MS = 400L;
+    public static final long PACK_DEBOUNCE_MS = 400L;
 
     private final PackRunner<T> packRunner;
 
@@ -103,6 +108,7 @@ public final class AsyncAtlasRepackCoordinator<T extends AutoCloseable> {
     private long runningGeneration;
 
     private RepackReason requestedReason = RepackReason.GENERIC;
+    private PackRunner<T> requestedRunner;
     private long lastRequestMs;
 
     private Prepared<T> readyPrepared;
@@ -130,7 +136,10 @@ public final class AsyncAtlasRepackCoordinator<T extends AutoCloseable> {
             throw new IllegalArgumentException("targetKey is blank");
         }
 
-        requestedGeneration++;
+        long generation = requestedGeneration + 1;
+        PackRunner<T> captured = packRunner.capture(targetKey, generation);
+        requestedGeneration = generation;
+        requestedRunner = captured;
         requestedTargetKey = targetKey;
         requestedReason = reason != null ? reason : RepackReason.GENERIC;
         asyncPackRequested = true;
@@ -152,6 +161,13 @@ public final class AsyncAtlasRepackCoordinator<T extends AutoCloseable> {
         launchAsyncPack();
     }
 
+    /** Interactive demand promotes only the queued generation, without restarting a running pack. */
+    public synchronized void startPendingNow() {
+        if (!disposed && asyncPackRequested && !asyncPackRunning) {
+            launchAsyncPack();
+        }
+    }
+
     public synchronized Prepared<T> pollReadyAsyncPack() {
         if (!asyncPackReady || readyPrepared == null) return null;
 
@@ -169,11 +185,12 @@ public final class AsyncAtlasRepackCoordinator<T extends AutoCloseable> {
 
     public synchronized boolean hasQueuedOrRunningFor(String targetKey) {
         if (targetKey == null || targetKey.isBlank()) {
-            return asyncPackRequested || asyncPackRunning || asyncPackReady;
+            return asyncPackRequested || asyncPackRunning || asyncPackReady || readyFailure != null;
         }
 
         return (asyncPackRequested && targetKey.equals(requestedTargetKey))
                 || (asyncPackRunning && targetKey.equals(runningTargetKey))
+                || (readyFailure != null && targetKey.equals(readyFailure.targetKey()))
                 || (readyPrepared != null && targetKey.equals(readyPrepared.targetKey()));
     }
 
@@ -202,21 +219,27 @@ public final class AsyncAtlasRepackCoordinator<T extends AutoCloseable> {
         return requestedTargetKey;
     }
 
-    public synchronized void dispose() {
-        if (disposed) return;
-        disposed = true;
-
-        asyncPackRequested = false;
-        cancelRunning("dispose");
-
-        if (readyPrepared != null) {
-            readyPrepared.discard();
-            readyPrepared = null;
+    /** Invalidate captured work without shutting down the executor shared across projects. */
+    synchronized void cancelPending() {
+        if (requestedTargetKey == null) {
+            return;
         }
-
-        asyncPackReady = false;
+        // Even a worker that consumes the interrupt must discard its result.
+        requestedGeneration++;
+        asyncPackRequested = false;
+        requestedTargetKey = null;
+        requestedRunner = null;
         readyFailure = null;
+        cancelRunning("cancel pending work");
+        discardReadyIfStale();
+    }
 
+    public synchronized void dispose() {
+        if (disposed) {
+            return;
+        }
+        disposed = true;
+        cancelPending();
         executor.shutdownNow();
     }
 
@@ -224,6 +247,8 @@ public final class AsyncAtlasRepackCoordinator<T extends AutoCloseable> {
         final String targetKey = requestedTargetKey;
         final long generation = requestedGeneration;
         final RepackReason reason = requestedReason;
+        final PackRunner<T> runner = requestedRunner;
+        requestedRunner = null;
 
         asyncPackRequested = false;
         asyncPackRunning = true;
@@ -236,7 +261,7 @@ public final class AsyncAtlasRepackCoordinator<T extends AutoCloseable> {
             try {
                 log("Async pack started target=" + targetKey + " gen=" + generation + " reason=" + reason);
 
-                payload = packRunner.pack(targetKey, generation, reason);
+                payload = runner.pack(targetKey, generation, reason);
 
                 if (Thread.currentThread().isInterrupted()) {
                     discardPayload(payload);

@@ -2,7 +2,6 @@ package games.pixscape.studio.ui.property.entityproperties;
 
 import com.artemis.World;
 import com.artemis.WorldConfiguration;
-import com.badlogic.gdx.files.FileHandle;
 import com.badlogic.gdx.graphics.Color;
 import com.badlogic.gdx.utils.Array;
 import com.kotcrab.vis.ui.widget.VisSelectBox;
@@ -15,13 +14,11 @@ import games.pixscape.runtime.property.PropertyType;
 import games.pixscape.runtime.property.PropertyValue;
 import games.pixscape.runtime.service.IdentityRegistry;
 import games.pixscape.runtime.service.PhysicsService;
-import games.pixscape.studio.asset.AssetMetaDatabase;
 import games.pixscape.studio.configuration.SceneMeta;
 import games.pixscape.studio.history.HistoryManager;
 import games.pixscape.studio.service.IconResolver;
 import games.pixscape.studio.service.LayerService;
 import games.pixscape.studio.service.SelectionService;
-import games.pixscape.studio.service.asset.AnimationAssetAuthoringService;
 import games.pixscape.studio.service.atlas.AtlasStudioService;
 import games.pixscape.studio.service.physics.PhysicsSelectionService;
 import games.pixscape.studio.ui.widget.ColorPickerField;
@@ -648,11 +645,6 @@ public class EditPropertiesDialogTest {
                     id -> {
                     },
                     Array::new,
-                    new AnimationAssetAuthoringService(
-                            AssetMetaDatabase::new,
-                            () -> new FileHandle("unused-assets.json"),
-                            ignored -> {
-                            }),
                     0, sceneMeta);
         }
 

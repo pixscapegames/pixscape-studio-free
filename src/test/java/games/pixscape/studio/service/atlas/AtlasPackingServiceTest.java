@@ -17,6 +17,42 @@ public class AtlasPackingServiceTest {
     public TemporaryFolder temporaryFolder = new TemporaryFolder();
 
     @Test
+    public void pageStartsBeforeEncodingAndSurvivesNestedRectangleCompletion() throws Exception {
+        FileHandle input = new FileHandle(temporaryFolder.newFolder("images"));
+        FileHandle output = new FileHandle(temporaryFolder.newFolder("pages"));
+        for (int i = 0; i < 3; i++) {
+            BufferedImage image = new BufferedImage(1100, 1100, BufferedImage.TYPE_INT_ARGB);
+            image.setRGB(0, 0, 0xff000001 + i);
+            ImageIO.write(image, "png", input.child("image" + i + ".png").file());
+        }
+        var events = new java.util.ArrayList<AtlasPackProgress.Sample>();
+        var progress = new AtlasPackProgress() {
+            @Override
+            public void end() {
+                super.end();
+                var sample = latest();
+                events.add(sample);
+                if (sample.phase() == Phase.PAGE) {
+                    assertEquals(3, sample.total());
+                    assertEquals(sample.current() - 1, output.list(".png").length);
+                }
+            }
+        };
+        AtlasPackingService.packScene(input, output, "scene", progress);
+        assertEquals(3, output.list(".png").length);
+        assertEquals(java.util.List.of(1, 2, 3), events.stream()
+                .filter(s -> s.phase() == AtlasPackProgress.Phase.PAGE)
+                .map(AtlasPackProgress.Sample::current).distinct().toList());
+        assertEquals(AtlasPackProgress.Phase.VERIFYING, progress.latest().phase());
+        assertEquals(3, events.getFirst().current());
+        assertEquals(3, events.getFirst().total());
+        var next = new AtlasPackProgress();
+        progress.publishing();
+        assertEquals(AtlasPackProgress.Phase.WAITING, next.latest().phase());
+        assertTrue(Float.isNaN(next.latest().fraction()));
+    }
+
+    @Test
     public void newlyAddedCarMustBePackedBeforeAtlasCanBeReused() throws Exception {
         FileHandle input = new FileHandle(temporaryFolder.newFolder("input"));
         FileHandle stale = new FileHandle(temporaryFolder.newFolder("stale"));

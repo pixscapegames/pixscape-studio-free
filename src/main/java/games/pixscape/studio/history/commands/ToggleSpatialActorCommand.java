@@ -104,6 +104,7 @@ public final class ToggleSpatialActorCommand implements Command, HistoryManager.
             return "Object is unavailable.";
         }
         try {
+            SpatialActorAdmission.requireFootprintLighting(world, entity);
             if (documentType == EditorDocumentType.GAME_OBJECT) {
                 return null;
             }
@@ -119,27 +120,32 @@ public final class ToggleSpatialActorCommand implements Command, HistoryManager.
         if (entity < 0 || !world.getEntityManager().isActive(entity)) {
             return CommandOutcome.NO_CHANGE;
         }
+        if (!enable && footprint != null) {
+            SpatialActorAdmission.requireFootprintLighting(world, entity);
+        }
         var hierarchy = world.getSystem(games.pixscape.runtime.system.GameObjectHierarchySystem.class);
         if (hierarchy != null) {
             hierarchy.topologyForRemoval();
         }
-        if (enable) {
-            representations.apply(footprint == null);
-        }
-        if (footprint == null) {
-            world.getMapper(SpatialFootprintComponent.class).remove(entity);
-        } else {
-            world.getMapper(SpatialFootprintComponent.class).create(entity).set(footprint);
-        }
+        var mapper = world.getMapper(SpatialFootprintComponent.class);
+        var original = mapper.getSafe(entity, null);
+        var previous = original == null ? null : original.copy();
         var composition = world.getSystem(games.pixscape.runtime.system.GameObjectCompositionSystem.class);
-        if (composition != null) {
-            composition.refreshSpatialOwners(entity);
+        try {
+            if (enable) representations.apply(footprint == null);
+            if (footprint == null) mapper.remove(entity);
+            else mapper.create(entity).set(footprint);
+            if (composition != null) composition.refreshSpatialOwners(entity);
+            DirtyTrackerSystem dirty = world.getSystem(DirtyTrackerSystem.class);
+            if (dirty != null) dirty.order(entity);
+            EventFlow.i().publish(new EventFlow.SpatialActorChanged(entity, EventFlow.tag(this)));
+        } catch (RuntimeException | Error failure) {
+            if (previous == null) mapper.remove(entity);
+            else mapper.create(entity).set(previous);
+            if (enable) representations.apply(footprint != null);
+            if (composition != null) composition.refreshSpatialOwners(entity);
+            throw failure;
         }
-        DirtyTrackerSystem dirty = world.getSystem(DirtyTrackerSystem.class);
-        if (dirty != null) {
-            dirty.order(entity);
-        }
-        EventFlow.i().publish(new EventFlow.SpatialActorChanged(entity, EventFlow.tag(this)));
         return CommandOutcome.APPLIED;
     }
 }

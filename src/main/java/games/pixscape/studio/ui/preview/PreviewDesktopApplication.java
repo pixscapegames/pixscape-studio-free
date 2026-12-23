@@ -44,7 +44,7 @@ public final class PreviewDesktopApplication {
     static Lwjgl3ApplicationConfiguration configuration(Arguments options) {
         Lwjgl3ApplicationConfiguration configuration = new Lwjgl3ApplicationConfiguration();
         configuration.setTitle(STUDIO_TITLE + " Preview");
-        configuration.setWindowIcon(PixscapeStudioApplication.PIXSCAPE_ICON);
+        PixscapeStudioApplication.configureWindowIcons(configuration);
         configuration.setHdpiMode(HdpiMode.Logical);
         configuration.setWindowedMode(options.width(), options.height());
         configuration.setOpenGLEmulation(GL32, 3, 2);

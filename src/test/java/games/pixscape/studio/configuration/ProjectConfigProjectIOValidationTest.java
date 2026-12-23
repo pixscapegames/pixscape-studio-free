@@ -1,6 +1,7 @@
 package games.pixscape.studio.configuration;
 
 import com.badlogic.gdx.files.FileHandle;
+import games.pixscape.runtime.configuration.AtlasFilter;
 import games.pixscape.studio.ui.preview.PreviewTarget;
 import org.junit.Test;
 
@@ -43,6 +44,29 @@ public class ProjectConfigProjectIOValidationTest {
         assertEquals("New Scene 2", cfg.uniqueSceneName("New Scene"));
         cfg.createSceneMeta("New Scene 2");
         assertEquals("New Scene 3", cfg.uniqueSceneName("New Scene"));
+    }
+
+    @Test
+    public void atlasFilterFieldsAreStrictBeforeLibGdxConversion() throws Exception {
+        Path dir = Files.createTempDirectory("project-filter");
+        String base = validProjectJson("Main", "scene1.json");
+        for (String key : new String[]{"sceneAtlasMinFilter", "sceneAtlasMagFilter", "hudAtlasMinFilter", "hudAtlasMagFilter"}) {
+            FileHandle file = writeProjectFile(dir, "{\"" + key + "\":\"Nearest\"," + base.substring(1));
+            ProjectConfig config = ProjectConfig.ProjectIO.loadProject(file);
+            assertEquals(key.equals("sceneAtlasMinFilter") ? AtlasFilter.Nearest : AtlasFilter.Linear,
+                    config.sceneAtlasMinFilter);
+            assertEquals(key.equals("sceneAtlasMagFilter") ? AtlasFilter.Nearest : AtlasFilter.Linear,
+                    config.sceneAtlasMagFilter);
+            assertEquals(key.equals("hudAtlasMinFilter") ? AtlasFilter.Nearest : AtlasFilter.Linear,
+                    config.hudAtlasMinFilter);
+            assertEquals(key.equals("hudAtlasMagFilter") ? AtlasFilter.Nearest : AtlasFilter.Linear,
+                    config.hudAtlasMagFilter);
+            for (String value : new String[]{"null", "true", "42", "[]", "{}", "\"nearest\"", "\" Linear\"", "\"MipMap\""}) {
+                file.writeString("{\"" + key + "\":" + value + "," + base.substring(1), false);
+                var error = assertThrows(RuntimeException.class, () -> ProjectConfig.ProjectIO.loadProject(file));
+                assertTrue(error.getMessage(), error.getMessage().contains(key));
+            }
+        }
     }
 
     @Test

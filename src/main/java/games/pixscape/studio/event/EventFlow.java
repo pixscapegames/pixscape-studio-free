@@ -401,6 +401,17 @@ public final class EventFlow {
     ) {
     }
 
+    /** A committed saved asset; derived preview work must never participate in its transaction. */
+    public record GameObjectSaved(com.badlogic.gdx.files.FileHandle file) {
+    }
+
+    /** Explicit visual publication, independent of atlas repacks and Scene saves. */
+    public record AssetVisualsChanged(java.util.Set<Integer> assetIds) {
+        public AssetVisualsChanged {
+            assetIds = java.util.Set.copyOf(assetIds);
+        }
+    }
+
     public record LogMessage(
             String text
     ) {
@@ -528,6 +539,25 @@ public final class EventFlow {
         pendingEvents.add(event);
     }
 
+    private int publicationDepth;
+
+    /** A synchronous editor transaction may publish only its final, applied result. */
+    public synchronized <T> T publishApplied(java.util.function.Supplier<T> mutation, T applied) {
+        int start = pendingEvents.size;
+        publicationDepth++;
+        boolean committed = false;
+        try {
+            T result = mutation.get();
+            committed = result == applied;
+            return result;
+        } finally {
+            publicationDepth--;
+            if (!committed) {
+                pendingEvents.truncate(start);
+            }
+        }
+    }
+
     /**
      * Drops events produced by an unpublished transactional Scene candidate that failed to open.
      */
@@ -542,7 +572,7 @@ public final class EventFlow {
     public void flush() {
         Array<Object> toDispatch;
         synchronized (this) {
-            if (pendingEvents.size == 0) return;
+            if (publicationDepth != 0 || pendingEvents.size == 0) return;
             toDispatch = new Array<>(pendingEvents);
             pendingEvents.clear();
         }

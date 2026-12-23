@@ -2,6 +2,8 @@ package games.pixscape.studio.ui.tree;
 
 import com.badlogic.gdx.graphics.g2d.Batch;
 import com.badlogic.gdx.math.Rectangle;
+import com.badlogic.gdx.scenes.scene2d.utils.Drawable;
+import com.kotcrab.vis.ui.VisUI;
 
 import java.util.List;
 
@@ -13,6 +15,9 @@ final class ItemMoveTree extends IdVisTree {
     }
 
     private List<Row> preview;
+    private Row previewParent;
+    private final Drawable white = VisUI.getSkin().getDrawable("white");
+    private boolean muted;
     private Rectangle culling;
     private final java.util.ArrayList<EntityNode> visibleNodes = new java.util.ArrayList<>();
 
@@ -37,8 +42,18 @@ final class ItemMoveTree extends IdVisTree {
         return visibleNodes;
     }
 
-    void preview(List<Row> rows) {
+    void preview(List<Row> rows, Row parent) {
         preview = rows;
+        previewParent = parent;
+        muted = false;
+    }
+
+    Row previewParent() {
+        return previewParent;
+    }
+
+    void muteGhosts(boolean muted) {
+        this.muted = muted;
     }
 
     List<Row> preview() {
@@ -62,11 +77,20 @@ final class ItemMoveTree extends IdVisTree {
         return low;
     }
 
+    static float tolerance(float height) {
+        return Math.min(2f, height * .1f);
+    }
+
     Row previewRowAt(float y) {
         int index = firstAt(y);
-        if (index == preview.size()) return null;
-        Row row = preview.get(index);
-        return y <= row.top() ? row : null;
+        if (index < preview.size() && y <= preview.get(index).top()) {
+            return preview.get(index);
+        }
+        // Projected rows include spacing. Only extend a ghost into adjacent blank
+        // space, never over a real row (including an informative or forbidden one).
+        Row edge = index == preview.size() ? preview.getLast() : preview.getFirst();
+        float distance = Math.max(y - edge.top(), edge.top() - edge.height() - y);
+        return edge.ghost() && distance <= tolerance(edge.height()) ? edge : null;
     }
 
     @Override
@@ -99,10 +123,21 @@ final class ItemMoveTree extends IdVisTree {
             var node = row.node();
             float x = getX() + 18 + row.depth() * getIndentSpacing();
             float y = getY() + row.top() - row.height();
-            float alpha = parentAlpha * getColor().a * (row.ghost() ? .45f : 1f);
+            float alpha = parentAlpha * getColor().a;
+            if (row.ghost()) {
+                alpha *= muted ? .27f : .45f;
+            }
             if (row.ghost() || getSelection().contains(node)) {
                 batch.setColor(1, 1, 1, alpha);
                 if (getStyle().selection != null) getStyle().selection.draw(batch, getX(), y, getWidth(), row.height());
+            }
+            if (row == previewParent) {
+                // Keep the accent at the viewport edge, outside the label and toggle.
+                float strength = muted ? .40f : 1f;
+                batch.setColor(.32f, .90f, .77f, alpha * strength * .16f);
+                white.draw(batch, getX(), y, getWidth(), row.height());
+                batch.setColor(.39f, .94f, .82f, alpha * strength);
+                white.draw(batch, getX() + (culling == null ? 0 : culling.x), y + 1, 3, row.height() - 2);
             }
             if (!row.ghost() && node.getChildren().size > 0) {
                 var toggle = node.isExpanded() ? getStyle().minus : getStyle().plus;

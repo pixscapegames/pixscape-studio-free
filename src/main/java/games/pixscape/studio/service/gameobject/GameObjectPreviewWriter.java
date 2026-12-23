@@ -5,7 +5,7 @@ import com.badlogic.gdx.graphics.Pixmap;
 import com.badlogic.gdx.graphics.PixmapIO;
 
 /**
- * Writes the neutral Stage-5A preview used until hierarchy-aware preview instantiation exists.
+ * Historical generic icon, also used to recognize legacy previews by decoded pixels.
  */
 public final class GameObjectPreviewWriter {
     private GameObjectPreviewWriter() {
@@ -14,6 +14,15 @@ public final class GameObjectPreviewWriter {
     public static void writePlaceholder(FileHandle outFile) {
         if (outFile == null) throw new IllegalArgumentException("outFile is null.");
         if (outFile.parent() != null) outFile.parent().mkdirs();
+        Pixmap pixmap = placeholder();
+        try {
+            PixmapIO.writePNG(outFile, pixmap);
+        } finally {
+            pixmap.dispose();
+        }
+    }
+
+    public static Pixmap placeholder() {
         Pixmap pixmap = new Pixmap(128, 128, Pixmap.Format.RGBA8888);
         try {
             pixmap.setColor(0f, 0f, 0f, 0f);
@@ -34,9 +43,10 @@ public final class GameObjectPreviewWriter {
             pixmap.fillCircle(42, 42, 4);
             pixmap.fillCircle(86, 42, 4);
             pixmap.fillCircle(64, 86, 4);
-            PixmapIO.writePNG(outFile, pixmap);
-        } finally {
+            return pixmap;
+        } catch (RuntimeException | Error failure) {
             pixmap.dispose();
+            throw failure;
         }
     }
 

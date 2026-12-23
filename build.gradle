@@ -86,7 +86,7 @@ sourceSets {
 
 tasks.named('processResources', Copy).configure {
   // Consume a freshly rebuilt HTML template only after its copy task completes.
-  mustRunAfter ':html-player:copyGwtDistToTemplate'
+  mustRunAfter ':html-player:copyTeaVMToTemplate'
   // The checked-in HTML preview template is reused during normal Studio runs.
   // Rebuild it explicitly with buildHtmlPreviewTemplate, or pass
   // -PrefreshHtmlPreviewTemplate=true when changing html-player sources.
@@ -100,6 +100,8 @@ tasks.named('processResources', Copy).configure {
     into 'assets'
   }
   from('icons') {
+    include '**/*.png'
+    exclude 'png/pixscape-512.png', 'png/pixscape-1024.png'
     into 'icons'
   }
 }
@@ -107,6 +109,8 @@ tasks.named('processResources', Copy).configure {
 tasks.named('run', JavaExec).configure {
   workingDir = file("${projectDir}/assets")
   jvmArgs '--enable-native-access=ALL-UNNAMED'
+  systemProperty 'pixscape.studio.startupDiagnostics',
+      System.getProperty('pixscape.studio.startupDiagnostics', 'false')
 }
 
 tasks.named('test', Test).configure {
@@ -114,7 +118,27 @@ tasks.named('test', Test).configure {
   exclude '**/StudioShaderParameterGlSmokeTest.class'
   exclude '**/StudioLightCompositionGlSmokeTest.class'
   exclude '**/StudioForwardFallbackGlSmokeTest.class'
-  exclude '**/StudioForwardDropGlSmokeTest.class'
+  exclude '**/StudioForwardDrop*GlSmokeTest.class'
+  exclude '**/GameObjectDocumentGlSmokeTest.class'
+  exclude '**/RecentProjectLifecycleGlTest.class'
+  exclude '**/StudioProjectOpeningGlTest.class'
+  exclude '**/StudioProjectOpeningPixelsGlTest.class'
+  exclude '**/GameObjectThumbnailGlTest.class'
+}
+
+tasks.register('studioGameObjectThumbnailGl', Test) {
+  description = 'Checks saved Game Object thumbnails, real PNG pixels, queue cost and Inspector isolation.'
+  group = 'verification'
+  testClassesDirs = sourceSets.test.output.classesDirs
+  classpath = sourceSets.test.runtimeClasspath
+  useJUnit()
+  include '**/GameObjectThumbnailGlTest.class'
+  include '**/ResourceAssetInspectorGlTest.class'
+  environment 'PIXSCAPE_DOCUMENT_GL_TEST', '1'
+  forkEvery = 1
+  maxParallelForks = 1
+  maxHeapSize = '2g'
+  shouldRunAfter tasks.named('test')
 }
 
 tasks.register('studioLightCompositionGlSmoke', Test) {
@@ -134,10 +158,28 @@ tasks.register('studioForwardFallbackGlSmoke', Test) {
   classpath = sourceSets.test.runtimeClasspath
   useJUnit()
   include '**/StudioForwardFallbackGlSmokeTest.class'
-  include '**/StudioForwardDropGlSmokeTest.class'
+  include '**/StudioForwardDrop*GlSmokeTest.class'
+  include '**/GameObjectDocumentGlSmokeTest.class'
+  include '**/RecentProjectLifecycleGlTest.class'
+  environment 'PIXSCAPE_DOCUMENT_GL_TEST', '1'
   // Each native application owns GLFW and process-global Studio/GL registries.
   forkEvery = 1
   maxParallelForks = 1
+  maxHeapSize = '2g'
+  shouldRunAfter tasks.named('test')
+}
+
+tasks.register('studioProjectOpeningGlSmoke', Test) {
+  description = 'Checks real Studio startup frames, asynchronous opening, GPU publication and cancellation.'
+  group = 'verification'
+  testClassesDirs = sourceSets.test.output.classesDirs
+  classpath = sourceSets.test.runtimeClasspath
+  useJUnit()
+  include '**/StudioProjectOpeningGlTest.class'
+  include '**/StudioProjectOpeningPixelsGlTest.class'
+  forkEvery = 1
+  maxParallelForks = 1
+  maxHeapSize = '2g'
   shouldRunAfter tasks.named('test')
 }
 
@@ -152,6 +194,7 @@ tasks.register('studioShaderParameterGlSmoke', Test) {
 }
 
 tasks.register('distFat', Jar) {
+  dependsOn ':html-player:checkHtmlPreviewTemplate'
   dependsOn configurations.runtimeClasspath
   archiveClassifier = 'all'
   duplicatesStrategy = DuplicatesStrategy.EXCLUDE
@@ -171,6 +214,7 @@ tasks.register('distFat', Jar) {
 }
 
 tasks.named('jar', Jar).configure {
+  dependsOn ':html-player:checkHtmlPreviewTemplate'
   duplicatesStrategy = DuplicatesStrategy.EXCLUDE
 }
 
@@ -228,17 +272,13 @@ runtime {
       installerType = 'app-image'
 
       def iconFile = file('icons/pixscape_icon.ico')
-      if (iconFile.exists()) {
-        imageOptions += ['--icon', iconFile.absolutePath]
-      }
+      imageOptions += ['--icon', iconFile.absolutePath]
     } else if (isLinux) {
       installerType = 'deb'
 
       def iconFile = file('icons/pixscape_icon.png')
-      if (iconFile.exists()) {
-        imageOptions += ['--icon', iconFile.absolutePath]
-        installerOptions += ['--icon', iconFile.absolutePath]
-      }
+      imageOptions += ['--icon', iconFile.absolutePath]
+      installerOptions += ['--icon', iconFile.absolutePath]
 
       installerOptions += [
               '--linux-shortcut',
@@ -249,10 +289,8 @@ runtime {
       installerType = 'dmg'
 
       def iconFile = file('icons/icon.icns')
-      if (iconFile.exists()) {
-        imageOptions += ['--icon', iconFile.absolutePath]
-        installerOptions += ['--icon', iconFile.absolutePath]
-      }
+      imageOptions += ['--icon', iconFile.absolutePath]
+      installerOptions += ['--icon', iconFile.absolutePath]
 
       installerOptions += [
               '--mac-package-identifier', appId,
@@ -358,13 +396,15 @@ tasks.register('createAppDir', Sync) {
     exclude 'bin/*.bat'
   }
 
-  if (appIconFile.exists()) {
-    from(appIconFile) {
-      into '.'
-      rename { "${appDirDesktopId}.png" }
-    }
-    from(appIconFile) {
-      into 'usr/share/icons/hicolor/256x256/apps'
+  from(appIconFile) {
+    rename { "${appDirDesktopId}.png" }
+  }
+  from(appIconFile) {
+    rename { '.DirIcon' }
+  }
+  [16, 20, 24, 32, 40, 48, 64, 96, 128, 256, 512, 1024].each { size ->
+    from(size == 256 ? appIconFile : file("icons/png/pixscape-${size}.png")) {
+      into "usr/share/icons/hicolor/${size}x${size}/apps"
       rename { "${appDirDesktopId}.png" }
     }
   }
@@ -640,7 +680,7 @@ static void writeSha256File(File input, File output) {
 tasks.register('buildHtmlPreviewTemplate') {
   group = 'build'
   description = 'Build html-player and copy output into html-preview-template.'
-  dependsOn ':html-player:copyGwtDistToTemplate'
+  dependsOn ':html-player:copyTeaVMToTemplate'
 }
 
 def htmlPreviewTemplateDir = file('src/main/resources/html-preview-template')
@@ -648,8 +688,9 @@ def htmlPreviewWebappDir = file('html-player/src/main/webapp')
 
 tasks.register('ensureHtmlPlayerLibreJsLicenses') {
   group = 'build'
-  description = 'Add Apache-2.0 SPDX and LibreJS markers to HTML player JavaScript.'
+  description = 'Add SPDX and LibreJS markers to HTML player JavaScript.'
 
+  mustRunAfter ':html-player:copyTeaVMToTemplate'
   inputs.dir(htmlPreviewTemplateDir)
   inputs.dir(htmlPreviewWebappDir)
 
@@ -661,8 +702,9 @@ tasks.register('ensureHtmlPlayerLibreJsLicenses') {
 
 tasks.register('checkHtmlPlayerLibreJsLicenses') {
   group = 'verification'
-  description = 'Verify HTML player JavaScript has Apache-2.0 SPDX and LibreJS markers.'
+  description = 'Verify HTML player JavaScript license markers.'
 
+  mustRunAfter ':html-player:copyTeaVMToTemplate'
   inputs.dir(htmlPreviewTemplateDir)
   inputs.dir(htmlPreviewWebappDir)
 
@@ -718,4 +760,87 @@ tasks.register('testHtmlPlayerLibreJsLicenseWrapping') {
 tasks.named('check') {
   dependsOn 'checkHtmlPlayerLibreJsLicenses'
   dependsOn 'testHtmlPlayerLibreJsLicenseWrapping'
+  dependsOn 'studioForwardFallbackGlSmoke', 'studioLightCompositionGlSmoke', 'studioShaderParameterGlSmoke', 'studioProjectOpeningGlSmoke'
+  dependsOn 'studioGameObjectThumbnailGl'
+}
+
+// `test` remains headless. A release must freshly execute every required suite,
+// including real GL contexts; -x, onlyIf, disabled tasks and JUnit skips cannot certify it.
+def releaseSuites = ['test', 'studioForwardFallbackGlSmoke',
+                     'studioLightCompositionGlSmoke', 'studioShaderParameterGlSmoke', 'studioProjectOpeningGlSmoke',
+                     'studioGameObjectThumbnailGl']
+def releaseResults = [:]
+def releaseClasses = [:].withDefault { [] as Set }
+releaseSuites.each { suiteName ->
+  tasks.named(suiteName, Test).configure {
+    afterSuite { descriptor, result ->
+      if (descriptor.className != null && result.testCount > 0
+          && result.failedTestCount == 0 && result.skippedTestCount == 0) {
+        releaseClasses[suiteName].add(descriptor.className.tokenize('.').last())
+      }
+      if (descriptor.parent == null) {
+        releaseResults[suiteName] = [count: result.testCount,
+                                    failures: result.failedTestCount, skipped: result.skippedTestCount]
+      }
+    }
+  }
+}
+
+def releaseValidation = tasks.register('releaseValidation') {
+  group = 'verification'
+  description = 'Certifies fresh JVM and mandatory desktop OpenGL tests; skipped suites fail validation.'
+  dependsOn tasks.named('check')
+  dependsOn ':html-player:check'
+  dependsOn ':html-player:checkHtmlPreviewTemplate'
+  doLast {
+    releaseSuites.each { suiteName ->
+      def result = releaseResults[suiteName]
+      if (result == null || result.count == 0 || result.failures != 0
+          || (suiteName != 'test' && result.skipped != 0)) {
+        throw new GradleException("Release validation requires executed, successful, unskipped tests: ${suiteName}")
+      }
+    }
+    def expectedClasses = [
+      test: ['DndSnapshotContractTest', 'StandaloneTextureCacheTest', 'AsyncAnimationInputsTest', 'SceneAtlasPublicationTest'],
+      studioForwardFallbackGlSmoke: ['StudioForwardFallbackGlSmokeTest', 'StudioForwardDropGlSmokeTest',
+                                    'StudioForwardDropFivePagesGlSmokeTest', 'StudioForwardDropTenPagesGlSmokeTest',
+                                    'StudioForwardDropDocumentClosedGlSmokeTest',
+                                    'StudioForwardDropDocumentEarlyReturnGlSmokeTest',
+                                    'StudioForwardDropDocumentGameObjectHudGlSmokeTest',
+                                    'StudioForwardDropDocumentGlSmokeTest',
+                                    'StudioForwardDropDocumentHudGameObjectGlSmokeTest',
+                                    'StudioForwardDropDocumentHudGlSmokeTest',
+                                    'StudioForwardDropDocumentNoSaveGlSmokeTest',
+                                    'StudioForwardDropDocumentProjectGlSmokeTest',
+                                    'StudioForwardDropDocumentScenesGlSmokeTest',
+                                    'StudioForwardDropDocumentSuccessiveGlSmokeTest',
+                                    'GameObjectDocumentGlSmokeTest', 'RecentProjectLifecycleGlTest'],
+      studioLightCompositionGlSmoke: ['StudioLightCompositionGlSmokeTest'],
+      studioShaderParameterGlSmoke: ['StudioShaderParameterGlSmokeTest'],
+      studioProjectOpeningGlSmoke: ['StudioProjectOpeningGlTest', 'StudioProjectOpeningPixelsGlTest'],
+      studioGameObjectThumbnailGl: ['GameObjectThumbnailGlTest', 'ResourceAssetInspectorGlTest']
+    ]
+    expectedClasses.each { suiteName, classes ->
+      if (!releaseClasses[suiteName].containsAll(classes)) {
+        throw new GradleException("Mandatory release test classes were not executed: ${suiteName} ${classes}")
+      }
+    }
+  }
+}
+
+gradle.taskGraph.whenReady { graph ->
+  if (graph.hasTask(releaseValidation.get())) {
+    releaseSuites.each { suiteName ->
+      def suite = tasks.named(suiteName, Test).get()
+      if (!graph.hasTask(suite) || !suite.enabled) {
+        throw new GradleException("Mandatory release suite excluded or disabled: ${suiteName}")
+      }
+      suite.outputs.upToDateWhen { false }
+      suite.outputs.doNotCacheIf('Release requires fresh test execution') { true }
+      if (!suite.filter.includePatterns.empty || !suite.filter.commandLineIncludePatterns.empty
+          || !suite.filter.excludePatterns.empty) {
+        throw new GradleException("Release validation cannot filter mandatory tests: ${suiteName}")
+      }
+    }
+  }
 }

@@ -174,13 +174,16 @@ public class StudioLightCompositionGlSmokeTest {
                 try {
                     ShaderRegistry.initDefaults();
                     Pixmap pix = new Pixmap(1, 1, Pixmap.Format.RGBA8888);
-                    pix.setColor(.4f, .7f, .2f, .6f);
-                    pix.fill();
-                    texture = new Texture(pix);
-                    pix.dispose();
-                    com.badlogic.gdx.utils.Array<Texture> textures = new com.badlogic.gdx.utils.Array<>();
-                    textures.add(texture);
-                    bundle = AtlasRuntimeService.buildTextureArrayFromTextures(textures, 1, 1, GLCaps.detect());
+                    try {
+                        pix.setColor(.4f, .7f, .2f, .6f);
+                        pix.fill();
+                        texture = new Texture(pix);
+                        com.badlogic.gdx.utils.Array<Texture> textures = new com.badlogic.gdx.utils.Array<>();
+                        textures.add(texture);
+                        bundle = AtlasRuntimeService.buildTextureArrayFromTextures(textures, 1, 1, GLCaps.detect());
+                    } finally {
+                        pix.dispose();
+                    }
                     batch = new games.pixscape.studio.batch.TextureArrayMeshBatchStudio(16);
                     batch.setTextureArrayBundle(bundle);
                     FrameRenderQueue q = new FrameRenderQueue(4);
@@ -295,6 +298,7 @@ public class StudioLightCompositionGlSmokeTest {
                 try {
                     games.pixscape.runtime.component.spatial.SpatialBlocksComponent linkedSnapshot = SpatialLinkGlChecks.run();
                     SpatialGestureGlChecks.run();
+                    games.pixscape.studio.ui.property.entityproperties.LightingSurfaceGlCheck.run();
                     ShaderRegistry.initDefaults();
                     games.pixscape.studio.configuration.ProjectConfig project = new games.pixscape.studio.configuration.ProjectConfig();
                     games.pixscape.studio.configuration.SceneMeta meta = new games.pixscape.studio.configuration.SceneMeta("test", "test.json");
@@ -402,6 +406,8 @@ public class StudioLightCompositionGlSmokeTest {
                     int two = pixel.get(0) & 255;
                     Assert.assertTrue("Independent light must increase contribution", two > one);
                     light.quality = 2;
+                    // This hand-built world has no LightingGeometrySystem to publish the shadow frame.
+                    submit.lightingRenderer().prepareFrame(q.lighting);
                     Gdx.gl.glClear(GL20.GL_COLOR_BUFFER_BIT);
                     submit.beginFrameSubmission();
                     try {

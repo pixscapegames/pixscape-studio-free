@@ -3,7 +3,6 @@ package games.pixscape.studio.ui.property.entityproperties;
 import com.artemis.World;
 import com.artemis.WorldConfiguration;
 import com.badlogic.gdx.Gdx;
-import com.badlogic.gdx.files.FileHandle;
 import com.badlogic.gdx.scenes.scene2d.ui.Skin;
 import com.badlogic.gdx.utils.Array;
 import com.kotcrab.vis.ui.VisUI;
@@ -17,7 +16,6 @@ import games.pixscape.studio.history.HistoryManager;
 import games.pixscape.studio.service.IconResolver;
 import games.pixscape.studio.service.LayerService;
 import games.pixscape.studio.service.SelectionService;
-import games.pixscape.studio.service.asset.AnimationAssetAuthoringService;
 import games.pixscape.studio.service.atlas.AtlasStudioService;
 import games.pixscape.studio.service.physics.PhysicsSelectionService;
 import games.pixscape.studio.ui.widget.FloatField;
@@ -28,7 +26,6 @@ import org.junit.Test;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.nio.file.Files;
 
 import static org.junit.Assert.assertEquals;
 
@@ -48,29 +45,68 @@ public class AnimationPanelAssetFpsTest {
     }
 
     @Test
-    public void authoredFpsSurvivesSwitchingAwayAndBack() throws Exception {
+    public void editingFpsAndUndoRedoOnlyAffectTheSelectedEntity() throws Exception {
+        try (Harness harness = new Harness()) {
+            int otherId = harness.world.create();
+            harness.world.getMapper(AssetRefComponent.class).create(otherId).assetId = harness.idle.id();
+            AnimationComponent other = harness.world.getMapper(AnimationComponent.class).create(otherId);
+            other.animationAssetIds.add(harness.idle.id());
+            other.currentClip = "idle";
+            other.fps = 15f;
+            harness.world.process();
+            FloatField fpsField = field(harness.panel, "fpsField", FloatField.class);
+            int cursor = harness.history.getCursor();
+            fpsField.setText("8.25");
+            fpsField.commit();
+
+            assertEquals(cursor + 1, harness.history.getCursor());
+            assertEquals(8.25f, harness.animation.fps, 0f);
+            assertEquals(15f, other.fps, 0f);
+            assertEquals(12f, harness.idle.fps, 0f);
+
+            harness.panel.setEntityId(otherId);
+            harness.history.undo();
+            assertEquals(12f, harness.animation.fps, 0f);
+            assertEquals(15f, other.fps, 0f);
+            harness.history.redo();
+            assertEquals(8.25f, harness.animation.fps, 0f);
+            assertEquals(15f, other.fps, 0f);
+            assertEquals(12f, harness.idle.fps, 0f);
+        }
+    }
+
+    @Test
+    public void unchangedAndNonFiniteFpsLeaveHistoryAndPlaybackUntouched() throws Exception {
+        try (Harness harness = new Harness()) {
+            FloatField fpsField = field(harness.panel, "fpsField", FloatField.class);
+            int cursor = harness.history.getCursor();
+            for (String value : new String[]{"12.00", "NaN", "1e100"}) {
+                fpsField.setText(value);
+                fpsField.commit();
+                assertEquals(cursor, harness.history.getCursor());
+                assertEquals(12f, harness.animation.fps, 0f);
+            }
+        }
+    }
+
+    @Test
+    public void entityFpsSurvivesSwitchingAwayAndBack() throws Exception {
         try (Harness harness = new Harness()) {
             FloatField fpsField = field(harness.panel, "fpsField", FloatField.class);
             fpsField.setText("8.00");
             fpsField.commit();
 
-            assertEquals(8f, harness.idle.fps, 0f);
-            assertEquals(8f, harness.animation.fps, 0f);
-
             switchAnimation(harness.panel, harness.walk.id());
             assertEquals(harness.walk.id(), harness.assetRef.assetId);
             assertEquals("walk", harness.animation.currentClip);
-            assertEquals(18f, harness.animation.fps, 0f);
+            assertEquals(8f, harness.animation.fps, 0f);
+            assertEquals(18f, harness.walk.fps, 0f);
 
             switchAnimation(harness.panel, harness.idle.id());
             assertEquals(harness.idle.id(), harness.assetRef.assetId);
             assertEquals("idle", harness.animation.currentClip);
             assertEquals(8f, harness.animation.fps, 0f);
-
-            AnimationAssetMeta reloaded = (AnimationAssetMeta) AssetMetaDatabase
-                    .load(harness.assetsFile)
-                    .findById(harness.idle.id());
-            assertEquals(8f, reloaded.fps, 0f);
+            assertEquals(12f, harness.idle.fps, 0f);
         }
     }
 
@@ -91,16 +127,13 @@ public class AnimationPanelAssetFpsTest {
         private final HistoryManager history = new HistoryManager(8);
         private final IdentityRegistry identities = new IdentityRegistry();
         private final AssetMetaDatabase assets = new AssetMetaDatabase();
-        private final FileHandle assetsFile;
         private final AnimationAssetMeta idle;
         private final AnimationAssetMeta walk;
         private final AnimationComponent animation;
         private final AssetRefComponent assetRef;
         private final AnimationPanel panel;
 
-        private Harness() throws Exception {
-            assetsFile = new FileHandle(Files.createTempDirectory("animation-panel-fps")
-                    .resolve("assets.json").toFile());
+        private Harness() {
             idle = animation(assets, "idle", 12f);
             walk = animation(assets, "walk", 18f);
             walk.clips.put("idle", new AnimationClipMeta(0, 0));
@@ -127,9 +160,6 @@ public class AnimationPanelAssetFpsTest {
                     ignored -> {
                     },
                     () -> available,
-                    new AnimationAssetAuthoringService(
-                            () -> assets, () -> assetsFile, ignored -> {
-                    }),
                     0, sceneMeta);
 
             int entityId = world.create();
@@ -137,7 +167,7 @@ public class AnimationPanelAssetFpsTest {
             animation.animationAssetIds.add(idle.id());
             animation.animationAssetIds.add(walk.id());
             animation.currentClip = "idle";
-            animation.fps = 12f;
+            animation.fps = idle.fps;
             assetRef = world.getMapper(AssetRefComponent.class).create(entityId);
             assetRef.assetId = idle.id();
             panel = new AnimationPanel(context);

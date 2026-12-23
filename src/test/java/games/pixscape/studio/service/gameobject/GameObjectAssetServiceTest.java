@@ -405,6 +405,106 @@ public class GameObjectAssetServiceTest {
     }
 
     @Test
+    public void groundAndCustomSurfaceSurviveGameObjectSaveReopeningAndInstantiation() throws Exception {
+        World source = new World(new WorldConfiguration());
+        World target = new World(new WorldConfiguration());
+        IdentityRegistry identities = new IdentityRegistry();
+        try {
+            int root = entity(source, 10, -1, true, 0, 0);
+            int child = entity(source, 11, 10, false, 4, 0);
+            source.getMapper(games.pixscape.studio.component.EntityMetaComponent.class).create(child).kind =
+                    games.pixscape.studio.model.EntityKind.SPRITE;
+            source.getMapper(AssetRefComponent.class).create(child).assetId = 7;
+            source.getMapper(TextureRegionComponent.class).create(child);
+            source.getMapper(RenderMaterialComponent.class).create(child);
+            var surfaces = source.getMapper(SurfaceLightingComponent.class);
+            var ground = surfaces.create(child);
+            ground.surface = SurfaceLightingComponent.Surface.GROUND;
+            ground.altitude = -13.625f;
+            ground.receiveLight = false;
+            ground.alphaThreshold = .2f;
+            var custom = surfaces.create(root);
+            custom.description = new games.pixscape.runtime.render.lighting.LocalSurfaceDescription();
+            custom.description.xyz = new float[]{1, 2, 3};
+            source.process();
+            var graph = new EntityGraphCaptureService(source).captureForGameObject(IntArray.with(root));
+            ground.altitude = 80;
+            custom.description.xyz[0] = 99;
+            var file = new FileHandle(temp.getRoot()).child("lighting.gameobject");
+            new GameObjectAssetService(source).saveGameObject(file, graph);
+            var asset = new GameObjectAssetLoader().load(file);
+            Assert.assertEquals(-13.625f, asset.entities.get(1).surfaceLighting.altitude, 0);
+            Assert.assertEquals(1, asset.entities.first().surfaceLighting.description.xyz[0], 0);
+            int layer = target.create();
+            target.getMapper(LayerComponent.class).create(layer).layerIndex = 0;
+            target.getMapper(LayerMetaComponent.class).create(layer);
+            target.process();
+            var meta = new SceneMetaRuntime();
+            meta.nextEntityStableId = 100;
+            identities.bind(target, meta);
+            identities.rebuild();
+            HistoryManager history = new HistoryManager(16);
+            var service = new GameObjectAssetService(target, history, identities, null, null);
+            var mapper = target.getMapper(SurfaceLightingComponent.class);
+            String saved = file.readString();
+            int parent = entity(target, 90, -1, true, 3, 0);
+            target.getMapper(EntityIndexComponent.class).get(parent).layerIndex = 0;
+            target.getMapper(LayerComponent.class).get(layer).spatialEnabled = true;
+            target.getMapper(games.pixscape.runtime.component.spatial.SpatialFootprintComponent.class).create(parent);
+            target.process();
+            identities.rebuild();
+            int next = meta.nextEntityStableId;
+            var intent = service.prepareInstanceInto(file, "lighting", parent, 10, 20);
+            Assert.assertEquals(1, intent.visuals().size());
+            Assert.assertEquals(next, meta.nextEntityStableId);
+            Assert.assertFalse(history.canUndo());
+            var nested = intent.accept().get();
+            target.process();
+            Assert.assertEquals(1, history.getCursor());
+            Assert.assertEquals(90, target.getMapper(GameObjectMemberComponent.class)
+                    .get(nested.sourceToCreated().get(1, -1)).parentStableId);
+            Assert.assertEquals(SurfaceLightingComponent.Surface.SPRITE, mapper.get(nested.sourceToCreated().get(2, -1)).surface);
+            history.undo();
+            target.process();
+            Assert.assertFalse(history.isDirty());
+            history.redo();
+            target.process();
+            Assert.assertEquals(SurfaceLightingComponent.Surface.SPRITE, mapper.get(nested.sourceToCreated().get(2, -1)).surface);
+            Assert.assertEquals(saved, file.readString());
+            Assert.assertEquals(2, nested.createdIds().size);
+            var late = service.prepareInstanceInto(file, "lighting", parent, 10, 20);
+            file.writeString(saved.replace("GROUND", "INVALID"), false);
+            Assert.assertThrows(RuntimeException.class, () -> service.loadGameObjectAsset(file));
+            Assert.assertThrows(IllegalArgumentException.class, () -> late.accept().get());
+            Assert.assertEquals(1, history.getCursor());
+            file.writeString(saved, false);
+            ground.shadowCaster = true;
+            Assert.assertThrows(RuntimeException.class, () -> new GameObjectAssetService(source).saveGameObject(file,
+                    new EntityGraphCaptureService(source).captureForGameObject(IntArray.with(root))));
+            Assert.assertEquals(saved, file.readString());
+            for (int i = 0; i < 2; i++) {
+                var placed = service.instantiateGameObject(file, "lighting", 0, 10, 20);
+                target.process();
+                int sprite = placed.sourceToCreated().get(2, -1);
+                Assert.assertTrue(games.pixscape.studio.history.commands.EditLightingSurfaceCommand.supportsSelection(target, sprite));
+                var light = mapper.get(sprite);
+                Assert.assertEquals(SurfaceLightingComponent.Surface.GROUND, light.surface);
+                Assert.assertEquals(-13.625f, light.altitude, 0);
+                Assert.assertFalse(light.receiveLight);
+                Assert.assertEquals(.2f, light.alphaThreshold, 0);
+                var local = mapper.get(placed.sourceToCreated().get(1, -1)).description;
+                Assert.assertEquals(1, local.xyz[0], 0);
+                local.xyz[0] = 200;
+                light.altitude = 42;
+            }
+        } finally {
+            identities.bind(null, null);
+            target.dispose();
+            source.dispose();
+        }
+    }
+
+    @Test
     public void contoursSurviveGameObjectCaptureSaveLoadAndIndependentInstances() throws Exception {
         World source = new World(new WorldConfiguration());
         World target = new World(new WorldConfiguration());
@@ -1051,8 +1151,7 @@ public class GameObjectAssetServiceTest {
 
         service.convertSelectionToGameObject(assetFile,
                 new FileHandle(temp.getRoot()).child("origin.png"),
-                "gameobjects/origin.gameobject",
-                preview -> preview.writeString("preview", false, "UTF-8"));
+                "gameobjects/origin.gameobject");
 
         GameObjectAsset asset = service.loadGameObjectAsset(assetFile);
         Assert.assertEquals(0f, asset.entities.get(0).transform.x, 0f);
@@ -1062,6 +1161,54 @@ public class GameObjectAssetServiceTest {
                 .get(selection.getFirstSelectedEntityId()).x, 0f);
         Assert.assertEquals(0f, asset.entities.get(1).transform.x, 0f);
         Assert.assertEquals(60f, asset.entities.get(2).transform.x, 0f);
+    }
+
+    @Test
+    public void previewFailureCannotRollBackConversionOrExistingAssetSave() {
+        World world = new World(new WorldConfiguration());
+        var worker = new GameObjectThumbnailServiceTest.ManualWorker();
+        try (var thumbnails = new GameObjectThumbnailService(worker, (project, inputs) -> {
+            throw new IllegalStateException("Preview encoding failed");
+        })) {
+            thumbnails.bindProject(new FileHandle(temp.getRoot()));
+            int layer = world.create();
+            world.getMapper(LayerComponent.class).create(layer).layerIndex = 6;
+            world.getMapper(LayerMetaComponent.class).create(layer).locked = false;
+            int first = entity(world, 10, -1, false, 120f, 1);
+            world.getMapper(EntityIndexComponent.class).get(first).layerIndex = 6;
+            world.process();
+            SceneMetaRuntime meta = new SceneMetaRuntime();
+            meta.nextEntityStableId = 100;
+            IdentityRegistry identities = new IdentityRegistry();
+            identities.bind(world, meta);
+            identities.rebuild();
+            SelectionService selection = new SelectionService(world, null);
+            selection.selectOnly(first);
+            HistoryManager history = new HistoryManager(8);
+            GameObjectAssetService service = new GameObjectAssetService(
+                    world, history, identities, null, null, selection, null);
+            FileHandle source = new FileHandle(temp.getRoot()).child("gameobjects/preview-failure.gameobject");
+            FileHandle preview = source.sibling("preview-failure.preview.png");
+            service.convertSelectionToGameObject(source, preview, "preview-failure");
+            games.pixscape.studio.event.EventFlow.i().flush();
+            GameObjectThumbnailServiceTest.drain(thumbnails, worker);
+            Assert.assertEquals(1, thumbnails.metrics().failed());
+            Assert.assertTrue(source.exists());
+            Assert.assertEquals(2, service.loadGameObjectAsset(source).entities.size);
+            Assert.assertTrue(history.canUndo());
+            world.process();
+            int cursor = history.getCursor();
+            FileHandle second = source.sibling("saved-despite-preview.gameobject");
+            service.saveExistingGameObjectAsAsset(second, preview, "saved-despite-preview");
+            games.pixscape.studio.event.EventFlow.i().flush();
+            GameObjectThumbnailServiceTest.drain(thumbnails, worker);
+            Assert.assertEquals(2, thumbnails.metrics().failed());
+            Assert.assertTrue(second.exists());
+            Assert.assertEquals(2, service.loadGameObjectAsset(second).entities.size);
+            Assert.assertEquals(cursor, history.getCursor());
+        } finally {
+            world.dispose();
+        }
     }
 
     @Test
@@ -1090,8 +1237,7 @@ public class GameObjectAssetServiceTest {
         Assert.assertFalse(service.canConvertSelectionToGameObject(selection.getSelectionSnapshot()));
         FileHandle assetFile = new FileHandle(temp.getRoot()).child("jointed.gameobject");
         Assert.assertThrows(IllegalArgumentException.class, () -> service.convertSelectionToGameObject(assetFile,
-                new FileHandle(temp.getRoot()).child("jointed.png"), "jointed",
-                preview -> preview.writeString("preview", false, "UTF-8")));
+                new FileHandle(temp.getRoot()).child("jointed.png"), "jointed"));
         Assert.assertFalse(assetFile.exists());
         Assert.assertEquals(100, meta.nextEntityStableId);
         Assert.assertEquals(first, joint.aEid);
@@ -1187,11 +1333,10 @@ public class GameObjectAssetServiceTest {
         FileHandle previewFile = new FileHandle(temp.getRoot()).child("enemy-variant.png");
 
         service.saveExistingGameObjectAsAsset(assetFile, previewFile,
-                "gameobjects/enemy-variant.gameobject",
-                preview -> preview.writeString("preview", false, "UTF-8"));
+                "gameobjects/enemy-variant.gameobject");
 
         Assert.assertTrue(assetFile.exists());
-        Assert.assertTrue(previewFile.exists());
+        Assert.assertFalse("Thumbnail generation is deferred", previewFile.exists());
         GameObjectAsset asset = service.loadGameObjectAsset(assetFile);
         Assert.assertEquals(GameObjectAsset.SCHEMA_VERSION, asset.schemaVersion);
         Assert.assertEquals(0f, asset.entities.get(0).transform.x, 0f);
@@ -1236,8 +1381,7 @@ public class GameObjectAssetServiceTest {
         service.saveExistingGameObjectAsAsset(
                 new FileHandle(temp.getRoot()).child("manual.gameobject"),
                 new FileHandle(temp.getRoot()).child("manual.png"),
-                "gameobjects/manual.gameobject",
-                preview -> preview.writeString("preview", false, "UTF-8"));
+                "gameobjects/manual.gameobject");
 
         Assert.assertEquals("", world.getMapper(GameObjectComponent.class).get(root).sourceAssetId);
     }
@@ -1263,8 +1407,7 @@ public class GameObjectAssetServiceTest {
         FileHandle assetFile = new FileHandle(temp.getRoot()).child("jointed-go.gameobject");
         GameObjectAssetService service = new GameObjectAssetService(world, null, null, null, null, selection, null);
         Assert.assertThrows(IllegalArgumentException.class, () -> service.saveExistingGameObjectAsAsset(assetFile,
-                new FileHandle(temp.getRoot()).child("jointed-go.png"), "gameobjects/jointed-go.gameobject",
-                preview -> preview.writeString("preview", false, "UTF-8")));
+                new FileHandle(temp.getRoot()).child("jointed-go.png"), "gameobjects/jointed-go.gameobject"));
         Assert.assertFalse(assetFile.exists());
         Assert.assertEquals(member, joint.aEid);
         Assert.assertEquals(external, joint.bEid);

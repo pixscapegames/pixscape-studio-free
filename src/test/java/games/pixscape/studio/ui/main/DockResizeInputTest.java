@@ -15,6 +15,7 @@ import com.badlogic.gdx.scenes.scene2d.utils.Layout;
 import games.pixscape.runtime.hud.HudScreenAsset;
 import games.pixscape.runtime.hud.document.*;
 import games.pixscape.studio.asset.AssetMetaDatabase;
+import games.pixscape.studio.configuration.EditorSettings;
 import games.pixscape.studio.document.HudScreenEditorDocument;
 import games.pixscape.studio.service.hud.HudEditorSession;
 import games.pixscape.studio.ui.hud.HudTestInputRouter;
@@ -22,6 +23,9 @@ import games.pixscape.studio.ui.widget.DockSplitPane;
 import games.pixscape.studio.ui.widget.VisUiTestBootstrap;
 import org.junit.*;
 import org.junit.rules.TemporaryFolder;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
 
 import static org.junit.Assert.*;
 
@@ -39,9 +43,15 @@ public class DockResizeInputTest {
         VisUiTestBootstrap.unloadSkin();
     }
 
-    @Test
-    public void escapeCancelsNativeResizeBeforeHudTestAndOtherwiseKeepsItsNormalRoute() throws Exception {
-        Graphics previous = Gdx.graphics;
+    private Graphics previous;
+    private String previousHome;
+
+    @Before
+    public void setup() {
+        previousHome = System.getProperty("user.home");
+        System.setProperty("user.home", temporary.getRoot().getAbsolutePath());
+        EditorSettings.load();
+        previous = Gdx.graphics;
         Gdx.graphics = new MockGraphics() {
             @Override
             public int getWidth() {
@@ -53,6 +63,133 @@ public class DockResizeInputTest {
                 return 800;
             }
         };
+    }
+
+    @After
+    public void restore() {
+        Gdx.graphics = previous;
+        System.setProperty("user.home", previousHome);
+        EditorSettings.load();
+    }
+
+    @Test
+    public void initialRatiosBecomeStableLogicalSizesAcrossRepeatedResizeAndRestore() throws Exception {
+        try (DockingTestFixture f = DockingTestFixture.create()) {
+            assertEquals(.24f, f.splits[0].getSplit(), 0);
+            assertEquals(.625f, f.splits[1].getSplit(), 0);
+            assertEquals(.80f, f.splits[3].getSplit(), 0);
+            float left = f.left.getWidth(), right = f.rightTop.getWidth(), bottom = f.bottom.getHeight();
+            float width = f.editorHost.getWidth(), height = f.editorHost.getHeight();
+            for (int i = 0; i < 50; i++) {
+                f.resize(1920 + i, 1080);
+                assertSizes(f, left, right, bottom);
+                assertEquals(width + 720 + i, f.editorHost.getWidth(), 0);
+                assertEquals(height + 280, f.editorHost.getHeight(), 0);
+                f.resize(1200, 800);
+                assertSizes(f, left, right, bottom);
+            }
+            f.manager.savePanelSizes();
+            assertFalse(Files.exists(settingsFile()));
+        }
+    }
+
+    @Test
+    public void changingOnlyTheLeftWidthKeepsTheOriginalRightWidthOnRestart() throws Exception {
+        float right;
+        try (DockingTestFixture f = DockingTestFixture.create()) {
+            f.studioStage.addActor(f.shell);
+            right = f.rightTop.getWidth();
+            drag(f, 0, 33, 0);
+            f.resize(550, 265);
+            assertTrue(f.rightTop.getWidth() < right);
+            f.manager.savePanelSizes();
+        }
+        EditorSettings.load();
+        try (DockingTestFixture f = DockingTestFixture.create()) {
+            assertEquals(right, f.rightTop.getWidth(), 0);
+        }
+    }
+
+    @Test
+    public void manualSizesSurviveSmallWindowFloatingPanelAndReload() throws Exception {
+        float left, right, bottom;
+        try (DockingTestFixture f = DockingTestFixture.create()) {
+            f.studioStage.addActor(f.shell);
+            float initialRight = f.rightTop.getWidth();
+            drag(f, 0, 33, 0);
+            assertEquals(initialRight, f.rightTop.getWidth(), 0);
+            drag(f, 1, -24, 0);
+            drag(f, 3, 0, -42);
+            left = f.left.getWidth();
+            right = f.rightTop.getWidth();
+            bottom = f.bottom.getHeight();
+            assertFalse(Files.exists(settingsFile()));
+            f.resize(550, 265);
+            validateLayout(f.shell);
+            assertEquals(550, f.splits[0].getWidth(), 0);
+            assertTrue("Left " + f.left.getWidth() + " vs " + left, f.left.getWidth() < left);
+            assertTrue("Right " + f.rightTop.getWidth() + " vs " + right, f.rightTop.getWidth() < right);
+            assertTrue("Bottom " + f.bottom.getHeight() + " vs " + bottom, f.bottom.getHeight() < bottom);
+            assertTrue("Width " + f.editorHost.getWidth(), f.editorHost.getWidth() >= 240);
+            assertTrue("Height " + f.editorHost.getHeight(), f.editorHost.getHeight() >= 160);
+            f.manager.hide(f.items);
+            f.placeOnFloatingStage(f.items);
+            f.items.setSize(900, 600);
+            f.resize(1500, 900);
+            f.manager.dockToDefault(f.items);
+            f.resize(1500, 900);
+            assertSizes(f, left, right, bottom);
+            f.resize(550, 265);
+            f.manager.hide(f.assets);
+            f.manager.savePanelSizes();
+        }
+        EditorSettings.load();
+        try (DockingTestFixture f = DockingTestFixture.create()) {
+            assertSizes(f, left, right, bottom);
+        }
+    }
+
+    @Test
+    public void invalidSizesFallBackAndOversizedPreferencesRecoverWhenSpaceReturns() throws Exception {
+        Files.createDirectories(settingsFile().getParent());
+        Files.writeString(settingsFile(), """
+                {"dockLeftWidth":"bad","dockRightWidth":2147483647,"dockAssetsHeight":950,"gridOnTop":true}
+                """);
+        EditorSettings.load();
+        assertTrue(EditorSettings.get().gridOnTop);
+        try (DockingTestFixture f = DockingTestFixture.create()) {
+            assertEquals(.24f, f.splits[0].getSplit(), 0);
+            assertEquals(.625f, f.splits[1].getSplit(), 0);
+            assertTrue(f.editorHost.getHeight() >= 160);
+            f.resize(1600, 1300);
+            assertEquals(950, f.bottom.getHeight(), 0);
+        }
+    }
+
+    private Path settingsFile() {
+        return temporary.getRoot().toPath().resolve(".pixscape-studio/pixscape-studio.json");
+    }
+
+    private static void assertSizes(DockingTestFixture f, float left, float right, float bottom) {
+        assertEquals(left, f.left.getWidth(), 0);
+        assertEquals(right, f.rightTop.getWidth(), 0);
+        assertEquals(right, f.rightBottom.getWidth(), 0);
+        assertEquals(bottom, f.bottom.getHeight(), 0);
+    }
+
+    private static void drag(DockingTestFixture f, int index, int dx, int dy) {
+        DockSplitPane split = f.splits[index];
+        Vector2 p = handle(f, split, index < 2);
+        int x = Math.round(p.x), y = Math.round(p.y);
+        assertTrue(f.studioStage.touchDown(x, y, 0, 0));
+        assertTrue(f.studioStage.touchDragged(x + dx, y + dy, 0));
+        assertTrue(f.studioStage.touchUp(x + dx, y + dy, 0, 0));
+        validateLayout(f.shell);
+        assertTrue(split.isManuallySized());
+    }
+
+    @Test
+    public void escapeCancelsNativeResizeBeforeHudTestAndOtherwiseKeepsItsNormalRoute() throws Exception {
         try (DockingTestFixture f = DockingTestFixture.create()) {
             HudEditorSession hud = new HudEditorSession(AssetMetaDatabase::new, () -> f.floatingStage.getBatch());
             try {
@@ -86,6 +223,7 @@ public class DockResizeInputTest {
                     assertNotEquals(before, split.getSplit(), 0);
                     float cancelled = split.getSplit();
                     assertTrue(inputs.keyDown(Input.Keys.ESCAPE));
+                    assertFalse(split.isManuallySized());
                     assertEquals("Escape must not reach HUD during resize", 1, hudEscapes[0]);
                     assertEquals(0, studioEscapes[0]);
                     inputs.touchDragged(Math.round(p.x) + 60, Math.round(p.y) + 60, 0);
@@ -105,8 +243,6 @@ public class DockResizeInputTest {
             } finally {
                 hud.dispose();
             }
-        } finally {
-            Gdx.graphics = previous;
         }
     }
 

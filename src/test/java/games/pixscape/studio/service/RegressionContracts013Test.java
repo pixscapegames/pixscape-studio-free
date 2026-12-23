@@ -34,7 +34,9 @@ public class RegressionContracts013Test {
         String body = methodBody(source,
                 "public AtlasInputSyncResult syncSceneAtlasInput(ProjectConfig cfg, String sceneTag, FileHandle projectDir,");
 
-        assertTrue(body.contains("AtlasInputFileSync.sync("));
+        assertTrue(body.contains("syncSceneAtlasInput(cfg, sceneTag, projectDir, requiredProjectRelativePaths, assetDb, null)"));
+        String reconciliation = methodBody(source, "InputRequest pending) {");
+        assertTrue(reconciliation.contains("AtlasInputFileSync.sync("));
         String shared = read("src/main/java/games/pixscape/studio/service/atlas/AtlasInputFileSync.java");
         assertTrue(shared.contains("ensureInternalWhitePixel(inputDir);"));
         assertTrue(shared.contains("cleanupUnusedInputFiles(inputDir, requiredFileNames(required))"));
@@ -63,8 +65,9 @@ public class RegressionContracts013Test {
         assertOrdered(collectBody,
                 "Aspect.all(AssetRefComponent.class)",
                 "Aspect.all(AnimationComponent.class)",
-                "collectUsedTiledRenderableAssetIds(world, tileAnimationsDb)",
-                "addRuntimeAvailabilitySourcePaths(cfg, world, scene, assetDb, tileAnimationsDb, required)",
+                "collectTiledReferences(world, dependencies)",
+                "dependencies.availability(scene.runtimeAvailability)",
+                "addRuntimeAvailabilitySourcePaths(cfg, world, scene, assetDb, required)",
                 "addParticleImageSourcePaths(cfg, world, required)"
         );
     }
@@ -82,11 +85,11 @@ public class RegressionContracts013Test {
     @Test
     public void sceneAtlasInput_cleanup_keepsAnimationAndTiledAssetsByLiveSceneReferences() throws Exception {
         String source = read("src/main/java/games/pixscape/studio/service/atlas/SceneAtlasInputService.java");
-        String tiledBody = methodBody(source, "public IntSet collectUsedTiledRenderableAssetIds(");
+        String tiledBody = methodBody(source, "private void collectTiledReferences(");
 
-        assertTrue(tiledBody.contains("findTileAnimationProjectDef(tileAnimationsDb, logicalId)"));
-        assertTrue(tiledBody.contains("used.add(frameAssetId)"));
-        assertTrue(tiledBody.contains("used.add(logicalId)"));
+        assertTrue(tiledBody.contains("dependencies.entityAnimation("));
+        assertTrue(tiledBody.contains("dependencies.cell(chunk.get(lx, ly))"));
+        assertTrue(tiledBody.contains("dependencies.cell(tiled.tileAssetIds.get(j))"));
     }
 
     @Test
@@ -146,7 +149,8 @@ public class RegressionContracts013Test {
         String source = read("src/main/java/games/pixscape/studio/service/atlas/AsyncAtlasRepackCoordinator.java");
 
         String requestBody = methodBody(source, "public synchronized long requestAsyncPack(");
-        assertTrue(requestBody.contains("requestedGeneration++"));
+        assertOrdered(requestBody, "long generation = requestedGeneration + 1;",
+                "packRunner.capture(targetKey, generation)", "requestedGeneration = generation;");
         assertTrue(requestBody.contains("cancelRunning(\"newer request\")"));
 
         String launchBody = methodBody(source, "private void launchAsyncPack()");

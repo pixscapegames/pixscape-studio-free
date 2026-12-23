@@ -144,6 +144,27 @@ public class AnimationAssetInspectorGlTest {
                         click(heroTile, 2);
                         AnimationClipsDialog dialog = dialog(studio);
                         assertNotNull("Double-click opens the existing editor", dialog);
+                        studio.getUiStage().act(.3f);
+                        studio.getUiStage().act(.3f);
+                        studio.getUiStage().draw();
+                        capture = Pixmap.createFromFrameBuffer(0, 0, 1200, 800);
+                        PixmapIO.writePNG(new FileHandle("build/reports/animation-anchors.png"), capture, -1, true);
+                        capture.dispose();
+                        Object preview = field(dialog, "preview");
+                        Actor canvas = dialog.findActor("anchorCanvas");
+                        var ui = studio.getUiStage();
+                        Vector2 marker = ui.stageToScreenCoordinates(canvas.localToStageCoordinates(
+                                new Vector2(canvas.getWidth() / 2, canvas.getHeight() / 2)));
+                        int mx = Math.round(marker.x), my = Math.round(marker.y);
+                        ui.touchDown(mx, my, 0, 0);
+                        ui.touchDragged(mx + 3, my, 0);
+                        ui.touchDragged(mx + 6, my, 0);
+                        ui.touchUp(mx + 6, my, 0, 0);
+                        var gestures = (games.pixscape.studio.history.HistoryManager) field(preview, "history");
+                        assertTrue(gestures.canUndo());
+                        gestures.undo();
+                        assertFalse(gestures.canUndo());
+                        gestures.redo();
                         ((SimpleFloatField) field(dialog, "fpsField")).setText("24");
                         result(dialog, false);
                         flush(panel);
@@ -153,8 +174,14 @@ public class AnimationAssetInspectorGlTest {
                         panel.inspectedAnimationProperties().findActor("configureAnimationClips").fire(new ChangeListener.ChangeEvent());
                         dialog = dialog(studio);
                         ((SimpleFloatField) field(dialog, "fpsField")).setText("24");
+                        Object anchorEditor = field(dialog, "preview");
+                        ((SimpleFloatField) field(anchorEditor, "xField")).setText("0");
+                        ((SimpleFloatField) field(anchorEditor, "yField")).setText("12");
                         result(dialog, true);
                         flush(panel);
+                        var saved = (AnimationAssetMeta) studio.getSceneService().getAssetMetaDatabase().findById(hero.id());
+                        assertEquals(0f, saved.clips.get(saved.currentClip).anchorX, 0);
+                        assertEquals(12f, saved.clips.get(saved.currentClip).anchorY, 0);
                         assertNotNull("Catalog refresh must preserve asset inspection", panel.inspectedAnimationProperties());
                         assertEquals(24, ((AnimationAssetMeta) studio.getSceneService().getAssetMetaDatabase().findById(hero.id())).fps, 0);
                         assertEquals(24f, (Float) field(panel.inspectedAnimationProperties().findActor("animationAssetPreview"), "fps"), 0);
@@ -234,6 +261,18 @@ public class AnimationAssetInspectorGlTest {
                         openAnimations(tree);
                         click(tile(thumbs, used.id()), 1);
                         assertNotNull(panel.inspectedAnimationProperties());
+
+                        // Editing the default only affects subsequent drops of this asset.
+                        panel.inspectedAnimationProperties().findActor("configureAnimationClips")
+                                .fire(new ChangeListener.ChangeEvent());
+                        dialog = dialog(studio);
+                        ((SimpleFloatField) field(dialog, "fpsField")).setText("21");
+                        result(dialog, true);
+                        flush(panel);
+                        int dropped = studio.getCanvas().getEditorOps().createAnimationSprite("Used", 40, 0);
+                        assertTrue(dropped >= 0);
+                        assertEquals(21f, world.getMapper(AnimationComponent.class).get(dropped).fps, 0f);
+                        assertEquals(12f, instance.fps, 0f);
                     } catch (Throwable ex) {
                         failure[0] = ex;
                     } finally {

@@ -1,6 +1,7 @@
 package games.pixscape.studio.ui.config;
 
 import com.badlogic.gdx.files.FileHandle;
+import games.pixscape.runtime.configuration.AtlasFilter;
 import games.pixscape.studio.configuration.EditorSettings;
 import games.pixscape.studio.configuration.ProjectConfig;
 import games.pixscape.studio.configuration.ProjectRenameService;
@@ -22,6 +23,8 @@ public class ProjectSettingsWindowRollbackTest {
         cfg.projectTitle = "Original";
         cfg.projectFileName = "original-project";
         cfg.glSamples = 2;
+        cfg.sceneAtlasMagFilter = AtlasFilter.Nearest;
+        cfg.hudAtlasMinFilter = AtlasFilter.Nearest;
         EditorSettings.get().msaaSamples = 2;
 
         ProjectSettingsWindow.ProjectSettingsSnapshot snapshot =
@@ -32,6 +35,10 @@ public class ProjectSettingsWindowRollbackTest {
         cfg.projectTitle = "Changed";
         cfg.projectFileName = "changed-project";
         cfg.glSamples = 8;
+        cfg.sceneAtlasMinFilter = AtlasFilter.Nearest;
+        cfg.sceneAtlasMagFilter = AtlasFilter.Linear;
+        cfg.hudAtlasMinFilter = AtlasFilter.Linear;
+        cfg.hudAtlasMagFilter = AtlasFilter.Nearest;
         EditorSettings.get().msaaSamples = 8;
 
         snapshot.restore(cfg);
@@ -41,6 +48,10 @@ public class ProjectSettingsWindowRollbackTest {
         assertEquals("Original", cfg.projectTitle);
         assertEquals("original-project", cfg.projectFileName);
         assertEquals(2, cfg.glSamples);
+        assertEquals(AtlasFilter.Linear, cfg.sceneAtlasMinFilter);
+        assertEquals(AtlasFilter.Nearest, cfg.sceneAtlasMagFilter);
+        assertEquals(AtlasFilter.Nearest, cfg.hudAtlasMinFilter);
+        assertEquals(AtlasFilter.Linear, cfg.hudAtlasMagFilter);
         assertEquals(2, EditorSettings.get().msaaSamples);
     }
 

@@ -6,6 +6,8 @@ import com.badlogic.gdx.utils.JsonValue;
 import games.pixscape.studio.asset.*;
 import games.pixscape.studio.helper.InternalAssets;
 import games.pixscape.studio.io.StudioFs;
+import games.pixscape.studio.io.TileAnimationsIO;
+import games.pixscape.runtime.helper.RuntimeFs;
 import org.junit.Test;
 
 import java.nio.charset.StandardCharsets;
@@ -44,6 +46,8 @@ public class RuntimeExportAnimationsTest {
         animation.clips.put("idle", new AnimationClipMeta(0, 1));
         AnimationClipMeta run = new AnimationClipMeta(2, 7);
         run.flipX = true;
+        run.anchorX = 0f;
+        run.anchorY = 0f;
         animation.clips.put("run", run);
         db.save(new FileHandle(studioDir.resolve(StudioFs.FILE_ASSETS_JSON).toFile()));
         cfg.getCurrentSceneMeta().runtimeAvailability.animationAssetIds.add(animation.id());
@@ -72,6 +76,13 @@ public class RuntimeExportAnimationsTest {
         assertEquals(2, clips.get(1).getInt("start"));
         assertEquals(7, clips.get(1).getInt("end"));
         assertTrue(clips.get(1).getBoolean("flipX"));
+        var registry = new games.pixscape.runtime.service.AnimationRegistry();
+        games.pixscape.runtime.loading.RuntimeProjectIO.loadAnimations(out.parent(), registry);
+        var definition = registry.getByAssetId(animation.id());
+        assertNull(definition.clip("idle").anchorX());
+        assertNull(definition.clip("idle").anchorY());
+        assertEquals(0f, definition.clip("run").anchorX(), 0f);
+        assertEquals(0f, definition.clip("run").anchorY(), 0f);
     }
 
     @Test
@@ -185,6 +196,14 @@ public class RuntimeExportAnimationsTest {
         tile.tilesetId = tileset.id();
         db.save(new FileHandle(studioDir.resolve(StudioFs.FILE_ASSETS_JSON).toFile()));
         scene.runtimeAvailability.tiledTileAssetIds.add(tile.id());
+        var definitions = TileAnimationsIO.createEmpty();
+        var declared = new TileAnimationProjectDefData();
+        declared.id = 13;
+        declared.name = "Grass";
+        declared.frameAssetIds = new int[]{tile.id()};
+        declared.frameDurationsMs = new int[]{250};
+        definitions.animations.add(declared);
+        TileAnimationsIO.save(definitions, new FileHandle(studioDir.resolve(RuntimeFs.FILE_TILE_ANIMATIONS_JSON).toFile()));
 
         RuntimeExport.exportRuntime(cfg, new FileHandle(studioDir.toFile()), new FileHandle(userDir.toFile()));
 

@@ -8,6 +8,8 @@ import com.badlogic.gdx.graphics.Pixmap;
 import com.badlogic.gdx.math.Vector2;
 import com.badlogic.gdx.scenes.scene2d.Actor;
 import com.badlogic.gdx.scenes.scene2d.ui.ScrollPane;
+import com.kotcrab.vis.ui.widget.Menu;
+import com.kotcrab.vis.ui.widget.Separator;
 import com.kotcrab.vis.ui.widget.VisCheckBox;
 import games.pixscape.runtime.component.*;
 import games.pixscape.studio.configuration.EditorSettings;
@@ -17,12 +19,43 @@ import games.pixscape.studio.service.SelectionService;
 import games.pixscape.studio.service.StudioEditingMode;
 import games.pixscape.studio.ui.tree.EntityNode;
 import games.pixscape.studio.ui.tree.IdVisTree;
+import games.pixscape.studio.ui.widget.CheckBoxMenuItem;
 import org.junit.Test;
 
 import static games.pixscape.studio.ui.main.ResourceAssetInspectorGlTest.*;
 import static org.junit.Assert.*;
 
 public class ItemsVisibilityGlTest {
+    @Test
+    public void viewMenuPlacesCanvasOptionsBelowTheConsole() throws Exception {
+        withStudio(800, (studio, root) -> {
+            open(studio, project(studio, root.child("view")));
+            settle(studio);
+            var menu = (Menu) field(field(studio, "topMenuBar"), "viewMenu");
+            click(studio, menu.openButton, 8, 8);
+            assertSame(studio.getUiStage(), menu.getStage());
+            var items = menu.getChildren();
+            int end = items.size;
+            assertEquals("Debug console", ((CheckBoxMenuItem) items.get(end - 4)).check.getText().toString());
+            assertTrue(items.get(end - 3) instanceof Separator);
+            var rulers = ((CheckBoxMenuItem) items.get(end - 2)).check;
+            var grid = ((CheckBoxMenuItem) items.get(end - 1)).check;
+            assertEquals("Rulers", rulers.getText().toString());
+            assertEquals("Grid on top", grid.getText().toString());
+            assertNull(studio.getBottomBar().findActor("editor-grid-on-top"));
+            assertTrue(rulers.isChecked());
+            assertFalse(grid.isChecked());
+            screenshot(studio, "view-canvas-options");
+            click(studio, rulers, 6, rulers.getHeight() / 2);
+            assertFalse(studio.getDockManager().isRulersVisible());
+            if (menu.getStage() == null) {
+                click(studio, menu.openButton, 8, 8);
+            }
+            click(studio, grid, 6, grid.getHeight() / 2);
+            assertTrue(EditorSettings.get().gridOnTop);
+        });
+    }
+
     @Test
     public void importedLayerEyesAreIndependentAndGridComposesBeforeTools() throws Exception {
         withStudio(900, (studio, root) -> {
@@ -105,7 +138,8 @@ public class ItemsVisibilityGlTest {
 
             studio.getCanvas().focusCameraAt(16, 16);
             var camera = (OrthographicCamera) studio.getCanvas().getGridStage().getCamera();
-            var onTop = (VisCheckBox) studio.getUiStage().getRoot().findActor("editor-grid-on-top");
+            var view = (Menu) field(field(studio, "topMenuBar"), "viewMenu");
+            var onTop = (VisCheckBox) view.findActor("editor-grid-on-top");
             assertNotNull(onTop);
             assertFalse(onTop.isChecked());
             for (StudioEditingMode mode : new StudioEditingMode[]{StudioEditingMode.NORMAL, StudioEditingMode.TILED}) {

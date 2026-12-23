@@ -76,7 +76,8 @@ public final class DockingTestFixture implements AutoCloseable {
         shell = new VisTable();
         menu = new Actor();
         menu.setTouchable(Touchable.enabled);
-        shell.add(menu).growX().height(32f).row();
+        // A plain Actor otherwise reports its last assigned width as its minimum.
+        shell.add(menu).minWidth(0).growX().height(32f).row();
         shell.add(manager.getRoot()).grow();
 
         scene = documents.openScene(

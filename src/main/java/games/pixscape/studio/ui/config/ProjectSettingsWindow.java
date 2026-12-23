@@ -8,6 +8,7 @@ import com.badlogic.gdx.utils.Array;
 import com.kotcrab.vis.ui.widget.*;
 import com.kotcrab.vis.ui.widget.file.FileChooser;
 import com.kotcrab.vis.ui.widget.file.FileChooserAdapter;
+import games.pixscape.runtime.configuration.AtlasFilter;
 import games.pixscape.studio.configuration.EditorSettings;
 import games.pixscape.studio.configuration.ProjectConfig;
 import games.pixscape.studio.configuration.ProjectRenameService;
@@ -32,6 +33,10 @@ public final class ProjectSettingsWindow extends StudioModalWindow {
     private final VisTextField tfProjectFileName;
     private final VisSelectBox<Integer> samplesBox;
     private final VisLabel restartHint;
+    private final VisSelectBox<AtlasFilter> sceneAtlasMinFilter = new VisSelectBox<>();
+    private final VisSelectBox<AtlasFilter> sceneAtlasMagFilter = new VisSelectBox<>();
+    private final VisSelectBox<AtlasFilter> hudAtlasMinFilter = new VisSelectBox<>();
+    private final VisSelectBox<AtlasFilter> hudAtlasMagFilter = new VisSelectBox<>();
 
     private final StudioApplicationAdapter app;
 
@@ -125,7 +130,7 @@ public final class ProjectSettingsWindow extends StudioModalWindow {
             currentSamples = 0;
         samplesBox.setSelected(currentSamples);
 
-        restartHint = new VisLabel("  (Require restart)");
+        restartHint = new VisLabel("  (MSAA changes require a restart)");
         restartHint.setColor(0.8f, 0.8f, 0.8f, 1f);
 
         // Layout
@@ -165,6 +170,16 @@ public final class ProjectSettingsWindow extends StudioModalWindow {
         msaaRow.add(restartHint).growX();
         content.add(msaaRow).row();
 
+        VisTable filters = new VisTable();
+        filters.left();
+        filters.add(new VisLabel("Scene Atlas filtering")).colspan(2).left().padBottom(4).row();
+        addFilterRow(filters, "MIN:", sceneAtlasMinFilter, cfg.sceneAtlasMinFilter);
+        addFilterRow(filters, "MAG:", sceneAtlasMagFilter, cfg.sceneAtlasMagFilter);
+        filters.add(new VisLabel("HUD Atlas filtering")).colspan(2).left().padTop(10).padBottom(4).row();
+        addFilterRow(filters, "MIN:", hudAtlasMinFilter, cfg.hudAtlasMinFilter);
+        addFilterRow(filters, "MAG:", hudAtlasMagFilter, cfg.hudAtlasMagFilter);
+        content.add(filters).growX().row();
+
         // Buttons
         VisTextButton btnOk = new VisTextButton("OK");
         btnOk.setColor(CommonLayout.BUTTON_COLOR);
@@ -194,10 +209,28 @@ public final class ProjectSettingsWindow extends StudioModalWindow {
 
         add(content).growX();
         pack();
+        setWidth(480f);
         centerWindow();
     }
 
+    private static void addFilterRow(VisTable content, String label, VisSelectBox<AtlasFilter> box,
+                                     AtlasFilter current) {
+        box.setItems(AtlasFilter.values());
+        box.setSelected(current);
+        VisLabel axis = new VisLabel(label);
+        new Tooltip.Builder("MIN:".equals(label)
+                ? "Minification — Used when a texture is displayed smaller than its original size."
+                : "Magnification — Used when a texture is displayed larger than its original size.")
+                .target(axis).build();
+        content.add(axis).left().padLeft(24).padRight(10);
+        content.add(box).left().width(130).padTop(2).padBottom(2).row();
+    }
+
     private void applyAndClose() {
+        if (cfg != ProjectConfig.getInstance()) {
+            remove();
+            return;
+        }
         String exportRoot = tfExportRoot.getText().trim();
         String projectDirectory = tfProjectDirectory.getText().trim();
         if (projectDirectory.isBlank()) {
@@ -235,6 +268,10 @@ public final class ProjectSettingsWindow extends StudioModalWindow {
 
             cfg.projectTitle = tfProjectName.getText().trim();
 
+            cfg.sceneAtlasMinFilter = sceneAtlasMinFilter.getSelected();
+            cfg.sceneAtlasMagFilter = sceneAtlasMagFilter.getSelected();
+            cfg.hudAtlasMinFilter = hudAtlasMinFilter.getSelected();
+            cfg.hudAtlasMagFilter = hudAtlasMagFilter.getSelected();
             cfg.glSamples = samplesBox.getSelected();
             EditorSettings.get().msaaSamples = cfg.glSamples;
 
@@ -242,9 +279,6 @@ public final class ProjectSettingsWindow extends StudioModalWindow {
             studioFile.parent().mkdirs();
             ProjectConfig.ProjectIO.saveProject(cfg, studioFile);
 
-            EditorSettings.get().lastProjectPath = studioFile.path();
-            new RecentProjectsService().addRecentProject(studioFile.path());
-            Gdx.graphics.setTitle(STUDIO_TITLE + " (" + cfg.projectTitle + ")");
         } catch (RuntimeException ex) {
             if (locationChanged) {
                 rollbackProjectDirectoryMove(renamedStudioDir, originalStudioDir, cfg, snapshot.projectDirectoryPath(), ex);
@@ -257,7 +291,25 @@ public final class ProjectSettingsWindow extends StudioModalWindow {
             return;
         }
 
+        // The GL callback runs between batches. A project may have closed before it runs.
+        if (snapshot.sceneFilter != cfg.sceneFilters() || snapshot.hudFilter != cfg.hudFilters()) {
+            Gdx.app.postRunnable(() -> {
+                if (cfg != ProjectConfig.getInstance()) {
+                    return;
+                }
+                if (snapshot.sceneFilter != cfg.sceneFilters()) {
+                    app.getCanvas().applySceneFilter(cfg.sceneFilters());
+                }
+                if (snapshot.hudFilter != cfg.hudFilters()) {
+                    app.applyHudFilter(cfg.hudFilters());
+                }
+            });
+        }
         remove();
+        String path = StudioFs.requireStudioProjectFile(cfg).path();
+        EditorSettings.get().lastProjectPath = path;
+        new RecentProjectsService().addRecentProject(path);
+        Gdx.graphics.setTitle(STUDIO_TITLE + " (" + cfg.projectTitle + ")");
     }
 
     static final class ProjectSettingsSnapshot {
@@ -267,12 +319,16 @@ public final class ProjectSettingsWindow extends StudioModalWindow {
         private final String projectFileName;
         private final int glSamples;
         private final int editorMsaa;
+        private final AtlasFilter.Pair sceneFilter;
+        private final AtlasFilter.Pair hudFilter;
 
         private ProjectSettingsSnapshot(String exportRootPathDir,
                                         String projectDirectoryPath,
                                         String projectTitle,
                                         String projectFileName,
                                         int glSamples,
+                                        AtlasFilter.Pair sceneFilter,
+                                        AtlasFilter.Pair hudFilter,
                                         int editorMsaa) {
             this.exportRootPathDir = exportRootPathDir;
             this.projectDirectoryPath = projectDirectoryPath;
@@ -280,6 +336,8 @@ public final class ProjectSettingsWindow extends StudioModalWindow {
             this.projectFileName = projectFileName;
             this.glSamples = glSamples;
             this.editorMsaa = editorMsaa;
+            this.sceneFilter = sceneFilter;
+            this.hudFilter = hudFilter;
         }
 
         static ProjectSettingsSnapshot capture(ProjectConfig cfg, int editorMsaa) {
@@ -289,6 +347,8 @@ public final class ProjectSettingsWindow extends StudioModalWindow {
                     cfg.projectTitle,
                     cfg.projectFileName,
                     cfg.glSamples,
+                    cfg.sceneFilters(),
+                    cfg.hudFilters(),
                     editorMsaa
             );
         }
@@ -299,6 +359,10 @@ public final class ProjectSettingsWindow extends StudioModalWindow {
             cfg.projectTitle = projectTitle;
             cfg.projectFileName = projectFileName;
             cfg.glSamples = glSamples;
+            cfg.sceneAtlasMinFilter = sceneFilter.min;
+            cfg.sceneAtlasMagFilter = sceneFilter.mag;
+            cfg.hudAtlasMinFilter = hudFilter.min;
+            cfg.hudAtlasMagFilter = hudFilter.mag;
             EditorSettings.get().msaaSamples = editorMsaa;
         }
 

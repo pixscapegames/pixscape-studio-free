@@ -5,6 +5,7 @@ import com.artemis.World;
 import com.artemis.utils.IntBag;
 import com.badlogic.gdx.utils.IntArray;
 import games.pixscape.runtime.component.AssetRefComponent;
+import games.pixscape.runtime.component.AnimationComponent;
 import games.pixscape.runtime.component.RenderMaterialComponent;
 import games.pixscape.runtime.component.TextureRegionComponent;
 import games.pixscape.runtime.loading.SceneLoader;
@@ -104,27 +105,26 @@ public final class RenderRebindHelper {
         var mTR = world.getMapper(TextureRegionComponent.class);
         var mMat = world.getMapper(RenderMaterialComponent.class);
         GpuSnapshotManager snapshotManager = canvas.getGpuSnapshotManager();
-        boolean snapshotInvalidationRequired = false;
-        boolean reboundAnyEntity = false;
+        // A global atlas reload is a publication boundary, even with no renderable entities.
+        // An explicitly supplied list is targeted, including an empty/skipped-only list.
+        boolean snapshotInvalidationRequired = entityIds == null;
 
-        if (entityIds == null || entityIds.size == 0) {
+        if (entityIds == null) {
             IntBag bag = world.getAspectSubscriptionManager()
                     .get(Aspect.all(AssetRefComponent.class, TextureRegionComponent.class, RenderMaterialComponent.class))
                     .getEntities();
             int[] data = bag.getData();
             for (int i = 0, n = bag.size(); i < n; i++) {
-                String result = rebindEntity(
+                rebindEntity(
                         data[i],
                         sceneTag,
                         visualResolver,
                         mSrc,
                         mTR,
                         mMat,
-                        dirty
+                        dirty,
+                        world.getMapper(AnimationComponent.class).getSafe(data[i], null)
                 );
-                reboundAnyEntity |= !"skipped".equals(result);
-                snapshotInvalidationRequired |= requiresSnapshotInvalidation(
-                        snapshotManager, sceneTag, result, mMat.getSafe(data[i], null));
             }
         } else {
             for (int i = 0; i < entityIds.size; i++) {
@@ -136,11 +136,11 @@ public final class RenderRebindHelper {
                         mSrc,
                         mTR,
                         mMat,
-                        dirty
+                        dirty,
+                        world.getMapper(AnimationComponent.class).getSafe(entityId, null)
                 );
                 snapshotInvalidationRequired |= requiresSnapshotInvalidation(
                         snapshotManager, sceneTag, result, mMat.getSafe(entityId, null));
-                reboundAnyEntity |= !"skipped".equals(result);
             }
         }
 
@@ -150,7 +150,7 @@ public final class RenderRebindHelper {
                     snapshotManager,
                     sceneTag,
                     snapshotDirtyReason,
-                    snapshotInvalidationRequired || !reboundAnyEntity
+                    snapshotInvalidationRequired
             );
         }
 
@@ -194,7 +194,8 @@ public final class RenderRebindHelper {
                 mSrc,
                 mTR,
                 mMat,
-                dirty
+                dirty,
+                world.getMapper(AnimationComponent.class).getSafe(entityId, null)
         );
 
         if ("skipped".equals(result)) {
@@ -223,7 +224,15 @@ public final class RenderRebindHelper {
             String rebindResult,
             RenderMaterialComponent material
     ) {
-        if ("skipped".equals(rebindResult)) return false;
+        if ("skipped".equals(rebindResult)) {
+            return false;
+        }
+        // Standalone handles intentionally do not belong to the atlas. Keep the published
+        // bundle through debounce, packing and failure; ECS render dirty flags still apply.
+        if ("standalone".equals(rebindResult) && snapshotManager != null
+                && snapshotManager.hasBoundSnapshot(sceneTag)) {
+            return false;
+        }
         int textureHandle = material != null ? material.textureHandle : 0;
         return snapshotManager == null
                 || sceneTag == null || sceneTag.isBlank()
@@ -249,7 +258,8 @@ public final class RenderRebindHelper {
             com.artemis.ComponentMapper<AssetRefComponent> mSrc,
             com.artemis.ComponentMapper<TextureRegionComponent> mTR,
             com.artemis.ComponentMapper<RenderMaterialComponent> mMat,
-            DirtyTrackerSystem dirty
+            DirtyTrackerSystem dirty,
+            AnimationComponent animation
     ) {
         AssetRefComponent src = mSrc.getSafe(e, null);
         TextureRegionComponent tr = mTR.getSafe(e, null);
@@ -260,7 +270,9 @@ public final class RenderRebindHelper {
 
         String atlasTag = (src.atlasTag != null && !src.atlasTag.isEmpty()) ? src.atlasTag : sceneTag;
         StudioAssetVisual visual = visualResolver != null
-                ? visualResolver.resolveFirst(src.assetId, atlasTag)
+                ? (animation != null && animation.frame >= 0
+                    ? visualResolver.resolveFrame(src.assetId, atlasTag, animation.frame)
+                    : visualResolver.resolveFirst(src.assetId, atlasTag))
                 : null;
         if (visual == null) {
             mat.textureHandle = 0;

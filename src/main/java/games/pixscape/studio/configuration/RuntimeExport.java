@@ -16,6 +16,8 @@ import games.pixscape.studio.asset.*;
 import games.pixscape.studio.helper.RuntimeShaderResources;
 import games.pixscape.studio.io.*;
 import games.pixscape.studio.service.ProjectFileCleanupService;
+import games.pixscape.studio.service.atlas.AtlasPackingService;
+import games.pixscape.studio.service.atlas.TiledSceneDependencies;
 import games.pixscape.studio.service.asset.StudioAnimationAssets;
 import games.pixscape.studio.service.runtimeavailability.SceneHudRuntimeExport;
 
@@ -72,7 +74,6 @@ public final class RuntimeExport {
             throw new GdxRuntimeException("studioCfg.projectFileName is blank");
         }
 
-        validateContentLayerInputs(studioCfg, studioProjectDir);
         FileHandle target = userProjectDir.child(RUNTIME_DIR_NAME);
         try (var hud = new SceneHudRuntimeExport().prepare(studioProjectDir, studioCfg)) {
             FileHandle candidate = AtomicDirectoryPublication.createCandidate(target);
@@ -88,30 +89,19 @@ public final class RuntimeExport {
         }
     }
 
-    private static void validateContentLayerInputs(ProjectConfig cfg, FileHandle studioProjectDir) {
-        ObjectMap<String, SceneMeta> scenes = cfg.getScenesMap();
-        if (scenes != null) {
-            for (ObjectMap.Entry<String, SceneMeta> entry : scenes) {
-                SceneMeta scene = entry.value;
-                if (scene == null || scene.file == null) continue;
-                FileHandle file = studioProjectDir.child(StudioFs.DIR_SCENES)
-                        .child(RuntimeFs.filenameOnly(scene.file));
-                if (file.exists()) {
-                    games.pixscape.runtime.loading.SceneLoader.validateMapLightingConvention(file.readString("UTF-8"), file.path());
-                    ContentLayerValidator.validateSerializedScene(file.readString("UTF-8"),
-                            "Scene '" + file.path() + "'");
-                }
+    /** Preview can reuse an existing export without saving. Check the files the player will actually read. */
+    public static void validatePreviewGraphs(FileHandle runtimeDir) {
+        RuntimeConfig config = games.pixscape.runtime.loading.RuntimeProjectIO.loadProject(runtimeDir);
+        ObjectSet<String> objects = new ObjectSet<>();
+        for (SceneMetaRuntime scene : config.scenes.values()) {
+            var file = config.scenesRoot(runtimeDir).child(RuntimeFs.filenameOnly(scene.file));
+            new games.pixscape.runtime.loading.SceneLoader(file, scene);
+            for (String id : scene.runtimeGameObjectIds) {
+                objects.add(RuntimeFs.filenameOnly(games.pixscape.runtime.gameobject.GameObjectAssetId.normalize(id)));
             }
         }
         GameObjectAssetLoader loader = new GameObjectAssetLoader();
-        FileHandle gameObjects = studioProjectDir.child(StudioFs.DIR_GAME_OBJECTS);
-        for (String name : runtimeGameObjectNames(cfg)) {
-            FileHandle file = gameObjects.child(name);
-            if (!file.exists()) {
-                throw new GdxRuntimeException("Missing runtime available Game Object: " + file.path());
-            }
-            loader.load(file);
-        }
+        for (String name : objects) loader.load(config.gameObjectsRoot(runtimeDir).child(name));
     }
 
     /** Matches scene atlas availability. Authored instances carry their visual dependencies inline;
@@ -161,6 +151,10 @@ public final class RuntimeExport {
         out.audioDir = RuntimeFs.DIR_AUDIO;
         out.gameObjectsDir = RuntimeFs.DIR_GAME_OBJECTS;
         out.glSamples = studioCfg.glSamples;
+        out.sceneAtlasMinFilter = studioCfg.sceneAtlasMinFilter;
+        out.sceneAtlasMagFilter = studioCfg.sceneAtlasMagFilter;
+        out.hudAtlasMinFilter = studioCfg.hudAtlasMinFilter;
+        out.hudAtlasMagFilter = studioCfg.hudAtlasMagFilter;
 
         // 2) Studio scenes -> runtime (deterministic order)
         ObjectMap<String, SceneMeta> studioScenes = studioCfg.getScenesMap();
@@ -226,6 +220,14 @@ public final class RuntimeExport {
         FileHandle studioScenesDir = studioProjectDir.child(StudioFs.DIR_SCENES);
         FileHandle runtimeScenesDir = runtimeDir.child(out.scenesDir);
         runtimeScenesDir.mkdirs();
+        AssetMetaDatabase assets = AssetMetaDatabase.load(studioProjectDir.child(StudioFs.FILE_ASSETS_JSON));
+        var definitions = TileAnimationsIO.load(studioProjectDir.child(RuntimeFs.FILE_TILE_ANIMATIONS_JSON));
+        var index = TiledSceneDependencies.index(definitions);
+        IntSet tileIds = new IntSet();
+        IntSet animationIds = new IntSet();
+        IntSet classicIds = new IntSet();
+        collectRuntimeAvailabilityAnimationAssetIds(studioCfg, classicIds);
+        ObjectMap<String, TiledSceneDependencies> dependencies = new ObjectMap<>();
 
         for (ObjectMap.Entry<String, SceneMetaRuntime> e : out.scenes) {
             SceneMetaRuntime sm = e.value;
@@ -237,17 +239,24 @@ public final class RuntimeExport {
             }
 
             FileHandle outScene = runtimeScenesDir.child(sm.file);
-            sanitizeArtemisSceneJson(in, outScene, RUNTIME_EXCLUDED_COMPONENTS);
+            JsonValue root = sanitizeArtemisSceneJson(in, outScene, RUNTIME_EXCLUDED_COMPONENTS);
+            var required = new TiledSceneDependencies(e.key, index, assets);
+            required.collect(root, components -> {
+                JsonValue animation = components.get("AnimationComponent");
+                if (animation != null) collectIntBagAssetIds(animation.get("animationAssetIds"), classicIds);
+            });
+            required.availability(studioScenes.get(e.key).runtimeAvailability);
+            dependencies.put(e.key, required);
+            tileIds.addAll(required.tiles());
+            animationIds.addAll(required.animations());
+            // Validate the final serialized graph in the Runtime's isolated World before publication.
+            new games.pixscape.runtime.loading.SceneLoader(outScene, sm);
         }
 
         // 6) Copier les ressources runtime
         // Do not export Studio animation source frames.
         // Runtime sprite animations are atlas-backed.
-        copySceneAtlases(studioCfg,
-                studioProjectDir.child(StudioFs.DIR_ATLASES),
-                runtimeDir.child(out.atlasesDir)
-        );
-        prepareExportNormals(studioCfg, studioProjectDir, runtimeDir);
+        copySceneAtlases(studioCfg, studioProjectDir, runtimeDir, assets, dependencies);
         copyDirIfExists(
                 studioProjectDir.child(StudioFs.DIR_ORIG_EFFECTS),
                 runtimeDir.child(out.effectsDir)
@@ -266,34 +275,10 @@ public final class RuntimeExport {
                 runtimeDir.child(out.gameObjectsDir)
         );
 
-        FileHandle tileAnimationsFile = studioProjectDir.child(RuntimeFs.FILE_TILE_ANIMATIONS_JSON);
-        TileAnimationsMetaDatabase tileAnimationsDb = tileAnimationsFile.exists()
-                ? TileAnimationsIO.load(tileAnimationsFile)
-                : TileAnimationsIO.createEmpty();
-        IntSet runtimeTileAnimationIds = collectRuntimeTileAnimationIds(
-                studioCfg, runtimeScenesDir, out, tileAnimationsDb);
-        IntSet runtimeAnimationAssetIds = collectRuntimeAnimationAssetIds(
-                studioCfg, runtimeScenesDir, runtimeDir.child(out.gameObjectsDir));
-
-        // 6b) Export only animations reachable from runtime scenes, availability, or Game Objects.
-        exportTileAnimations(
-                tileAnimationsDb,
-                runtimeTileAnimationIds,
-                runtimeDir.child(RuntimeFs.FILE_TILE_ANIMATIONS_JSON)
-        );
-        exportAnimations(
-                studioProjectDir.child(StudioFs.FILE_ASSETS_JSON),
-                runtimeDir.child(ANIMATIONS_JSON),
-                runtimeAnimationAssetIds
-        );
-        exportTilesetProfiles(
-                studioProjectDir.child(StudioFs.FILE_ASSETS_JSON),
-                runtimeDir.child(TILESET_PROFILES_JSON),
-                studioCfg,
-                tileAnimationsDb,
-                runtimeScenesDir,
-                out
-        );
+        collectGameObjectAssets(studioCfg, runtimeDir.child(out.gameObjectsDir), assets, classicIds, tileIds);
+        exportTileAnimations(definitions, animationIds, runtimeDir.child(RuntimeFs.FILE_TILE_ANIMATIONS_JSON));
+        exportAnimations(assets, runtimeDir.child(ANIMATIONS_JSON), classicIds);
+        exportTilesetProfiles(studioProjectDir, assets, runtimeDir.child(TILESET_PROFILES_JSON), tileIds);
 
         // 7) Final project.json write
         hud.copyTo(runtimeDir);
@@ -326,42 +311,74 @@ public final class RuntimeExport {
         }
     }
 
-    private static void prepareExportNormals(ProjectConfig config, FileHandle sourceProject, FileHandle runtimeDir) {
-        FileHandle catalog = sourceProject.child(StudioFs.FILE_ASSETS_JSON);
-        if (!catalog.exists()) {
-            return;
-        }
-        AssetMetaDatabase db = AssetMetaDatabase.load(catalog);
+    private static void copySceneAtlases(ProjectConfig config, FileHandle sourceProject, FileHandle runtimeDir,
+                                         AssetMetaDatabase db, ObjectMap<String, TiledSceneDependencies> dependencies) {
         FileHandle output = runtimeDir.child(RuntimeFs.DIR_ATLASES);
+        FileHandle source = sourceProject.child(StudioFs.DIR_ATLASES);
         for (ObjectMap.Entry<String, SceneMeta> entry : config.getScenesMap()) {
             String tag = config.canonicalSceneTag(entry.key);
-            if (tag == null || !output.child(tag + ".atlas").exists()) {
-                continue;
+            if (tag == null) continue;
+            FileHandle sourceColors = source.child(StudioFs.DIR_INPUT).child(tag);
+            var scene = dependencies.get(entry.key);
+            FileHandle atlas = source.child(tag + ".atlas");
+            boolean alreadyPacked = atlas.exists();
+            if (!alreadyPacked) {
+                // An import may have prepared the input but deferred its first packing.
+                if (!scene.hasTileObjects()) continue;
+                if (!sourceColors.isDirectory()) {
+                    throw new GdxRuntimeException("Scene '" + entry.key + "' has no atlas input for its tile objects.");
+                }
+                output.mkdirs();
+                AtlasPackingService.packScene(sourceColors, output, tag);
+                atlas = output.child(tag + ".atlas");
             }
             java.util.Set<String> required = new java.util.HashSet<>();
-            var descriptor = new com.badlogic.gdx.graphics.g2d.TextureAtlas.TextureAtlasData(output.child(tag + ".atlas"), output, false);
-            FileHandle sourceColors = sourceProject.child(StudioFs.DIR_ATLASES).child(StudioFs.DIR_INPUT).child(tag);
+            var descriptor = new com.badlogic.gdx.graphics.g2d.TextureAtlas.TextureAtlasData(atlas, atlas.parent(), false);
+            IntSet packed = new IntSet();
+            boolean embedded = false;
+            for (var region : descriptor.getRegions()) {
+                if (games.pixscape.runtime.service.NormalMapAtlas.isEmbedded(region.name)) {
+                    embedded = true;
+                    continue;
+                }
+                int marker = region.name.lastIndexOf("__a");
+                if (marker < 0) continue;
+                int id = Integer.parseInt(region.name.substring(marker + 3));
+                packed.add(id);
+                var asset = db.findById(id);
+                if (asset instanceof TileAssetMeta tile && tile.normalSourceRelPath != null)
+                    required.add(tile.sourceRelPath());
+            }
+            scene.validateRegions(sourceProject, packed);
+            if (alreadyPacked) copyAtlas(atlas, descriptor, output);
+            if (!embedded && required.isEmpty()) continue;
+            // Rebuild only this scene's published membership, including indexed animation frames.
             FileHandle scratch = AtomicDirectoryPublication.createCandidate(runtimeDir.child("normal-input"));
             try {
                 FileHandle colors = scratch.child("colors");
+                java.util.Set<String> names = new java.util.HashSet<>();
                 for (var region : descriptor.getRegions()) {
-                    int marker = region.name.lastIndexOf("__a");
-                    if (marker < 0) {
-                        continue;
-                    }
-                    var asset = db.findById(Integer.parseInt(region.name.substring(marker + 3)));
-                    if (asset instanceof TileAssetMeta tile && tile.normalSourceRelPath != null
-                            && required.add(tile.sourceRelPath())) {
-                        FileHandle color = sourceColors.child(new FileHandle(tile.sourceRelPath()).name());
-                        if (!color.exists()) {
-                            throw new IllegalStateException("Normal export requires color input for asset " + tile.id());
-                        }
-                        color.copyTo(colors.child(color.name()));
-                    }
+                    if (!games.pixscape.runtime.service.NormalMapAtlas.isEmbedded(region.name))
+                        names.add(region.name + "#" + region.index);
                 }
+                for (var input : games.pixscape.studio.service.atlas.SceneAtlasCoverage.snapshot(sourceColors).files()) {
+                    String relative = input.relativePath();
+                    String name = relative.substring(0, relative.length() - 4);
+                    int index = -1;
+                    int separator = name.lastIndexOf('_');
+                    if (separator >= 0 && name.substring(separator + 1).matches("[0-9]+")) {
+                        index = Integer.parseInt(name.substring(separator + 1));
+                        name = name.substring(0, separator);
+                    }
+                    if (names.remove(name + "#" + index))
+                        sourceColors.child(relative).copyTo(colors.child(relative));
+                }
+                if (!names.isEmpty())
+                    throw new IllegalStateException("Repack scene " + tag + " before export. Missing inputs " + names);
                 games.pixscape.studio.service.atlas.NormalAtlasPackingService.sync(sourceProject, colors, db, required);
-                ProjectFileCleanupService.deleteSceneAtlasFiles(runtimeDir, tag + games.pixscape.runtime.service.NormalMapAtlas.SUFFIX);
-                games.pixscape.studio.service.atlas.NormalAtlasPackingService.pack(colors, output, tag);
+                games.pixscape.studio.service.atlas.AtlasPackingService.packScene(colors, output, tag);
+                games.pixscape.studio.service.atlas.SceneAtlasCoverage.validate(
+                        games.pixscape.studio.service.atlas.SceneAtlasCoverage.snapshot(colors), output.child(tag + ".atlas"));
             } finally {
                 AtomicDirectoryPublication.discardCandidate(scratch);
             }
@@ -387,9 +404,6 @@ public final class RuntimeExport {
             if (def == null || !runtimeTileAnimationIds.contains(def.id)) {
                 continue;
             }
-            if (!TileAnimationsIO.isExportable(def)) {
-                continue;
-            }
 
             TileAnimationProjectDefData exported = new TileAnimationProjectDefData();
             exported.id = def.id;
@@ -408,14 +422,13 @@ public final class RuntimeExport {
         TileAnimationsIO.save(runtimeDb, runtimeFile);
     }
 
-    private static void exportAnimations(FileHandle assetsFile,
+    private static void exportAnimations(AssetMetaDatabase assetDb,
                                          FileHandle runtimeFile,
                                          IntSet runtimeAnimationAssetIds) {
         if (runtimeFile == null) {
             return;
         }
 
-        AssetMetaDatabase assetDb = AssetMetaDatabase.load(assetsFile);
         JsonValue root = new JsonValue(JsonValue.ValueType.object);
         JsonValue animations = new JsonValue(JsonValue.ValueType.array);
 
@@ -440,28 +453,8 @@ public final class RuntimeExport {
         StudioIO.writeAtomic(runtimeFile, out -> out.write(pretty.getBytes(StandardCharsets.UTF_8)));
     }
 
-    private static void exportTilesetProfiles(FileHandle assetsFile,
-                                              FileHandle runtimeFile,
-                                              ProjectConfig studioCfg,
-                                              TileAnimationsMetaDatabase tileAnimationsDb,
-                                              FileHandle runtimeScenesDir,
-                                              RuntimeConfig runtimeCfg) {
-        if (runtimeFile == null) {
-            return;
-        }
-
-        AssetMetaDatabase assetDb = AssetMetaDatabase.load(assetsFile);
-        IntSet runtimeTileAssetIds = new IntSet();
-        collectRuntimeAvailabilityTileAssetIds(studioCfg, runtimeTileAssetIds, tileAnimationsDb);
-        collectRuntimeSceneTileAssetIds(runtimeScenesDir, runtimeCfg, runtimeTileAssetIds, tileAnimationsDb, assetDb);
-        FileHandle exportedGameObjects = runtimeFile.parent().child(StudioFs.DIR_GAME_OBJECTS);
-        if (exportedGameObjects.exists()) for (FileHandle file : exportedGameObjects.list()) {
-            if (!file.name().endsWith(GameObjectAsset.EXTENSION)) continue;
-            GameObjectAsset asset = new GameObjectAssetLoader().load(file);
-            for (GameObjectAsset.GameObjectEntityData entity : asset.entities)
-                if (entity.assetRef != null && assetDb.findById(entity.assetRef.assetId) instanceof TileAssetMeta)
-                    runtimeTileAssetIds.add(entity.assetRef.assetId);
-        }
+    private static void exportTilesetProfiles(FileHandle project, AssetMetaDatabase assetDb,
+                                              FileHandle runtimeFile, IntSet runtimeTileAssetIds) {
         IntMap<IntArray> tileIdsByTilesetId = collectRuntimeTileIdsByTileset(assetDb, runtimeTileAssetIds);
 
         JsonValue root = new JsonValue(JsonValue.ValueType.object);
@@ -507,8 +500,8 @@ public final class RuntimeExport {
                 for (int i = 0; i < tileIds.size; i++) {
                     TileAssetMeta tile = (TileAssetMeta) assetDb.findById(tileIds.get(i));
                     if (tile.normalSourceRelPath == null) continue;
-                    FileHandle source = assetsFile.parent().child(tile.normalSourceRelPath);
-                    FileHandle color = assetsFile.parent().child(tile.sourceRelPath());
+                    FileHandle source = project.child(tile.normalSourceRelPath);
+                    FileHandle color = project.child(tile.sourceRelPath());
                     if (!source.exists())
                         throw new GdxRuntimeException("Tile normal resource is missing: " + tile.id());
                     // Exact source dimensions remain independent of atlas trim, rotation, padding and aliases.
@@ -540,83 +533,6 @@ public final class RuntimeExport {
         StudioIO.writeAtomic(runtimeFile, out -> out.write(pretty.getBytes(StandardCharsets.UTF_8)));
     }
 
-    private static IntSet collectRuntimeTileAnimationIds(ProjectConfig studioCfg,
-                                                         FileHandle runtimeScenesDir,
-                                                         RuntimeConfig runtimeCfg,
-                                                         TileAnimationsMetaDatabase tileAnimationsDb) {
-        IntSet out = new IntSet();
-        collectRuntimeAvailabilityTileAnimationIds(studioCfg, out);
-        collectRuntimeSceneTileAnimationIds(runtimeScenesDir, runtimeCfg, tileAnimationsDb, out);
-        return out;
-    }
-
-    private static void collectRuntimeAvailabilityTileAnimationIds(ProjectConfig studioCfg, IntSet out) {
-        if (studioCfg == null || out == null || studioCfg.getScenesMap() == null) {
-            return;
-        }
-
-        for (ObjectMap.Entry<String, SceneMeta> entry : studioCfg.getScenesMap()) {
-            SceneRuntimeAvailabilityData availability = entry.value != null
-                    ? entry.value.runtimeAvailability
-                    : null;
-            if (availability == null || availability.tiledAnimationIds == null) {
-                continue;
-            }
-            for (Integer animationId : availability.tiledAnimationIds) {
-                if (animationId != null && animationId > 0) {
-                    out.add(animationId);
-                }
-            }
-        }
-    }
-
-    private static void collectRuntimeSceneTileAnimationIds(FileHandle runtimeScenesDir,
-                                                            RuntimeConfig runtimeCfg,
-                                                            TileAnimationsMetaDatabase tileAnimationsDb,
-                                                            IntSet out) {
-        if (runtimeScenesDir == null || runtimeCfg == null || runtimeCfg.scenes == null || out == null) {
-            return;
-        }
-
-        for (ObjectMap.Entry<String, SceneMetaRuntime> entry : runtimeCfg.scenes) {
-            SceneMetaRuntime scene = entry.value;
-            String file = scene != null ? RuntimeFs.filenameOnly(scene.file) : null;
-            if (file == null || file.isBlank()) {
-                continue;
-            }
-            FileHandle sceneFile = runtimeScenesDir.child(file);
-            if (!sceneFile.exists()) {
-                throw new GdxRuntimeException("Runtime export missing exported scene file while collecting tiled animations: "
-                        + sceneFile.path());
-            }
-            TiledLayerTileIds.forEach(new JsonReader().parse(sceneFile), id -> {
-                if (isTileAnimationId(tileAnimationsDb, id)) out.add(id);
-            });
-        }
-    }
-
-    private static boolean isTileAnimationId(TileAnimationsMetaDatabase db, int animationId) {
-        if (db == null || db.animations == null || animationId <= 0) {
-            return false;
-        }
-        for (TileAnimationProjectDefData def : db.animations) {
-            if (def != null && def.id == animationId) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static IntSet collectRuntimeAnimationAssetIds(ProjectConfig studioCfg,
-                                                          FileHandle runtimeScenesDir,
-                                                          FileHandle runtimeGameObjectsDir) {
-        IntSet out = new IntSet();
-        collectRuntimeAvailabilityAnimationAssetIds(studioCfg, out);
-        collectRuntimeSceneAnimationAssetIds(runtimeScenesDir, out);
-        collectRuntimeAvailableGameObjectAnimationAssetIds(studioCfg, runtimeGameObjectsDir, out);
-        return out;
-    }
-
     private static void collectRuntimeAvailabilityAnimationAssetIds(ProjectConfig studioCfg, IntSet out) {
         if (studioCfg == null || out == null || studioCfg.getScenesMap() == null) {
             return;
@@ -637,32 +553,8 @@ public final class RuntimeExport {
         }
     }
 
-    private static void collectRuntimeSceneAnimationAssetIds(FileHandle runtimeScenesDir, IntSet out) {
-        if (runtimeScenesDir == null || !runtimeScenesDir.exists() || out == null) {
-            return;
-        }
-
-        for (FileHandle sceneFile : runtimeScenesDir.list()) {
-            if (sceneFile.isDirectory() || !sceneFile.name().endsWith(".json")) {
-                continue;
-            }
-            JsonValue entities = new JsonReader().parse(sceneFile).get("entities");
-            if (entities == null || !entities.isObject()) {
-                continue;
-            }
-            for (JsonValue entity = entities.child; entity != null; entity = entity.next) {
-                JsonValue components = entity.get("components");
-                JsonValue animation = components != null ? components.get("AnimationComponent") : null;
-                if (animation != null && animation.isObject()) {
-                    collectIntBagAssetIds(animation.get("animationAssetIds"), out);
-                }
-            }
-        }
-    }
-
-    private static void collectRuntimeAvailableGameObjectAnimationAssetIds(ProjectConfig studioCfg,
-                                                                           FileHandle runtimeGameObjectsDir,
-                                                                           IntSet out) {
+    private static void collectGameObjectAssets(ProjectConfig studioCfg, FileHandle runtimeGameObjectsDir,
+                                                AssetMetaDatabase assets, IntSet out, IntSet tileIds) {
         if (studioCfg == null || runtimeGameObjectsDir == null || !runtimeGameObjectsDir.exists()
                 || out == null || studioCfg.getScenesMap() == null) {
             return;
@@ -676,6 +568,9 @@ public final class RuntimeExport {
             }
             GameObjectAsset asset = loader.load(file);
             for (GameObjectAsset.GameObjectEntityData entity : asset.entities) {
+                if (entity.assetRef != null && assets.findById(entity.assetRef.assetId) instanceof TileAssetMeta) {
+                    tileIds.add(entity.assetRef.assetId);
+                }
                 if (entity.animation == null || entity.animation.animationAssetIds == null) {
                     continue;
                 }
@@ -703,97 +598,6 @@ public final class RuntimeExport {
                 out.add(assetId);
             }
         }
-    }
-
-    private static void collectRuntimeAvailabilityTileAssetIds(ProjectConfig studioCfg,
-                                                               IntSet out,
-                                                               TileAnimationsMetaDatabase tileAnimationsDb) {
-        if (studioCfg == null) {
-            return;
-        }
-
-        ObjectMap<String, SceneMeta> scenes = studioCfg.getScenesMap();
-        if (scenes == null || scenes.size == 0) {
-            return;
-        }
-
-        for (ObjectMap.Entry<String, SceneMeta> entry : scenes) {
-            SceneMeta scene = entry != null ? entry.value : null;
-            SceneRuntimeAvailabilityData availability = scene != null ? scene.runtimeAvailability : null;
-            if (availability == null || availability.tiledTileAssetIds == null) {
-                continue;
-            }
-            for (Integer assetId : availability.tiledTileAssetIds) {
-                if (assetId != null && assetId > 0) {
-                    out.add(assetId);
-                }
-            }
-            if (availability.tiledAnimationIds != null) {
-                for (Integer animationId : availability.tiledAnimationIds) {
-                    addTiledAnimationFrameAssetIds(tileAnimationsDb, animationId, out);
-                }
-            }
-        }
-    }
-
-    private static void collectRuntimeSceneTileAssetIds(FileHandle runtimeScenesDir,
-                                                        RuntimeConfig runtimeCfg,
-                                                        IntSet out,
-                                                        TileAnimationsMetaDatabase tileAnimationsDb,
-                                                        AssetMetaDatabase assetDb) {
-        if (runtimeScenesDir == null || runtimeCfg == null || runtimeCfg.scenes == null || runtimeCfg.scenes.size == 0) {
-            return;
-        }
-
-        for (ObjectMap.Entry<String, SceneMetaRuntime> entry : runtimeCfg.scenes) {
-            SceneMetaRuntime scene = entry != null ? entry.value : null;
-            String file = scene != null ? RuntimeFs.filenameOnly(scene.file) : null;
-            if (file == null || file.isBlank()) {
-                continue;
-            }
-
-            FileHandle sceneFile = runtimeScenesDir.child(file);
-            if (!sceneFile.exists()) {
-                throw new GdxRuntimeException("Runtime export missing exported scene file while collecting tiled profiles: "
-                        + sceneFile.path());
-            }
-
-            IntSet sceneTileIds = new IntSet();
-            TiledLayerTileIds.forEach(new JsonReader().parse(sceneFile), id -> {
-                if (!addTiledAnimationFrameAssetIds(tileAnimationsDb, id, sceneTileIds)) sceneTileIds.add(id);
-            });
-            for (IntSet.IntSetIterator it = sceneTileIds.iterator(); it.hasNext; ) {
-                int id = it.next();
-                AssetMeta asset = assetDb.findById(id);
-                if (!(asset instanceof TileAssetMeta)) {
-                    String reason = asset == null ? "which is missing from the asset catalog"
-                            : "which has type " + asset.type() + " in the asset catalog";
-                    throw new GdxRuntimeException("Scene '" + entry.key + "' references tile ID " + id + ", " + reason + ".");
-                }
-                out.add(id);
-            }
-        }
-    }
-
-    private static boolean addTiledAnimationFrameAssetIds(TileAnimationsMetaDatabase db,
-                                                          Integer tileAnimationId,
-                                                          IntSet out) {
-        if (db == null || db.animations == null || tileAnimationId == null || tileAnimationId <= 0 || out == null) {
-            return false;
-        }
-        for (TileAnimationProjectDefData def : db.animations) {
-            if (def == null || def.id != tileAnimationId) continue;
-            if (def.frameAssetIds != null) {
-                if (def.baseTileAssetId > 0) out.add(def.baseTileAssetId);
-                for (int frameAssetId : def.frameAssetIds) {
-                    if (frameAssetId > 0) {
-                        out.add(frameAssetId);
-                    }
-                }
-            }
-            return true;
-        }
-        return false;
     }
 
     private static IntMap<IntArray> collectRuntimeTileIdsByTileset(AssetMetaDatabase assetDb,
@@ -825,9 +629,7 @@ public final class RuntimeExport {
                 tileIds = new IntArray();
                 out.put(tile.tilesetId, tileIds);
             }
-            if (!tileIds.contains(tile.id())) {
-                tileIds.add(tile.id());
-            }
+            tileIds.add(tile.id());
         }
 
         return out;
@@ -899,6 +701,10 @@ public final class RuntimeExport {
         node.addChild("start", new JsonValue(clip.start));
         node.addChild("end", new JsonValue(clip.end));
         node.addChild("flipX", new JsonValue(clip.flipX));
+        if (clip.anchorX != null) {
+            node.addChild("anchorX", new JsonValue(clip.anchorX));
+            node.addChild("anchorY", new JsonValue(clip.anchorY));
+        }
         return node;
     }
 
@@ -1021,12 +827,15 @@ public final class RuntimeExport {
     // Artemis JSON sanitizing
     // ---------------------------------------------------------------------
 
-    private static void sanitizeArtemisSceneJson(FileHandle inFile,
+    private static JsonValue sanitizeArtemisSceneJson(FileHandle inFile,
                                                  FileHandle outFile,
                                                  ObjectSet<String> studioOnlyComponents) {
+        String serialized = inFile.readString("UTF-8");
+        games.pixscape.runtime.loading.SceneLoader.validateMapLightingConvention(serialized, inFile.path());
+        ContentLayerValidator.validateSerializedScene(serialized, "Scene '" + inFile.path() + "'");
         JsonValue root;
         try {
-            root = new JsonReader().parse(inFile);
+            root = new JsonReader().parse(serialized);
         } catch (Exception e) {
             throw new GdxRuntimeException("Failed to parse scene json: " + inFile.path(), e);
         }
@@ -1048,6 +857,7 @@ public final class RuntimeExport {
         } catch (Exception e) {
             throw new GdxRuntimeException("Failed to write runtime scene json: " + outFile.path(), e);
         }
+        return root;
     }
 
     private static void exportLayerNames(JsonValue root) {
@@ -1135,23 +945,9 @@ public final class RuntimeExport {
     /** Scene packs already contain authored usage plus that scene's runtime availability.
      * Copy only their manifests/pages; orphan packs and authoring inputs are not runtime resources.
      * HUD resources are published separately by SceneHudRuntimeExport. */
-    private static void copySceneAtlases(ProjectConfig config, FileHandle source, FileHandle destination) {
-        if (!source.exists()) {
-            return;
-        }
-        for (ObjectMap.Entry<String, SceneMeta> entry : config.getScenesMap()) {
-            String tag = config.canonicalSceneTag(entry.key);
-            copyAtlas(source, destination, tag);
-            copyAtlas(source, destination, tag + games.pixscape.runtime.service.NormalMapAtlas.SUFFIX);
-        }
-    }
-
-    private static void copyAtlas(FileHandle source, FileHandle destination, String tag) {
-        FileHandle descriptor = source.child(tag + ".atlas");
-        if (!descriptor.exists()) {
-            return;
-        }
-        var data = new com.badlogic.gdx.graphics.g2d.TextureAtlas.TextureAtlasData(descriptor, source, false);
+    private static void copyAtlas(FileHandle descriptor, com.badlogic.gdx.graphics.g2d.TextureAtlas.TextureAtlasData data,
+                                  FileHandle destination) {
+        FileHandle source = descriptor.parent();
         java.nio.file.Path root = source.file().toPath().toAbsolutePath().normalize();
         for (var page : data.getPages()) {
             java.nio.file.Path path = page.textureFile.file().toPath().toAbsolutePath().normalize();
