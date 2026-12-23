@@ -33,9 +33,9 @@ Generated directories such as `.gradle/`, `build/`, `html-player/build/`, and th
 Keep the [prebuilt player](src/main/resources/html-preview-template/README.md)
 and `html-player/template.sha256` under version control. Previewing a project
 uses its latest export and the bundled player. Refresh the player when its
-inputs change, including local Runtime snapshots.
+inputs change, including the Runtime version.
 
-Use `publishToMavenLocal` from the Runtime root for both versioned modules.
+Both Runtime modules are resolved from Maven Central.
 From Studio Free, run each command separately with JDK 21 available.
 
 ```powershell
