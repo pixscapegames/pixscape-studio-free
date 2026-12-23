@@ -174,13 +174,16 @@ public class StudioLightCompositionGlSmokeTest {
                 try {
                     ShaderRegistry.initDefaults();
                     Pixmap pix = new Pixmap(1, 1, Pixmap.Format.RGBA8888);
-                    pix.setColor(.4f, .7f, .2f, .6f);
-                    pix.fill();
-                    texture = new Texture(pix);
-                    pix.dispose();
-                    com.badlogic.gdx.utils.Array<Texture> textures = new com.badlogic.gdx.utils.Array<>();
-                    textures.add(texture);
-                    bundle = AtlasRuntimeService.buildTextureArrayFromTextures(textures, 1, 1, GLCaps.detect());
+                    try {
+                        pix.setColor(.4f, .7f, .2f, .6f);
+                        pix.fill();
+                        texture = new Texture(pix);
+                        com.badlogic.gdx.utils.Array<Texture> textures = new com.badlogic.gdx.utils.Array<>();
+                        textures.add(texture);
+                        bundle = AtlasRuntimeService.buildTextureArrayFromTextures(textures, 1, 1, GLCaps.detect());
+                    } finally {
+                        pix.dispose();
+                    }
                     batch = new games.pixscape.studio.batch.TextureArrayMeshBatchStudio(16);
                     batch.setTextureArrayBundle(bundle);
                     FrameRenderQueue q = new FrameRenderQueue(4);
