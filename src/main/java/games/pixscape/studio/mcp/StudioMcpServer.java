@@ -1,5 +1,7 @@
 package games.pixscape.studio.mcp;
 
+import com.badlogic.gdx.utils.viewport.Viewport;
+import games.pixscape.studio.scene.SceneEditorContext;
 import games.pixscape.studio.automation.StudioAutomation;
 import io.modelcontextprotocol.server.McpServer;
 import io.modelcontextprotocol.server.McpSyncServer;
@@ -128,8 +130,17 @@ public final class StudioMcpServer implements AutoCloseable {
         return ((ServerConnector) jetty.getConnectors()[0]).getLocalPort();
     }
 
+    public boolean capturePending() {
+        return tools.capture.pending();
+    }
+
+    public void sceneRendered(SceneEditorContext context, Viewport viewport) {
+        tools.capture.rendered(context, viewport);
+    }
+
     @Override
     public void close() {
+        tools.capture.close();
         queue.close();
         tools.clear();
         try {

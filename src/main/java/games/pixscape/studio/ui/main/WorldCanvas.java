@@ -2611,6 +2611,12 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
         }
     }
 
+    boolean canCaptureScene() {
+        var viewport = gridStage.getViewport();
+        return !resourceImportBusy && !spatialInvariantBoundary.isBlocked() && getAttachedSceneContext() != null
+                && viewport.getScreenWidth() > 0 && viewport.getScreenHeight() > 0;
+    }
+
     public void draw() {
         if (resourceImportBusy) return;
         if (getAttachedSceneContext() == null) return;

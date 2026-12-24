@@ -52,7 +52,10 @@ public final class StudioAutomation {
     public record Sprite(String entityRef, Position position) {}
     public record Layer(String layerRef, String type, boolean locked) {}
     public record Scene(String name, String sceneRef, long revision, Layer activeLayer, List<Sprite> sprites,
-                        int offset, int limit, int total, int cursor, boolean dirty) {}
+                        int offset, int limit, int total, int cursor, boolean dirty,
+                        int entityTotal, int layerTotal, String editingMode, boolean viewportAvailable) {}
+    public record Read(String sceneRef, Long expectedRevision) {}
+    public record Filter(String layerRef, String kind, String nameContains) {}
     public record Asset(String assetRef, String name) {}
     public record Assets(List<Asset> images, int offset, int limit, int total) {}
     public record Edit(String sceneRef, String layerRef, long expectedRevision, Position position) {}
@@ -75,7 +78,10 @@ public final class StudioAutomation {
     private final Supplier<EditorOps> ops;
     private final BooleanSupplier undoActive;
     private final StudioImages images;
-    private final Map<Integer, String> entityRefs = new HashMap<>();
+    private final BooleanSupplier normal;
+    private final BooleanSupplier viewport;
+    private final SceneReferences entityRefs = new SceneReferences();
+    private final SceneReferences layerRefs = new SceneReferences();
     private final Map<String, Created> created = new HashMap<>();
     private WeakReference<SceneEditorDocument> owner = new WeakReference<>(null);
     private long generation;
@@ -88,6 +94,14 @@ public final class StudioAutomation {
 
     public StudioAutomation(EditorDocumentManager documents, Predicate<SceneEditorContext> ready,
                             Supplier<EditorOps> ops, BooleanSupplier undoActive, SceneService scenes) {
+        this(documents, ready, ops, undoActive, scenes, () -> true, () -> false);
+    }
+
+    public StudioAutomation(EditorDocumentManager documents, Predicate<SceneEditorContext> ready,
+                            Supplier<EditorOps> ops, BooleanSupplier undoActive, SceneService scenes,
+                            BooleanSupplier normal, BooleanSupplier viewport) {
+        this.normal = normal;
+        this.viewport = viewport;
         this.documents = documents;
         this.ready = ready;
         this.ops = ops;
@@ -95,13 +109,14 @@ public final class StudioAutomation {
         this.images = new StudioImages(scenes);
     }
 
-    private SceneEditorDocument active() {
+    private SceneEditorDocument active(boolean inspection) {
         if (!(documents.activeDocument() instanceof SceneEditorDocument document) || document.isClosed()) {
             throw new Failure("NO_ACTIVE_SCENE");
         }
         var context = document.context();
         require(!context.isDisposed() && context.isInitialized() && context.isActive()
-                && ready.test(context) && context.historyManager().isIdle(), "BUSY");
+                && ready.test(context) && (inspection || normal.getAsBoolean())
+                && context.historyManager().isIdle(), "BUSY");
         if (owner.get() != document || generation != context.generation() || attachment != context.attachCount()) {
             owner = new WeakReference<>(document);
             generation = context.generation();
@@ -110,6 +125,7 @@ public final class StudioAutomation {
             layerRef = null;
             last = null;
             entityRefs.clear();
+            layerRefs.clear();
             created.clear();
             images.clear();
         }
@@ -117,13 +133,17 @@ public final class StudioAutomation {
     }
 
     private SceneEditorContext active(String requested) {
-        var context = active().context();
+        var context = active(false).context();
         require(sceneRef.equals(requested), "INVALID_REFERENCE");
         return context;
     }
 
     private Layer activeLayer(SceneEditorContext context) {
         var selection = context.selectionService();
+        if (layerRevision != selection.activeLayerRevision()) {
+            layerRefs.remove(layerStable);
+            layerRef = null;
+        }
         int id = selection.getActivelayerId();
         int stable = context.identityRegistry().getStableId(id);
         if (stable <= 0 || context.identityRegistry().findByStableId(stable) != id
@@ -135,7 +155,7 @@ public final class StudioAutomation {
         if (layerRef == null || stable != layerStable || layerRevision != selection.activeLayerRevision()) {
             layerStable = stable;
             layerRevision = selection.activeLayerRevision();
-            layerRef = reference();
+            layerRef = layerRefs.issue(stable);
         }
         var meta = context.world().getMapper(LayerMetaComponent.class).getSafe(id, null);
         var layer = context.world().getMapper(LayerComponent.class).get(id);
@@ -153,7 +173,7 @@ public final class StudioAutomation {
 
     /** Explicit cold enumeration. Only root sprites have a local transform in world coordinates. */
     public Scene scene(Page page) {
-        var document = active();
+        var document = active(false);
         var context = document.context();
         var history = context.historyManager();
         var world = context.world();
@@ -171,13 +191,49 @@ public final class StudioAutomation {
                 continue;
             }
             if (page.includes(count++)) {
-                sprites.add(new Sprite(entityRefs.computeIfAbsent(stable, key -> reference()), position(context, id)));
+                sprites.add(new Sprite(entityRefs.issue(stable), position(context, id)));
             }
         }
         String title = document.title().replace('\\', '/');
         return new Scene(title.substring(title.lastIndexOf('/') + 1), sceneRef, history.getMutationRevision(),
                 activeLayer(context), List.copyOf(sprites), page.offset, page.limit, count,
-                history.getCursor(), document.isDirty());
+                history.getCursor(), document.isDirty(), inspection(context).total(),
+                context.layerService().getLayerUIs().size, context.sceneSubmode().name(), viewport.getAsBoolean());
+    }
+
+    private SceneEditorContext checked(Read read) {
+        var context = active(true).context();
+        require(sceneRef.equals(read.sceneRef), "INVALID_REFERENCE");
+        require(read.expectedRevision == null || read.expectedRevision == context.historyManager().getMutationRevision(),
+                "STALE_REVISION");
+        return context;
+    }
+
+    private SceneInspection inspection(SceneEditorContext context) {
+        return new SceneInspection(context, sceneRef, activeLayer(context), entityRefs, layerRefs, images);
+    }
+
+    public Map<String, Object> layers(Read read, Page page) {
+        return inspection(checked(read)).layers(page);
+    }
+
+    public Map<String, Object> entities(Read read, Filter filter, Page page) {
+        return inspection(checked(read)).entities(filter, page);
+    }
+
+    public Map<String, Object> entity(Read read, String ref) {
+        return inspection(checked(read)).entity(ref);
+    }
+
+    public Map<String, Object> selection(Read read, Page page) {
+        return inspection(checked(read)).selection(page);
+    }
+
+    public long captureRevision(Read read, SceneEditorContext rendered) {
+        var context = checked(read);
+        require(rendered == null || rendered == context, "INVALID_REFERENCE");
+        require(viewport.getAsBoolean(), "VIEWPORT_UNAVAILABLE");
+        return context.historyManager().getMutationRevision();
     }
 
     public Assets assets(String scene, Page page) {
@@ -201,9 +257,8 @@ public final class StudioAutomation {
                 && history.undoHead() instanceof CreateEntityCommand command && command.getCreatedEntityId() == id
                 && context.layerService().getEffectiveLayerEntity(id) == context.selectionService().getActivelayerId(),
                 "OUTCOME_UNKNOWN");
-        String ref = reference();
+        String ref = entityRefs.issue(stable);
         var change = commit(history, cursor, edit, ref, null, position(context, id));
-        entityRefs.put(stable, ref);
         created.put(ref, new Created(stable, historyId));
         return change;
     }

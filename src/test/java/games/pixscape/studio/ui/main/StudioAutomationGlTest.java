@@ -7,6 +7,7 @@ import games.pixscape.studio.automation.StudioAutomation.Edit;
 import games.pixscape.studio.automation.StudioAutomation.Failure;
 import games.pixscape.studio.automation.StudioAutomation.Page;
 import games.pixscape.studio.automation.StudioAutomation.Position;
+import games.pixscape.studio.automation.StudioAutomation.Read;
 import org.junit.Test;
 
 import static games.pixscape.studio.ui.main.ResourceAssetInspectorGlTest.*;
@@ -47,6 +48,10 @@ public class StudioAutomationGlTest {
             var moved = studio.move(move, creation.entityRef());
             app.render();
             assertEquals(move.position(), studio.scene(PAGE).sprites().getFirst().position());
+            var read = new Read(owner, moved.revision());
+            assertEquals(creation.entityRef(), studio.selection(read, PAGE).get("primaryRef"));
+            assertEquals(moved.revision(), studio.entity(read, creation.entityRef()).get("revision"));
+            assertEquals(moved.revision(), studio.captureRevision(read, app.getSceneEditorContext()));
             assertEquals(start, studio.undo(owner, moved.revision(), moved.undoToken()).position());
             app.render();
             assertTrue(app.undoActiveDocument());
@@ -111,6 +116,17 @@ public class StudioAutomationGlTest {
             var attempt = new Edit(owner, layer, manual.revision(), edit.position());
             assertThrows(Failure.class, () -> studio.move(attempt, created.entityRef()));
             assertEquals(manual, studio.scene(PAGE));
+            var read = new Read(owner, null);
+            assertThrows(Failure.class, () -> studio.entity(read, created.entityRef()));
+            String existing = manual.sprites().getFirst().entityRef();
+            studio.entity(read, existing);
+            assertThrows(Failure.class, () -> studio.move(attempt, existing));
+            var replacement = project(app, directory.child("replacement"));
+            open(app, replacement);
+            app.render();
+            assertThrows(Failure.class, () -> studio.captureRevision(read, app.getSceneEditorContext()));
+            assertThrows(Failure.class, () -> studio.entity(read, existing));
+            assertNotEquals(owner, studio.scene(PAGE).sceneRef());
         });
     }
 }

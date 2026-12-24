@@ -41,16 +41,35 @@ final class StudioImages {
             if (image == null || !page.includes(total++)) {
                 continue;
             }
-            String ref = refs.get(meta.id());
-            if (!image.equals(issued.get(ref))) {
-                issued.remove(ref);
-                ref = StudioAutomation.reference();
-                issued.put(ref, image);
-                refs.put(meta.id(), ref);
-            }
-            result.add(new StudioAutomation.Asset(ref, image.name));
+            result.add(new StudioAutomation.Asset(issue(image), image.name));
         }
         return new StudioAutomation.Assets(List.copyOf(result), page.offset(), page.limit(), total);
+    }
+
+    private String issue(Image image) {
+        String ref = refs.get(image.id());
+        if (!image.equals(issued.get(ref))) {
+            issued.remove(ref);
+            ref = StudioAutomation.reference();
+            issued.put(ref, image);
+            refs.put(image.id(), ref);
+        }
+        return ref;
+    }
+
+    void describe(int assetId, Map<String, Object> out) {
+        var meta = scenes == null ? null : scenes.getAssetMeta(assetId);
+        if (meta != null && meta.isUserVisible()) {
+            out.put("assetType", meta.type().name());
+            String name = AssetDisplayInfo.from(meta).displayName();
+            if (name != null) {
+                out.put("assetName", SceneInspection.label(name));
+            }
+            var source = image(meta);
+            if (source != null) {
+                out.put("assetRef", issue(source));
+            }
+        }
     }
 
     Image resolve(String ref) {

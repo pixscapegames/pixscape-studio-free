@@ -81,11 +81,25 @@ public class StudioMcpServerTest {
                             builder.header("Authorization", "Bearer " + token)).build();
             try (var client = McpClient.sync(transport).build()) {
                 assertNotNull(client.initialize().capabilities().tools());
-                assertEquals(java.util.List.of("create_sprite", "get_scene", "list_assets", "move_entity", "undo"),
+                for (Tool tool : client.listTools().tools()) {
+                    if (!java.util.Set.of("move_entity", "create_sprite", "undo").contains(tool.name())) {
+                        assertEquals(Boolean.TRUE, tool.annotations().readOnlyHint());
+                    }
+                }
+                assertEquals(java.util.List.of("capture_viewport", "create_sprite", "get_entity", "get_scene",
+                                "get_selection", "list_assets", "list_entities", "list_layers", "move_entity", "undo"),
                         client.listTools().tools().stream().map(Tool::name).sorted().toList());
                 var result = client.callTool(new CallToolRequest("get_scene", Map.of(), null));
                 assertTrue(result.isError());
                 assertEquals(Map.of("code", "NO_ACTIVE_SCENE"), result.structuredContent());
+                for (Map<String, Object> args : java.util.List.<Map<String, Object>>of(
+                        Map.of("sceneRef", "s", "maxWidth", 0), Map.of("sceneRef", "s", "maxHeight", 2049),
+                        Map.of("sceneRef", "s", "path", "ignored"), Map.of("sceneRef", "s"))) {
+                    var refused = client.callTool(new CallToolRequest("capture_viewport", args, null));
+                    assertTrue(refused.isError());
+                    assertTrue(refused.content().stream().noneMatch(
+                            io.modelcontextprotocol.spec.McpSchema.ImageContent.class::isInstance));
+                }
                 assertThrows(McpError.class, () -> client.callTool(new CallToolRequest("unknown", Map.of(), null)));
                 var overflow = client.callTool(new CallToolRequest("move_entity", Map.of(
                         "sceneRef", "s", "layerRef", "l", "entityRef", "e", "expectedRevision", 0,

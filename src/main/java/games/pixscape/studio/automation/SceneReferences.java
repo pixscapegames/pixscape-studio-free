@@ -1,0 +1,47 @@
+package games.pixscape.studio.automation;
+
+import games.pixscape.studio.scene.SceneEditorContext;
+
+import java.util.HashMap;
+import java.util.Map;
+
+/** One namespace per scene attachment and handle type. Never allocate a model identity. */
+final class SceneReferences {
+    private final Map<Integer, String> byStable = new HashMap<>();
+    private final Map<String, Integer> byRef = new HashMap<>();
+
+    void clear() {
+        byStable.clear();
+        byRef.clear();
+    }
+
+    void remove(int stable) {
+        byRef.remove(byStable.remove(stable));
+    }
+
+    String issue(int stable) {
+        StudioAutomation.require(stable > 0, "INVALID_REFERENCE");
+        return byStable.computeIfAbsent(stable, key -> {
+            String ref = StudioAutomation.reference();
+            byRef.put(ref, key);
+            return ref;
+        });
+    }
+
+    int resolve(SceneEditorContext context, String ref) {
+        Integer key = byRef.get(ref);
+        StudioAutomation.require(key != null, "INVALID_REFERENCE");
+        int id = context.identityRegistry().findByStableId(key);
+        StudioAutomation.require(id >= 0 && stable(context, id) == key, "INVALID_REFERENCE");
+        return id;
+    }
+
+    static int stable(SceneEditorContext context, int id) {
+        if (id < 0 || !context.world().getEntityManager().isActive(id)) {
+            return -1;
+        }
+        var registry = context.identityRegistry();
+        int key = registry.getStableId(id);
+        return key > 0 && registry.findByStableId(key) == id ? key : -1;
+    }
+}

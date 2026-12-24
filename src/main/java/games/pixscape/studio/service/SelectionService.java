@@ -100,6 +100,15 @@ public final class SelectionService {
         setActivelayerIdInternal(layer, -1, source);
     }
 
+    /** Snapshot access without clearing an invalid target or reconciling edit mode. */
+    public int peekTiledMapEditingTarget() {
+        return isValidTiledMapTarget(tiledMapEditingTargetEntityId, true) ? tiledMapEditingTargetEntityId : -1;
+    }
+
+    public EntityEditMode peekEntityEditMode() {
+        return entityEditMode;
+    }
+
     /**
      * Returns the explicit Tiled editing target, or {@code -1} when it is stale.
      */

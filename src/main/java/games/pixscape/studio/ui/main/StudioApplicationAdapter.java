@@ -1047,6 +1047,8 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
         }
         boolean centerResolved = !previewActive && resolveCenterBoundsLogical(
                 isWorldDocument(activeDocument));
+        boolean capture = mcpServer != null && mcpServer.capturePending();
+        SceneEditorContext drawn = null;
         // IMPORTANT: disable the editor scene during preview.
         if (centerResolved) {
             if (activeDocument instanceof HudScreenEditorDocument) {
@@ -1064,8 +1066,15 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
                 canvas.act(dt);
                 long drawStarted = sceneService.isOpeningProject()
                         ? games.pixscape.studio.service.StartupDiagnostics.start() : 0L;
+                var target = capture && activeDocument instanceof SceneEditorDocument doc ? doc.context() : null;
+                long before = target == null ? 0 : target.processedFrameCount();
                 try {
                     canvas.draw();
+                    // Both render paths process the attached world. A skipped or blocked draw is not a frame.
+                    if (target != null && target == canvas.getAttachedSceneContext()
+                            && target.processedFrameCount() > before && canvas.canCaptureScene()) {
+                        drawn = target;
+                    }
                 } catch (RuntimeException failure) {
                     if (sceneService.isOpeningProject()) {
                         sceneService.failProjectRendering(failure);
@@ -1087,6 +1096,10 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
                     }
                 }
             }
+        }
+
+        if (capture) {
+            mcpServer.sceneRendered(drawn, drawn == null ? null : canvas.getGridStage().getViewport());
         }
 
         if (!isWorldDocument(activeDocument)) {
@@ -1634,7 +1647,12 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
 
     StudioAutomation automationSession() {
         return new StudioAutomation(editorDocumentManager, this::automationReady,
-                canvas::getEditorOps, this::undoActiveDocument, sceneService);
+                canvas::getEditorOps, this::undoActiveDocument, sceneService,
+                () -> studioEditingModeService.getCurrentMode() == StudioEditingMode.NORMAL
+                        && inspectedTileProperties() == null && inspectedTileAnimationProperties() == null,
+                () -> sceneService.isProjectSceneReadyForRendering() && canvas.canCaptureScene()
+                        && (!(Gdx.graphics instanceof Lwjgl3Graphics graphics) || !graphics.getWindow().isIconified())
+                        && Gdx.graphics.getBackBufferWidth() > 0 && Gdx.graphics.getBackBufferHeight() > 0);
     }
 
     private boolean automationReady(SceneEditorContext context) {
@@ -1642,9 +1660,7 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
                 && context.sceneMeta() == ProjectConfig.getInstance().getCurrentSceneMeta()
                 && !sceneService.isOpeningProject() && !sceneService.isTilesetImportInProgress()
                 && !previewActive && studioEditingModeService.allowsWorldEditingActions()
-                && studioEditingModeService.getCurrentMode() == StudioEditingMode.NORMAL
                 && !canvas.editingTransform()
-                && inspectedTileProperties() == null && inspectedTileAnimationProperties() == null
                 && !hasVisibleModalDialog(uiStage.getRoot());
     }
 

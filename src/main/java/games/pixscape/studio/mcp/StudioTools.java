@@ -5,11 +5,14 @@ import games.pixscape.studio.automation.StudioAutomation.Edit;
 import games.pixscape.studio.automation.StudioAutomation.Failure;
 import games.pixscape.studio.automation.StudioAutomation.Page;
 import games.pixscape.studio.automation.StudioAutomation.Position;
+import games.pixscape.studio.automation.StudioAutomation.Read;
+import games.pixscape.studio.automation.StudioAutomation.Filter;
 import io.modelcontextprotocol.server.McpServer;
 import io.modelcontextprotocol.spec.McpSchema.CallToolResult;
 import io.modelcontextprotocol.spec.McpSchema.Tool;
 import io.modelcontextprotocol.spec.McpSchema.ToolAnnotations;
 
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -29,6 +32,7 @@ final class StudioTools {
             "revision", INTEGER, "undoToken", nullable(REF)), "before", "undoToken");
 
     private final StudioQueue queue;
+    final ViewportCapture capture = new ViewportCapture(Duration.ofSeconds(5));
     private final Supplier<StudioAutomation> factory;
     // Accessed only from Studio. Eviction revokes all handles, never transfers them to another session.
     private final LinkedHashMap<String, StudioAutomation> sessions = new LinkedHashMap<>(16, 0.75f, true);
@@ -44,9 +48,11 @@ final class StudioTools {
         var layer = object(Map.of("layerRef", REF, "type", STRING, "locked", BOOL));
         var sprite = object(Map.of("entityRef", REF, "position", POSITION));
         var asset = object(Map.of("assetRef", REF, "name", STRING));
-        var scene = object(Map.of("name", STRING, "sceneRef", REF, "revision", INTEGER, "activeLayer", nullable(layer),
+        var scene = object(merge(Map.of("name", STRING, "sceneRef", REF, "revision", INTEGER, "activeLayer", nullable(layer),
                 "sprites", array(sprite), "offset", INTEGER, "limit", INTEGER, "total", INTEGER,
-                "cursor", INTEGER, "dirty", BOOL), "activeLayer");
+                "cursor", INTEGER, "dirty", BOOL), Map.of("entityTotal", INTEGER, "layerTotal", INTEGER,
+                        "editingMode", STRING, "viewportAvailable", BOOL)), "activeLayer");
+        registerInspection(server, pagination, layer);
         register(server, Tool.builder("get_scene", object(pagination, "offset", "limit"))
                 .annotations(READ)
                 .description("Read the active scene and root sprite world pivots. Default 50, maximum 100.")
@@ -70,6 +76,118 @@ final class StudioTools {
                                 (String) args.get("sceneRef"), revision(args), (String) args.get("undoToken")));
     }
 
+    private void registerInspection(McpServer.StreamableSyncSpecification server, Map<String, ?> pagination,
+                                    Map<String, Object> layer) {
+        var read = Map.of("sceneRef", REF, "expectedRevision", INTEGER);
+        var paged = merge(read, pagination);
+        var input = object(paged, "expectedRevision", "offset", "limit");
+        var base = Map.of("sceneRef", REF, "revision", INTEGER);
+        var page = merge(base, Map.of("offset", INTEGER, "limit", INTEGER, "total", INTEGER, "nextOffset", INTEGER));
+        var row = object(Map.of("name", STRING, "layerRef", REF, "index", INTEGER, "visible", BOOL,
+                "locked", BOOL, "active", BOOL, "spatialEnabled", BOOL, "entityCount", INTEGER, "tiledMapCount", INTEGER));
+        register(server, Tool.builder("list_layers", input).annotations(READ)
+                .description("List scene layers in Studio panel order, with object and Tiled map counts.")
+                .outputSchema(object(merge(page, Map.of("layers", array(row))), "nextOffset")).build(),
+                (studio, args) -> studio.layers(read(args), page(args)));
+        var filters = Map.of("kind", REF, "layerRef", REF, "nameContains", Map.of("type", "string", "maxLength", 256));
+        var entities = merge(page, Map.of("entities", array(entitySchema(false))));
+        register(server, Tool.builder("list_entities", object(merge(paged, filters),
+                        "expectedRevision", "offset", "limit", "kind", "layerRef", "nameContains")).annotations(READ)
+                .description("Filter scene objects by effective layer, exact kind and name substring (case insensitive). "
+                        + "World pivots are in scene units. Editor visibility does not imply being on screen.")
+                .outputSchema(object(entities, "nextOffset")).build(), (studio, args) -> studio.entities(read(args),
+                        new Filter((String) args.get("layerRef"), (String) args.get("kind"),
+                                (String) args.get("nameContains")), page(args)));
+        register(server, Tool.builder("get_entity", object(merge(read, Map.of("entityRef", REF)), "expectedRevision"))
+                .annotations(READ).description("Inspect one object. Local pivot, origin, scale and rotation in radians "
+                        + "are authored values. Add displayOffset to worldPosition before projection.")
+                .outputSchema(object(merge(base, Map.of("entity", entitySchema(true))))).build(),
+                (studio, args) -> studio.entity(read(args), (String) args.get("entityRef")));
+        var signed = Map.of("type", "integer");
+        var cells = object(Map.of("count", INTEGER, "minX", signed, "minY", signed, "maxX", signed, "maxY", signed));
+        var selection = merge(entities, Map.of("activeLayer", layer, "primaryRef", REF, "editingMode", STRING,
+                "entityEditMode", STRING, "tiledTargetRef", REF, "cells", cells, "cellMapRef", REF, "blockCount", INTEGER));
+        register(server, Tool.builder("get_selection", input).annotations(READ)
+                .description("Inspect selection, active layer and edit mode. Total counts entities only. "
+                        + "Spatial cells, blocks and physics selections are reported separately.")
+                .outputSchema(object(merge(selection, Map.of("bodyRef", REF, "jointRef", REF, "shapeSelected", BOOL,
+                        "jointSelected", BOOL, "blockMapRef", REF)), "nextOffset", "activeLayer", "primaryRef",
+                        "tiledTargetRef", "cells", "cellMapRef", "blockMapRef", "bodyRef", "jointRef")).build(),
+                (studio, args) -> studio.selection(read(args), page(args)));
+        var dimensions = Map.of("maxWidth", dimension(1280), "maxHeight", dimension(720));
+        var rect = object(Map.of("x", INTEGER, "y", INTEGER, "width", INTEGER, "height", INTEGER));
+        var matrix = object(Map.of("a", NUMBER, "b", NUMBER, "c", NUMBER, "d", NUMBER, "e", NUMBER, "f", NUMBER));
+        var camera = object(Map.of("x", NUMBER, "y", NUMBER, "zoom", NUMBER));
+        var frame = merge(base, Map.of("frameId", INTEGER, "viewport", rect, "camera", camera, "worldToPng", matrix,
+                "sourceWidth", INTEGER, "sourceHeight", INTEGER, "pngWidth", INTEGER, "pngHeight", INTEGER));
+        var tool = Tool.builder("capture_viewport", object(merge(read, dimensions),
+                        "expectedRevision", "maxWidth", "maxHeight")).annotations(READ)
+                .description("Capture the next full canvas PNG before Studio UI. Viewport in physical GL pixels "
+                        + "(bottom left). Rendered world to PNG (top left, right/down): u=a*x+b*y+c, v=d*x+e*y+f. "
+                        + "HUD uses a separate space. Fits 1280x720 by default, never upscales.")
+                .outputSchema(object(merge(frame, Map.of("hdpiX", NUMBER, "hdpiY", NUMBER, "readMicros", INTEGER))))
+                .build();
+        server.toolCall(tool, (exchange, request) -> {
+            var args = request.arguments();
+            var target = read(args);
+            String id = exchange.sessionId();
+            try {
+                return capture.capture(queue, target.sceneRef(), ((Number) args.getOrDefault("maxWidth", 1280)).intValue(),
+                        ((Number) args.getOrDefault("maxHeight", 720)).intValue(), rendered -> {
+                            var studio = sessions.get(id);
+                            if (studio == null) {
+                                throw new Failure("INVALID_REFERENCE");
+                            }
+                            return studio.captureRevision(target, rendered);
+                        });
+            } catch (Failure failure) {
+                return error(failure);
+            }
+        });
+    }
+
+    private static Map<String, Object> dimension(int value) {
+        return Map.of("type", "integer", "minimum", 1, "maximum", 2048, "default", value);
+    }
+
+    private static Map<String, Object> entitySchema(boolean detail) {
+        var optional = new LinkedHashMap<String, Object>();
+        optional.put("layerRef", REF);
+        optional.put("parentRef", REF);
+        optional.put("layerIndex", INTEGER);
+        optional.put("zIndex", Map.of("type", "integer"));
+        optional.put("visible", BOOL);
+        optional.put("layerVisible", BOOL);
+        optional.put("localPosition", POSITION);
+        optional.put("worldPosition", POSITION);
+        if (detail) {
+            optional.put("assetRef", REF);
+            fields(optional, STRING, "assetType assetName projection tiledLayerKind clip");
+            fields(optional, POSITION, "origin scale displayOffset");
+            fields(optional, BOOL, "spatialEnabled autoStart loop paused enabled playing");
+            fields(optional, INTEGER, "widthCells heightCells tileWidth tileHeight jointType");
+            fields(optional, NUMBER, "width height rotationRad fps intensity radius coneAngleDeg rotationDeg");
+        }
+        return object(merge(optional, Map.of("entityRef", REF, "name", STRING, "kind", STRING, "editorVisible", BOOL)),
+                optional.keySet().toArray(String[]::new));
+    }
+
+    private static void fields(Map<String, Object> fields, Map<String, Object> schema, String names) {
+        for (String name : names.split(" ")) {
+            fields.put(name, schema);
+        }
+    }
+
+    private static Map<String, Object> merge(Map<String, ?> first, Map<String, ?> second) {
+        var result = new LinkedHashMap<String, Object>(first);
+        result.putAll(second);
+        return result;
+    }
+
+    private static Read read(Map<String, Object> args) {
+        return new Read((String) args.get("sceneRef"), args.containsKey("expectedRevision") ? revision(args) : null);
+    }
+
     private void register(McpServer.StreamableSyncSpecification server, Tool tool,
                           BiFunction<StudioAutomation, Map<String, Object>, Object> handler) {
         server.toolCall(tool, (exchange, request) -> {
@@ -85,11 +203,15 @@ final class StudioTools {
                 });
                 return CallToolResult.builder().structuredContent(result).build();
             } catch (Failure failure) {
-                String code = failure.getMessage();
-                return CallToolResult.builder().isError(true).addTextContent(code)
-                        .structuredContent(Map.of("code", code)).build();
+                return error(failure);
             }
         });
+    }
+
+    private static CallToolResult error(Failure failure) {
+        String code = failure.getMessage();
+        return CallToolResult.builder().isError(true).addTextContent(code)
+                .structuredContent(Map.of("code", code)).build();
     }
 
     void clear() {
