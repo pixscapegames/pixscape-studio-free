@@ -99,29 +99,39 @@ final class StudioTools {
                 "entityRef", REF, "properties", values));
         var mode = Map.of("type", "string", "enum", java.util.Arrays.stream(AlignService.Operation.values())
                 .map(Enum::name).toList());
-        var placement = Map.of("mode", mode, "referenceRef", REF, "entityRefs",
+        var gap = Map.of("type", "number", "minimum", 0, "maximum", Float.MAX_VALUE,
+                "description", "SPACE only. Omit for automatic gaps. Zero packs edges together.");
+        var placement = Map.of("mode", mode, "referenceRef", REF, "gap", gap, "entityRefs",
                 merge(array(REF), Map.of("minItems", 2, "maxItems", SceneBatch.MAX_PLACEMENT_TARGETS, "uniqueItems", true)));
         var align = object(merge(placement, Map.of("operation", Map.of("const", "align_entities", "type", "string"))),
-                "referenceRef");
+                "referenceRef", "gap");
         var movement = object(Map.of("entityRef", REF, "dx", NUMBER, "dy", NUMBER));
         var details = Map.of("mode", mode, "referenceRef", REF, "independentCount", INTEGER, "movedCount", INTEGER,
+                "axis", STRING, "units", STRING, "spacingSource", STRING, "centerStep", NUMBER, "gap", NUMBER,
                 "movements", merge(array(movement), Map.of("maxItems", SceneBatch.MAX_PLACEMENT_TARGETS)));
-        var placementInput = object(merge(placement, Map.of("sceneRef", REF, "expectedRevision", INTEGER)), "referenceRef");
+        var placementInput = object(merge(placement, Map.of("sceneRef", REF, "expectedRevision", INTEGER)),
+                "referenceRef", "gap");
         var placementOutput = object(merge(details, Map.of("sceneRef", REF, "revision", INTEGER,
-                "changed", BOOL, "undoToken", REF)), "referenceRef", "undoToken");
+                "changed", BOOL, "undoToken", REF)), "referenceRef", "undoToken", "axis", "units", "spacingSource",
+                "centerStep", "gap");
+        String distribution = "DISTRIBUTE equalizes center steps and SPACE equalizes edge gaps (3+ targets, fixed ends). "
+                + "Only SPACE accepts a nonnegative gap in world units (2+ targets, first edge fixed). "
+                + "PACK, DISTRIBUTE and SPACE sort by geometry and reject referenceRef. ";
         register(server, Tool.builder("align_entities", placementInput).outputSchema(placementOutput)
                 .description("Align world bounds of images, animations and Game Objects, including independent members. "
-                        + "The reference must be listed and defaults to the first target. PACK modes have no reference "
-                        + "and place edges together. Centers move on X (horizontal) or Y (vertical). Selection stays intact.")
+                        + "A reference must be listed and defaults to the first target for alignment. "
+                        + distribution + "PACK joins edges. Horizontal moves on X, vertical on Y. Selection stays intact.")
                 .build(), (studio, args) -> studio.align((String) args.get("sceneRef"), revision(args),
-                        (List<?>) args.get("entityRefs"), (String) args.get("mode"), (String) args.get("referenceRef")));
+                        (List<?>) args.get("entityRefs"), (String) args.get("mode"), (String) args.get("referenceRef"),
+                        StudioAutomation.gap(args)));
         var operations = Map.of("type", "array", "minItems", 1, "maxItems", SceneBatch.MAX_OPERATIONS,
                 "items", Map.of("oneOf", List.of(duplicate, edit, align)));
         var input = object(Map.of("sceneRef", REF, "expectedRevision", INTEGER, "operations", operations,
                 "label", Map.of("type", "string", "minLength", 1, "maxLength", SceneBatch.MAX_LABEL),
                 "dryRun", merge(BOOL, Map.of("default", false))), "label", "dryRun");
         var row = object(merge(Map.of("index", INTEGER, "operation", STRING, "changed", BOOL, "entityRef", REF), details),
-                "entityRef", "mode", "referenceRef", "independentCount", "movedCount", "movements");
+                "entityRef", "mode", "referenceRef", "independentCount", "movedCount", "movements",
+                "axis", "units", "spacingSource", "centerStep", "gap");
         var cost = object(Map.of("operations", INTEGER, "copies", INTEGER, "entities", INTEGER, "dataUnits", INTEGER,
                 "targetVisits", INTEGER));
         var output = object(Map.of("mode", STRING, "sceneRef", REF, "revision", INTEGER, "changed", BOOL,
@@ -131,7 +141,7 @@ final class StudioTools {
         register(server, Tool.builder("apply_batch", input)
                 .description("Atomically duplicate standalone sprites (max 32, default offset +16,-16) and edit "
                         + "standalone sprites or animations in Inspector units. One group per set_properties. "
-                        + "Use align_entities on projected bounds, first or listed reference, none for PACK. "
+                        + "Use align_entities on projected bounds. " + distribution
                         + "Earlier aliases like $tree1 are valid in entityRef, entityRefs and referenceRef. "
                         + "Maximum 256 target visits. "
                         + "dryRun predicts changed without reserving IDs. A real change gives one undo token. Never retry uncertain writes.")
@@ -345,6 +355,21 @@ final class StudioTools {
 
     private static CallToolResult error(Failure failure) {
         String code = failure.getMessage();
+        if (failure.missingSpace != null) {
+            String reason = "Missing " + failure.missingSpace + " world units. Set an explicit gap to move the last object.";
+            var details = new java.util.HashMap<String, Object>();
+            details.put("code", code);
+            details.put("missingSpace", failure.missingSpace);
+            details.put("units", "world");
+            details.put("reason", reason);
+            if (failure instanceof StudioAutomation.BatchFailure batch) {
+                details.put("index", batch.index);
+                details.put("operation", batch.operation);
+                details.put("phase", batch.phase);
+            }
+            return CallToolResult.builder().isError(true).addTextContent(code + ". " + reason)
+                    .structuredContent(details).build();
+        }
         if (failure instanceof StudioAutomation.BatchFailure batch) {
             String reason = switch (batch.phase) {
                 case "restored" -> "The edit did not complete. The previous state was restored.";

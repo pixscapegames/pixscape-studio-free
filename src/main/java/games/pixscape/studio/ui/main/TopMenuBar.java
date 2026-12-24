@@ -71,6 +71,7 @@ public class TopMenuBar extends MenuBar {
     private final PopupMenu recentProjectsMenu;
 
     private final Menu editMenu;
+    private final DistributeMenu distribute;
     private final Menu shaderMenu;
     private final Menu viewMenu;
     private final MenuItem cut;
@@ -162,6 +163,7 @@ public class TopMenuBar extends MenuBar {
         // EDIT
         // --------------------------------------------------------------------
         editMenu = new Menu("Edit");
+        distribute = new DistributeMenu(app);
 
         cut = new MenuItem("Cut");
         cut.setShortcut("Ctrl+X");
@@ -270,6 +272,9 @@ public class TopMenuBar extends MenuBar {
         setMenuListener(new MenuBarListener() {
             @Override
             public void menuOpened(Menu menu) {
+                if (menu == editMenu) {
+                    refreshWorldEditingAvailability();
+                }
                 if (menu == viewMenu) {
                     boolean enabled = app.getCanvas().getStudioEditingModeService().allowsWorldEditingActions()
                             || app.hudCanvasActive();
@@ -348,6 +353,8 @@ public class TopMenuBar extends MenuBar {
         editMenu.addItem(paste);
         editMenu.addItem(undo);
         editMenu.addItem(redo);
+        editMenu.addSeparator();
+        editMenu.addItem(distribute);
         editMenu.openButton.addListener(new com.badlogic.gdx.scenes.scene2d.InputListener() {
             @Override
             public boolean touchDown(com.badlogic.gdx.scenes.scene2d.InputEvent event,
@@ -724,6 +731,7 @@ public class TopMenuBar extends MenuBar {
         var tileProperties = app.inspectedTileProperties();
         var tileAnimation = app.inspectedTileAnimationProperties();
         editMenu.openButton.setDisabled(!projectActive || (active == null && tileProperties == null && tileAnimation == null));
+        distribute.refresh(worldAllowed && tileProperties == null && tileAnimation == null);
         cut.setDisabled(!worldAllowed);
         copy.setDisabled(!worldAllowed);
         paste.setDisabled(!worldAllowed);

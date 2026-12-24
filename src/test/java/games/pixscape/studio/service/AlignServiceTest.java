@@ -47,8 +47,9 @@ public class AlignServiceTest {
     public void everyAlignmentPreservesTheFirstSelectedReferenceForEachSupportedType() throws Exception {
         for (int type = 0; type < 3; type++) {
             for (AlignService.Operation op : AlignService.Operation.values()) {
-                if (op == AlignService.Operation.PACK_HORIZONTAL || op == AlignService.Operation.PACK_VERTICAL)
+                if (!op.usesReference()) {
                     continue;
+                }
                 try (Fixture f = new Fixture()) {
                     int a = f.target(type, 10, 15, 20, 30);
                     int b = f.target(type, 90, 75, 8, 12);

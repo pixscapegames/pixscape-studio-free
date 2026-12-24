@@ -20,7 +20,7 @@ public class EntityPlacementTest {
         for (int entity : targets) {
             refs.add(new SceneBatch.Existing(f.context.identityRegistry().getStableId(entity)));
         }
-        var operation = new SceneBatch.Align(refs, reference < 0 ? null : refs.get(reference), mode);
+        var operation = new SceneBatch.Align(refs, reference < 0 ? null : refs.get(reference), mode, null);
         return new SceneBatch(f.context).align(f.history.getMutationRevision(), operation, f.align.placement());
     }
 

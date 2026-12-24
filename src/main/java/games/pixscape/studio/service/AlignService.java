@@ -17,7 +17,9 @@ public final class AlignService {
     public enum Operation {
         LEFT("Align Left"), RIGHT("Align Right"), TOP("Align Top"), BOTTOM("Align Bottom"),
         CENTER_HORIZONTAL("Center Horizontally"), CENTER_VERTICAL("Center Vertically"),
-        PACK_HORIZONTAL("Pack Horizontally"), PACK_VERTICAL("Pack Vertically");
+        PACK_HORIZONTAL("Pack Horizontally"), PACK_VERTICAL("Pack Vertically"),
+        DISTRIBUTE_HORIZONTAL("Distribute Horizontal Centers"), DISTRIBUTE_VERTICAL("Distribute Vertical Centers"),
+        SPACE_HORIZONTAL("Space Horizontally"), SPACE_VERTICAL("Space Vertically");
 
         private final String label;
 
@@ -25,8 +27,21 @@ public final class AlignService {
             this.label = label;
         }
 
-        boolean horizontal() {
-            return this == LEFT || this == RIGHT || this == CENTER_HORIZONTAL || this == PACK_HORIZONTAL;
+        public boolean horizontal() {
+            return this == LEFT || this == RIGHT || this == CENTER_HORIZONTAL || this == PACK_HORIZONTAL
+                    || this == DISTRIBUTE_HORIZONTAL || this == SPACE_HORIZONTAL;
+        }
+
+        public boolean centers() {
+            return this == DISTRIBUTE_HORIZONTAL || this == DISTRIBUTE_VERTICAL;
+        }
+
+        public boolean spacing() {
+            return this == SPACE_HORIZONTAL || this == SPACE_VERTICAL;
+        }
+
+        public boolean usesReference() {
+            return !packing() && !centers() && !spacing();
         }
 
         public boolean packing() {
@@ -68,7 +83,12 @@ public final class AlignService {
      * UI-only boundary: call after hierarchy, geometry and composition have completed their ECS step.
      */
     public boolean isPlacementAvailableAfterEcsStep() {
-        return prepare(selectionService.getSelectionSnapshot(), true) != null;
+        return independentCountAfterEcsStep() >= 2;
+    }
+
+    public int independentCountAfterEcsStep() {
+        var placement = prepare(selectionService.getSelectionSnapshot(), true);
+        return placement == null ? 0 : placement.targets().size();
     }
 
     public void alignLeft() {
@@ -104,17 +124,21 @@ public final class AlignService {
     }
 
     public void execute(Operation operation) {
+        try {
+            execute(operation, null);
+        } catch (EntityPlacementService.Invalid ignored) {
+            // Toolbar actions are unavailable for invalid geometry.
+        }
+    }
+
+    /** Menu actions surface placement failures to the editor. */
+    public void execute(Operation operation, Double gap) {
         IntArray selection = selectionService.getSelectionSnapshot();
         var prepared = prepare(selection, false);
         if (prepared == null || operation == null) {
             return;
         }
-        EntityPlacementService.Plan plan;
-        try {
-            plan = EntityPlacementService.plan(prepared, operation);
-        } catch (EntityPlacementService.Invalid invalid) {
-            return;
-        }
+        var plan = EntityPlacementService.plan(prepared, operation, gap);
         var commands = new ArrayList<Command>();
         for (var move : plan.moves()) {
             commands.add(new EditTransformCommand(world, historyManager.historyIds(),

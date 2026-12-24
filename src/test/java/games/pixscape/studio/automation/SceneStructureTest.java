@@ -172,6 +172,77 @@ public class SceneStructureTest {
     }
 
     @Test
+    public void spacingRejectsBadNumbersAndReportsMissingWorldUnitsWithoutSideEffects() {
+        geometry(oak, 40, 20);
+        int b = create("B", 0, 10);
+        int c = create("C", 0, 11);
+        geometry(b, 40, 20);
+        geometry(c, 40, 20);
+        world.getMapper(TransformComponent.class).get(b).x = 362;
+        world.getMapper(TransformComponent.class).get(c).x = 382;
+        var refs = List.of(lookup("C"), ref, lookup("B"));
+        var error = assertThrows(Failure.class, () -> studio.align(scene, 0, refs, "SPACE_HORIZONTAL", null));
+        assertEquals("INSUFFICIENT_SPACE", error.getMessage());
+        assertEquals(50, error.missingSpace, 0);
+        var step = new java.util.HashMap<>(align("SPACE_HORIZONTAL", ref, refs.get(0), refs.get(2)));
+        var failed = assertThrows(StudioAutomation.BatchFailure.class, () -> batch(false, List.of(step)));
+        assertEquals(50, failed.missingSpace, 0);
+        assertEquals(0, failed.index);
+        for (Object invalid : new Object[]{null, -1, "12", Double.NaN, Double.POSITIVE_INFINITY, Double.MAX_VALUE}) {
+            step.put("gap", invalid);
+            refused("INVALID_GAP", () -> batch(true, List.of(step)));
+        }
+        step.put("gap", 0);
+        for (String mode : List.of("LEFT", "PACK_HORIZONTAL", "DISTRIBUTE_VERTICAL")) {
+            step.put("mode", mode);
+            refused("INVALID_GAP", () -> batch(false, List.of(step)));
+        }
+        for (String mode : List.of("SPACE_HORIZONTAL", "SPACE_VERTICAL", "DISTRIBUTE_HORIZONTAL", "DISTRIBUTE_VERTICAL")) {
+            refused("INVALID_PLACEMENT_REFERENCE", () -> studio.align(scene, 0, refs, mode, ref));
+        }
+        var result = studio.align(scene, 0, refs, "SPACE_HORIZONTAL", null, 0d);
+        assertEquals("explicit", result.get("spacingSource"));
+        assertEquals(0d, result.get("gap"));
+        assertEquals(false, studio.align(scene, 1, refs.reversed(), "PACK_HORIZONTAL", null).get("changed"));
+        studio.undo(scene, 1, (String) result.get("undoToken"));
+        assertEquals(362, world.getMapper(TransformComponent.class).get(b).x, 0);
+        assertEquals(382, world.getMapper(TransformComponent.class).get(c).x, 0);
+    }
+
+    @Test
+    public void projectedRotationDistributionAndSpacingFeedTheNextOperationBeforePublication() {
+        geometry(oak, 20, 40);
+        var space = Map.of("operation", "align_entities", "mode", "SPACE_HORIZONTAL",
+                "entityRefs", List.of("$b", "$a", ref), "gap", 24);
+        var steps = List.of(copy(ref, "$a"), copy("$a", "$b"),
+                edit("$a", Map.of("transform.scaleX", 2, "transform.scaleY", 1.5)),
+                edit("$a", Map.of("transform.rotation", 90)),
+                align("DISTRIBUTE_HORIZONTAL", "$b", ref, "$a"), space,
+                align("SPACE_HORIZONTAL", ref, "$b", "$a"));
+        int next = context.sceneMeta().nextEntityStableId;
+        var dry = batch(true, steps);
+        assertEquals(next, context.sceneMeta().nextEntityStableId);
+        assertFalse(dry.containsKey("aliases"));
+        var predicted = rows(dry, "operations").subList(4, 7);
+        assertEquals("calculated", predicted.getFirst().get("spacingSource"));
+        assertEquals(224d, predicted.getFirst().get("centerStep"));
+        assertEquals(1, predicted.getFirst().get("movedCount"));
+        assertEquals("X", predicted.get(1).get("axis"));
+        assertEquals("world", predicted.get(1).get("units"));
+        assertEquals(24d, predicted.getLast().get("gap"));
+        assertEquals(false, predicted.getLast().get("changed"));
+        var applied = batch(false, steps);
+        assertEquals(predicted, rows(applied, "operations").subList(4, 7));
+        assertEquals(1, history.getCursor());
+        var aliases = (Map<?, ?>) applied.get("aliases");
+        // Editor +90 degrees turns clockwise, so the 60-unit extent starts at the pivot.
+        assertEquals(new Position(396, 0), entity((String) aliases.get("$a")).get("worldPosition"));
+        assertEquals(new Position(480, 0), entity((String) aliases.get("$b")).get("worldPosition"));
+        studio.undo(scene, 1, (String) applied.get("undoToken"));
+        assertEquals(0, history.getCursor());
+    }
+
+    @Test
     public void projectedBottomThenPackingUsesScaledGeometryAndRebindsCopies() {
         geometry(oak, 160, 208);
         var pose = world.getMapper(TransformComponent.class).get(oak);

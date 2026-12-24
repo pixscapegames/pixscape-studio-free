@@ -72,6 +72,7 @@ public final class StudioAutomation {
     public static sealed class Failure extends RuntimeException {
         public final String key;
         public final String domain;
+        public final Double missingSpace;
 
         public Failure(String code) {
             this(code, null);
@@ -82,7 +83,12 @@ public final class StudioAutomation {
         }
 
         Failure(String code, String key, String domain) {
+            this(code, key, domain, null);
+        }
+
+        Failure(String code, String key, String domain, Double missingSpace) {
             super(code);
+            this.missingSpace = missingSpace;
             this.key = key;
             this.domain = domain;
         }
@@ -94,7 +100,11 @@ public final class StudioAutomation {
         public final String phase;
 
         BatchFailure(String code, int index, String operation, String phase) {
-            super(code);
+            this(code, index, operation, phase, null);
+        }
+
+        BatchFailure(String code, int index, String operation, String phase, Double missingSpace) {
+            super(code, null, null, missingSpace);
             this.index = index;
             this.operation = operation;
             this.phase = phase;
@@ -340,10 +350,26 @@ public final class StudioAutomation {
     }
 
     public Map<String, Object> align(String scene, long revision, List<?> refs, String mode, String reference) {
+        return align(scene, revision, refs, mode, reference, null);
+    }
+
+    public static Double gap(Map<?, ?> item) {
+        if (!item.containsKey("gap")) {
+            return null;
+        }
+        if (!(item.get("gap") instanceof Number number)) {
+            throw new Failure("INVALID_GAP");
+        }
+        double value = number.doubleValue();
+        require(Double.isFinite(value) && value >= 0 && value <= Float.MAX_VALUE, "INVALID_GAP");
+        return value;
+    }
+
+    public Map<String, Object> align(String scene, long revision, List<?> refs, String mode, String reference, Double gap) {
         var context = active(scene);
         checkInteraction(context, revision);
         var request = new BatchRequest(context, inspection(context), propertiesCodec);
-        var result = request.align(revision, refs, mode, reference, ops.get().placement());
+        var result = request.align(revision, refs, mode, reference, gap, ops.get().placement());
         var response = request.placement(0, result);
         response.put("sceneRef", scene);
         response.put("revision", context.historyManager().getMutationRevision());

@@ -29,19 +29,26 @@ import java.util.function.Supplier;
 /** One read-only placement evaluation. Plans address the input list, never durable ECS slots. */
 public final class EntityPlacementService {
     public record Move(int index, float dx, float dy, Snapshot before, Snapshot after) {}
-    public record Plan(int referenceIndex, int independentCount, List<Move> moves) {}
+    public record Plan(int referenceIndex, int independentCount, List<Move> moves, Double interval) {}
 
     /** A root borrows immutable geometry from its source. Negative creation order denotes a real entity. */
     public record Projected(int source, Snapshot pose, int creationOrder) {}
 
     public static final class Invalid extends IllegalArgumentException {
+        public final Double missingSpace;
+
         private Invalid(String code) {
+            this(code, null);
+        }
+
+        private Invalid(String code, Double missingSpace) {
             super(code);
+            this.missingSpace = missingSpace;
         }
     }
 
     private record Target(int index, int entity, int creationOrder, Snapshot pose, Bounds bounds, Affine2 inverseParent) {}
-    record Placement(ArrayList<Target> targets, Target reference) {}
+    record Placement(ArrayList<Target> targets, Target reference, Geometry geometry, boolean projected) {}
 
     private final World world;
     private final SelectionService selectionService;
@@ -78,8 +85,12 @@ public final class EntityPlacementService {
 
     /** Cold command path. Snapshot current membership at most once if a root needs its contents. */
     public Plan current(IntArray entities, int referenceIndex, Operation operation, int limit) {
+        return current(entities, referenceIndex, operation, limit, null);
+    }
+
+    public Plan current(IntArray entities, int referenceIndex, Operation operation, int limit, Double gap) {
         checkInputs(entities.size, referenceIndex);
-        return plan(prepare(entities, entities.get(referenceIndex), false, limit), operation);
+        return plan(prepare(entities, entities.get(referenceIndex), false, limit), operation, gap);
     }
 
     Placement prepare(IntArray selection, int reference, boolean afterEcsStep, int limit) {
@@ -124,11 +135,11 @@ public final class EntityPlacementService {
         if (effective == null) {
             throw new Invalid("INVALID_REFERENCE");
         }
-        return new Placement(targets, effective);
+        return new Placement(targets, effective, geometry, false);
     }
 
     /** Independent projected roots, including copies not yet present in Artemis. */
-    public Plan projected(List<Projected> inputs, int referenceIndex, Operation operation) {
+    public Plan projected(List<Projected> inputs, int referenceIndex, Operation operation, Double gap) {
         checkInputs(inputs.size(), referenceIndex);
         Geometry geometry = new Geometry(false, inputs.size());
         var targets = new ArrayList<Target>();
@@ -149,7 +160,7 @@ public final class EntityPlacementService {
             checkBounds(bounds);
             targets.add(new Target(i, id, input.creationOrder, input.pose, bounds, new Affine2()));
         }
-        return plan(new Placement(targets, targets.get(referenceIndex)), operation);
+        return plan(new Placement(targets, targets.get(referenceIndex), geometry, true), operation, gap);
     }
 
     private void admit(int entity) {
@@ -167,55 +178,130 @@ public final class EntityPlacementService {
         }
     }
 
-    private static float anchor(Operation operation, Bounds b) {
-        return switch (operation) {
-            case LEFT, PACK_HORIZONTAL -> b.left;
+    private static final double EPSILON = 0.0001f;
+
+    private static double anchor(Operation op, Bounds b) {
+        return switch (op) {
+            case LEFT, PACK_HORIZONTAL, SPACE_HORIZONTAL -> b.left;
             case RIGHT -> b.right;
             case TOP -> b.top;
-            case BOTTOM, PACK_VERTICAL -> b.bottom;
-            case CENTER_HORIZONTAL -> (b.left + b.right) * 0.5f;
-            case CENTER_VERTICAL -> (b.bottom + b.top) * 0.5f;
+            case BOTTOM, PACK_VERTICAL, SPACE_VERTICAL -> b.bottom;
+            case CENTER_HORIZONTAL, DISTRIBUTE_HORIZONTAL -> ((double) b.left + b.right) / 2;
+            case CENTER_VERTICAL, DISTRIBUTE_VERTICAL -> ((double) b.bottom + b.top) / 2;
         };
     }
 
-    static Plan plan(Placement placement, Operation operation) {
+    /** Sorted once per command. Both packing and explicit zero use the same cursor. */
+    private static double interval(List<Target> targets, Operation op, Double gap) {
+        if (gap != null) {
+            if (!op.spacing() || !Double.isFinite(gap) || gap < 0 || gap > Float.MAX_VALUE) {
+                throw new Invalid("INVALID_GAP");
+            }
+            return gap;
+        }
+        if (op.packing() || op.usesReference()) {
+            return 0;
+        }
+        int count = targets.size();
+        if (count < 3) {
+            throw new Invalid("INSUFFICIENT_TARGETS");
+        }
+        double span = anchor(op, targets.getLast().bounds) - anchor(op, targets.getFirst().bounds);
+        if (op.centers()) {
+            return span / (count - 1);
+        }
+        // The last size cancels from last.hi - first.lo - sum(size).
+        for (int i = 0; i < count - 1; i++) {
+            span -= targets.get(i).bounds.size(op.horizontal());
+        }
+        return automaticGap(span, count);
+    }
+
+    private static double automaticGap(double span, int count) {
+        double spacing = span / (count - 1);
+        if (spacing < -EPSILON) {
+            throw new Invalid("INSUFFICIENT_SPACE", -span);
+        }
+        return Math.abs(spacing) < EPSILON ? 0 : spacing;
+    }
+
+    static Plan plan(Placement placement, Operation op, Double gap) {
         var targets = placement.targets;
-        if (operation.packing()) {
-            // Real entities first by native entity id, then copies by the producing operation.
-            targets.sort(Comparator.comparingDouble((Target t) -> anchor(operation, t.bounds))
+        if (!op.usesReference()) {
+            targets.sort(Comparator.comparingDouble((Target t) -> anchor(op, t.bounds))
                     .thenComparingInt(Target::creationOrder).thenComparingInt(Target::entity));
         }
-        float cursor = anchor(operation, operation.packing() ? targets.getFirst().bounds : placement.reference.bounds);
+        double step = interval(targets, op, gap);
+        boolean horizontal = op.horizontal();
+        boolean fixedEnds = op.centers() || op.spacing() && gap == null;
+        double start = anchor(op, op.usesReference() ? placement.reference.bounds : targets.getFirst().bounds);
+        double cursor = start;
         var moves = new ArrayList<Move>();
-        for (var target : targets) {
-            float delta = cursor - anchor(operation, target.bounds);
-            if (!Float.isFinite(delta)) {
-                throw new Invalid("INVALID_COORDINATES");
-            }
-            if (!operation.packing() && target == placement.reference) {
+        var verification = op.usesReference() ? null : placement.geometry.verification();
+        double[] residuals = op.spacing() && gap == null ? new double[targets.size()] : null;
+        double previousEnd = 0;
+        for (int i = 0; i < targets.size(); i++) {
+            var target = targets.get(i);
+            if (op.usesReference() && target == placement.reference) {
                 continue;
             }
-            if (Math.abs(delta) >= 0.0001f) {
-                float dx = operation.horizontal() ? delta : 0f;
-                float dy = operation.horizontal() ? 0f : delta;
+            double desired = op.centers() ? start + i * step : cursor;
+            double delta = fixedEnds && i == targets.size() - 1 ? 0 : desired - anchor(op, target.bounds);
+            if (!Float.isFinite((float) delta)) {
+                throw new Invalid("INVALID_COORDINATES");
+            }
+            Bounds actual = target.bounds;
+            if (Math.abs(delta) >= EPSILON) {
+                double dx = horizontal ? delta : 0;
+                double dy = horizontal ? 0 : delta;
                 var inverse = target.inverseParent;
                 var before = target.pose;
-                float x = before.x() + inverse.m00 * dx + inverse.m01 * dy;
-                float y = before.y() + inverse.m10 * dx + inverse.m11 * dy;
+                float x = (float) (before.x() + inverse.m00 * dx + inverse.m01 * dy);
+                float y = (float) (before.y() + inverse.m10 * dx + inverse.m11 * dy);
                 if (!Float.isFinite(x) || !Float.isFinite(y)) {
                     throw new Invalid("INVALID_COORDINATES");
                 }
                 var after = before.withX(x).withY(y);
                 if (!before.sameAs(after)) {
-                    moves.add(new Move(target.index, dx, dy, before, after));
+                    moves.add(new Move(target.index, (float) dx, (float) dy, before, after));
+                    if (verification != null) {
+                        actual = verification.movedBounds(target, after, placement.projected);
+                    }
                 }
             }
-            if (operation.packing()) {
-                cursor += operation.horizontal() ? target.bounds.right - target.bounds.left
-                        : target.bounds.top - target.bounds.bottom;
+            if (verification != null) {
+                // Check Studio's rounded poses, including the inverse parent conversion. Reject a
+                // collapsed positive gap or a residual that would move again on the next call.
+                double measured = anchor(op, actual);
+                boolean lastFixed = fixedEnds && i == targets.size() - 1;
+                if (!lastFixed && Math.abs(measured - desired) >= EPSILON
+                        || Math.abs(actual.low(!horizontal) - target.bounds.low(!horizontal)) >= EPSILON
+                        || Math.abs(actual.high(!horizontal) - target.bounds.high(!horizontal)) >= EPSILON
+                        || gap != null && gap > 0 && i > 0 && measured <= previousEnd) {
+                    throw new Invalid("UNREPRESENTABLE_PLACEMENT");
+                }
+                if (residuals != null) {
+                    residuals[i] = measured - desired;
+                }
+                previousEnd = actual.high(horizontal);
+                if (!op.centers()) {
+                    cursor += actual.size(horizontal) + step;
+                }
             }
         }
-        return new Plan(operation.packing() ? -1 : placement.reference.index, targets.size(), List.copyOf(moves));
+        if (residuals != null && !moves.isEmpty()) {
+            // Rounding can change the width of a translated AABB. The fixed last edge measures
+            // the total excess, so the next automatic gap differs by that excess per interval.
+            int last = residuals.length - 1;
+            double corrected = automaticGap(step * last + residuals[last], residuals.length);
+            for (int i = 1; i < last; i++) {
+                if (Math.abs(residuals[i] - i * (corrected - step)) >= EPSILON) {
+                    throw new Invalid("UNREPRESENTABLE_PLACEMENT");
+                }
+            }
+        }
+        return new Plan(op.usesReference() ? placement.reference.index : -1, targets.size(), List.copyOf(moves),
+                op.centers() || op.spacing() ? step : null);
     }
 
     private int representative(int entity, IntSet selected, Map<Integer, Integer> resolved, int depth) {
@@ -301,6 +387,29 @@ public final class EntityPlacementService {
 
         private final int limit;
         private int visited;
+        private IntMap<TransformComponent> overrides;
+
+        Geometry verification() {
+            Geometry check = new Geometry(false, limit);
+            check.childrenByParent = childrenByParent;
+            check.overrides = new IntMap<>();
+            return check;
+        }
+
+        Bounds movedBounds(Target target, Snapshot after, boolean projected) {
+            TransformComponent local = new TransformComponent();
+            after.apply(local);
+            Bounds result;
+            if (projected) {
+                // Several copies can share a source ID, each with a different pose.
+                result = leaf(target.entity, local);
+            } else {
+                overrides.put(target.entity, local);
+                result = bounds(target.entity, 0);
+            }
+            checkBounds(result);
+            return result;
+        }
 
         Geometry(boolean afterEcsStep, int limit) {
             this.limit = limit;
@@ -332,7 +441,10 @@ public final class EntityPlacementService {
             if (worldFrames.size() >= limit) {
                 throw new Invalid("PLACEMENT_LIMIT");
             }
-            TransformComponent local = requireTransform(entity);
+            TransformComponent local = overrides == null ? null : overrides.get(entity);
+            if (local == null) {
+                local = requireTransform(entity);
+            }
             int parent = parent(entity);
             TransformComponent resolved = new TransformComponent();
             Snapshot.capture(local).apply(resolved);
@@ -501,6 +613,18 @@ public final class EntityPlacementService {
     }
 
     private record Bounds(float left, float right, float bottom, float top) {
+        double low(boolean horizontal) {
+            return horizontal ? left : bottom;
+        }
+
+        double high(boolean horizontal) {
+            return horizontal ? right : top;
+        }
+
+        double size(boolean horizontal) {
+            return high(horizontal) - low(horizontal);
+        }
+
         boolean valid() {
             return validBounds(left, right, bottom, top);
         }

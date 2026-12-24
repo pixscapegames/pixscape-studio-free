@@ -71,7 +71,7 @@ final class BatchRequest {
         return target;
     }
 
-    private SceneBatch.Align alignment(Object mode, Object entities, Object reference) {
+    private SceneBatch.Align alignment(Object mode, Object entities, Object reference, Double gap) {
         if (!(entities instanceof List<?> list) || list.size() < 2 || list.size() > SceneBatch.MAX_PLACEMENT_TARGETS) {
             throw new Failure("PLACEMENT_LIMIT");
         }
@@ -81,18 +81,21 @@ final class BatchRequest {
         } catch (IllegalArgumentException invalid) {
             throw new Failure("INVALID_PLACEMENT_MODE");
         }
+        require(gap == null || operation.spacing(), "INVALID_GAP");
+        require(reference == null || operation.usesReference(), "INVALID_PLACEMENT_REFERENCE");
         return new SceneBatch.Align(list.stream().map(this::target).toList(),
-                reference == null ? null : target(reference), operation);
+                reference == null ? null : target(reference), operation, gap);
     }
 
-    SceneBatch.Result align(long revision, List<?> refs, String mode, String reference, EntityPlacementService live) {
-        var alignment = alignment(mode, refs, reference);
+    SceneBatch.Result align(long revision, List<?> refs, String mode, String reference, Double gap,
+                            EntityPlacementService live) {
+        var alignment = alignment(mode, refs, reference, gap);
         operations.add(alignment);
         types.add("align_entities");
         try {
             return new SceneBatch(context).align(revision, alignment, live);
         } catch (SceneBatch.Invalid invalid) {
-            throw new Failure(invalid.getMessage());
+            throw new Failure(invalid.getMessage(), null, null, invalid.missingSpace);
         } catch (AtomicCommand.Failure failed) {
             throw failure(failed, types);
         }
@@ -100,9 +103,9 @@ final class BatchRequest {
 
     private SceneBatch.Operation parse(int index, String type, Map<?, ?> item) {
         if ("align_entities".equals(type)) {
-            require(Set.of("operation", "mode", "entityRefs", "referenceRef").containsAll(item.keySet()),
+            require(Set.of("operation", "mode", "entityRefs", "referenceRef", "gap").containsAll(item.keySet()),
                     "INVALID_OPERATION");
-            return alignment(item.get("mode"), item.get("entityRefs"), item.get("referenceRef"));
+            return alignment(item.get("mode"), item.get("entityRefs"), item.get("referenceRef"), StudioAutomation.gap(item));
         }
         var target = target(item.get("entityRef"));
         if ("duplicate_entity".equals(type)) {
@@ -151,7 +154,8 @@ final class BatchRequest {
             return new SceneBatch(context).apply(revision, label, operations, dryRun, validateAssets);
         } catch (SceneBatch.Invalid invalid) {
             int i = invalid.index;
-            throw new StudioAutomation.BatchFailure(invalid.getMessage(), i, i < 0 ? "batch" : types.get(i), "validation");
+            throw new StudioAutomation.BatchFailure(invalid.getMessage(), i, i < 0 ? "batch" : types.get(i),
+                    "validation", invalid.missingSpace);
         } catch (AtomicCommand.Failure failed) {
             throw failure(failed, types);
         }
@@ -174,6 +178,12 @@ final class BatchRequest {
         fields.put("mode", alignment.mode().name());
         if (plan.referenceIndex() >= 0) {
             fields.put("referenceRef", names.get(alignment.entities().get(plan.referenceIndex())));
+        }
+        if (plan.interval() != null) {
+            fields.put("axis", alignment.mode().horizontal() ? "X" : "Y");
+            fields.put("units", "world");
+            fields.put("spacingSource", alignment.gap() == null ? "calculated" : "explicit");
+            fields.put(alignment.mode().centers() ? "centerStep" : "gap", plan.interval());
         }
         fields.put("independentCount", plan.independentCount());
         fields.put("movedCount", plan.moves().size());

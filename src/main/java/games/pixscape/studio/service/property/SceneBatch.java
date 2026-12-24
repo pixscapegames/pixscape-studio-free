@@ -67,7 +67,8 @@ public final class SceneBatch {
         }
     }
 
-    public record Align(List<Reference> entities, Reference reference, AlignService.Operation mode) implements Operation {
+    public record Align(List<Reference> entities, Reference reference, AlignService.Operation mode,
+                        Double gap) implements Operation {
         public Align {
             entities = List.copyOf(entities);
         }
@@ -80,8 +81,15 @@ public final class SceneBatch {
     public static final class Invalid extends IllegalArgumentException {
         public final int index;
 
+        public final Double missingSpace;
+
         Invalid(int index, String reason) {
+            this(index, reason, null);
+        }
+
+        Invalid(int index, String reason, Double missingSpace) {
             super(reason);
+            this.missingSpace = missingSpace;
             this.index = index;
         }
     }
@@ -245,7 +253,7 @@ public final class SceneBatch {
             throw new Invalid(i, "DUPLICATE_TARGET");
         }
         int reference = alignment.reference == null ? 0 : refs.indexOf(alignment.reference);
-        if (reference < 0 || alignment.reference != null && alignment.mode.packing()) {
+        if (reference < 0 || alignment.reference != null && !alignment.mode.usesReference()) {
             throw new Invalid(i, "INVALID_PLACEMENT_REFERENCE");
         }
         var slots = new ArrayList<Slot>(refs.size());
@@ -264,11 +272,11 @@ public final class SceneBatch {
         }
         Plan plan;
         try {
-            plan = live != null ? live.current(entities, reference, alignment.mode, MAX_CONTENT)
+            plan = live != null ? live.current(entities, reference, alignment.mode, MAX_CONTENT, alignment.gap)
                     : new EntityPlacementService(world, context.selectionService(), () -> null)
-                            .projected(projected, reference, alignment.mode);
+                            .projected(projected, reference, alignment.mode, alignment.gap);
         } catch (EntityPlacementService.Invalid invalid) {
-            throw new Invalid(i, invalid.getMessage());
+            throw new Invalid(i, invalid.getMessage(), invalid.missingSpace);
         } catch (IllegalArgumentException invalid) {
             throw new Invalid(i, "INVALID_HIERARCHY");
         }
