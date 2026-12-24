@@ -91,10 +91,14 @@ final class StudioTools {
                     : Map.of("type", SceneProperties.type(key)));
         }
         var values = merge(object(fields, fields.keySet().toArray(String[]::new)), Map.of("minProperties", 1));
-        var alias = Map.of("type", "string", "pattern", "^[$][A-Za-z][A-Za-z0-9_]{0,30}$");
+        var alias = Map.<String, Object>of("type", "string", "pattern", "^[$][A-Za-z][A-Za-z0-9_]{0,30}$");
         var duplicate = object(Map.of("operation", Map.of("const", "duplicate_entity", "type", "string"),
                 "entityRef", REF, "offsetX", NUMBER, "offsetY", NUMBER, "resultRef", alias),
                 "offsetX", "offsetY", "resultRef");
+        var copyList = Map.of("minItems", 1, "maxItems", SceneBatch.MAX_COPIES, "uniqueItems", true);
+        var duplicateMany = object(Map.of("operation", Map.of("const", "duplicate_entities", "type", "string"),
+                "entityRefs", merge(array(REF), copyList), "offsetX", NUMBER, "offsetY", NUMBER,
+                "resultRefs", merge(array(alias), copyList)), "offsetX", "offsetY", "resultRefs");
         var edit = object(Map.of("operation", Map.of("const", "set_properties", "type", "string"),
                 "entityRef", REF, "properties", values));
         var mode = Map.of("type", "string", "enum", java.util.Arrays.stream(AlignService.Operation.values())
@@ -151,14 +155,16 @@ final class StudioTools {
                         + transformHelp + "Selection stays intact. A rotation may disable Repeat.")
                 .build(), (studio, args) -> studio.transform((String) args.get("sceneRef"), revision(args), args));
         var operations = Map.of("type", "array", "minItems", 1, "maxItems", SceneBatch.MAX_OPERATIONS,
-                "items", Map.of("oneOf", List.of(duplicate, edit, align, transform)));
+                "items", Map.of("oneOf", List.of(duplicate, duplicateMany, edit, align, transform)));
         var input = object(Map.of("sceneRef", REF, "expectedRevision", INTEGER, "operations", operations,
                 "label", Map.of("type", "string", "minLength", 1, "maxLength", SceneBatch.MAX_LABEL),
                 "dryRun", merge(BOOL, Map.of("default", false))), "label", "dryRun");
         var rowDetails = merge(details, transformed);
+        rowDetails.put("entityRefs", merge(array(REF), copyList));
+        rowDetails.put("rootCount", INTEGER);
         rowDetails.put("mode", Map.of("anyOf", List.of(mode, transformModes)));
         var row = object(merge(Map.of("index", INTEGER, "operation", STRING, "changed", BOOL, "entityRef", REF), rowDetails),
-                "entityRef", "mode", "referenceRef", "independentCount", "movedCount", "movements",
+                "entityRef", "entityRefs", "rootCount", "mode", "referenceRef", "independentCount", "movedCount", "movements",
                 "axis", "units", "spacingSource", "centerStep", "gap", "pivotKind", "worldPivot", "changedCount", "transforms");
         var cost = object(Map.of("operations", INTEGER, "copies", INTEGER, "entities", INTEGER, "dataUnits", INTEGER,
                 "targetVisits", INTEGER));
@@ -167,7 +173,8 @@ final class StudioTools {
                 "cost", cost, "studioNanos", INTEGER, "prediction", STRING, "undoToken", REF,
                 "aliases", Map.of("type", "object", "additionalProperties", REF)), "prediction", "aliases", "undoToken");
         register(server, Tool.builder("apply_batch", input)
-                .description("Atomically duplicate standalone sprites (max 32, default offset +16,-16) and edit "
+                .description("Use duplicate_entities for standalone sprites and animations on their own layers. "
+                        + "Optional resultRefs must give one unique alias per input in order. Max 32 copies, offsets +16,-16. Edit "
                         + "standalone sprites or animations in Inspector units. One group per set_properties. "
                         + "Use align_entities on projected bounds. " + distribution
                         + "Use transform_entities for relative group operations. " + transformHelp
@@ -191,6 +198,21 @@ final class StudioTools {
                 .outputSchema(object(merge(output, Map.of("originalRef", REF, "createdCount", INTEGER))))
                 .build(), (studio, args) -> studio.duplicate((String) args.get("sceneRef"), (String) args.get("entityRef"),
                         revision(args), new Position(((Number) args.getOrDefault("offsetX", ClipboardService.PASTE_STEP_X)).floatValue(),
+                                ((Number) args.getOrDefault("offsetY", ClipboardService.PASTE_STEP_Y)).floatValue())));
+        var roots = merge(array(REF), Map.of("minItems", 1, "maxItems", SceneBatch.MAX_TARGET_VISITS, "uniqueItems", true));
+        var selection = object(merge(Map.of("sceneRef", REF, "expectedRevision", INTEGER, "entityRefs", roots), offsets),
+                "offsetX", "offsetY");
+        var copy = object(Map.of("originalRef", REF, "entityRef", REF, "layerRef", REF, "position", POSITION));
+        register(server, Tool.builder("duplicate_entities", selection)
+                .description("Duplicate up to 32 roots together on their own layers, remapping internal links. "
+                        + "Offsets default to +16,-16 world units. Covered children are included once. "
+                        + "Copies follow retained input order, entityRef is the first copy. Selection stays unchanged.")
+                .outputSchema(object(Map.of("sceneRef", REF, "revision", INTEGER, "changed", BOOL,
+                        "undoToken", REF, "entityRef", REF, "rootCount", INTEGER, "createdCount", INTEGER,
+                        "copies", array(copy))))
+                .build(), (studio, args) -> studio.duplicateEntities((String) args.get("sceneRef"),
+                        (List<?>) args.get("entityRefs"), revision(args),
+                        new Position(((Number) args.getOrDefault("offsetX", ClipboardService.PASTE_STEP_X)).floatValue(),
                                 ((Number) args.getOrDefault("offsetY", ClipboardService.PASTE_STEP_Y)).floatValue())));
         var signed = Map.of("type", "integer");
         register(server, Tool.builder("move_to_layer", object(merge(input, Map.of("targetLayerRef", REF))))

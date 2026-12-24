@@ -41,6 +41,7 @@ import games.pixscape.studio.scene.SceneEditorContext;
 import games.pixscape.studio.service.GpuSnapshotManager;
 import games.pixscape.studio.service.EntityPlacementService;
 import games.pixscape.studio.service.entitygraph.EntityGraph;
+import games.pixscape.studio.service.entitygraph.EntityGraphInstantiationService.Destination;
 import games.pixscape.studio.service.entitygraph.EntityGraphInstantiationService.PreparedCreation;
 import games.pixscape.studio.service.SceneService;
 import games.pixscape.studio.service.SelectionService;
@@ -496,8 +497,9 @@ public class EditorOpsImpl implements EditorOps {
     }
 
     @Override
-    public PreparedCreation prepareDuplicate(EntityGraph graph, int layer, float dx, float dy) {
-        return canvas.getClipboardService().prepareDuplicate(graph, layer, dx, dy);
+    public PreparedCreation prepareDuplicate(EntityGraph graph, java.util.Map<Integer, Destination> destinations,
+            float dx, float dy) {
+        return canvas.getClipboardService().prepareDuplicate(graph, destinations, dx, dy);
     }
 
     @Override

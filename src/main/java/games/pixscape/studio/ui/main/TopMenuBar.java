@@ -73,6 +73,7 @@ public class TopMenuBar extends MenuBar {
     private final Menu editMenu;
     private final DistributeMenu distribute;
     private final MenuItem transformSelection;
+    private final MenuItem duplicateSelection;
     private final Menu shaderMenu;
     private final Menu viewMenu;
     private final MenuItem cut;
@@ -170,6 +171,14 @@ public class TopMenuBar extends MenuBar {
             if (!transformSelection.isDisabled() && app.getEditorDocumentManager().activeDocument()
                     instanceof games.pixscape.studio.document.SceneEditorDocument doc) {
                 new TransformSelectionDialog(app, doc).open();
+            }
+        });
+
+        duplicateSelection = new MenuItem("Duplicate Selection…");
+        onClick(duplicateSelection, () -> {
+            if (!duplicateSelection.isDisabled() && app.getEditorDocumentManager().activeDocument()
+                    instanceof games.pixscape.studio.document.SceneEditorDocument doc) {
+                new DuplicateSelectionDialog(app, doc).open();
             }
         });
 
@@ -364,6 +373,7 @@ public class TopMenuBar extends MenuBar {
         editMenu.addSeparator();
         editMenu.addItem(distribute);
         editMenu.addItem(transformSelection);
+        editMenu.addItem(duplicateSelection);
         editMenu.openButton.addListener(new com.badlogic.gdx.scenes.scene2d.InputListener() {
             @Override
             public boolean touchDown(com.badlogic.gdx.scenes.scene2d.InputEvent event,
@@ -742,6 +752,10 @@ public class TopMenuBar extends MenuBar {
         editMenu.openButton.setDisabled(!projectActive || (active == null && tileProperties == null && tileAnimation == null));
         int independent = distribute.refresh(worldAllowed && tileProperties == null && tileAnimation == null);
         transformSelection.setDisabled(independent < 2);
+        duplicateSelection.setDisabled(!worldAllowed || tileProperties != null || tileAnimation != null
+                || !(active instanceof games.pixscape.studio.document.SceneEditorDocument doc)
+                || !app.getCanvas().isAttached(doc.context()) || !app.getCanvas().getAlignService().canEditSelection()
+                || doc.context().selectionService().getValidFirstSelectedEntityId() < 0);
         cut.setDisabled(!worldAllowed);
         copy.setDisabled(!worldAllowed);
         paste.setDisabled(!worldAllowed);

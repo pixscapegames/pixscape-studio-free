@@ -26,10 +26,10 @@ import static games.pixscape.studio.automation.StudioAutomation.require;
 final class BatchRequest {
     static final Pattern ALIAS = Pattern.compile("[$][A-Za-z][A-Za-z0-9_]{0,30}");
 
-    record Proof(List<Integer> targets, List<String> operations) implements StudioAutomation.EditProof {}
+    record Proof(List<Integer> targets, Set<Integer> copies, List<String> operations) implements StudioAutomation.EditProof {}
 
     private final Map<SceneBatch.Reference, String> names = new HashMap<>();
-    private final Map<String, Integer> aliases = new HashMap<>();
+    private final Map<String, SceneBatch.Created> aliases = new HashMap<>();
     private final List<SceneBatch.Operation> operations = new ArrayList<>();
     private final List<String> types = new ArrayList<>();
     private final SceneEditorContext context;
@@ -58,9 +58,8 @@ final class BatchRequest {
         }
         SceneBatch.Reference target;
         if (ref.startsWith("$")) {
-            Integer prior = aliases.get(ref);
-            require(prior != null, "UNKNOWN_ALIAS");
-            target = new SceneBatch.Created(prior);
+            target = aliases.get(ref);
+            require(target != null, "UNKNOWN_ALIAS");
         } else {
             int id = inspection.resolveEntity(ref);
             try {
@@ -159,7 +158,33 @@ final class BatchRequest {
         }
     }
 
+    private void alias(Object raw, int index, int output) {
+        if (!(raw instanceof String alias) || !ALIAS.matcher(alias).matches()) {
+            throw new Failure("INVALID_ALIAS");
+        }
+        require(aliases.putIfAbsent(alias, new SceneBatch.Created(index, output)) == null, "DUPLICATE_ALIAS");
+    }
+
     private SceneBatch.Operation parse(int index, String type, Map<?, ?> item) {
+        if ("duplicate_entities".equals(type)) {
+            require(Set.of("operation", "entityRefs", "offsetX", "offsetY", "resultRefs").containsAll(item.keySet()),
+                    "INVALID_OPERATION");
+            if (!(item.get("entityRefs") instanceof List<?> refs) || refs.isEmpty() || refs.size() > SceneBatch.MAX_COPIES) {
+                throw new Failure("COPY_LIMIT");
+            }
+            // Resolve all inputs before declaring any outputs of this operation.
+            var inputs = refs.stream().map(this::target).toList();
+            if (item.containsKey("resultRefs")) {
+                if (!(item.get("resultRefs") instanceof List<?> outputs) || outputs.size() != inputs.size()) {
+                    throw new Failure("INVALID_ALIAS_COUNT");
+                }
+                for (int j = 0; j < outputs.size(); j++) {
+                    alias(outputs.get(j), index, j);
+                }
+            }
+            return new SceneBatch.Duplicate(inputs, offset(item, "offsetX", ClipboardService.PASTE_STEP_X),
+                    offset(item, "offsetY", ClipboardService.PASTE_STEP_Y));
+        }
         if ("transform_entities".equals(type)) {
             var fields = new HashMap<>(item);
             fields.remove("operation");
@@ -175,10 +200,7 @@ final class BatchRequest {
             require(Set.of("operation", "entityRef", "offsetX", "offsetY", "resultRef").containsAll(item.keySet()),
                     "INVALID_OPERATION");
             if (item.containsKey("resultRef")) {
-                if (!(item.get("resultRef") instanceof String alias) || !ALIAS.matcher(alias).matches()) {
-                    throw new Failure("INVALID_ALIAS");
-                }
-                require(aliases.putIfAbsent(alias, index) == null, "DUPLICATE_ALIAS");
+                alias(item.get("resultRef"), index, 0);
             }
             return new SceneBatch.Duplicate(target, offset(item, "offsetX", ClipboardService.PASTE_STEP_X),
                     offset(item, "offsetY", ClipboardService.PASTE_STEP_Y));
@@ -199,7 +221,7 @@ final class BatchRequest {
             var item = items.get(i) instanceof Map<?, ?> map ? map : Map.of();
             Object raw = item.get("operation");
             String type = switch (String.valueOf(raw)) {
-                case "duplicate_entity", "set_properties", "align_entities", "transform_entities" -> (String) raw;
+                case "duplicate_entity", "duplicate_entities", "set_properties", "align_entities", "transform_entities" -> (String) raw;
                 default -> "unknown";
             };
             types.add(type);
@@ -231,7 +253,7 @@ final class BatchRequest {
     }
 
     Proof proof(SceneBatch.Result result) {
-        return new Proof(result.targets(), List.copyOf(types));
+        return new Proof(result.targets(), Set.copyOf(result.created().values()), List.copyOf(types));
     }
 
     private static Map<String, Object> pose(GroupTransform.Point pivot, Snapshot local) {
@@ -298,8 +320,19 @@ final class BatchRequest {
             row.put("index", i);
             row.put("operation", types.get(i));
             row.put("changed", result.changes().get(i));
-            if (result.created().containsKey(i)) {
-                row.put("entityRef", refs.issue(result.created().get(i)));
+            if (operations.get(i) instanceof SceneBatch.Duplicate duplicate) {
+                if ("duplicate_entities".equals(types.get(i))) {
+                    row.put("rootCount", duplicate.entities().size());
+                    if (!dryRun) {
+                        var outputs = new ArrayList<String>();
+                        for (int j = 0; j < duplicate.entities().size(); j++) {
+                            outputs.add(refs.issue(result.created().get(new SceneBatch.Created(i, j))));
+                        }
+                        row.put("entityRefs", outputs);
+                    }
+                } else if (!dryRun) {
+                    row.put("entityRef", refs.issue(result.created().get(new SceneBatch.Created(i, 0))));
+                }
             }
             if (result.placements().containsKey(i)) {
                 row.putAll(placement(i, result));

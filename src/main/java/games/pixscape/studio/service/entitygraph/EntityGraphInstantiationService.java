@@ -25,6 +25,8 @@ import games.pixscape.studio.service.property.PropertyReferenceMapper;
 import games.pixscape.studio.service.spatial.SpatialActorAdmission;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.List;
 import java.util.function.BooleanSupplier;
 import java.util.function.IntConsumer;
@@ -86,7 +88,7 @@ public final class EntityGraphInstantiationService {
         var plan = new SpatialInsertion(world, historyManager, documentType, parent, source, dx, dy,
                 source.activeLightCount());
         IntMap<GenericEntitySnapshotData> snapshots = new IntMap<>();
-        var prepared = prepareEntities(plan.graph(), plan.layer(), 0, 0, snapshots);
+        var prepared = prepareEntities(plan.graph(), plan.layer(), 0, 0, snapshots, null);
         for (var entry : prepared) {
             var data = snapshots.get(entry.sourceEntityId);
             if (data.hasPhysicsBody && physicsService == null) {
@@ -125,7 +127,7 @@ public final class EntityGraphInstantiationService {
 
     private EntityGraphInstantiationResult create(EntityGraph graph, int activeLayerIndex, float dx, float dy,
                                                    String commandName, SpatialInsertion plan) {
-        PreparedCreation prepared = prepare(graph, activeLayerIndex, dx, dy, commandName, plan);
+        PreparedCreation prepared = prepare(graph, activeLayerIndex, dx, dy, commandName, plan, null);
         if (plan == null) {
             historyManager.execute(prepared.command());
         } else {
@@ -136,20 +138,39 @@ public final class EntityGraphInstantiationService {
 
     /** The result slots are populated by the command on every redo. */
     public record PreparedCreation(CompositeCommand command, List<Command> children,
-                                   EntityGraphInstantiationResult result) {
-    }
+                                   EntityGraphInstantiationResult result, IntConsumer afterCommit) {
+        public CreateEntityCommand creator(int index) {
+            return (CreateEntityCommand) children.get(index);
+        }
 
-    /** Caller owns light admission and execution. This path never offers a renderer conversion. */
-    public void validateDuplicate(EntityGraph graph, int layer) {
-        SpatialActorAdmission.requireGraphDestination(world, graph, layer, documentType);
-        if (graph.isEmpty() || !isInstantiationAllowed(graph)) {
-            throw new IllegalArgumentException("The graph cannot be duplicated in this scene.");
+        public void linkJoints() {
+            children.getLast().redo();
         }
     }
 
-    public PreparedCreation prepareDuplicate(EntityGraph graph, int layer, float dx, float dy) {
-        validateDuplicate(graph, layer);
-        return prepare(graph, layer, dx, dy, "Duplicate entity", null);
+    public record Destination(int layer, int z) {}
+
+    /** A cold duplication keeps every hierarchy on its own validated scene layer. */
+    public void validateDuplicate(EntityGraph graph, Map<Integer, Destination> destinations) {
+        if (graph.isEmpty() || !isInstantiationAllowed(graph)) {
+            throw new IllegalArgumentException("The graph cannot be duplicated in this scene.");
+        }
+        var groups = new HashMap<Integer, List<EntityGraphEntry>>();
+        for (var entry : graph.entries()) {
+            var target = destinations.get(entry.sourceEntityId());
+            if (target == null || target.layer < 0) {
+                throw new IllegalArgumentException("Missing duplicate destination.");
+            }
+            groups.computeIfAbsent(target.layer, ignored -> new ArrayList<>()).add(entry);
+        }
+        groups.forEach((layer, entries) ->
+                SpatialActorAdmission.requireGraphDestination(world, new EntityGraph(entries), layer, documentType));
+    }
+
+    public PreparedCreation prepareDuplicate(EntityGraph graph, Map<Integer, Destination> destinations,
+                                            float dx, float dy) {
+        validateDuplicate(graph, destinations);
+        return prepare(graph, -1, dx, dy, "Duplicate selection", null, destinations);
     }
 
     public PreparedCreation prepareMap(EntityGraph graph, int layer) {
@@ -157,15 +178,15 @@ public final class EntityGraphInstantiationService {
         if (graph.isEmpty() || !isInstantiationAllowed(graph)) {
             throw new IllegalArgumentException("The map cannot be inserted into this scene.");
         }
-        return prepare(graph, layer, 0, 0, "Import Tiled map", null);
+        return prepare(graph, layer, 0, 0, "Import Tiled map", null, null);
     }
 
     private PreparedCreation prepare(EntityGraph graph, int activeLayerIndex, float dx, float dy,
-                                     String commandName, SpatialInsertion plan) {
+                                     String commandName, SpatialInsertion plan, Map<Integer, Destination> destinations) {
         IntIntMap sourceToCreated = new IntIntMap();
         IntMap<GenericEntitySnapshotData> snapshots = new IntMap<>();
         List<PreparedEntity> preparedEntities = prepareEntities(
-                graph, activeLayerIndex, dx, dy, snapshots);
+                graph, activeLayerIndex, dx, dy, snapshots, destinations);
         List<PreparedJointRemap> preparedJointRemaps =
                 prepareJointRemaps(snapshots);
         // Validate the entire graph before reserving any persistent identity.
@@ -227,7 +248,7 @@ public final class EntityGraphInstantiationService {
                         if (resultRootSlot >= 0) {
                             createdRootIds.set(resultRootSlot, createdEntityId);
                         }
-                        if (onCreatedEntity != null) {
+                        if (destinations == null && onCreatedEntity != null) {
                             onCreatedEntity.accept(createdEntityId);
                         }
                     }, historyManager.historyIds().allocateHistoryId());
@@ -239,7 +260,8 @@ public final class EntityGraphInstantiationService {
         String label = isBlank(commandName) ? "Instantiate Entity Graph" : commandName;
         var creation = new CompositeCommand(label, commands);
         return new PreparedCreation(creation, commands,
-                new EntityGraphInstantiationResult(createdIds, sourceToCreated, createdRootIds));
+                new EntityGraphInstantiationResult(createdIds, sourceToCreated, createdRootIds),
+                destinations == null ? null : onCreatedEntity);
     }
 
     private static IntArray fixedSlots(int count) {
@@ -264,7 +286,7 @@ public final class EntityGraphInstantiationService {
             int activeLayerIndex,
             float dx,
             float dy,
-            IntMap<GenericEntitySnapshotData> snapshots) {
+            IntMap<GenericEntitySnapshotData> snapshots, Map<Integer, Destination> destinations) {
         List<EntityGraphEntry> orderedEntries = validateAndOrderHierarchy(graph);
         List<PreparedEntity> prepared = new ArrayList<>(orderedEntries.size());
         for (EntityGraphEntry entry : orderedEntries) {
@@ -275,7 +297,13 @@ public final class EntityGraphInstantiationService {
                                 + sourceEntityId + ".");
             }
             GenericEntityInitializer initializer = entry.initializerFor(world);
-            initializer.overrideLayerIndex(activeLayerIndex);
+            if (destinations == null) {
+                initializer.overrideLayerIndex(activeLayerIndex);
+            } else {
+                var target = destinations.get(sourceEntityId);
+                initializer.overrideLayerIndex(target.layer);
+                initializer.overrideZIndex(target.z);
+            }
             if (entry.parentSourceEntityId() == -1) {
                 initializer.translate(dx, dy);
             }

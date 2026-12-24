@@ -4,6 +4,7 @@ import com.badlogic.gdx.utils.IntArray;
 import games.pixscape.runtime.tiled.TiledProjection;
 import games.pixscape.studio.service.EntityPlacementService;
 import games.pixscape.studio.service.entitygraph.EntityGraph;
+import games.pixscape.studio.service.entitygraph.EntityGraphInstantiationService.Destination;
 import games.pixscape.studio.service.entitygraph.EntityGraphInstantiationService.PreparedCreation;
 import games.pixscape.studio.service.spatial.SpatialBlockPlacementTarget;
 
@@ -85,7 +86,8 @@ public interface EditorOps {
 
     void validateDuplicateAssets(EntityGraph graph);
 
-    PreparedCreation prepareDuplicate(EntityGraph graph, int layer, float dx, float dy);
+    PreparedCreation prepareDuplicate(EntityGraph graph, java.util.Map<Integer, Destination> destinations,
+            float dx, float dy);
 
     void deleteEntities(IntArray entities);
 

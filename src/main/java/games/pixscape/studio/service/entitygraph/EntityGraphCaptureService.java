@@ -90,6 +90,15 @@ public final class EntityGraphCaptureService {
     }
 
     public EntityGraph captureNormalizedClipboard(IntArray roots, boolean visualOnly) {
+        return captureNormalizedClipboard(roots, visualOnly, null);
+    }
+
+    /** Records the actual ECS to graph keys at the point where they are assigned. */
+    public EntityGraph captureDuplicate(IntArray roots, IntIntMap sourceKeys) {
+        return captureNormalizedClipboard(roots, false, sourceKeys);
+    }
+
+    private EntityGraph captureNormalizedClipboard(IntArray roots, boolean visualOnly, IntIntMap sourceKeys) {
         if (roots.size == 0) return EntityGraph.empty();
         for (int i = 0; i < roots.size; i++) {
             var role = TiledEntityRole.of(world, roots.get(i));
@@ -98,7 +107,14 @@ public final class EntityGraphCaptureService {
             }
         }
         if (!containsGameObjectRoot(roots)) {
-            return captureSupportedSelection(roots, visualOnly);
+            var graph = captureSupportedSelection(roots, visualOnly);
+            if (sourceKeys != null) {
+                for (var entry : graph.entries()) {
+                    // Flat clipboard entries use the entity itself as graph key.
+                    sourceKeys.put(entry.sourceEntityId(), entry.sourceEntityId());
+                }
+            }
+            return graph;
         }
         IntArray captureRoots = roots;
         IntArray entities = new IntArray(false, captureRoots.size);
@@ -117,6 +133,9 @@ public final class EntityGraphCaptureService {
                     childrenByParentStableId);
         }
         IntArray internalJoints = visualOnly ? new IntArray() : requireSupportedGameObjectHierarchyPhysics(entities);
+        if (sourceKeys != null && entities.size + internalJoints.size > SelectionDuplication.MAX_CONTENT) {
+            throw new IllegalArgumentException("The selected graph exceeds the duplication limit.");
+        }
         IntMap<Integer> stableToSource = new IntMap<>();
         for (int i = 0; i < entities.size; i++) stableToSource.put(mIdentity.get(entities.get(i)).stableId, i + 1);
         // Reserve graph slots once, including internal joints that can be OBJECT targets.
@@ -155,6 +174,12 @@ public final class EntityGraphCaptureService {
                     ClipboardPropertyReferenceNormalizer.normalize(properties != null ? properties.properties : null, stableToSource)));
         }
         appendClipboardJoints(entries, entities, internalJoints, stableToSource, jointToSource);
+        if (sourceKeys != null) {
+            for (int i = 0; i < entities.size; i++) {
+                sourceKeys.put(entities.get(i), stableToSource.get(mIdentity.get(entities.get(i)).stableId));
+            }
+            sourceKeys.putAll(jointToSource);
+        }
         return new EntityGraph(entries);
     }
 

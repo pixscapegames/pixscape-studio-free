@@ -5,15 +5,11 @@ import com.badlogic.gdx.utils.IntArray;
 import com.badlogic.gdx.utils.IntSet;
 import games.pixscape.runtime.component.CustomPropertiesComponent;
 import games.pixscape.runtime.component.EntityIndexComponent;
-import games.pixscape.runtime.component.GameObjectComponent;
 import games.pixscape.runtime.component.GameObjectMemberComponent;
 import games.pixscape.runtime.component.LayerComponent;
-import games.pixscape.runtime.component.TiledLayerComponent;
 import games.pixscape.runtime.component.TransformComponent;
 import games.pixscape.runtime.component.physics.PhysicsJointComponent;
-import games.pixscape.runtime.tiled.TiledEntityRole;
 import games.pixscape.studio.automation.StudioAutomation.Position;
-import games.pixscape.studio.component.EntityMetaComponent;
 import games.pixscape.studio.document.SceneEditorDocument;
 import games.pixscape.studio.history.HistoryManager;
 import games.pixscape.studio.history.commands.Command;
@@ -23,7 +19,7 @@ import games.pixscape.studio.history.commands.DeleteGameObjectHierarchyCommand;
 import games.pixscape.studio.history.commands.ItemMovePreparation;
 import games.pixscape.studio.ops.EditorOps;
 import games.pixscape.studio.scene.SceneEditorContext;
-import games.pixscape.studio.service.entitygraph.EntityGraphCaptureService;
+import games.pixscape.studio.service.entitygraph.SelectionDuplication;
 import games.pixscape.studio.service.zorder.LayerLogicalOrderService;
 
 import java.util.ArrayList;
@@ -40,7 +36,8 @@ import static games.pixscape.studio.automation.StudioAutomation.require;
 /** One Studio-thread call. Only stable identities and immutable values survive the call. */
 final class SceneStructure {
     record State(int layer, Position position, int z) {}
-    record Proof(int root, State before, State after, List<Integer> affected) implements StudioAutomation.EditProof {}
+    record Proof(int root, State before, State after, List<Integer> affected,
+                 Map<Integer, State> copies) implements StudioAutomation.EditProof {}
     record Preview(long revision, int root, State state, Map<String, String> roles) {}
     record Result(String ref, Map<String, Object> fields, Proof proof, Preview preview) {}
 
@@ -77,16 +74,8 @@ final class SceneStructure {
     }
 
     private void checkItem(int id) {
-        require(TiledEntityRole.of(world, id) == TiledEntityRole.NONE
-                && !world.getMapper(TiledLayerComponent.class).has(id), "TILED_UNSUPPORTED");
-        var meta = world.getMapper(EntityMetaComponent.class).getSafe(id, null);
-        require(meta != null && meta.kind != null && world.getMapper(TransformComponent.class).has(id)
-                && world.getMapper(EntityIndexComponent.class).has(id)
-                && !world.getMapper(PhysicsJointComponent.class).has(id) && switch (meta.kind) {
-                    case SPRITE, ANIMATION, PARTICLE, POINT_LIGHT, CONE_LIGHT -> true;
-                    case GAME_OBJECT -> world.getMapper(GameObjectComponent.class).has(id);
-                    default -> false;
-                }, "UNSUPPORTED_TARGET");
+        var reason = SelectionDuplication.restriction(world, id);
+        require(reason == null, reason);
     }
 
     private int layerIndex(int key) {
@@ -114,29 +103,46 @@ final class SceneStructure {
                 && command != null && history.undoHead() == command, "OUTCOME_UNKNOWN");
     }
 
-    Result duplicate(String ref, Position offset) {
-        int source = root(ref);
-        var original = state(source);
-        var expected = new Position(original.position.x() + offset.x(), original.position.y() + offset.y());
-        var graph = new EntityGraphCaptureService(world).capture(IntArray.with(source));
-        require(!graph.isEmpty(), "UNSUPPORTED_TARGET");
-        require(!history.exceedsForwardLimit(world, context.sceneMeta(), graph.activeLightCount()), "FORWARD_LIGHT_LIMIT");
-        var creation = ops.get().prepareDuplicate(graph, layerIndex(original.layer), offset.x(), offset.y());
-        var command = creation.command();
-        require(!history.requiresLegacyCreation(command.additionalActiveLights()), "FORWARD_LIGHT_LIMIT");
-        history.execute(command);
-        applied(command);
-        var result = creation.result();
-        require(result.createdRootIds().size == 1 && result.createdIds().size == graph.size(), "OUTCOME_UNKNOWN");
-        var created = identities(result.createdIds());
-        int copy = result.createdRootIds().first();
-        int key = stable(context, copy);
-        var after = state(copy);
-        require(key != stable(context, source) && original.equals(state(source))
-                && after.layer == original.layer && expected.equals(after.position), "OUTCOME_UNKNOWN");
-        return new Result(entities.issue(key), Map.of("originalRef", ref, "createdCount", created.size(),
-                "layerRef", layers.issue(after.layer), "position", after.position),
-                new Proof(key, null, after, created), null);
+    Result duplicate(List<?> refs, Position offset, boolean collective) {
+        var requested = new IntArray();
+        var sources = new LinkedHashMap<Integer, String>();
+        for (var value : refs) {
+            if (!(value instanceof String ref)) {
+                throw new StudioAutomation.Failure("INVALID_REFERENCE");
+            }
+            int id = inspection.resolveEntity(ref);
+            require(sources.put(id, ref) == null, "DUPLICATE_TARGET");
+            requested.add(id);
+        }
+        SelectionDuplication.Result result;
+        try {
+            result = SelectionDuplication.apply(context, revision, requested, offset.x(), offset.y(),
+                    ops.get()::prepareDuplicate);
+        } catch (SelectionDuplication.Invalid invalid) {
+            throw new StudioAutomation.Failure(invalid.getMessage());
+        }
+        var created = identities(result.created());
+        var copies = new LinkedHashMap<Integer, State>();
+        var rows = new ArrayList<Map<String, Object>>();
+        for (int i = 0; i < result.originals().size; i++) {
+            int source = result.originals().get(i);
+            int copy = result.copies().get(i);
+            int key = stable(context, copy);
+            var original = state(source);
+            var after = state(copy);
+            var expected = new Position(original.position.x() + offset.x(), original.position.y() + offset.y());
+            require(key != stable(context, source) && original.layer == after.layer && expected.equals(after.position)
+                    && copies.put(key, after) == null, "OUTCOME_UNKNOWN");
+            rows.add(Map.of("originalRef", sources.get(source), "entityRef", entities.issue(key),
+                    "layerRef", layers.issue(after.layer), "position", after.position));
+        }
+        int first = copies.keySet().iterator().next();
+        var after = copies.get(first);
+        Map<String, Object> fields = collective
+                ? Map.of("copies", rows, "rootCount", rows.size(), "createdCount", created.size())
+                : Map.of("originalRef", refs.getFirst(), "createdCount", created.size(),
+                        "layerRef", layers.issue(after.layer), "position", after.position);
+        return new Result(entities.issue(first), fields, new Proof(first, null, after, created, Map.copyOf(copies)), null);
     }
 
     private List<Integer> identities(IntArray ids) {
@@ -184,7 +190,7 @@ final class SceneStructure {
         return new Result(ref, Map.of("previousLayerRef", layers.issue(before.layer), "layerRef", target,
                 "previousPosition", before.position, "position", after.position, "previousOrder", from,
                 "order", to, "previousZ", before.z, "zIndex", after.z),
-                changed ? new Proof(key, before, after, List.of(key)) : null, null);
+                changed ? new Proof(key, before, after, List.of(key), Map.of()) : null, null);
     }
 
     Result delete(String ref, boolean previewOnly, List<?> confirmed, Preview previous) {
@@ -234,11 +240,11 @@ final class SceneStructure {
                 "OUTCOME_UNKNOWN");
         requireAbsent(keys, "OUTCOME_UNKNOWN");
         context.selectionService().reconcileActiveSelection(removed);
-        return new Result(ref, fields, new Proof(key, before, null, keys), null);
+        return new Result(ref, fields, new Proof(key, before, null, keys, Map.of()), null);
     }
 
     /** Cold deletion preflight. Walk nested OBJECT values, including nonselected owners and pending creations. */
-    private void requireNoSurvivingReferences(Set<Integer> keys) {
+    void requireNoSurvivingReferences(Set<Integer> keys) {
         IntArray all = new IntArray();
         context.identityRegistry().collectIndexedEntityIds(all);
         var mapper = world.getMapper(CustomPropertiesComponent.class);
@@ -268,6 +274,10 @@ final class SceneStructure {
             int id = context.identityRegistry().findByStableId(proof.root);
             require(id >= 0 && proof.after.equals(state(id)), "UNDO_CONFLICT");
             if (proof.before == null) {
+                for (var entry : proof.copies.entrySet()) {
+                    int copy = context.identityRegistry().findByStableId(entry.getKey());
+                    require(copy >= 0 && entry.getValue().equals(state(copy)), "UNDO_CONFLICT");
+                }
                 requireNoSurvivingReferences(Set.copyOf(proof.affected));
                 for (int key : proof.affected) {
                     int part = context.identityRegistry().findByStableId(key);

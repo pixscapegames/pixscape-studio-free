@@ -2,7 +2,8 @@ package games.pixscape.studio.service.property;
 
 import com.artemis.World;
 import com.badlogic.gdx.utils.Array;
-import com.badlogic.gdx.utils.IntArray;
+import games.pixscape.runtime.property.PropertySet;
+import games.pixscape.studio.history.initializer.GenericEntityInitializer;
 import games.pixscape.runtime.component.AnimationComponent;
 import games.pixscape.runtime.component.CustomPropertiesComponent;
 import games.pixscape.runtime.component.ParticleEmitterComponent;
@@ -14,7 +15,6 @@ import games.pixscape.runtime.component.TiledAnimationComponent;
 import games.pixscape.studio.component.EntityMetaComponent;
 import games.pixscape.studio.model.EntityKind;
 import games.pixscape.studio.service.entitygraph.EntityGraph;
-import games.pixscape.studio.service.entitygraph.EntityGraphCaptureService;
 import games.pixscape.studio.service.entitygraph.EntityGraphEntry;
 import games.pixscape.studio.service.property.EntityPropertyService.Projection;
 
@@ -36,7 +36,9 @@ record SpriteTemplate(EntityGraphEntry entry, int units) {
 
     static SpriteTemplate capture(World world, int id, int index, Consumer<EntityGraph> validateAssets) {
         var meta = world.getMapper(EntityMetaComponent.class).get(id);
-        if (meta.kind != EntityKind.SPRITE || world.getMapper(AnimationComponent.class).has(id)
+        var animation = world.getMapper(AnimationComponent.class).getSafe(id, null);
+        if ((meta.kind == EntityKind.ANIMATION) != (animation != null)
+                || animation != null && animation.animationAssetIds.size == 0
                 || world.getMapper(ParticleEmitterComponent.class).has(id)
                 || world.getMapper(TiledAnimationComponent.class).has(id)
                 || world.getMapper(PolygonComponent.class).has(id) || world.getMapper(PolylineComponent.class).has(id)) {
@@ -44,6 +46,12 @@ record SpriteTemplate(EntityGraphEntry entry, int units) {
         }
         var budget = new Budget();
         budget.charge(index, 256);
+        if (animation != null) {
+            budget.charge(index, 4 * animation.animationAssetIds.size);
+            if (animation.currentClip != null) {
+                budget.charge(index, animation.currentClip.length());
+            }
+        }
         if (meta.note != null) {
             budget.charge(index, meta.note.length());
         }
@@ -72,20 +80,19 @@ record SpriteTemplate(EntityGraphEntry entry, int units) {
                 switch (set.typeOf(name)) {
                     case STRING -> budget.charge(index, set.getString(name, "").length());
                     case BOOLEAN, INTEGER, FLOAT, COLOR, OBJECT -> {
-                        // Fixed size. The graph normalizer rejects external object references.
+                        // OBJECT values are resolved against the complete projected selection.
                     }
                     default -> throw new SceneBatch.Invalid(index, "UNSUPPORTED_PROPERTY_DATA");
                 }
             }
         }
         try {
-            // A single, active non-member root is already normalized. Avoid scanning all scene identities.
-            var graph = new EntityGraphCaptureService(world).captureNormalizedClipboard(IntArray.with(id));
-            if (graph.size() != 1 || graph.activeLightCount() != 0) {
-                throw new IllegalArgumentException("Expected a single sprite");
-            }
-            validateAssets.accept(graph);
-            var entry = graph.entries().getFirst();
+            // No member or simulated Body is admitted. Capture authored values once, retaining
+            // stable OBJECT keys until every selected incarnation has a graph slot.
+            var init = new GenericEntityInitializer(world);
+            init.syncFrom(id);
+            var entry = new EntityGraphEntry(id, -1, false, init, custom == null ? null : custom.properties);
+            validateAssets.accept(new EntityGraph(List.of(entry)));
             var data = entry.initializer().toSnapshotData(entry.sourceEntityId());
             if (data.assetRefAtlasTag != null) {
                 budget.charge(index, data.assetRefAtlasTag.length());
@@ -101,7 +108,7 @@ record SpriteTemplate(EntityGraphEntry entry, int units) {
         }
     }
 
-    EntityGraph project(World world, Projection value) {
+    EntityGraphEntry project(World world, int key, Projection value, PropertySet properties) {
         var init = entry.initializerFor(world);
         var data = init.toSnapshotData(entry.sourceEntityId());
         var pose = value.pose();
@@ -115,7 +122,6 @@ record SpriteTemplate(EntityGraphEntry entry, int units) {
         data.identityName = value.name();
         data.visible = Boolean.TRUE.equals(value.visible());
         init.applySnapshotData(data);
-        return new EntityGraph(List.of(new EntityGraphEntry(entry.sourceEntityId(), -1, false,
-                init, entry.customProperties())));
+        return new EntityGraphEntry(key, -1, false, init, properties);
     }
 }

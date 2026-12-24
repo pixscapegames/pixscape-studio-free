@@ -412,7 +412,12 @@ public final class StudioAutomation {
     }
 
     public Map<String, Object> duplicate(String scene, String ref, long revision, Position offset) {
-        return structure(scene, revision, edit -> edit.duplicate(ref, offset));
+        return structure(scene, revision, edit -> edit.duplicate(List.of(ref), offset, false));
+    }
+
+    public Map<String, Object> duplicateEntities(String scene, List<?> refs, long revision, Position offset) {
+        require(refs != null && !refs.isEmpty() && refs.size() <= SceneBatch.MAX_TARGET_VISITS, "COPY_LIMIT");
+        return structure(scene, revision, edit -> edit.duplicate(refs, offset, true));
     }
 
     public Map<String, Object> moveToLayer(String scene, String ref, long revision, String layer) {
@@ -549,6 +554,9 @@ public final class StudioAutomation {
                 require(id >= 0 && SceneReferences.stable(context, id) == stable, "UNDO_CONFLICT");
                 SceneProperties.writableLayer(context, id);
             }
+            if (!batch.copies().isEmpty()) {
+                structure(context).requireNoSurvivingReferences(batch.copies());
+            }
             var command = (AtomicCommand) history.undoHead();
             int original = entityRefs.resolve(context, proof.entityRef);
             boolean accepted;
@@ -606,9 +614,14 @@ public final class StudioAutomation {
     }
 
     private void undoHead(HistoryManager history, Undo proof) {
-        last = null;
-        require(undoActive.getAsBoolean() && history.getCursor() == proof.cursor - 1
+        var head = history.undoHead();
+        boolean accepted = undoActive.getAsBoolean();
+        if (head instanceof AtomicCommand command && command.failure() != null) {
+            throw BatchRequest.failure(command.failure(), List.of("duplicate_entities"));
+        }
+        require(accepted && history.getCursor() == proof.cursor - 1
                 && history.getMutationRevision() == proof.revision + 1, "OUTCOME_UNKNOWN");
+        last = null;
     }
 
     private static Position position(SceneEditorContext context, int id) {

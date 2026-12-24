@@ -17,6 +17,7 @@ import games.pixscape.studio.configuration.ProjectConfig;
 import games.pixscape.studio.history.HistoryManager;
 import games.pixscape.studio.history.commands.DeleteEntitiesCommandFactory;
 import games.pixscape.studio.service.entitygraph.*;
+import games.pixscape.studio.service.entitygraph.EntityGraphInstantiationService.Destination;
 import games.pixscape.studio.ui.main.WorldCanvas;
 import games.pixscape.studio.service.spatial.SpatialActorAdmission;
 
@@ -208,12 +209,13 @@ public final class ClipboardService {
     }
 
     /** Independent of the user's clipboard contents, paste count, selection and active layer. */
-    public EntityGraphInstantiationService.PreparedCreation prepareDuplicate(EntityGraph graph, int layer, float dx, float dy) {
+    public EntityGraphInstantiationService.PreparedCreation prepareDuplicate(EntityGraph graph, java.util.Map<Integer, Destination> destinations,
+            float dx, float dy) {
         if (!current()) {
             throw new IllegalStateException("Scene is no longer attached.");
         }
         canvas.validateClipboardAssets(graph);
-        return graphInstantiationService.prepareDuplicate(graph, layer, dx, dy);
+        return graphInstantiationService.prepareDuplicate(graph, destinations, dx, dy);
     }
 
     public boolean paste() {

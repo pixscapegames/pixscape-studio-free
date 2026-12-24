@@ -56,6 +56,7 @@ public class SceneStructureTest {
     private String ref;
 
     @Before
+    @SuppressWarnings("unchecked")
     public void open() {
         world = new World(new WorldConfigurationBuilder()
                 .with(new DirtyTrackerSystem(32), new GameObjectHierarchySystem(32)).build());
@@ -76,7 +77,8 @@ public class SceneStructureTest {
                     case "placement" -> new games.pixscape.studio.service.EntityPlacementService(
                             world, context.selectionService(), () -> null);
                     case "validateDuplicateAssets" -> null;
-                    case "prepareDuplicate" -> graph.prepareDuplicate((EntityGraph) args[0], (int) args[1],
+                    case "prepareDuplicate" -> graph.prepareDuplicate((EntityGraph) args[0],
+                            (Map<Integer, EntityGraphInstantiationService.Destination>) args[1],
                             (float) args[2], (float) args[3]);
                     case "deleteEntities" -> {
                         history.execute(DeleteEntitiesCommandFactory.create(world, history.historyIds(), (IntArray) args[0], null));
@@ -169,6 +171,252 @@ public class SceneStructureTest {
 
     private Map<String, Object> align(String mode, String... targets) {
         return Map.of("operation", "align_entities", "mode", mode, "entityRefs", List.of(targets));
+    }
+
+    private void link(int owner, int target) {
+        world.getMapper(CustomPropertiesComponent.class).create(owner).properties =
+                new PropertySet().putObjectStableId("link", context.identityRegistry().getStableId(target));
+    }
+
+    private int linked(int id) {
+        var properties = world.getMapper(CustomPropertiesComponent.class).get(id).properties;
+        return context.identityRegistry().findByStableId(properties.getObjectStableId("link", -1));
+    }
+
+    private int at(int layer, float x) {
+        var ids = new IntArray();
+        context.identityRegistry().collectIndexedEntityIds(ids);
+        int result = -1;
+        for (int id : ids.toArray()) {
+            var index = world.getMapper(EntityIndexComponent.class).getSafe(id, null);
+            var pose = world.getMapper(TransformComponent.class).getSafe(id, null);
+            if (index != null && pose != null && index.layerIndex == layer && pose.x == x) {
+                assertEquals(-1, result);
+                result = id;
+            }
+        }
+        assertTrue(result >= 0);
+        return result;
+    }
+
+    @Test
+    public void reversedEqualNamesKeepTheirLayersAndReciprocalObjectLinks() {
+        int b = create("Other", 1, 30);
+        String other = lookup("Other");
+        var ids = context.identityRegistry();
+        ids.setName(b, "Oak");
+        link(oak, b);
+        link(b, oak);
+        studio.select(scene, 0, List.of(ref));
+        var selection = studio.selection(read(), page);
+        var result = studio.duplicateEntities(scene, List.of(other, ref), 0, offset);
+        assertEquals(2, result.get("rootCount"));
+        assertEquals(2, result.get("createdCount"));
+        assertEquals(1, history.getCursor());
+        var copies = rows(result, "copies");
+        assertEquals(other, copies.getFirst().get("originalRef"));
+        assertEquals(decor, copies.getFirst().get("layerRef"));
+        assertEquals(source, copies.getLast().get("layerRef"));
+        assertEquals(new Position(224, 0), copies.getFirst().get("position"));
+        assertEquals(new Position(576, 0), copies.getLast().get("position"));
+        int aKey = ids.getStableId(at(0, 576));
+        int bKey = ids.getStableId(at(1, 224));
+        var custom = world.getMapper(CustomPropertiesComponent.class);
+        assertNotSame(custom.get(oak).properties, custom.get(at(0, 576)).properties);
+        for (int n = 0; n < 3; n++) {
+            world.process();
+            int aCopy = ids.findByStableId(aKey);
+            int bCopy = ids.findByStableId(bKey);
+            assertEquals(bCopy, linked(aCopy));
+            assertEquals(aCopy, linked(bCopy));
+            assertEquals(b, linked(oak));
+            assertEquals(oak, linked(b));
+            assertEquals(selection.get("primaryRef"), studio.selection(read(), page).get("primaryRef"));
+            assertEquals(decor, entity((String) copies.getFirst().get("entityRef")).get("layerRef"));
+            if (n == 0) {
+                studio.undo(scene, 1, (String) result.get("undoToken"));
+            } else {
+                history.undo();
+            }
+            world.process();
+            assertEquals(-1, ids.findByStableId(aKey));
+            assertEquals(-1, ids.findByStableId(bKey));
+            if (n == 0) {
+                create("Foreign A", 0, 10);
+                create("Foreign B", 1, 11);
+                world.process();
+            }
+            history.redo();
+        }
+    }
+
+    @Test
+    public void coveredChildIsCapturedOnceAndKeepsLocalPoseAndCrossRootLink() {
+        var ids = context.identityRegistry();
+        int child = create("Child", 0, 6);
+        int neighbor = create("Neighbor", 1, 7);
+        world.getMapper(GameObjectComponent.class).create(oak);
+        world.getMapper(GameObjectMemberComponent.class).create(child).parentStableId = ids.getStableId(oak);
+        world.getMapper(TransformComponent.class).get(child).x = 13;
+        link(neighbor, child);
+        var leaf = lookup("Child");
+        var other = lookup("Neighbor");
+        refused("MEMBER_REQUIRES_ROOT", () -> studio.duplicateEntities(scene, List.of(other, leaf), 0, offset));
+        var result = studio.duplicateEntities(scene, List.of(leaf, other, ref), 0, offset);
+        world.process();
+        assertEquals(2, result.get("rootCount"));
+        assertEquals(3, result.get("createdCount"));
+        assertEquals(other, rows(result, "copies").getFirst().get("originalRef"));
+        int copiedChild = linked(at(1, 224));
+        assertNotEquals(child, copiedChild);
+        assertEquals(13, world.getMapper(TransformComponent.class).get(copiedChild).x, 0);
+        assertEquals(ids.getStableId(at(0, 576)),
+                world.getMapper(GameObjectMemberComponent.class).get(copiedChild).parentStableId);
+        assertEquals(child, linked(neighbor));
+        studio.undo(scene, 1, (String) result.get("undoToken"));
+        world.process();
+        assertEquals(3, studio.scene(page).entityTotal());
+    }
+
+    private Map<String, Object> pair(String a, String b, String... names) {
+        return Map.of("operation", "duplicate_entities", "entityRefs", List.of(a, b),
+                "offsetX", 100, "offsetY", 0, "resultRefs", List.of(names));
+    }
+
+    @Test
+    public void aliasesTrackProjectedIncarnationsThroughCascadeAndHistory() {
+        int b = create("Bush", 1, 30);
+        geometry(oak, 20, 40);
+        geometry(b, 20, 40);
+        link(oak, b);
+        link(b, oak);
+        var other = lookup("Bush");
+        var steps = List.of(edit(ref, Map.of("transform.x", 300)), pair(other, ref, "$b", "$a"),
+                edit("$a", Map.of("name", "Only A")),
+                Map.of("operation", "transform_entities", "mode", "TRANSLATE",
+                        "entityRefs", List.of("$a", "$b"), "dx", 7, "dy", 8),
+                pair("$a", "$b", "$aa", "$bb"), edit("$aa", Map.of("name", "Last")));
+        int next = context.sceneMeta().nextEntityStableId;
+        var dry = batch(true, steps);
+        assertEquals(next, context.sceneMeta().nextEntityStableId);
+        assertEquals(0, history.getCursor());
+        assertFalse(dry.containsKey("aliases"));
+        assertFalse(rows(dry, "operations").get(1).containsKey("entityRefs"));
+        var result = batch(false, steps);
+        assertEquals(dry.get("cost"), result.get("cost"));
+        assertEquals(rows(dry, "operations").get(3), rows(result, "operations").get(3));
+        var aliases = (Map<?, ?>) result.get("aliases");
+        assertEquals(List.of(aliases.get("$b"), aliases.get("$a")), rows(result, "operations").get(1).get("entityRefs"));
+        for (int i = 0; i < 3; i++) {
+            world.process();
+            assertEquals(1, history.getCursor());
+            assertEquals("Only A", entity((String) aliases.get("$a")).get("name"));
+            assertEquals("Bush", entity((String) aliases.get("$b")).get("name"));
+            assertEquals("Last", entity((String) aliases.get("$aa")).get("name"));
+            assertEquals(new Position(507, 8), entity((String) aliases.get("$aa")).get("worldPosition"));
+            assertEquals(at(1, 107), linked(at(0, 407)));
+            assertEquals(at(0, 407), linked(at(1, 107)));
+            assertEquals(at(1, 207), linked(at(0, 507)));
+            assertEquals(at(0, 507), linked(at(1, 207)));
+            assertEquals(b, linked(oak));
+            if (i == 0) {
+                studio.undo(scene, 1, (String) result.get("undoToken"));
+            } else {
+                history.undo();
+            }
+            world.process();
+            assertEquals(352, world.getMapper(TransformComponent.class).get(oak).x, 0);
+            if (i == 0) {
+                create("Recycled", 1, 3);
+            }
+            history.redo();
+        }
+    }
+
+    @Test
+    public void ambiguousAndUnboundedGroupsFailBeforeMutation() {
+        int b = create("Bush", 1, 30);
+        String other = lookup("Bush");
+        int next = context.sceneMeta().nextEntityStableId;
+        for (boolean dry : List.of(true, false)) {
+            refused("INVALID_ALIAS_COUNT", () -> batch(dry, List.of(pair(ref, other, "$a"))));
+            refused("DUPLICATE_ALIAS", () -> batch(dry, List.of(pair(ref, other, "$a", "$a"))));
+            refused("INVALID_ALIAS", () -> batch(dry, List.of(pair(ref, other, "$a", "$1"))));
+            refused("DUPLICATE_ALIAS", () -> batch(dry, List.of(copy(ref, "$x"), pair(ref, other, "$a", "$x"))));
+            refused("DUPLICATE_ALIAS", () -> batch(dry, List.of(pair(ref, other, "$a", "$x"), copy(ref, "$a"))));
+            refused("UNKNOWN_ALIAS", () -> batch(dry, List.of(pair(ref, "$a", "$a", "$b"))));
+            refused("DUPLICATE_TARGET", () -> batch(dry, List.of(pair(ref, ref, "$a", "$b"))));
+            var unnamed = Map.of("operation", "duplicate_entities", "entityRefs", List.of(other, ref));
+            var error = assertThrows(StudioAutomation.BatchFailure.class,
+                    () -> batch(dry, java.util.Collections.nCopies(17, unnamed)));
+            assertEquals("COPY_LIMIT", error.getMessage());
+            assertEquals(16, error.index);
+        }
+        refused("DUPLICATE_TARGET", () -> studio.duplicateEntities(scene, List.of(ref, ref), 0, offset));
+        context.layerService().setLayerLocked(context.layerService().getLayerEntity(1), true);
+        refused("LAYER_LOCKED", () -> studio.duplicateEntities(scene, List.of(ref, other), 0, offset));
+        context.layerService().setLayerLocked(context.layerService().getLayerEntity(1), false);
+        assertEquals(next, context.sceneMeta().nextEntityStableId);
+        int foreign = create("Foreign", 0, 5);
+        link(b, foreign);
+        world.process();
+        refused("STRUCTURE_REJECTED", () -> studio.duplicateEntities(scene, List.of(ref, other), 0, offset));
+        refused("DUPLICATE_REJECTED", () -> batch(true, List.of(pair(ref, other, "$a", "$b"))));
+        assertEquals(3, studio.scene(page).entityTotal());
+    }
+
+    @Test
+    public void cascadeCannotSubstituteTheOriginalForAnEarlierCopy() {
+        int b = create("Bush", 1, 21);
+        link(oak, b);
+        String other = lookup("Bush");
+        var plan = List.of(pair(ref, other, "$a", "$b"), pair("$a", other, "$x", "$y"));
+        int next = context.sceneMeta().nextEntityStableId;
+        for (boolean dry : List.of(true, false)) {
+            var failure = assertThrows(StudioAutomation.BatchFailure.class, () -> batch(dry, plan));
+            assertEquals(1, failure.index);
+            assertEquals("DUPLICATE_REJECTED", failure.getMessage());
+            assertEquals(next, context.sceneMeta().nextEntityStableId);
+            assertEquals(0, history.getCursor());
+        }
+    }
+
+    @Test
+    public void equalZUsesSourceDrawOrderEvenWithReversedInputsAndZeroOffset() {
+        create("Other", 0, 30);
+        String other = lookup("Other");
+        var result = studio.duplicateEntities(scene, List.of(other, ref), 0, new Position(0, 0));
+        world.process();
+        for (int i = 0; i < 2; i++) {
+            var copies = rows(result, "copies");
+            assertEquals(31, entity((String) copies.getFirst().get("entityRef")).get("zIndex"));
+            assertEquals(30, entity((String) copies.getLast().get("entityRef")).get("zIndex"));
+            assertEquals(new Position(352, 0), copies.getLast().get("position"));
+            history.undo();
+            world.process();
+            history.redo();
+            world.process();
+        }
+    }
+
+    @Test
+    public void animationAndSpriteCopiesDoNotShareMutableData() {
+        int b = create("Loop", 1, 12);
+        world.getMapper(EntityMetaComponent.class).get(b).kind = EntityKind.ANIMATION;
+        var animations = world.getMapper(AnimationComponent.class);
+        var loop = animations.create(b);
+        loop.animationAssetIds.add(42);
+        loop.currentClip = "idle";
+        var other = lookup("Loop");
+        var plan = List.of(pair(ref, other, "$a", "$b"));
+        assertEquals(true, batch(true, plan).get("changed"));
+        batch(false, plan);
+        world.process();
+        var copy = animations.get(at(1, 100));
+        assertNotSame(loop.animationAssetIds, copy.animationAssetIds);
+        assertEquals(42, copy.animationAssetIds.first());
+        assertEquals("idle", copy.currentClip);
+        assertEquals(1, history.getCursor());
     }
 
     @Test
@@ -537,8 +785,8 @@ public class SceneStructureTest {
         var edits = List.<SceneBatch.Operation>of(
                 new SceneBatch.Edit(source, Map.of(EntityPropertyService.Field.X, 40f)),
                 new SceneBatch.Duplicate(source, 10, 0),
-                new SceneBatch.Edit(new SceneBatch.Created(1), Map.of(EntityPropertyService.Field.ORIGIN_X, 50f)),
-                new SceneBatch.Duplicate(new SceneBatch.Created(1), 5, 0));
+                new SceneBatch.Edit(new SceneBatch.Created(1, 0), Map.of(EntityPropertyService.Field.ORIGIN_X, 50f)),
+                new SceneBatch.Duplicate(new SceneBatch.Created(1, 0), 5, 0));
         var batch = new SceneBatch(context);
         int next = context.sceneMeta().nextEntityStableId;
         var refused = assertThrows(SceneBatch.Invalid.class, () -> batch.apply(0, "test", edits, false,
@@ -552,7 +800,7 @@ public class SceneStructureTest {
         int[] checks = {0};
         var result = batch.apply(0, "test", edits, false, graph -> checks[0]++);
         assertEquals(1, checks[0]);
-        int id = context.identityRegistry().findByStableId(result.created().get(3));
+        int id = context.identityRegistry().findByStableId(result.created().get(new SceneBatch.Created(3, 0)));
         var copyPose = world.getMapper(TransformComponent.class).get(id);
         assertEquals(129, copyPose.x, 0);
         assertEquals(50, copyPose.originX, 0);
@@ -785,8 +1033,10 @@ public class SceneStructureTest {
         world.process();
         history.configureSceneLighting(world, context.sceneMeta(), retry -> fail("Unexpected renderer dialog"));
         refused("FORWARD_LIGHT_LIMIT", () -> studio.duplicate(scene, ref, 0, offset));
+        String neighbor = lookupAfterCreate("Neighbor");
+        refused("FORWARD_LIGHT_LIMIT", () -> studio.duplicateEntities(scene, List.of(neighbor, ref), 0, offset));
         assertTrue(context.sceneMeta().forwardLighting);
-        assertEquals(1, studio.scene(page).entityTotal());
+        assertEquals(2, studio.scene(page).entityTotal());
     }
 
     @Test

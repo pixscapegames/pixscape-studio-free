@@ -39,7 +39,7 @@ final class PlacementSelection {
             return false;
         }
         var selection = context.selectionService().getSelectionSnapshot();
-        if (selection.size != stableIds.size || selection.size < 2) {
+        if (selection.size != stableIds.size || selection.size == 0) {
             return false;
         }
         var registry = context.identityRegistry();
