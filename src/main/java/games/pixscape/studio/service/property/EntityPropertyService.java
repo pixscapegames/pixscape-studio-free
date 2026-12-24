@@ -14,6 +14,7 @@ import games.pixscape.runtime.component.light.ConeLightComponent;
 import games.pixscape.runtime.component.light.PointLightComponent;
 import games.pixscape.runtime.component.physics.PhysicsJointComponent;
 import games.pixscape.runtime.tiled.TiledEntityRole;
+import games.pixscape.studio.asset.AssetMeta;
 import games.pixscape.studio.event.EventFlow;
 import games.pixscape.studio.helper.GeometryHelper;
 import games.pixscape.studio.history.HistoryManager;
@@ -32,6 +33,8 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.IntConsumer;
+import java.util.function.IntFunction;
 
 /** Synchronous, single-group edits on the owning Studio thread. No selection is required. */
 public final class EntityPropertyService {
@@ -44,7 +47,13 @@ public final class EntityPropertyService {
         }
     }
 
-    private record Scalar<T>(String id, Class<T> type) implements Key<T> {
+    record Scalar<T>(String id, Class<T> type, String group) implements Key<T> {
+        Scalar(String id, Class<T> type) {
+            this(id, type, id);
+        }
+    }
+
+    public record Choice(Object value, String label, boolean example) {
     }
 
     public static final Key<String> NAME = new Scalar<>("name", String.class);
@@ -105,17 +114,25 @@ public final class EntityPropertyService {
             Field.SCALE_X, Field.SCALE_Y, Field.SCALE, Field.ORIGIN_X, Field.ORIGIN_Y, Field.WIDTH, Field.HEIGHT,
             ENABLED, COLOR, LightProperty.INTENSITY, LightProperty.RADIUS, LightProperty.FALLOFF,
             LightProperty.HEIGHT, LightProperty.QUALITY, LightProperty.RESOLUTION, LightProperty.OPENING,
-            LightProperty.INCLINATION, LightProperty.SOFTNESS);
+            LightProperty.INCLINATION, LightProperty.SOFTNESS, AnimationProperties.ASSET, AnimationProperties.CLIP,
+            AnimationProperties.FPS, AnimationProperties.PLAYING, AnimationProperties.LOOP,
+            AnimationProperties.SUPPORT_X, AnimationProperties.SUPPORT_Y, AnimationProperties.WIDTH, AnimationProperties.HEIGHT,
+            MaterialProperties.TINT, MaterialProperties.BLEND, MaterialProperties.SHADER, MaterialProperties.IGNORE_AMBIENT);
 
     public enum Unit {
         TEXT, OWN_VISIBILITY, WORLD_PIVOT, LOCAL_PIVOT, WORLD_MINUS_ORIGIN, LOCAL_MINUS_ORIGIN,
         LOCAL_PIXELS, EDITOR_DEGREES, RATIO, SWITCH, LINEAR_RGB, MULTIPLIER, WORLD_PIXELS, EXPONENT,
+        ANIMATION_ASSET, CLIP_NAME, FRAMES_PER_SECOND, RGBA8888, BLEND_MODE, SHADER_NAME,
         SOURCE_Z, SHADOW_MODE, PIXELS, FULL_ANGLE_DEGREES, AZIMUTH_DEGREES, ELEVATION_DEGREES
     }
 
     public enum Constraint {
         NONE, FINITE, POSITIVE_UNIFORM, ROTATION_DISABLING_REPEAT,
         LIGHT_ACTIVATION("Forward allows at most one enabled, visible light when scene lighting is on"),
+        ASSOCIATED("Associated animations only. Changing asset selects its initial clip"),
+        CLIP("Clip of the active animation"), FPS(">= 0.1"), RGBA("#RRGGBBAA"),
+        BLEND("Use a listed blend mode compatible with scene lighting and the effective renderer"),
+        MATERIAL_SHADER("Registered Texture Array material shader"),
         RGB("#RRGGBB"), NONNEGATIVE(">= 0"), POSITIVE("> 0"),
         RADIUS(">= " + EditLightRadiusCommand.MIN_RADIUS + " with finite diameter"),
         OPENING("1..179"), INCLINATION("-90..90"), ZERO_TO_ONE("0..1"),
@@ -137,6 +154,7 @@ public final class EntityPropertyService {
                 return value;
             }
             return switch (this) {
+                case FPS -> Math.max(0.1f, value);
                 case NONNEGATIVE -> Math.max(0, value);
                 case RADIUS -> EditLightRadiusCommand.clamp(value);
                 case OPENING -> Math.clamp(value, 1f, 179f);
@@ -159,7 +177,7 @@ public final class EntityPropertyService {
     }
 
     public enum Reason {
-        INVALID_TARGET, NOT_APPLICABLE, FORWARD_LIGHT_LIMIT, READ_ONLY, PHYSICS_LOCKED,
+        INVALID_CHOICE, BLEND_NOT_ALLOWED, INVALID_TARGET, NOT_APPLICABLE, FORWARD_LIGHT_LIMIT, READ_ONLY, PHYSICS_LOCKED,
         INCOMPATIBLE_GROUP, INVALID_VALUE, INVALID_TRANSFORM, HISTORY_BUSY, NOT_APPLIED
     }
 
@@ -187,6 +205,11 @@ public final class EntityPropertyService {
     }
 
     private final SceneEditorContext owner;
+    private final AnimationProperties animations = new AnimationProperties();
+
+    public void bindAnimationAssets(IntFunction<AssetMeta> lookup, IntConsumer refresh) {
+        animations.bind(lookup, refresh);
+    }
 
     public EntityPropertyService(SceneEditorContext owner) {
         this.owner = Objects.requireNonNull(owner);
@@ -249,10 +272,22 @@ public final class EntityPropertyService {
             if (light && key != Field.X && key != Field.Y) {
                 return LightProperty.describe(world, entity, key);
             }
+            if (AnimationProperties.KEYS.contains(key)) {
+                return AnimationProperties.describe(world, entity, key);
+            }
             if (!(key instanceof Field field)) {
-                return unavailable(key, Reason.NOT_APPLICABLE);
+                return MaterialProperties.describe(world, entity, key);
             }
             return describeField(world, key, field, light);
+        }
+
+        /** Enumerate current choices only for explicit discovery or an Inspector list refresh. */
+        public List<Choice> choices(Key<?> key) {
+            if (!describe(key).applicable()) {
+                return List.of();
+            }
+            return AnimationProperties.KEYS.contains(key) ? animations.choices(owner.world(), entity, key)
+                    : MaterialProperties.choices(owner.world(), owner.sceneMeta(), entity, key);
         }
 
         private <T> Description<T> describeField(World world, Key<T> key, Field field, boolean light) {
@@ -326,6 +361,7 @@ public final class EntityPropertyService {
             Object oldValue = null;
             boolean transform = false;
             boolean activation = false;
+            boolean changed = false;
             for (var entry : values.entrySet()) {
                 var key = entry.getKey();
                 var description = describe(key);
@@ -342,8 +378,13 @@ public final class EntityPropertyService {
                 if (value instanceof Float number && !description.constraint().accepts(number)) {
                     return Result.refused(Reason.INVALID_VALUE, key);
                 }
-                if (key == COLOR && !((String) value).matches("#[0-9a-fA-F]{6}")) {
+                if ((key == COLOR && !((String) value).matches("#[0-9a-fA-F]{6}"))
+                        || (key == MaterialProperties.TINT && !((String) value).matches("#[0-9a-fA-F]{8}"))) {
                     return Result.refused(Reason.INVALID_VALUE, key);
+                }
+                if ((key == AnimationProperties.ASSET || key == AnimationProperties.CLIP)
+                        && !animations.accepts(owner.world(), entity, key, value)) {
+                    return Result.refused(Reason.INVALID_CHOICE, key);
                 }
                 if (key instanceof Field field && description.unit() != Unit.AZIMUTH_DEGREES) {
                     transform = true;
@@ -362,11 +403,12 @@ public final class EntityPropertyService {
                     }
                 } else {
                     oldValue = description.value();
+                    changed |= !sameValue(key, value, oldValue);
                     activation = description.constraint() == Constraint.LIGHT_ACTIVATION;
                 }
             }
             Object value = values.get(first);
-            if (transform ? before == null || before.sameAs(after) : sameValue(first, value, oldValue)) {
+            if (transform ? before == null || before.sameAs(after) : !changed) {
                 return Result.UNCHANGED;
             }
             HistoryManager history = owner.historyManager();
@@ -389,6 +431,15 @@ public final class EntityPropertyService {
                 command = new ChangeLightActivationCommand(world, ids, entity, visibility, enabled);
             } else if (first == VISIBLE) {
                 command = new ChangeEntityVisibilityCommand(world, ids, entity, (Boolean) oldValue, (Boolean) value);
+            } else if (AnimationProperties.KEYS.contains(first)) {
+                try {
+                    command = animations.command(world, ids, entity, values);
+                } catch (IllegalArgumentException invalid) {
+                    return Result.refused(Reason.INVALID_VALUE, first);
+                }
+            } else if (first == MaterialProperties.TINT || first == MaterialProperties.SHADER
+                    || first == MaterialProperties.BLEND || first == MaterialProperties.IGNORE_AMBIENT) {
+                command = MaterialProperties.command(world, owner.sceneMeta(), ids, entity, first, value);
             } else if (!transform) {
                 command = LightProperty.command(world, ids, entity, first, value);
                 if (command instanceof HistoryManager.SupportsNoop check && check.isNoop()) {
@@ -405,12 +456,15 @@ public final class EntityPropertyService {
                     return Result.refused(Reason.INVALID_TRANSFORM, first);
                 }
             }
+            if (command == null) {
+                return Result.refused(Reason.INVALID_CHOICE, first);
+            }
             long revision = history.getMutationRevision();
             int cursor = history.getCursor();
             history.execute(command);
             if (history.getMutationRevision() != revision + 1 || history.getCursor() != cursor + 1
                     || history.undoHead() != command) {
-                return Result.refused(Reason.NOT_APPLIED, first);
+                return Result.refused(first == MaterialProperties.BLEND ? Reason.BLEND_NOT_ALLOWED : Reason.NOT_APPLIED, first);
             }
             // Compare in native units for lossy conversions (origin offsets and angles).
             boolean applied;
@@ -420,13 +474,18 @@ public final class EntityPropertyService {
                 applied = world.getMapper(TransformComponent.class).get(entity).rotationRad
                         == LightProperty.rotationRadians((Float) value);
             } else {
-                applied = sameValue(first, value, describe(first).value());
+                applied = true;
+                for (var entry : values.entrySet()) {
+                    if (!sameValue(entry.getKey(), entry.getValue(), describe(entry.getKey()).value())) {
+                        return Result.refused(Reason.NOT_APPLIED, entry.getKey());
+                    }
+                }
             }
             return applied ? Result.APPLIED : Result.refused(Reason.NOT_APPLIED, first);
         }
 
         private static boolean sameValue(Key<?> key, Object value, Object current) {
-            if (key == COLOR) {
+            if (key == COLOR || key == MaterialProperties.TINT) {
                 return ((String) value).equalsIgnoreCase((String) current);
             }
             if (value instanceof Float number && current instanceof Float old) {

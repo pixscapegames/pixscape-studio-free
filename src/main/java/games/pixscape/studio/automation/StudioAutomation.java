@@ -102,6 +102,7 @@ public final class StudioAutomation {
     private final BooleanSupplier normal;
     private final BooleanSupplier viewport;
     private final BooleanSupplier interactionIdle;
+    private final SceneProperties propertiesCodec = new SceneProperties();
     private final SceneReferences entityRefs = new SceneReferences();
     private final SceneReferences layerRefs = new SceneReferences();
     private final Map<String, Created> created = new HashMap<>();
@@ -151,6 +152,7 @@ public final class StudioAutomation {
             layerRefs.clear();
             created.clear();
             images.clear();
+            propertiesCodec.clear();
         }
         return document;
     }
@@ -256,7 +258,7 @@ public final class StudioAutomation {
         var context = checked(read);
         int id = inspection(context).resolveEntity(ref);
         return Map.of("sceneRef", sceneRef, "entityRef", ref, "revision", context.historyManager().getMutationRevision(),
-                "properties", SceneProperties.describe(context, id));
+                "properties", propertiesCodec.describe(context, id));
     }
 
     private void checkInteraction(SceneEditorContext context, long revision) {
@@ -294,14 +296,14 @@ public final class StudioAutomation {
         int id = inspection(context).resolveEntity(ref);
         int layer = SceneProperties.writableLayer(context, id);
         var target = context.entityProperties().target(id);
-        var values = SceneProperties.decode(properties);
-        var before = SceneProperties.values(target, values.keySet());
+        var values = propertiesCodec.decode(properties);
+        var before = propertiesCodec.values(target, values.keySet());
         var result = target.writeGroup(values);
         if (result.status() == Status.REFUSED) {
             var key = result.invalidKey();
             throw new Failure(result.reason().name(), key.id(), target.describe(key).constraint().domain);
         }
-        var after = SceneProperties.values(target, values.keySet());
+        var after = propertiesCodec.values(target, values.keySet());
         var history = context.historyManager();
         boolean changed = result.status() == Status.APPLIED;
         var response = new HashMap<String, Object>();
@@ -415,9 +417,9 @@ public final class StudioAutomation {
             require(SceneReferences.stable(context, layer) == property.layerStable
                     && history.historyIds().historyIdOfEntity(id) == property.historyId
                     && history.historyIds().entityOfHistoryId(property.historyId) == id
-                    && property.after.equals(SceneProperties.values(target, property.keys)), "UNDO_CONFLICT");
+                    && property.after.equals(propertiesCodec.values(target, property.keys)), "UNDO_CONFLICT");
             undoHead(history, proof);
-            require(property.before.equals(SceneProperties.values(target, property.keys)), "OUTCOME_UNKNOWN");
+            require(property.before.equals(propertiesCodec.values(target, property.keys)), "OUTCOME_UNKNOWN");
             Position restored = context.world().getMapper(TransformComponent.class).has(id)
                     && !context.world().getMapper(GameObjectMemberComponent.class).has(id) ? position(context, id) : null;
             return new Undone(proof.entityRef, true, restored, history.getMutationRevision());

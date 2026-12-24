@@ -40,6 +40,11 @@ public final class StudioAnimationPreviewRefresher {
         this.assetMetaLookup = Objects.requireNonNull(assetMetaLookup, "assetMetaLookup");
     }
 
+    /** Always use the current publication, including after a catalog replacement. */
+    public AssetMeta assetMeta(int id) {
+        return assetMetaLookup.apply(id);
+    }
+
     public void refreshSelectedFrame(int entityId) {
         if (world == null || entityId < 0 || !world.getEntityManager().isActive(entityId)) return;
         ComponentMapper<AnimationComponent> mAnimation = world.getMapper(AnimationComponent.class);

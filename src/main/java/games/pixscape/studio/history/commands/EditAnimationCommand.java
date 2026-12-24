@@ -26,6 +26,7 @@ public final class EditAnimationCommand implements Command, HistoryManager.Suppo
         public boolean loop = true;
         public double stateTime;
         public int frame = -1;
+        public int manualFrame = -1;
 
         public static Snapshot capture(AnimationComponent animation, AssetRefComponent assetRef) {
             Snapshot snapshot = new Snapshot();
@@ -38,6 +39,7 @@ public final class EditAnimationCommand implements Command, HistoryManager.Suppo
                 snapshot.loop = animation.loop;
                 snapshot.stateTime = animation.stateTime;
                 snapshot.frame = animation.frame;
+                snapshot.manualFrame = animation.manualFrame;
             }
             snapshot.activeAssetId = assetRef != null ? assetRef.assetId : -1;
             return snapshot;
@@ -54,6 +56,7 @@ public final class EditAnimationCommand implements Command, HistoryManager.Suppo
             copy.loop = loop;
             copy.stateTime = stateTime;
             copy.frame = frame;
+            copy.manualFrame = manualFrame;
             return copy;
         }
 
@@ -66,6 +69,7 @@ public final class EditAnimationCommand implements Command, HistoryManager.Suppo
                     || playing != other.playing
                     || loop != other.loop
                     || Double.compare(stateTime, other.stateTime) != 0
+                    || manualFrame != other.manualFrame
                     || frame != other.frame
                     || animationAssetIds.size != other.animationAssetIds.size) {
                 return false;
@@ -95,15 +99,14 @@ public final class EditAnimationCommand implements Command, HistoryManager.Suppo
                                 Runnable markSaveRequired) {
         this.world = world;
         this.historyIds = historyIds;
-        this.entityHistoryId = historyIds != null ? historyIds.ensureForEntity(entityId) : -1L;
         this.before = before != null ? before.copy() : new Snapshot();
         this.after = after != null ? after.copy() : new Snapshot();
         this.refreshPreview = refreshPreview;
         this.markSaveRequired = markSaveRequired;
-        this.noop = world == null || historyIds == null || entityHistoryId <= 0L
-                || this.before.sameAs(this.after);
         validate(this.before);
         validate(this.after);
+        this.noop = world == null || historyIds == null || this.before.sameAs(this.after);
+        this.entityHistoryId = noop ? -1L : historyIds.ensureForEntity(entityId);
     }
 
     @Override
@@ -147,6 +150,7 @@ public final class EditAnimationCommand implements Command, HistoryManager.Suppo
         animation.loop = snapshot.loop;
         animation.stateTime = snapshot.stateTime;
         animation.frame = snapshot.frame;
+        animation.manualFrame = snapshot.manualFrame;
         DirtyTrackerSystem dirty = world.getSystem(DirtyTrackerSystem.class);
         if (dirty != null) dirty.mark(entityId, DirtyBits.MATERIAL);
         if (refreshPreview != null) refreshPreview.accept(entityId);

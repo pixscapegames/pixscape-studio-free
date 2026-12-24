@@ -413,7 +413,7 @@ public class EntityProperties extends VisTable {
     }
 
     static boolean isMaterialApplicable(EntityKind kind, boolean hasMaterial) {
-        return kind != EntityKind.PARTICLE && hasMaterial;
+        return games.pixscape.studio.service.property.MaterialProperties.applicable(kind, hasMaterial);
     }
 
     private boolean isSpatialApplicable() {

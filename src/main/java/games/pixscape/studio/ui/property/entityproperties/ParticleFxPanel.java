@@ -3,11 +3,12 @@ package games.pixscape.studio.ui.property.entityproperties;
 import com.badlogic.gdx.scenes.scene2d.InputEvent;
 import com.badlogic.gdx.scenes.scene2d.utils.ClickListener;
 import com.kotcrab.vis.ui.widget.*;
-import games.pixscape.runtime.component.ParticleEmitterComponent;
 import games.pixscape.studio.event.EventFlow;
-import games.pixscape.studio.history.commands.ChangeParticleFlagsCommand;
+import games.pixscape.studio.service.property.EntityPropertyService.Target;
 import games.pixscape.studio.ui.config.CommonLayout;
 import games.pixscape.studio.ui.widget.UiBinders;
+
+import static games.pixscape.studio.service.property.MaterialProperties.IGNORE_AMBIENT;
 
 public final class ParticleFxPanel extends CollapsibleWidget {
 
@@ -15,6 +16,7 @@ public final class ParticleFxPanel extends CollapsibleWidget {
     private final VisTable root = new VisTable(true);
     private final UiBinders.CheckBoxBinder ambientBinder;
 
+    private Target target;
     private int entityId = -1;
 
     public ParticleFxPanel(EntityPropertiesContext ctx) {
@@ -63,20 +65,10 @@ public final class ParticleFxPanel extends CollapsibleWidget {
         VisCheckBox ignoreAmbient = new VisCheckBox("Ignore ambient lighting");
         ignoreAmbient.setName("particle-ignore-ambient-lighting");
         ambientBinder = new UiBinders.CheckBoxBinder(ctx.world, ignoreAmbient,
-                e -> ctx.world.getMapper(ParticleEmitterComponent.class).has(e),
-                e -> ctx.world.getMapper(ParticleEmitterComponent.class).get(e).ignoreAmbientLighting,
-                this::setIgnoreAmbientLighting);
+                e -> target.matches(ctx.world, e) && target.describe(IGNORE_AMBIENT).editable(),
+                e -> target.describe(IGNORE_AMBIENT).value(),
+                (e, value) -> target.write(IGNORE_AMBIENT, value));
         root.add(ignoreAmbient).colspan(4).left().row();
-    }
-
-    private void setIgnoreAmbientLighting(int e, boolean ignore) {
-        ParticleEmitterComponent emitter = ctx.world.getMapper(ParticleEmitterComponent.class).get(e);
-        ChangeParticleFlagsCommand.Snapshot before = ChangeParticleFlagsCommand.Snapshot.of(emitter);
-        ChangeParticleFlagsCommand.Snapshot after = ChangeParticleFlagsCommand.Snapshot.of(emitter);
-        after.ignoreAmbientLighting = ignore;
-        ChangeParticleFlagsCommand command = new ChangeParticleFlagsCommand(ctx.world, ctx.history.historyIds());
-        command.addEntry(ctx.history.historyIds().ensureForEntity(e), before, after);
-        if (!command.isNoop()) ctx.history.execute(command);
     }
 
     public void refresh() {
@@ -85,6 +77,7 @@ public final class ParticleFxPanel extends CollapsibleWidget {
 
     public void setEntityId(int entityId) {
         this.entityId = entityId;
+        target = ctx.document.entityProperties().target(entityId);
         ambientBinder.setEntityId(entityId);
     }
 }

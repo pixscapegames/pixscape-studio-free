@@ -8,14 +8,14 @@ import com.badlogic.gdx.utils.Array;
 import com.kotcrab.vis.ui.VisUI;
 import games.pixscape.runtime.component.AnimationComponent;
 import games.pixscape.runtime.component.AssetRefComponent;
-import games.pixscape.runtime.service.IdentityRegistry;
 import games.pixscape.runtime.service.PhysicsService;
 import games.pixscape.studio.asset.*;
 import games.pixscape.studio.configuration.SceneMeta;
 import games.pixscape.studio.history.HistoryManager;
 import games.pixscape.studio.service.IconResolver;
-import games.pixscape.studio.service.LayerService;
-import games.pixscape.studio.service.SelectionService;
+import games.pixscape.studio.scene.SceneEditorContext;
+import games.pixscape.studio.service.StudioEditingModeService;
+import games.pixscape.studio.service.tiled.TiledAllocatorService;
 import games.pixscape.studio.service.atlas.AtlasStudioService;
 import games.pixscape.studio.service.physics.PhysicsSelectionService;
 import games.pixscape.studio.ui.widget.FloatField;
@@ -124,8 +124,8 @@ public class AnimationPanelAssetFpsTest {
 
     private static final class Harness implements AutoCloseable {
         private final World world = new World(new WorldConfiguration());
-        private final HistoryManager history = new HistoryManager(8);
-        private final IdentityRegistry identities = new IdentityRegistry();
+        private final SceneEditorContext document = new SceneEditorContext("scene", new StudioEditingModeService());
+        private final HistoryManager history = document.historyManager();
         private final AssetMetaDatabase assets = new AssetMetaDatabase();
         private final AnimationAssetMeta idle;
         private final AnimationAssetMeta walk;
@@ -142,8 +142,11 @@ public class AnimationPanelAssetFpsTest {
             available.add(walk);
 
             SceneMeta sceneMeta = new SceneMeta();
-            identities.bind(world, sceneMeta);
-            LayerService layers = new LayerService(world, null, history.historyIds(), identities);
+            var selection = document.initializeWorld(world, new TiledAllocatorService(), sceneMeta);
+            document.attached();
+            document.entityProperties().bindAnimationAssets(assets::findById, ignored -> { });
+            var layers = document.layerService();
+            var identities = document.identityRegistry();
             EntityPropertiesContext context = new EntityPropertiesContext(
                     world,
                     history,
@@ -151,7 +154,7 @@ public class AnimationPanelAssetFpsTest {
                     new PhysicsService(world, null, sceneMeta),
                     layers,
                     new AtlasStudioService(null),
-                    new SelectionService(world, layers),
+                    selection,
                     identities,
                     new IconResolver(world),
                     () -> {
@@ -162,7 +165,9 @@ public class AnimationPanelAssetFpsTest {
                     () -> available,
                     0, sceneMeta);
 
+            context.document = document;
             int entityId = world.create();
+            identities.ensureStableId(entityId);
             animation = world.getMapper(AnimationComponent.class).create(entityId);
             animation.animationAssetIds.add(idle.id());
             animation.animationAssetIds.add(walk.id());
@@ -176,8 +181,7 @@ public class AnimationPanelAssetFpsTest {
 
         @Override
         public void close() {
-            identities.bind(null, null);
-            world.dispose();
+            document.dispose();
         }
 
         private static AnimationAssetMeta animation(

@@ -66,7 +66,7 @@ public final class LightingPanel extends VisTable {
                     enabled -> ctx.atlasStudioService.prepareSceneNormalMaps(ctx.sceneMeta, enabled), ctx.markCurrentSceneSaveRequired);
             add(normalMaps).colspan(2).left().row();
             add(new games.pixscape.studio.ui.widget.SceneForwardRenderingCheckBox(ctx.world, ctx.sceneMeta, ctx.history)).colspan(2).left().row();
-            height = LightControls.sourceField(ctx, () -> source, LightProperty.HEIGHT, 3);
+            height = EntityPropertyBinding.floatField(ctx, () -> source, LightProperty.HEIGHT, 3);
             height.setName("light-source-height");
             add(new VisLabel("Source height:")).width(120);
             add(height).width(120).left().row();

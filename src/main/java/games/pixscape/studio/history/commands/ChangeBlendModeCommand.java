@@ -24,6 +24,15 @@ public final class ChangeBlendModeCommand implements Command, OutcomeAwareComman
         after = mode.id;
     }
 
+    /** Read-only choices for discovery. The command checks admission again on every application. */
+    public static java.util.List<BlendMode> choices(World world, SceneMeta scene, int entity) {
+        boolean lit = scene != null && scene.lightingEnabled;
+        boolean forward = lit && SceneBlendAdmission.usesForward(world, scene.forwardLighting);
+        return java.util.Arrays.stream(BlendMode.values())
+                .filter(mode -> !lit || SceneBlendAdmission.refusal(world, entity, mode.id, forward) == null)
+                .toList();
+    }
+
     @Override
     public String label() {
         return "Change blend mode";

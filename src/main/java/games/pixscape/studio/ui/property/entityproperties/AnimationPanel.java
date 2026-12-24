@@ -13,11 +13,13 @@ import games.pixscape.studio.asset.AnimationAssetMeta;
 import games.pixscape.studio.asset.AssetDisplayInfo;
 import games.pixscape.studio.event.EventFlow;
 import games.pixscape.studio.history.commands.EditAnimationCommand;
-import games.pixscape.studio.service.asset.StudioAnimationAssets;
+import games.pixscape.studio.service.property.EntityPropertyService.Target;
 import games.pixscape.studio.ui.config.CommonLayout;
 import games.pixscape.studio.ui.widget.FloatField;
 
 import java.util.function.Consumer;
+
+import static games.pixscape.studio.service.property.AnimationProperties.*;
 
 public final class AnimationPanel extends CollapsibleWidget {
     private final EntityPropertiesContext ctx;
@@ -33,6 +35,7 @@ public final class AnimationPanel extends CollapsibleWidget {
     private final VisCheckBox playingBox = new VisCheckBox("Playing");
     private final VisCheckBox loopBox = new VisCheckBox("Loop");
 
+    private Target target;
     private int entityId = -1;
     private boolean internalRefresh;
 
@@ -42,19 +45,9 @@ public final class AnimationPanel extends CollapsibleWidget {
         root.left().top().pad(5);
         root.defaults().top().left();
 
-        fpsField = new FloatField(
-                ctx.world,
-                e -> ctx.mAnim.get(e).fps,
-                ctx.mAnim::has,
-                FloatField.finiteValidator(false),
-                null
-        ).setDisplayDecimals(2);
-        fpsField.setApplier((id, value) -> executeMutation(after -> {
-            after.fps = Math.max(0.1f, value);
-        }));
-
-        supportX = supportField(true);
-        supportY = supportField(false);
+        fpsField = EntityPropertyBinding.floatField(ctx, () -> target, FPS, 2);
+        supportX = EntityPropertyBinding.floatField(ctx, () -> target, SUPPORT_X, 4);
+        supportY = EntityPropertyBinding.floatField(ctx, () -> target, SUPPORT_Y, 4);
         animationBox.addListener(new ChangeListener() {
             @Override
             public void changed(ChangeEvent event, Actor actor) {
@@ -69,11 +62,8 @@ public final class AnimationPanel extends CollapsibleWidget {
                 if (internalRefresh) return;
                 String selected = clipBox.getSelected();
                 if (selected == null) return;
-                executeMutation(after -> {
-                    after.currentClip = selected;
-                    after.stateTime = 0f;
-                    after.frame = -1;
-                });
+                target.write(CLIP, selected);
+                refresh();
             }
         });
         addButton.addListener(new ChangeListener() {
@@ -91,13 +81,19 @@ public final class AnimationPanel extends CollapsibleWidget {
         playingBox.addListener(new ChangeListener() {
             @Override
             public void changed(ChangeEvent event, Actor actor) {
-                if (!internalRefresh) executeMutation(after -> after.playing = playingBox.isChecked());
+                if (!internalRefresh) {
+                    target.write(PLAYING, playingBox.isChecked());
+                    refresh();
+                }
             }
         });
         loopBox.addListener(new ChangeListener() {
             @Override
             public void changed(ChangeEvent event, Actor actor) {
-                if (!internalRefresh) executeMutation(after -> after.loop = loopBox.isChecked());
+                if (!internalRefresh) {
+                    target.write(LOOP, loopBox.isChecked());
+                    refresh();
+                }
             }
         });
 
@@ -125,23 +121,9 @@ public final class AnimationPanel extends CollapsibleWidget {
         });
     }
 
-    private FloatField supportField(boolean horizontal) {
-        FloatField field = new FloatField(ctx.world,
-                e -> horizontal ? ctx.mAnim.get(e).reference.x : ctx.mAnim.get(e).reference.y,
-                e -> ctx.mAnim.has(e) && ctx.mAnim.get(e).reference != null,
-                FloatField.finiteValidator(false), null).setDisplayDecimals(4);
-        field.setApplier((id, value) -> executeMutation(after -> {
-            if (horizontal) {
-                after.reference.x = value;
-            } else {
-                after.reference.y = value;
-            }
-        }));
-        return field;
-    }
-
     public void setEntityId(int entityId) {
         this.entityId = entityId;
+        target = ctx.document.entityProperties().target(entityId);
         fpsField.setEntityId(entityId);
         refresh();
     }
@@ -151,7 +133,7 @@ public final class AnimationPanel extends CollapsibleWidget {
         try {
             AnimationComponent animation = animation();
             AssetRefComponent assetRef = assetRef();
-            boolean valid = animation != null && assetRef != null;
+            boolean valid = animation != null && assetRef != null && target.describe(ASSET).editable();
             supportX.setEntityId(entityId);
             supportY.setEntityId(entityId);
             nativeSize.setText(valid && animation.reference != null
@@ -172,19 +154,18 @@ public final class AnimationPanel extends CollapsibleWidget {
 
             Array<AnimationItem> items = new Array<>();
             AnimationItem selectedItem = null;
-            for (int i = 0; i < animation.animationAssetIds.size; i++) {
-                int assetId = animation.animationAssetIds.get(i);
-                AnimationAssetMeta meta = animationMeta(assetId);
-                if (meta == null) continue;
-                AnimationItem item = new AnimationItem(
-                        AssetDisplayInfo.from(meta).displayName(), assetId);
+            for (var choice : target.choices(ASSET)) {
+                int assetId = (Integer) choice.value();
+                AnimationItem item = new AnimationItem(choice.label(), assetId);
                 items.add(item);
-                if (assetId == assetRef.assetId) selectedItem = item;
+                if (assetId == assetRef.assetId) {
+                    selectedItem = item;
+                }
             }
             animationBox.setItems(items);
             animationBox.setSelected(selectedItem);
             deleteButton.setDisabled(items.size <= 1);
-            refreshClipItems(animation, animationMeta(assetRef.assetId));
+            refreshClipItems(animation);
             playingBox.setChecked(animation.playing);
             loopBox.setChecked(animation.loop);
             fpsField.refreshFromModel();
@@ -193,8 +174,11 @@ public final class AnimationPanel extends CollapsibleWidget {
         }
     }
 
-    private void refreshClipItems(AnimationComponent animation, AnimationAssetMeta meta) {
-        Array<String> clips = StudioAnimationAssets.orderedClipNames(meta);
+    private void refreshClipItems(AnimationComponent animation) {
+        Array<String> clips = new Array<>();
+        for (var choice : target.choices(CLIP)) {
+            clips.add((String) choice.value());
+        }
         clipBox.setItems(clips);
         clipBox.setSelected(clips.contains(animation.currentClip, false)
                 ? animation.currentClip
@@ -237,10 +221,8 @@ public final class AnimationPanel extends CollapsibleWidget {
     }
 
     private void switchAnimation(int assetId) {
-        AssetRefComponent assetRef = assetRef();
-        AnimationAssetMeta meta = animationMeta(assetId);
-        if (assetRef == null || assetRef.assetId == assetId || meta == null) return;
-        executeMutation(after -> initializeFromAsset(after, meta));
+        target.write(ASSET, assetId);
+        refresh();
     }
 
     private void deleteActiveAnimation() {
@@ -257,18 +239,6 @@ public final class AnimationPanel extends CollapsibleWidget {
             }
             initializeFromAsset(after, replacement);
         });
-    }
-
-    private void initializeFromAsset(EditAnimationCommand.Snapshot after,
-                                     AnimationAssetMeta meta) {
-        after.activeAssetId = meta.id();
-        String clip = StudioAnimationAssets.initialClip(meta);
-        if (clip == null) {
-            throw new IllegalStateException("Animation asset has no authored clips: " + meta.id());
-        }
-        after.currentClip = clip;
-        after.stateTime = 0f;
-        after.frame = -1;
     }
 
     private void executeMutation(Consumer<EditAnimationCommand.Snapshot> mutation) {

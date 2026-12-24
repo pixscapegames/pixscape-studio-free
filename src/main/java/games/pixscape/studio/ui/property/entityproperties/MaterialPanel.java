@@ -11,18 +11,16 @@ import com.kotcrab.vis.ui.VisUI;
 import com.kotcrab.vis.ui.widget.*;
 import com.kotcrab.vis.ui.widget.color.ColorPicker;
 import games.pixscape.runtime.component.RenderMaterialComponent;
-import games.pixscape.runtime.component.TintComponent;
 import games.pixscape.runtime.render.BlendMode;
-import games.pixscape.runtime.render.ShaderMode;
-import games.pixscape.runtime.render.ShaderOrigin;
 import games.pixscape.runtime.service.ShaderRegistry;
 import games.pixscape.studio.event.EventFlow;
-import games.pixscape.studio.history.commands.ChangeBlendModeCommand;
-import games.pixscape.studio.history.commands.ChangeShaderCommand;
+import games.pixscape.studio.service.property.EntityPropertyService.Target;
 import games.pixscape.studio.ui.StudioColorPickerFactory;
 import games.pixscape.studio.ui.config.CommonLayout;
 import games.pixscape.studio.ui.widget.ShaderSelectBox;
 import games.pixscape.studio.ui.widget.UiBinders;
+
+import static games.pixscape.studio.service.property.MaterialProperties.*;
 
 public final class MaterialPanel extends CollapsibleWidget {
 
@@ -42,8 +40,8 @@ public final class MaterialPanel extends CollapsibleWidget {
     private final Cell<VisLabel> blendMessageCell;
     private final UiBinders.ColorPickerBinder pickerBinder;
 
+    private Target target;
     private int entityId = -1;
-    private boolean internalMaterialUiUpdate = false;
 
     public MaterialPanel(EntityPropertiesContext ctx) {
         super();
@@ -58,43 +56,35 @@ public final class MaterialPanel extends CollapsibleWidget {
         buttonPicker.add(colorImage).width(50).height(25);
 
         picker = StudioColorPickerFactory.create("Sprite color chooser");
+        picker.setAllowAlphaEdit(true);
         pickerBinder = new UiBinders.ColorPickerBinder(
                 ctx.world,
                 picker,
-                ctx.mTint::has,
-                (int e) -> ctx.mTint.get(e).getRgba(),
-                (Integer e, Integer before, Integer after) -> {
-                    TintComponent c = ctx.mTint.get(e);
-                    if (c != null && c.rgba != after) {
-                        c.rgba = after;
-                        if (ctx.dirtyTracker != null) ctx.dirtyTracker.color(e);
-                    }
-                },
+                e -> target.matches(ctx.world, e) && target.describe(TINT).editable(),
+                e -> ctx.mTint.get(e).getRgba(),
+                (e, before, after) -> target.write(TINT, rgba(after)),
                 colorImage::setColor
         );
 
         buttonPicker.addListener(new ClickListener() {
             @Override
             public void clicked(InputEvent event, float x, float y) {
-                if (getStage() != null) getStage().addActor(picker.fadeIn());
+                if (getStage() != null && target.describe(TINT).editable()) {
+                    pickerBinder.refresh();
+                    getStage().addActor(picker.fadeIn());
+                }
             }
         });
 
         shaderBinder = new UiBinders.SelectBoxBinder<>(
                 ctx.world,
                 shaderBox,
-                ctx.mMat::has,
-                (int e) -> ShaderRegistry.getName(ctx.mMat.get(e).getShaderIdx()),
-                (Integer e, String oldShader, String newShader) -> {
-                    if (internalMaterialUiUpdate) return;
-                    if (e == null || e < 0) return;
-                    if (newShader == null || newShader.isEmpty()) return;
-
-                    int beforeIdx = ctx.mMat.get(e).getShaderIdx();
-                    int afterIdx = ShaderRegistry.indexOf(newShader);
-                    if (beforeIdx == afterIdx) return;
-
-                    ctx.history.execute(new ChangeShaderCommand(ctx.world, e, beforeIdx, afterIdx));
+                e -> target.matches(ctx.world, e) && target.describe(SHADER).editable(),
+                e -> target.describe(SHADER).value(),
+                (e, oldShader, newShader) -> {
+                    if (newShader != null) {
+                        target.write(SHADER, newShader);
+                    }
                 }
         );
 
@@ -103,7 +93,6 @@ public final class MaterialPanel extends CollapsibleWidget {
         showExamplesBox.addListener(new ChangeListener() {
             @Override
             public void changed(ChangeEvent event, Actor actor) {
-                if (internalMaterialUiUpdate) return;
                 refreshShaderList();
             }
         });
@@ -112,10 +101,17 @@ public final class MaterialPanel extends CollapsibleWidget {
         blendBox.addListener(new ChangeListener() {
             @Override
             public void changed(ChangeEvent event, Actor actor) {
-                if (entityId < 0 || !ctx.mMat.has(entityId)) return;
-                ctx.history.execute(new ChangeBlendModeCommand(ctx.world, ctx.sceneMeta,
-                        ctx.history.historyIds(), entityId, blendBox.getSelected()));
+                if (entityId < 0 || blendBox.getSelected() == null) {
+                    return;
+                }
+                target.write(BLEND, blendBox.getSelected().name());
                 refreshBlend();
+            }
+        });
+        EventFlow.i().subscribe(EventFlow.MaterialChanged.class, event -> {
+            if (event.world() == ctx.world && event.entity() == entityId && target.matches(ctx.world, entityId)) {
+                pickerBinder.refresh();
+                refreshShaderList();
             }
         });
         EventFlow.i().subscribe(EventFlow.SceneLightingChanged.class, event -> {
@@ -158,37 +154,28 @@ public final class MaterialPanel extends CollapsibleWidget {
         root.row();
         root.add(new VisLabel("Color:")).width(CommonLayout.LABEL_WIDTH).left();
         root.add(buttonPicker).left().colspan(2).row();
-
-        refreshShaderList();
     }
 
     public void setEntityId(int entityId) {
         if (this.entityId != entityId) showBlendMessage(null);
         this.entityId = entityId;
-        if (entityId < 0) return;
-
-        String currentShader = getCurrentShaderName(entityId);
-        boolean currentShaderIsExample = isExampleShader(currentShader);
-
-        internalMaterialUiUpdate = true;
-        try {
-            showExamplesBox.setChecked(currentShaderIsExample);
-            refreshShaderListKeepingSelection(currentShader, currentShaderIsExample);
-        } finally {
-            internalMaterialUiUpdate = false;
-        }
-
+        target = ctx.document.entityProperties().target(entityId);
         shaderBinder.setEntityId(entityId);
+        refreshShaderList();
+        buttonPicker.setDisabled(!target.describe(TINT).editable());
         refreshBlend();
         pickerBinder.setEntityId(entityId);
     }
 
     private void refreshBlend() {
-        var material = ctx.mMat.getSafe(entityId, null);
-        if (material == null) return;
+        var blend = target.describe(BLEND);
+        blendBox.setDisabled(!blend.editable());
+        if (!blend.editable()) {
+            return;
+        }
         blendBox.getSelection().setProgrammaticChangeEvents(false);
         try {
-            blendBox.setSelected(BlendMode.fromId(material.blendModeId));
+            blendBox.setSelected(BlendMode.valueOf(blend.value()));
         } finally {
             blendBox.getSelection().setProgrammaticChangeEvents(true);
         }
@@ -200,48 +187,20 @@ public final class MaterialPanel extends CollapsibleWidget {
     }
 
     public void refreshShaderList() {
-        String currentShader = getCurrentShaderName(entityId);
-        refreshShaderListKeepingSelection(currentShader, showExamplesBox.isChecked());
-    }
-
-    private void refreshShaderListKeepingSelection(String currentShader, boolean showExamples) {
-        Array<String> all = ShaderRegistry.getMainNamesForMode(ShaderMode.TEXTURE_ARRAY);
-        Array<String> result = new Array<>();
-
-        for (String name : all) {
-            boolean isExample = isExampleShader(name);
-
-            if (!showExamples && isExample && !name.equals(currentShader)) {
-                continue;
+        if (target == null) {
+            return;
+        }
+        var result = new Array<String>();
+        String current = target.describe(SHADER).value();
+        for (var choice : target.choices(SHADER)) {
+            if (showExamplesBox.isChecked() || !choice.example() || choice.value().equals(current)) {
+                result.add((String) choice.value());
             }
-
-            result.add(name);
         }
-
-        result.sort(String::compareTo);
-        shaderBox.setItems(result);
-
-        if (currentShader != null && result.contains(currentShader, false)) {
-            shaderBox.setSelected(currentShader);
-        }
+        // Keep the user's filter and the current selection even when the active shader is an example.
+        shaderBinder.setItems(result);
     }
 
-    private String getCurrentShaderName(int entityId) {
-        if (entityId < 0 || !ctx.mMat.has(entityId)) {
-            return null;
-        }
-
-        RenderMaterialComponent mat = ctx.mMat.get(entityId);
-        if (mat == null) {
-            return null;
-        }
-
-        return ShaderRegistry.getName(mat.getShaderIdx());
-    }
-
-    private boolean isExampleShader(String name) {
-        return name != null && ShaderRegistry.getOrigin(name) == ShaderOrigin.EXAMPLE;
-    }
     /** Releases the color picker owned by this scene editor. */
     public void dispose() {
         picker.remove();

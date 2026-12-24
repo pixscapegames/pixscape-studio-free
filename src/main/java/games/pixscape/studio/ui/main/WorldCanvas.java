@@ -736,6 +736,8 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
         displayOffsetResolver = new StudioDisplayOffsetResolver(
                 world(), dynamicEntityState, layerState, camera);
         animationPreviewRefresher.bindWorld(world());
+        targetContext.entityProperties().bindAnimationAssets(animationPreviewRefresher::assetMeta,
+                animationPreviewRefresher::refreshSelectedFrame);
         if (studioParticleFallbackSystem != null) {
             studioParticleFallbackSystem.setRuntimeParticleSystem(
                     world().getSystem(RenderParticleSyncSystem.class));

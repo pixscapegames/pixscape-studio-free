@@ -161,14 +161,17 @@ final class StudioTools {
             fields.put(key.id(), Map.of("type", SceneProperties.type(key)));
         }
         var values = merge(object(fields, fields.keySet().toArray(String[]::new)), Map.of("minProperties", 1));
-        var descriptor = object(Map.of("key", Map.of("type", "string", "enum", List.copyOf(fields.keySet())),
+        var choice = object(Map.of("value", STRING, "label", STRING, "example", BOOL));
+        var descriptor = object(merge(Map.of("key", Map.of("type", "string", "enum", List.copyOf(fields.keySet())),
                 "type", Map.of("type", "string", "enum", List.of("number", "string", "boolean")),
                 "value", Map.of("anyOf", List.of(STRING, NUMBER, BOOL)), "unit", STRING, "constraint", STRING,
-                "editable", BOOL, "reason", STRING, "group", STRING, "domain", STRING), "reason", "group", "domain");
+                "editable", BOOL, "reason", STRING, "group", STRING, "domain", STRING),
+                Map.of("choices", array(choice))), "reason", "group", "domain", "choices");
         register(server, Tool.builder("get_editable_properties", object(input, "expectedRevision")).annotations(READ)
                 .description("Read applicable Inspector properties without selecting the object. Only editable keys "
                         + "with the same group may be written together. Visibility is the object's own flag. "
-                        + "Light colors use #RRGGBB. Check the domain for numeric ranges and renderer limits.")
+                        + "Use choices[].value for assets, clips, blend modes and shaders. Light colors use #RRGGBB, "
+                        + "material tint uses #RRGGBBAA. Check domain for numeric ranges and renderer limits.")
                 .outputSchema(object(merge(output, Map.of("properties", array(descriptor))))).build(),
                 (studio, args) -> studio.editableProperties(read(args), (String) args.get("entityRef")));
         register(server, Tool.builder("set_properties", object(merge(input, Map.of("properties", values))))

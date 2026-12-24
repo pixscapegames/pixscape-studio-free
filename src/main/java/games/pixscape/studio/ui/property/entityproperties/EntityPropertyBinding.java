@@ -3,7 +3,11 @@ package games.pixscape.studio.ui.property.entityproperties;
 import games.pixscape.studio.event.EventFlow;
 import games.pixscape.studio.service.property.EntityPropertyService;
 import games.pixscape.studio.service.property.EntityPropertyService.Target;
+import games.pixscape.studio.service.property.EntityPropertyService.Key;
+import games.pixscape.studio.ui.widget.FloatField;
 import games.pixscape.studio.ui.widget.SimpleTextField;
+
+import java.util.function.Supplier;
 
 import static games.pixscape.studio.service.property.EntityPropertyService.NAME;
 
@@ -24,6 +28,29 @@ final class EntityPropertyBinding {
                 name.refresh();
             }
         });
+    }
+
+    static FloatField floatField(EntityPropertiesContext ctx, Supplier<Target> source, Key<Float> key, int decimals) {
+        var field = new FloatField(ctx.world, id -> source.get().describe(key).value(),
+                id -> source.get() != null && source.get().matches(ctx.world, id) && source.get().describe(key).editable(),
+                FloatField.finiteValidator(false), null) {
+            @Override
+            protected Float parse(String text) {
+                // Leaving a rounded display untouched must not rewrite a more precise or historical value.
+                if (getEntityId() >= 0 && source.get() != null) {
+                    Float current = source.get().describe(key).value();
+                    if (text.equals(formatValue(current))) {
+                        return current;
+                    }
+                }
+                return super.parse(text);
+            }
+        }.setDisplayDecimals(decimals);
+        field.setApplier((id, value) -> {
+            var target = source.get();
+            target.write(key, target.describe(key).constraint().bounded(value));
+        });
+        return field;
     }
 
     void bind(int id) {

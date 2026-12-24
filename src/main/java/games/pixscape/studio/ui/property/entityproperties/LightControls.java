@@ -13,8 +13,6 @@ import com.kotcrab.vis.ui.widget.color.ColorPicker;
 import games.pixscape.studio.event.EventFlow;
 import games.pixscape.studio.service.property.EntityPropertyService.Field;
 import games.pixscape.studio.service.property.EntityPropertyService.Key;
-import games.pixscape.studio.service.property.EntityPropertyService.Target;
-import java.util.function.Supplier;
 import games.pixscape.studio.service.property.LightProperty;
 import games.pixscape.studio.ui.StudioColorPickerFactory;
 import games.pixscape.studio.ui.widget.CollapsibleVisTable;
@@ -120,33 +118,11 @@ final class LightControls {
     }
 
     private void field(String label, Key<Float> key, int decimals) {
-        var field = sourceField(ctx, properties::target, key, decimals);
+        var field = EntityPropertyBinding.floatField(ctx, properties::target, key, decimals);
         field.setName(key == LightProperty.INCLINATION ? "light-inclination" : key.id().replace('.', '-'));
         fields.add(field);
         block.content().add(new VisLabel(label)).width(120);
         block.content().add(field).width(120).left().row();
-    }
-
-    static FloatField sourceField(EntityPropertiesContext ctx, Supplier<Target> source, Key<Float> key, int decimals) {
-        var field = new FloatField(ctx.world, id -> source.get().describe(key).value(),
-                id -> source.get() != null && source.get().matches(ctx.world, id) && source.get().describe(key).editable()) {
-            @Override
-            protected Float parse(String text) {
-                // Leaving a rounded display untouched must not rewrite a more precise or historical value.
-                if (getEntityId() >= 0 && source.get() != null) {
-                    Float current = source.get().describe(key).value();
-                    if (text.equals(formatValue(current))) {
-                        return current;
-                    }
-                }
-                return super.parse(text);
-            }
-        }.setDisplayDecimals(decimals);
-        field.setApplier((id, value) -> {
-            var target = source.get();
-            target.write(key, target.describe(key).constraint().bounded(value));
-        });
-        return field;
     }
 
     void bind(int id) {

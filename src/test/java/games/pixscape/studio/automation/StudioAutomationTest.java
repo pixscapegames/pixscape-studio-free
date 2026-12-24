@@ -4,6 +4,12 @@ import com.artemis.World;
 import com.artemis.WorldConfigurationBuilder;
 import games.pixscape.runtime.system.DirtyTrackerSystem;
 import games.pixscape.runtime.component.*;
+import games.pixscape.runtime.animation.AnimationGeometry;
+import games.pixscape.runtime.animation.AnimationReference;
+import games.pixscape.runtime.render.BlendMode;
+import games.pixscape.studio.asset.AnimationAssetMeta;
+import games.pixscape.studio.asset.AnimationClipMeta;
+import games.pixscape.studio.asset.AssetMeta;
 import games.pixscape.runtime.system.GameObjectHierarchySystem;
 import games.pixscape.studio.automation.StudioAutomation.Filter;
 import games.pixscape.studio.automation.StudioAutomation.Read;
@@ -265,6 +271,247 @@ public class StudioAutomationTest {
         assertFalse(context.historyManager().isDirty());
     }
 
+    private AnimationComponent actor(String name, int asset) {
+        int id = item(name, EntityKind.ANIMATION, 0);
+        context.world().getMapper(AssetRefComponent.class).create(id).assetId = asset;
+        var animation = context.world().getMapper(AnimationComponent.class).create(id);
+        animation.reference = new AnimationReference(64, 80, 31, 57);
+        animation.currentClip = "idle";
+        animation.fps = 8;
+        animation.frame = 1;
+        animation.stateTime = .125;
+        animation.animationAssetIds.add(asset);
+        return animation;
+    }
+
+    private AnimationAssetMeta animation(int id, String path) {
+        var meta = new AnimationAssetMeta(id, path, "orig/animations/" + path, AssetMeta.AssetScope.USER);
+        meta.frameCount = 4;
+        meta.fps = 12;
+        meta.clips.put("wave", new AnimationClipMeta(2, 3));
+        meta.clips.put("idle", new AnimationClipMeta(0, 1));
+        meta.currentClip = "idle";
+        return meta;
+    }
+
+    @Test
+    public void animationDiscoveryAndClipEditsLeaveTheOtherActorAndAssetUntouched() {
+        var shared = animation(17, "shared");
+        var first = actor("first", 17);
+        var second = actor("second", 17);
+        var refresh = new java.util.ArrayList<Integer>();
+        context.entityProperties().bindAnimationAssets(id -> shared, refresh::add);
+        var ref = reference("first");
+        var choices = (List<?>) descriptor(ref, "animation.clip").get("choices");
+        assertEquals(List.of("idle", "wave"), choices.stream().map(c -> ((Map<?, ?>) c).get("value")).toList());
+        assertEquals("READ_ONLY", descriptor(ref, "animation.nativeWidth").get("reason"));
+        assertTrue(refresh.isEmpty());
+        assertEquals(0, context.selectionService().getSelectionSnapshot().size);
+        assertEquals(false, write(ref, Map.of("animation.clip", "idle")).get("changed"));
+        assertEquals(.125, first.stateTime, 0);
+        assertEquals(1, first.frame);
+        var change = write(ref, Map.of("animation.clip", "wave"));
+        assertEquals(0, first.stateTime, 0);
+        assertEquals(-1, first.frame);
+        assertEquals(1, refresh.size());
+        assertEquals("idle", second.currentClip);
+        assertEquals(.125, second.stateTime, 0);
+        assertEquals("idle", shared.currentClip);
+        assertEquals(12, shared.fps, 0);
+        assertEquals(8, first.fps, 0);
+        assertFalse(write(ref, Map.of("animation.clip", "wave")).containsKey("undoToken"));
+        var removed = shared.clips.remove("wave");
+        assertThrows(Failure.class, () -> write(ref, Map.of("animation.clip", "wave")));
+        shared.clips.put("wave", removed);
+        shared.clips.remove("idle");
+        assertEquals("INVALID_CHOICE", assertThrows(Failure.class,
+                () -> write(ref, Map.of("animation.clip", "idle"))).getMessage());
+        shared.clips.put("idle", new AnimationClipMeta(0, 1));
+        studio.undo(edit.sceneRef(), 1, (String) change.get("undoToken"));
+        assertEquals(.125, first.stateTime, 0);
+        assertEquals(1, first.frame);
+        assertFalse(context.isDirty());
+        context.historyManager().redo();
+        assertEquals(3, refresh.size());
+        assertEquals("wave", first.currentClip);
+    }
+
+    @Test
+    public void animationHandlesDistinguishDuplicateLabelsAndRecheckMembershipAndPublication() {
+        var assets = new java.util.HashMap<Integer, AnimationAssetMeta>();
+        assets.put(17, animation(17, "a/scout"));
+        var next = animation(31, "b/scout");
+        next.currentClip = "wave";
+        assets.put(31, next);
+        var a = actor("one", 17);
+        a.animationAssetIds.add(31);
+        actor("two", 17);
+        context.entityProperties().bindAnimationAssets(assets::get, ignored -> { });
+        var ref = reference("one");
+        String other = reference("two");
+        String key = "animation.asset";
+        var options = (List<?>) descriptor(ref, key).get("choices");
+        var first = (Map<?, ?>) options.getFirst();
+        var second = (Map<?, ?>) options.getLast();
+        assertEquals("scout", first.get("label"));
+        assertEquals(first.get("label"), second.get("label"));
+        assertNotEquals(first.get("value"), second.get("value"));
+        var token = (String) second.get("value");
+        assertThrows(Failure.class, () -> write(other, Map.of(key, token)));
+        assertThrows(Failure.class, () -> write(ref, Map.of(key, 31)));
+        assertThrows(Failure.class, () -> write(ref, Map.of(key, "31")));
+        assets.remove(31);
+        assertThrows(Failure.class, () -> write(ref, Map.of(key, token)));
+        assets.put(31, next);
+        var mixed = new LinkedHashMap<String, Object>();
+        mixed.put(key, token);
+        mixed.put("animation.clip", "idle");
+        assertThrows(Failure.class, () -> write(ref, mixed));
+        assertThrows(Failure.class, () -> write(ref, mixed.reversed()));
+        assertEquals(0, context.historyManager().getMutationRevision());
+        var result = write(ref, Map.of(key, token));
+        assertEquals(Map.of(key, token), result.get("after"));
+        assertEquals("wave", a.currentClip);
+        assertEquals(0, a.stateTime, 0);
+        assertEquals(8, a.fps, 0);
+        assertArrayEquals(new int[]{17, 31}, a.animationAssetIds.toArray());
+        studio.undo(edit.sceneRef(), 1, (String) result.get("undoToken"));
+        assertEquals("idle", a.currentClip);
+        assertEquals(first.get("value"), descriptor(ref, key).get("value"));
+    }
+
+    @Test
+    public void supportPairIsAtomicAndDoesNotAuthorClipAnchors() {
+        var asset = animation(17, "scout");
+        asset.clips.get("idle").anchorX = 12f;
+        asset.clips.get("idle").anchorY = 19f;
+        var a = actor("scout", 17);
+        context.entityProperties().bindAnimationAssets(id -> asset, ignored -> { });
+        var ref = reference("scout");
+        String x = "animation.supportX", y = "animation.supportY";
+        assertThrows(Failure.class, () -> write(ref, Map.of(x, -5, y, Double.NaN)));
+        assertThrows(Failure.class, () -> write(ref, Map.of(x, 8, "transform.y", 4)));
+        assertEquals(31, a.reference.x, 0);
+        var editXY = write(ref, Map.of(y, 41, x, -3.25));
+        assertEquals(1, context.historyManager().getCursor());
+        assertEquals(41, a.reference.y, 0);
+        assertEquals(-3.25, a.reference.x, 0);
+        assertEquals(12, asset.clips.get("idle").anchorX, 0);
+        assertEquals(19, asset.clips.get("idle").anchorY, 0);
+        studio.undo(edit.sceneRef(), 1, (String) editXY.get("undoToken"));
+        assertEquals(57, a.reference.y, 0);
+        assertEquals(31, a.reference.x, 0);
+        assertEquals(false, write(ref, Map.of(x, 31, y, 57)).get("changed"));
+        assertTrue(context.historyManager().canRedo());
+    }
+
+    @Test
+    public void instanceClockRespondsToCadencePauseAndLoopWithoutChangingSharedDefaults() {
+        var asset = animation(17, "scout");
+        var a = actor("scout", 17);
+        context.entityProperties().bindAnimationAssets(id -> asset, ignored -> { });
+        var ref = reference("scout");
+        assertThrows(Failure.class, () -> write(ref, Map.of("animation.fps", .09)));
+        assertThrows(Failure.class, () -> write(ref, Map.of("animation.fps", Double.POSITIVE_INFINITY)));
+        assertEquals(1, AnimationGeometry.advance(a, 0, 1, 0));
+        var change = write(ref, Map.of("animation.fps", 4));
+        assertEquals(0, AnimationGeometry.advance(a, 0, 1, 0));
+        assertEquals(1, AnimationGeometry.advance(a, 0, 1, .125f));
+        assertEquals(0, AnimationGeometry.advance(a, 0, 1, .25f));
+        studio.undo(edit.sceneRef(), 1, (String) change.get("undoToken"));
+        assertEquals(8, a.fps, 0);
+        assertEquals(12, asset.fps, 0);
+        write(ref, Map.of("animation.playing", false));
+        double paused = a.stateTime;
+        AnimationGeometry.advance(a, 0, 1, 2f);
+        assertEquals(paused, a.stateTime, 0);
+        write(ref, Map.of("animation.playing", true));
+        write(ref, Map.of("animation.loop", false));
+        assertEquals(1, AnimationGeometry.advance(a, 0, 1, .125f));
+        assertEquals(1, AnimationGeometry.advance(a, 0, 1, .25f));
+        write(ref, Map.of("animation.fps", .1));
+        assertEquals(.1f, a.fps, 0);
+    }
+
+    @Test
+    public void tintIsACompleteRgbaValueAndInvalidOrIdenticalValuesPreserveUndo() {
+        int id = item("badge", EntityKind.SPRITE, 0);
+        context.world().getMapper(RenderMaterialComponent.class).create(id);
+        var tint = context.world().getMapper(TintComponent.class).create(id);
+        tint.rgba = 0xffffffff;
+        String ref = reference("badge");
+        String key = "material.tint";
+        assertEquals("#FFFFFFFF", descriptor(ref, key).get("value"));
+        assertEquals("#RRGGBBAA", descriptor(ref, key).get("domain"));
+        var result = write(ref, Map.of(key, "#feab3680"));
+        assertEquals(0xfeab3680, tint.rgba);
+        assertEquals(Map.of(key, "#FEAB3680"), result.get("after"));
+        assertThrows(Failure.class, () -> write(ref, Map.of(key, "#123456")));
+        assertThrows(Failure.class, () -> write(ref, Map.of(key, "#FFFFFFFF", "visible", false)));
+        assertFalse(write(ref, Map.of(key, "#feab3680")).containsKey("undoToken"));
+        studio.undo(edit.sceneRef(), 1, (String) result.get("undoToken"));
+        assertEquals(0xffffffff, tint.rgba);
+        context.historyManager().redo();
+        assertEquals(0xfeab3680, tint.rgba);
+    }
+
+    @Test
+    public void effectiveRendererChangesBlendChoicesWithoutInvalidatingRedoOnRefusal() {
+        int id = item("badge", EntityKind.SPRITE, 0);
+        var world = context.world();
+        var material = world.getMapper(RenderMaterialComponent.class).create(id);
+        material.blendModeId = BlendMode.ALPHA.id;
+        String ref = reference("badge");
+        String key = "material.blendMode";
+        var scene = context.sceneMeta();
+        scene.forwardLighting = scene.lightingEnabled = true;
+        var result = write(ref, Map.of(key, "ADDITIVE"));
+        assertEquals(BlendMode.ADDITIVE.id, material.blendModeId);
+        assertEquals(false, write(ref, Map.of(key, "ADDITIVE")).get("changed"));
+        studio.undo(edit.sceneRef(), 1, (String) result.get("undoToken"));
+        int light = item("source", EntityKind.POINT_LIGHT, 0);
+        world.getMapper(games.pixscape.runtime.component.light.PointLightComponent.class).create(light).enabled = true;
+        world.process();
+        var modes = (List<?>) descriptor(ref, key).get("choices");
+        assertFalse(modes.stream().anyMatch(row -> "ADDITIVE".equals(((Map<?, ?>) row).get("value"))));
+        assertEquals("BLEND_NOT_ALLOWED", assertThrows(Failure.class,
+                () -> write(ref, Map.of(key, "ADDITIVE"))).getMessage());
+        assertTrue(scene.forwardLighting);
+        assertEquals(BlendMode.ALPHA.id, material.blendModeId);
+        assertTrue(context.historyManager().canRedo());
+        assertEquals(2, context.historyManager().getMutationRevision());
+        assertFalse(context.isDirty());
+    }
+
+    @Test
+    public void particleEditNeverReissuesConsumedRequestsOrChangesVisibility() {
+        int id = item("star", EntityKind.PARTICLE, 0);
+        var world = context.world();
+        var emitter = world.getMapper(ParticleEmitterComponent.class).create(id);
+        world.getMapper(RenderMaterialComponent.class).create(id);
+        world.getMapper(TintComponent.class).create(id);
+        emitter.ignoreAmbientLighting = false;
+        emitter.restartRequested = true;
+        String ref = reference("star");
+        String key = "particle.ignoreAmbientLighting";
+        var result = write(ref, Map.of(key, true));
+        assertTrue(emitter.ignoreAmbientLighting);
+        emitter.restartRequested = false;
+        emitter.paused = true;
+        assertThrows(Failure.class, () -> write(ref, Map.of("particle.paused", false)));
+        assertThrows(Failure.class, () -> write(ref, Map.of("material.tint", "#FFFFFFFF")));
+        assertThrows(Failure.class, () -> write(ref, Map.of(key, "true")));
+        studio.undo(edit.sceneRef(), 1, (String) result.get("undoToken"));
+        assertFalse(emitter.ignoreAmbientLighting);
+        assertTrue(emitter.paused);
+        assertFalse(emitter.restartRequested);
+        context.historyManager().redo();
+        assertTrue(emitter.ignoreAmbientLighting);
+        assertTrue(emitter.paused);
+        assertFalse(emitter.restartRequested);
+        assertTrue(world.getMapper(VisibilityComponent.class).get(id).visible);
+    }
+
     @Test
     public void discoveryDoesNotSelectAllocateOrGrantMoveRights() {
         int id = item("tree", EntityKind.SPRITE, 0);
@@ -511,7 +758,10 @@ public class StudioAutomationTest {
                         "transform.scale", "transform.scaleX", "transform.scaleY", "transform.originX",
                         "transform.originY", "dimensions.width", "dimensions.height", "light.color", "light.enabled",
                         "light.intensity", "light.radius", "light.falloff", "light.height", "light.shadowQuality",
-                        "light.shadowResolution", "light.coneAngleDeg", "light.inclinationDeg", "light.softness"),
+                        "light.shadowResolution", "light.coneAngleDeg", "light.inclinationDeg", "light.softness",
+                        "animation.asset", "animation.clip", "animation.playing", "animation.loop", "animation.fps",
+                        "animation.supportX", "animation.supportY", "animation.nativeWidth", "animation.nativeHeight",
+                        "material.tint", "material.blendMode", "material.shader", "particle.ignoreAmbientLighting"),
                 SceneProperties.ALLOWED.stream().map(key -> key.id()).collect(java.util.stream.Collectors.toSet()));
     }
 

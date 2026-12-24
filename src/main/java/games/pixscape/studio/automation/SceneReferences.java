@@ -28,9 +28,14 @@ final class SceneReferences {
         });
     }
 
-    int resolve(SceneEditorContext context, String ref) {
+    int resolveKey(String ref) {
         Integer key = byRef.get(ref);
         StudioAutomation.require(key != null, "INVALID_REFERENCE");
+        return key;
+    }
+
+    int resolve(SceneEditorContext context, String ref) {
+        int key = resolveKey(ref);
         int id = context.identityRegistry().findByStableId(key);
         StudioAutomation.require(id >= 0 && stable(context, id) == key, "INVALID_REFERENCE");
         return id;

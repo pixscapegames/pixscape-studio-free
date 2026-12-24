@@ -314,7 +314,7 @@ public class EntityPropertyServiceTest {
         var selection = context.selectionService();
         int other = create();
         var missing = context.entityProperties().target(other);
-        assertEquals(23, KEYS.stream().map(Key::id).distinct().count());
+        assertEquals(36, KEYS.stream().map(Key::id).distinct().count());
         for (var key : KEYS) {
             var property = missing.describe(key);
             assertSame(key, property.key());

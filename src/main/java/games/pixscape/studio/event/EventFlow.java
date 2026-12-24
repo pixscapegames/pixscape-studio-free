@@ -319,6 +319,9 @@ public final class EventFlow {
     ) {
     }
 
+    public record MaterialChanged(com.artemis.World world, int entity) {
+    }
+
     public record MaterialBlendResult(com.artemis.World world, int entity, String refusal) {
     }
 
