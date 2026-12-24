@@ -5,13 +5,47 @@ import com.artemis.WorldConfiguration;
 import games.pixscape.runtime.component.AssetRefComponent;
 import games.pixscape.runtime.component.GameObjectComponent;
 import games.pixscape.runtime.component.TransformComponent;
+import games.pixscape.studio.configuration.SceneMeta;
 import games.pixscape.studio.history.HistoryManager;
+import games.pixscape.studio.scene.SceneEditorContext;
+import games.pixscape.studio.service.StudioEditingModeService;
+import games.pixscape.studio.service.property.EntityPropertyService.Field;
+import games.pixscape.studio.service.tiled.TiledAllocatorService;
+import org.junit.After;
+import org.junit.Before;
 import org.junit.AfterClass;
 import org.junit.Assert;
 import org.junit.BeforeClass;
 import org.junit.Test;
 
 public class TransformFieldFactoryTest {
+
+    private final World world = new World(new WorldConfiguration());
+    private final SceneEditorContext context = new SceneEditorContext("scene", new StudioEditingModeService());
+    private final HistoryManager history = context.historyManager();
+    private TransformFieldFactory factory;
+    private int entityId;
+
+    @Before
+    public void attach() {
+        context.initializeWorld(world, new TiledAllocatorService(), new SceneMeta());
+        context.attached();
+        entityId = world.create();
+        context.identityRegistry().ensureStableId(entityId);
+        var target = context.entityProperties().target(entityId);
+        factory = new TransformFieldFactory(world, () -> target);
+    }
+
+    @After
+    public void detach() {
+        context.dispose();
+    }
+
+    private FloatField bind(Field key) {
+        var field = factory.field(key);
+        field.setEntityId(entityId);
+        return field;
+    }
 
     @BeforeClass
     public static void loadVisUiSkin() {
@@ -26,17 +60,11 @@ public class TransformFieldFactoryTest {
 
     @Test
     public void posXCommit_createsHistoryCommandAndSupportsUndoRedo() {
-        World world = new World(new WorldConfiguration());
-        HistoryManager history = new HistoryManager(16);
-        int entityId = world.create();
-        history.historyIds().ensureForEntity(entityId);
-
         TransformComponent t = world.getMapper(TransformComponent.class).create(entityId);
         t.x = 3f;
         t.originX = 0f;
 
-        TransformFieldFactory factory = new TransformFieldFactory(world, history);
-        FloatField field = factory.posX(entityId);
+        FloatField field = bind(Field.X);
 
         field.setText("12");
         field.commit();
@@ -53,18 +81,12 @@ public class TransformFieldFactoryTest {
 
     @Test
     public void spriteVisiblePosition_usesXMinusOriginAndCommitWritesBackWithOriginOffset() {
-        World world = new World(new WorldConfiguration());
-        HistoryManager history = new HistoryManager(16);
-        int entityId = world.create();
-        history.historyIds().ensureForEntity(entityId);
-
         TransformComponent t = world.getMapper(TransformComponent.class).create(entityId);
         t.x = 20f;
         t.originX = 5f;
         world.getMapper(AssetRefComponent.class).create(entityId);
 
-        TransformFieldFactory factory = new TransformFieldFactory(world, history);
-        FloatField field = factory.posX(entityId);
+        FloatField field = bind(Field.X);
 
         Assert.assertEquals("15", field.getText());
 
@@ -77,10 +99,6 @@ public class TransformFieldFactoryTest {
 
     @Test
     public void gameObjectPositionFieldKeepsAuthoredBottomLeftWhenOriginIsCentered() {
-        World world = new World(new WorldConfiguration());
-        HistoryManager history = new HistoryManager(16);
-        int entityId = world.create();
-        history.historyIds().ensureForEntity(entityId);
         TransformComponent transform = world.getMapper(TransformComponent.class)
                 .create(entityId);
         transform.x = 20f;
@@ -88,7 +106,7 @@ public class TransformFieldFactoryTest {
         transform.scaleX = transform.scaleY = 1f;
         world.getMapper(GameObjectComponent.class).create(entityId);
 
-        FloatField field = new TransformFieldFactory(world, history).posX(entityId);
+        FloatField field = bind(Field.X);
 
         Assert.assertEquals("20", field.getText());
         field.setText("8");
@@ -99,11 +117,6 @@ public class TransformFieldFactoryTest {
 
     @Test
     public void originAndScaleAndRotation_commitsThroughHistoryAndSkipsNoop() {
-        World world = new World(new WorldConfiguration());
-        HistoryManager history = new HistoryManager(32);
-        int entityId = world.create();
-        history.historyIds().ensureForEntity(entityId);
-
         TransformComponent t = world.getMapper(TransformComponent.class).create(entityId);
         t.rotationRad = 0f;
         t.scaleX = 1f;
@@ -111,22 +124,21 @@ public class TransformFieldFactoryTest {
         t.originX = 2f;
         t.originY = 3f;
 
-        TransformFieldFactory factory = new TransformFieldFactory(world, history);
         int cursorBefore = history.getCursor();
 
-        FloatField rotationField = factory.rotation(entityId);
+        FloatField rotationField = bind(Field.ROTATION);
         rotationField.setText("90");
         rotationField.commit();
 
-        FloatField scaleXField = factory.scaleX(entityId);
+        FloatField scaleXField = bind(Field.SCALE_X);
         scaleXField.setText("-2");
         scaleXField.commit();
 
-        FloatField originYField = factory.originY(entityId);
+        FloatField originYField = bind(Field.ORIGIN_Y);
         originYField.setText("7");
         originYField.commit();
 
-        FloatField noop = factory.scaleY(entityId);
+        FloatField noop = bind(Field.SCALE_Y);
         noop.setText("1");
         noop.commit();
 

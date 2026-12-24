@@ -15,7 +15,6 @@ import games.pixscape.runtime.render.GeometryDirty;
 import games.pixscape.studio.component.EntityMetaComponent;
 import games.pixscape.studio.event.EventFlow;
 import games.pixscape.studio.helper.MetaTagsHelper;
-import games.pixscape.studio.history.commands.ChangeEntityNameCommand;
 import games.pixscape.studio.history.commands.EditLightingCommand;
 import games.pixscape.studio.history.commands.TransformOp;
 import games.pixscape.studio.model.EntityKind;
@@ -52,6 +51,7 @@ public final class ConeLightProperties extends VisTable {
     private final VisLabel tagsLabel = new VisLabel("");
     private final CustomPropertiesEditorRow customPropertiesRow;
 
+    private final EntityPropertyBinding properties;
     private final SimpleTextField entityName = new SimpleTextField();
     private final VisTextButton editTagsBtn;
 
@@ -92,6 +92,7 @@ public final class ConeLightProperties extends VisTable {
         super(true);
         buttonPicker.setColor(CommonLayout.BUTTON_COLOR);
         this.ctx = ctx;
+        properties = new EntityPropertyBinding(ctx.document.entityProperties(), entityName);
         lightingPanel = new LightingPanel(ctx, true);
 
         mVisibility = ctx.world.getMapper(VisibilityComponent.class);
@@ -109,15 +110,6 @@ public final class ConeLightProperties extends VisTable {
             }
         });
         customPropertiesRow = new CustomPropertiesEditorRow(ctx.world, ctx.history, ctx.sourceTag, ctx.markCurrentSceneSaveRequired);
-
-        entityName.bind(
-                () -> {
-                    if (currentEntityId < 0) return "";
-                    PixscapeIdentityComponent identity = ctx.mIdentity.getSafe(currentEntityId, null);
-                    return (identity != null && identity.name != null) ? identity.name : "";
-                },
-                this::applyEntityName
-        );
 
         visibleCheckBox = new VisCheckBox("Visible");
         visibleBinder = new UiBinders.CheckBoxBinder(
@@ -335,7 +327,7 @@ public final class ConeLightProperties extends VisTable {
         EntityMetaComponent meta = ctx.mMeta.getSafe(entityId, null);
         EntityKind kind = (meta != null && meta.kind != null) ? meta.kind : EntityKind.UNKNOWN;
         typeLabelValue.setText(kind.name());
-        entityName.refresh();
+        properties.bind(entityId);
         EntityIndexComponent entityIndex = mEntityIndex.getSafe(entityId, null);
 
         int zIndex = (entityIndex != null) ? entityIndex.getZIndex() : 0;
@@ -556,28 +548,6 @@ public final class ConeLightProperties extends VisTable {
         }
     }
 
-    private void applyEntityName(String newName) {
-        if (currentEntityId < 0 || !ctx.world.getEntityManager().isActive(currentEntityId)) return;
-
-        PixscapeIdentityComponent identity = ctx.mIdentity.getSafe(currentEntityId, null);
-        String before = (identity != null && identity.name != null) ? identity.name : "";
-        String after = newName != null ? newName : "";
-        if (before.equals(after)) return;
-
-        long historyId = ctx.history.historyIds().ensureForEntity(currentEntityId);
-        ChangeEntityNameCommand command = new ChangeEntityNameCommand(
-                ctx.world,
-                ctx.history.historyIds(),
-                historyId,
-                before,
-                after,
-                ctx.sourceTag
-        );
-
-        if (!command.isNoop()) {
-            ctx.history.execute(command);
-        }
-    }
     /** Releases the color picker owned by this scene editor. */
     public void dispose() {
         picker.remove();

@@ -13,7 +13,6 @@ import games.pixscape.studio.component.EntityMetaComponent;
 import games.pixscape.studio.configuration.SceneMeta;
 import games.pixscape.studio.event.EventFlow;
 import games.pixscape.studio.helper.MetaTagsHelper;
-import games.pixscape.studio.history.commands.ChangeEntityNameCommand;
 import games.pixscape.studio.history.commands.TransformOp;
 import games.pixscape.studio.history.commands.AddPhysicsBodyCommand;
 import games.pixscape.studio.history.commands.EditRenderRepeatCommand;
@@ -33,13 +32,14 @@ import java.util.List;
 import java.util.function.IntConsumer;
 import java.util.function.Supplier;
 
+import static games.pixscape.studio.service.property.EntityPropertyService.VISIBLE;
+
 public class EntityProperties extends VisTable {
 
     static final String ENTITY_ID_LABEL = "ID:";
     static final String ENTITY_ID_TOOLTIP = "Persistent ID of this entity.\n"
             + "This is not an Asset ID or an ECS entity ID.";
 
-    private final ComponentMapper<VisibilityComponent> mV;
     private final ComponentMapper<EntityIndexComponent> mEntityIndex;
 
     private final VisLabel entityIdValueLabel = new VisLabel();
@@ -51,6 +51,7 @@ public class EntityProperties extends VisTable {
     private final VisLabel tagsLabel = new VisLabel("");
     private final CustomPropertiesEditorRow customPropertiesRow;
 
+    private final EntityPropertyBinding properties;
     private final SimpleTextField entityName = new SimpleTextField();
     private final VisTextButton editTagsBtn;
 
@@ -95,8 +96,8 @@ public class EntityProperties extends VisTable {
                             IntConsumer onTextureBound) {
         super(true);
         this.ctx = ctx;
+        properties = new EntityPropertyBinding(ctx.document.entityProperties(), entityName);
 
-        mV = ctx.world.getMapper(VisibilityComponent.class);
         mEntityIndex = ctx.world.getMapper(EntityIndexComponent.class);
 
         editTagsBtn = new VisTextButton("Edit tags…");
@@ -112,16 +113,9 @@ public class EntityProperties extends VisTable {
         visibleCheckBox = new VisCheckBox("Visible");
         visibleBinder = new UiBinders.CheckBoxBinder(
                 ctx.world, visibleCheckBox,
-                mV::has,
-                (int e) -> mV.get(e).isVisible(),
-                (Integer e, Boolean v) -> {
-                    if (e == null) return;
-                    var c = mV.getSafe(e, null);
-                    if (c != null && c.visible != v) {
-                        c.visible = v;
-                    }
-                }
-        );
+                e -> properties.target().matches(ctx.world, e) && properties.target().describe(VISIBLE).editable(),
+                e -> properties.target().describe(VISIBLE).value(),
+                (e, value) -> applyVisibility(value));
 
         transformPanel = new TransformPanel(ctx);
         texturePanel = new TexturePanel(ctx, visualResolver, images, onTextureBound);
@@ -132,15 +126,6 @@ public class EntityProperties extends VisTable {
         repeatablePanel = new RepeatablePanel(ctx);
         spatialPanel = new SpatialActorPanel(ctx);
         bodyPanel = new BodyPanel(ctx, true);
-
-        entityName.bind(
-                () -> {
-                    if (currentEntityId < 0) return "";
-                    PixscapeIdentityComponent identity = ctx.mIdentity.getSafe(currentEntityId, null);
-                    return (identity != null && identity.name != null) ? identity.name : "";
-                },
-                this::applyEntityName
-        );
 
         transformSection = new ToggleSection("Transform", transformPanel);
         CollapsibleWidget tiledGridContent = new CollapsibleWidget();
@@ -188,9 +173,10 @@ public class EntityProperties extends VisTable {
             if (evt.entityId() != currentEntityId) return;
             onFieldsChanged(evt.op());
         });
-        EventFlow.i().subscribe(EventFlow.EntityNameChanged.class, evt -> {
-            if (evt.entityId() != currentEntityId) return;
-            entityName.refresh();
+        EventFlow.i().subscribe(EventFlow.EntityVisibilityChanged.class, evt -> {
+            if (evt.entityId() == currentEntityId) {
+                visibleBinder.refresh();
+            }
         });
         EventFlow.i().subscribe(EventFlow.ShaderListChanged.class, evt -> materialPanel.refreshShaderList());
         EventFlow.i().subscribe(EventFlow.ScenePhysicsEnabledChanged.class, evt -> {
@@ -308,7 +294,7 @@ public class EntityProperties extends VisTable {
 
         typeLabelValue.setText(ctx.iconResolver.displayNameForEntity(entityId));
 
-        entityName.refresh();
+        properties.bind(entityId);
 
         EntityIndexComponent entityIndex = mEntityIndex.getSafe(entityId, null);
         boolean member = ctx.world.getMapper(GameObjectMemberComponent.class).has(entityId);
@@ -321,14 +307,14 @@ public class EntityProperties extends VisTable {
         if (member) {
             zIndexValueLabel.setText("Local: " + (entityIndex != null ? entityIndex.zIndex : 0));
         }
-        visibleCheckBox.setVisible(mV.has(entityId));
+        visibleCheckBox.setVisible(properties.target().describe(VISIBLE).editable());
         String sourceAssetId = gameObject != null ? gameObject.sourceAssetId : null;
         sourceAssetValue.setText(sourceAssetId == null || sourceAssetId.isBlank()
                 ? "Scene-only" : sourceAssetId);
 
         visibleBinder.setEntityId(entityId);
 
-        transformPanel.setEntityId(entityId);
+        transformPanel.setEntityId(entityId, properties.target());
         texturePanel.setEntityId(entityId);
         refreshTransformTitle();
         materialPanel.setEntityId(entityId);
@@ -614,26 +600,10 @@ public class EntityProperties extends VisTable {
         transformPanel.onFieldsChanged(op);
     }
 
-    private void applyEntityName(String newName) {
-        if (currentEntityId < 0 || !ctx.world.getEntityManager().isActive(currentEntityId)) return;
 
-        PixscapeIdentityComponent identity = ctx.mIdentity.getSafe(currentEntityId, null);
-        String before = (identity != null && identity.name != null) ? identity.name : "";
-        String after = newName != null ? newName : "";
-        if (before.equals(after)) return;
-
-        long historyId = ctx.history.historyIds().ensureForEntity(currentEntityId);
-        ChangeEntityNameCommand command = new ChangeEntityNameCommand(
-                ctx.world,
-                ctx.history.historyIds(),
-                historyId,
-                before,
-                after,
-                ctx.sourceTag
-        );
-        if (!command.isNoop()) {
-            ctx.history.execute(command);
-        }
+    private void applyVisibility(boolean value) {
+        properties.target().write(VISIBLE, value);
+        visibleBinder.refresh();
     }
 
     public void dispose() {

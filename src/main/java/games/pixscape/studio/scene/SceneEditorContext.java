@@ -14,6 +14,7 @@ import games.pixscape.studio.service.StudioEditingMode;
 import games.pixscape.studio.service.StudioEditingModeService;
 import games.pixscape.studio.service.physics.PhysicsSelectionReconciler;
 import games.pixscape.studio.service.physics.PhysicsSelectionService;
+import games.pixscape.studio.service.property.EntityPropertyService;
 import games.pixscape.studio.service.spatial.SpatialBlockSelectionService;
 import games.pixscape.studio.service.spatial.SpatialTileSelectionService;
 import games.pixscape.studio.service.tiled.TiledAllocatorService;
@@ -30,6 +31,7 @@ public final class SceneEditorContext implements Disposable {
     public static final int DEFAULT_HISTORY_CAPACITY = 1024;
 
     private final IntArray pendingGraphVisuals = new IntArray(false, 16);
+    private final EntityPropertyService entityProperties = new EntityPropertyService(this);
     private boolean graphRefreshPending;
 
     /** Graph creation and removal settle at the next ECS step of this document. */
@@ -241,6 +243,11 @@ public final class SceneEditorContext implements Disposable {
     public SceneMeta sceneMeta() {
         ensureInitialized();
         return sceneMeta;
+    }
+
+    public EntityPropertyService entityProperties() {
+        ensureInitialized();
+        return entityProperties;
     }
 
     public HistoryManager historyManager() {

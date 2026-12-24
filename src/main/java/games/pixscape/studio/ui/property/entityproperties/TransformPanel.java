@@ -1,16 +1,13 @@
 package games.pixscape.studio.ui.property.entityproperties;
 
-import games.pixscape.runtime.tiled.TiledEntityRole;
-
 import com.badlogic.gdx.scenes.scene2d.Actor;
 import com.badlogic.gdx.scenes.scene2d.ui.Cell;
 import com.kotcrab.vis.ui.widget.CollapsibleWidget;
 import com.kotcrab.vis.ui.widget.VisLabel;
 import com.kotcrab.vis.ui.widget.VisTable;
-import games.pixscape.runtime.component.DimensionsComponent;
-import games.pixscape.runtime.component.GameObjectComponent;
-import games.pixscape.runtime.component.ParticleEmitterComponent;
 import games.pixscape.studio.history.commands.TransformOp;
+import games.pixscape.studio.service.property.EntityPropertyService.Field;
+import games.pixscape.studio.service.property.EntityPropertyService.Target;
 import games.pixscape.studio.ui.config.CommonLayout;
 import games.pixscape.studio.ui.widget.FloatField;
 import games.pixscape.studio.ui.widget.TransformFieldFactory;
@@ -50,7 +47,7 @@ public class TransformPanel extends CollapsibleWidget {
     private final Cell<VisTable> widthCell;
     private final Cell<VisTable> heightCell;
 
-    private int entityId = -1;
+    private Target target;
 
     public TransformPanel(EntityPropertiesContext ctx) {
         super();
@@ -59,20 +56,18 @@ public class TransformPanel extends CollapsibleWidget {
         setTable(root);
         root.defaults().top().left().pad(5);
 
-        TransformFieldFactory factory = new TransformFieldFactory(ctx.world, ctx.history);
+        TransformFieldFactory factory = new TransformFieldFactory(ctx.world, () -> target);
 
         objectWidth = objectSizeField(true);
         objectHeight = objectSizeField(false);
-        xField = factory.posX();
-        yField = factory.posY();
-        originxField = factory.originX();
-        originyField = factory.originY();
-        rotationField = factory.rotation();
-        scalexField = factory.scaleX();
-        scalexField.setDisplayDecimals(2);
-        scaleyField = factory.scaleY();
-        scaleyField.setDisplayDecimals(2);
-        uniformScaleField = factory.uniformPositiveScale();
+        xField = factory.field(Field.X);
+        yField = factory.field(Field.Y);
+        originxField = factory.field(Field.ORIGIN_X);
+        originyField = factory.field(Field.ORIGIN_Y);
+        rotationField = factory.field(Field.ROTATION);
+        scalexField = factory.field(Field.SCALE_X);
+        scaleyField = factory.field(Field.SCALE_Y);
+        uniformScaleField = factory.field(Field.SCALE);
 
         root.add(row("X:", xField)).left().row();
         root.add(row("Y:", yField)).left().row();
@@ -106,8 +101,8 @@ public class TransformPanel extends CollapsibleWidget {
         root.row();
     }
 
-    public void setEntityId(int entityId) {
-        this.entityId = entityId;
+    void setEntityId(int entityId, Target target) {
+        this.target = target;
 
         objectWidth.setEntityId(entityId);
         objectHeight.setEntityId(entityId);
@@ -129,38 +124,25 @@ public class TransformPanel extends CollapsibleWidget {
         scaleyField.setEntityId(entityId);
         uniformScaleField.setEntityId(entityId);
 
-        boolean particle = entityId >= 0
-                && ctx.world.getMapper(ParticleEmitterComponent.class).has(entityId);
-        boolean gameObject = entityId >= 0
-                && ctx.world.getMapper(GameObjectComponent.class).has(entityId);
-        boolean tiledMap = TiledEntityRole.of(ctx.world, entityId).translationOnly();
-        setApplicable(originXCell, originXRow, !particle && !gameObject && !tiledMap);
-        setApplicable(originYCell, originYRow, !particle && !gameObject && !tiledMap);
-        setApplicable(rotationCell, rotationRow, !particle && !tiledMap);
-        setApplicable(scaleXCell, scaleXRow, !particle && !gameObject && !tiledMap);
-        setApplicable(scaleYCell, scaleYRow, !particle && !gameObject && !tiledMap);
-        setApplicable(uniformScaleCell, uniformScaleRow, gameObject && !tiledMap);
-        uniformScaleField.setDisabled(gameObject
-                && games.pixscape.studio.history.commands.GameObjectHierarchyCommandSupport
-                .isPhysicsAncestorScaleLocked(ctx.world, entityId));
-        setApplicable(widthCell, widthRow, !particle && !gameObject && !tiledMap);
-        setApplicable(heightCell, heightRow, !particle && !gameObject && !tiledMap);
+        setApplicable(originXCell, originXRow, target.describe(Field.ORIGIN_X).applicable());
+        setApplicable(originYCell, originYRow, target.describe(Field.ORIGIN_Y).applicable());
+        setApplicable(rotationCell, rotationRow, target.describe(Field.ROTATION).applicable());
+        setApplicable(scaleXCell, scaleXRow, target.describe(Field.SCALE_X).applicable());
+        setApplicable(scaleYCell, scaleYRow, target.describe(Field.SCALE_Y).applicable());
+        var scale = target.describe(Field.SCALE);
+        setApplicable(uniformScaleCell, uniformScaleRow, scale.applicable());
+        uniformScaleField.setDisabled(!scale.editable());
+        setApplicable(widthCell, widthRow, objectRectangle || target.describe(Field.WIDTH).applicable());
+        setApplicable(heightCell, heightRow, objectRectangle || target.describe(Field.HEIGHT).applicable());
         root.invalidateHierarchy();
+        refreshDimensions();
+    }
 
-        if (entityId < 0) {
-            widthLabel.setText("");
-            heightLabel.setText("");
-            return;
-        }
-
-        DimensionsComponent c = ctx.mDimensions.getSafe(entityId, null);
-        if (c != null) {
-            widthLabel.setText(String.valueOf(c.width));
-            heightLabel.setText(String.valueOf(c.height));
-        } else {
-            widthLabel.setText("");
-            heightLabel.setText("");
-        }
+    private void refreshDimensions() {
+        Float width = target.describe(Field.WIDTH).value();
+        Float height = target.describe(Field.HEIGHT).value();
+        widthLabel.setText(width == null ? "" : width.toString());
+        heightLabel.setText(height == null ? "" : height.toString());
     }
 
     private FloatField objectSizeField(boolean width) {
@@ -201,12 +183,7 @@ public class TransformPanel extends CollapsibleWidget {
     public void onFieldsChanged(TransformOp op) {
         objectWidth.refreshFromModel();
         objectHeight.refreshFromModel();
-        if (entityId >= 0 && ctx.mDimensions.has(entityId)) {
-            widthLabel.setText(String.valueOf(ctx.mDimensions.get(entityId).width));
-            heightLabel.setText(String.valueOf(ctx.mDimensions.get(entityId).height));
-        }
-        xField.refreshFromModel();
-        yField.refreshFromModel();
+        refreshDimensions();
         switch (op) {
             case MOVE -> {
                 xField.refreshFromModel();
@@ -216,14 +193,13 @@ public class TransformPanel extends CollapsibleWidget {
                 scalexField.refreshFromModel();
                 scaleyField.refreshFromModel();
                 uniformScaleField.refreshFromModel();
+                uniformScaleField.setDisabled(!target.describe(Field.SCALE).editable());
             }
             case ROTATE -> rotationField.refreshFromModel();
             case ORIGIN -> {
                 originxField.refreshFromModel();
                 originyField.refreshFromModel();
 
-                // En mode "sprite position = x - origin", changer l'origin
-                // change aussi l'affichage de X/Y.
                 xField.refreshFromModel();
                 yField.refreshFromModel();
             }

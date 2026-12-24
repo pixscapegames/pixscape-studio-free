@@ -35,6 +35,56 @@ public class EntityActionsInspectorTest {
     private static com.badlogic.gdx.graphics.GL20 originalGl;
 
     @Test
+    public void inspectorAndServiceRestoreTheSavedCursorWithoutBinderFeedback() throws Exception {
+        for (boolean inspector : new boolean[]{true, false}) {
+            try (Harness h = new Harness()) {
+                int id = h.sprite();
+                var pose = h.world.getMapper(TransformComponent.class).get(id);
+                pose.originX = 7;
+                pose.originY = 19;
+                pose.x = 50;
+                pose.y = 90;
+                h.identities.setName(id, "Start");
+                h.select(id);
+                h.history.markSaved();
+                var target = h.document.entityProperties().target(id);
+                var name = field(h.panel, "entityName", games.pixscape.studio.ui.widget.SimpleTextField.class);
+                var visible = field(h.panel, "visibleCheckBox", VisCheckBox.class);
+                var transform = field(h.panel, "transformPanel", TransformPanel.class);
+                var x = field(transform, "xField", games.pixscape.studio.ui.widget.FloatField.class);
+                if (inspector) {
+                    name.setText("Beacon");
+                    name.commit();
+                    visible.toggle();
+                    x.setText("12");
+                    x.commit();
+                } else {
+                    target.write(games.pixscape.studio.service.property.EntityPropertyService.NAME, "Beacon");
+                    target.write(games.pixscape.studio.service.property.EntityPropertyService.VISIBLE, false);
+                    target.write(games.pixscape.studio.service.property.EntityPropertyService.Field.X, 12f);
+                }
+                for (int step = 0; step <= 6; step++) {
+                    if (step > 0 && step <= 3) {
+                        h.history.undo();
+                    } else if (step > 3) {
+                        h.history.redo();
+                    }
+                    games.pixscape.studio.event.EventFlow.i().flush();
+                    int cursor = Math.abs(step - 3);
+                    assertEquals(cursor, h.history.getCursor());
+                    assertEquals(3L + step, h.history.getMutationRevision());
+                    assertEquals(cursor != 0, h.history.isDirty());
+                    assertEquals(cursor == 0 ? "Start" : "Beacon", name.getText());
+                    assertEquals(cursor < 2, visible.isChecked());
+                    assertEquals(cursor == 3 ? "12" : "43", x.getText());
+                    assertEquals(cursor == 3 ? 19f : 50f, pose.x, 0);
+                    assertEquals(90f, pose.y, 0);
+                }
+            }
+        }
+    }
+
+    @Test
     public void lightingSelectionIsPassiveAndOneSurfaceCommandRestoresAllSpriteData() throws Exception {
         try (Harness h = new Harness()) {
             h.meta.lightingEnabled = true;
@@ -841,8 +891,9 @@ public class EntityActionsInspectorTest {
                 new games.pixscape.runtime.system.DirtyTrackerSystem(32),
                 new games.pixscape.runtime.system.GameObjectHierarchySystem(),
                 new games.pixscape.runtime.system.GameObjectCompositionSystem(null)).build());
-        final HistoryManager history = new HistoryManager(20);
-        final IdentityRegistry identities = new IdentityRegistry();
+        final games.pixscape.studio.scene.SceneEditorContext document;
+        final HistoryManager history;
+        final IdentityRegistry identities;
         final EntityProperties panel;
         final SelectionService selection;
         final SceneMeta meta = new SceneMeta();
@@ -855,18 +906,23 @@ public class EntityActionsInspectorTest {
         Harness(games.pixscape.studio.document.EditorDocumentType type) throws Exception {
             globals = new games.pixscape.studio.service.StudioGlTestScope();
             meta.physicsEnabled = true;
-            identities.bind(world, meta);
-            LayerService layers = new LayerService(world, null, history.historyIds(), identities, type);
+            document = new games.pixscape.studio.scene.SceneEditorContext("test",
+                    new games.pixscape.studio.service.StudioEditingModeService(), type);
+            selection = document.initializeWorld(world, new games.pixscape.studio.service.tiled.TiledAllocatorService(), meta);
+            document.attached();
+            identities = document.identityRegistry();
+            history = document.historyManager();
+            LayerService layers = document.layerService();
             layer = world.create();
             world.getMapper(LayerComponent.class).create(layer).layerIndex = 0;
             world.getMapper(games.pixscape.studio.component.LayerMetaComponent.class).create(layer).name = "Layer";
             AssetMetaDatabase assets = new AssetMetaDatabase();
-            selection = new SelectionService(world, layers);
             EntityPropertiesContext context = new EntityPropertiesContext(world, history,
                     new PhysicsSelectionService(), new PhysicsService(world, null, meta), layers,
                     new AtlasStudioService(null), selection, identities, new IconResolver(world), () -> { },
                     assets::findById, ignored -> { }, Array::new,
                     0, meta);
+            context.document = document;
             var resolver = new StudioAssetVisualResolver(new games.pixscape.runtime.service.AtlasRuntimeService(),
                     assets::findById, StudioAssetVisualResolver.projectStandaloneAccess());
             panel = new EntityProperties(context, resolver, Array::new, ignored -> { });
@@ -904,8 +960,7 @@ public class EntityActionsInspectorTest {
         @Override
         public void close() throws Exception {
             panel.dispose();
-            identities.bind(null, null);
-            world.dispose();
+            document.dispose();
             globals.close();
         }
     }

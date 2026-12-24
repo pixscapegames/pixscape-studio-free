@@ -3,6 +3,7 @@ package games.pixscape.studio.history.commands;
 import com.artemis.ComponentMapper;
 import com.artemis.World;
 import games.pixscape.runtime.component.PixscapeIdentityComponent;
+import games.pixscape.runtime.service.IdentityRegistry;
 import games.pixscape.studio.event.EventFlow;
 import games.pixscape.studio.history.HistoryIdRegistry;
 import games.pixscape.studio.history.HistoryManager.SupportsNoop;
@@ -61,6 +62,11 @@ public final class ChangeEntityNameCommand implements Command, SupportsNoop {
 
         ComponentMapper<PixscapeIdentityComponent> mapper = world.getMapper(PixscapeIdentityComponent.class);
         PixscapeIdentityComponent identity = mapper.has(entityId) ? mapper.get(entityId) : mapper.create(entityId);
+        var registry = IdentityRegistry.boundTo(world);
+        if (registry != null) {
+            // Index by the Runtime's normalized key, keeping the exact authored text below.
+            registry.setName(entityId, value);
+        }
         identity.name = value;
 
         EventFlow.i().publish(new EventFlow.EntityNameChanged(entityId, value, sourceTag));
