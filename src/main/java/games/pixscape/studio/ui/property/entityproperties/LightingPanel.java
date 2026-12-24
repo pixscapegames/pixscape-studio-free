@@ -15,6 +15,8 @@ import games.pixscape.runtime.system.DirtyTrackerSystem;
 import games.pixscape.runtime.system.GameObjectCompositionSystem;
 import games.pixscape.studio.history.commands.EditLightingSurfaceCommand;
 import games.pixscape.studio.service.spatial.SpatialActorAdmission;
+import games.pixscape.studio.service.property.EntityPropertyService.Target;
+import games.pixscape.studio.service.property.LightProperty;
 import games.pixscape.studio.history.commands.EditLightingCommand;
 import games.pixscape.studio.history.commands.EditLightingCommand.Property;
 import games.pixscape.studio.ui.config.CommonLayout;
@@ -32,7 +34,8 @@ public final class LightingPanel extends VisTable {
     private final EntityPropertiesContext ctx;
     private int entity = -1;
     private boolean refresh;
-    private final Array<FloatField> fields = new Array<>();
+    private Target source;
+    private FloatField height;
     private final Array<VisCheckBox> checks = new Array<>();
     private final Array<Property> checkProperties = new Array<>();
     private SimpleSelectBox<String> quality;
@@ -63,16 +66,23 @@ public final class LightingPanel extends VisTable {
                     enabled -> ctx.atlasStudioService.prepareSceneNormalMaps(ctx.sceneMeta, enabled), ctx.markCurrentSceneSaveRequired);
             add(normalMaps).colspan(2).left().row();
             add(new games.pixscape.studio.ui.widget.SceneForwardRenderingCheckBox(ctx.world, ctx.sceneMeta, ctx.history)).colspan(2).left().row();
-            field("Source height:", Property.HEIGHT);
+            height = LightControls.sourceField(ctx, () -> source, LightProperty.HEIGHT, 3);
+            height.setName("light-source-height");
+            add(new VisLabel("Source height:")).width(120);
+            add(height).width(120).left().row();
             quality = new SimpleSelectBox<>();
             quality.setName("light-shadow-quality");
-            quality.setItems("None", "Hard", "PCF");
-            quality.bind(() -> new String[]{"None", "Hard", "PCF"}[(int) read(Property.QUALITY)], v -> edit(Property.QUALITY, v.equals("Hard") ? 1 : v.equals("PCF") ? 2 : 0));
+            String[] modes = {"None", "Hard", "PCF"};
+            quality.setItems(modes);
+            quality.bind(() -> modes[(int) readSource(LightProperty.QUALITY, 1)],
+                    value -> source.write(LightProperty.QUALITY, (float) quality.getSelectedIndex()));
             add(new VisLabel("Shadows:")).width(120);
             add(quality).width(120).left().row();
             resolution = new SimpleSelectBox<>();
             resolution.setItems(256, 512, 1024);
-            resolution.bind(() -> (int) read(Property.RESOLUTION), v -> edit(Property.RESOLUTION, v));
+            resolution.setName("light-shadow-resolution");
+            resolution.bind(() -> (int) readSource(LightProperty.RESOLUTION, 512),
+                    value -> source.write(LightProperty.RESOLUTION, value.floatValue()));
             add(new VisLabel("Resolution:")).width(120);
             add(resolution).width(120).left().row();
         } else {
@@ -210,11 +220,12 @@ public final class LightingPanel extends VisTable {
     }
 
     private float read(Property p) {
-        return entity < 0 ? defaultValue(p) : EditLightingCommand.read(ctx.world, entity, p);
+        return entity < 0 ? 0 : EditLightingCommand.read(ctx.world, entity, p);
     }
 
-    private static float defaultValue(Property p) {
-        return p == Property.QUALITY ? 1 : p == Property.RESOLUTION ? 512 : p == Property.HEIGHT ? 128 : 0;
+    private float readSource(LightProperty key, float fallback) {
+        Float value = source == null ? null : source.describe(key).value();
+        return value == null ? fallback : value;
     }
 
     private void edit(Property p, float value) {
@@ -223,19 +234,6 @@ public final class LightingPanel extends VisTable {
         EditLightingCommand command = new EditLightingCommand(ctx.world, ctx.history.historyIds(), entity, p, value);
         if (!command.isNoop()) ctx.history.execute(command);
         if (p == Property.CAST) refreshCasterFields();
-    }
-
-    private void field(String label, Property p) {
-        field(this, label, p);
-    }
-
-    private void field(VisTable target, String label, Property p) {
-        FloatField f = new FloatField(ctx.world, e -> EditLightingCommand.read(ctx.world, e, p), e -> e >= 0 && ctx.world.getEntityManager().isActive(e)).setDisplayDecimals(3);
-        if (p == Property.HEIGHT) f.setName("light-source-height");
-        f.setApplier((e, v) -> edit(p, v));
-        fields.add(f);
-        target.add(new VisLabel(label)).width(120);
-        target.add(f).width(120).left().row();
     }
 
     private VisCheckBox check(String label, Property p) {
@@ -320,7 +318,10 @@ public final class LightingPanel extends VisTable {
         refresh = true;
         try {
             if (normalMaps != null) normalMaps.refresh();
-            for (FloatField f : fields) f.setEntityId(e);
+            if (height != null) {
+                source = ctx.document.entityProperties().target(e);
+                height.setEntityId(e);
+            }
             if (surface != null) {
                 revision = ctx.history.getMutationRevision();
                 refreshSurface();

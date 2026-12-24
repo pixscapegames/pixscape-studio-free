@@ -42,9 +42,17 @@ public final class HistoryManager {
     private boolean confirmedLegacyCreation;
 
     public boolean requiresLegacyCreation(int additional) {
-        return !confirmedLegacyCreation && lightingScene != null && lightingScene.lightingEnabled
-                && lightingScene.forwardLighting && additional > 0
-                && historyIds.activeLightCount(lightingWorld) + additional > 1;
+        return !confirmedLegacyCreation && exceedsForwardLimit(lightingWorld, lightingScene, additional);
+    }
+
+    public boolean exceedsForwardLimit(com.artemis.World world,
+                                       games.pixscape.studio.configuration.SceneMeta scene, int additional) {
+        if (scene == null || !scene.lightingEnabled || !scene.forwardLighting || additional <= 0) {
+            return false;
+        }
+        // Include pending commands as well as loaded lights without an assigned history identity.
+        return historyIds.activeLightCount(world) + additional > 1
+                || games.pixscape.runtime.render.lighting.ActiveLights.count(world) + additional > 1;
     }
 
     /** Used after a single prompt that explicitly includes switching to Legacy. */
@@ -241,8 +249,8 @@ public final class HistoryManager {
             confirmedLegacyCreation = false;
             c = withLegacySwitch(c);
         }
-        if (lightingScene != null && lightingScene.lightingEnabled && lightingScene.forwardLighting && !c.selectsLegacyBeforeLights() && c.additionalActiveLights() > 0
-                && historyIds.activeLightCount(lightingWorld) + c.additionalActiveLights() > 1) {
+        if (lightingScene != null && lightingScene.lightingEnabled && lightingScene.forwardLighting
+                && !c.selectsLegacyBeforeLights() && requiresLegacyCreation(c.additionalActiveLights())) {
             if (confirmLegacy == null)
                 throw new IllegalStateException("Forward rendering supports at most one active light. Switch to Legacy to activate another light.");
             long revision = mutationRevision;

@@ -31,14 +31,13 @@ final class LightMutationSupport {
 
         boolean hasLight = false;
         boolean editedConeRotation = false;
-        float clampedRadius = EditLightRadiusCommand.clamp(radius);
 
         if (point != null) {
-            point.radius = clampedRadius;
+            point.radius = radius;
             hasLight = true;
         }
         if (cone != null) {
-            cone.radius = clampedRadius;
+            cone.radius = radius;
             hasLight = true;
             if (editRotation && transform != null) {
                 transform.rotationRad = rotationRad;
@@ -48,7 +47,7 @@ final class LightMutationSupport {
         if (!hasLight) return false;
 
         if (dim != null) {
-            float d = clampedRadius * 2f;
+            float d = radius * 2f;
             dim.width = d;
             dim.height = d;
             if (transform != null) {

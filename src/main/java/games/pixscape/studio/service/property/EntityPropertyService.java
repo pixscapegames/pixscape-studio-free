@@ -19,6 +19,8 @@ import games.pixscape.studio.helper.GeometryHelper;
 import games.pixscape.studio.history.HistoryManager;
 import games.pixscape.studio.history.commands.ChangeEntityNameCommand;
 import games.pixscape.studio.history.commands.ChangeEntityVisibilityCommand;
+import games.pixscape.studio.history.commands.ChangeLightActivationCommand;
+import games.pixscape.studio.history.commands.EditLightRadiusCommand;
 import games.pixscape.studio.history.commands.Command;
 import games.pixscape.studio.history.commands.EditTransformCommand;
 import games.pixscape.studio.history.commands.EditTransformCommand.Snapshot;
@@ -26,14 +28,20 @@ import games.pixscape.studio.history.commands.GameObjectHierarchyCommandSupport;
 import games.pixscape.studio.history.commands.TransformOp;
 import games.pixscape.studio.scene.SceneEditorContext;
 
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
-/** Synchronous, single-property edits on the owning Studio thread. No selection is required. */
+/** Synchronous, single-group edits on the owning Studio thread. No selection is required. */
 public final class EntityPropertyService {
-    public sealed interface Key<T> permits Scalar, Field {
+    public sealed interface Key<T> permits Scalar, Field, LightProperty {
         String id();
         Class<T> type();
+
+        default String group() {
+            return id();
+        }
     }
 
     private record Scalar<T>(String id, Class<T> type) implements Key<T> {
@@ -41,6 +49,9 @@ public final class EntityPropertyService {
 
     public static final Key<String> NAME = new Scalar<>("name", String.class);
     public static final Key<Boolean> VISIBLE = new Scalar<>("visible", Boolean.class);
+
+    public static final Key<Boolean> ENABLED = new Scalar<>("light.enabled", Boolean.class);
+    public static final Key<String> COLOR = new Scalar<>("light.color", String.class);
 
     public enum Field implements Key<Float> {
         X("transform.x", TransformOp.MOVE),
@@ -70,6 +81,16 @@ public final class EntityPropertyService {
             return Float.class;
         }
 
+        @Override
+        public String group() {
+            return switch (this) {
+                case X, Y -> "position";
+                case SCALE_X, SCALE_Y -> "scaleAxes";
+                case ORIGIN_X, ORIGIN_Y -> "origin";
+                default -> id;
+            };
+        }
+
         public Constraint constraint() {
             return switch (this) {
                 case WIDTH, HEIGHT -> Constraint.NONE;
@@ -81,20 +102,65 @@ public final class EntityPropertyService {
     }
 
     public static final List<Key<?>> KEYS = List.of(NAME, VISIBLE, Field.X, Field.Y, Field.ROTATION,
-            Field.SCALE_X, Field.SCALE_Y, Field.SCALE, Field.ORIGIN_X, Field.ORIGIN_Y, Field.WIDTH, Field.HEIGHT);
+            Field.SCALE_X, Field.SCALE_Y, Field.SCALE, Field.ORIGIN_X, Field.ORIGIN_Y, Field.WIDTH, Field.HEIGHT,
+            ENABLED, COLOR, LightProperty.INTENSITY, LightProperty.RADIUS, LightProperty.FALLOFF,
+            LightProperty.HEIGHT, LightProperty.QUALITY, LightProperty.RESOLUTION, LightProperty.OPENING,
+            LightProperty.INCLINATION, LightProperty.SOFTNESS);
 
     public enum Unit {
         TEXT, OWN_VISIBILITY, WORLD_PIVOT, LOCAL_PIVOT, WORLD_MINUS_ORIGIN, LOCAL_MINUS_ORIGIN,
-        LOCAL_PIXELS, EDITOR_DEGREES, RATIO
+        LOCAL_PIXELS, EDITOR_DEGREES, RATIO, SWITCH, LINEAR_RGB, MULTIPLIER, WORLD_PIXELS, EXPONENT,
+        SOURCE_Z, SHADOW_MODE, PIXELS, FULL_ANGLE_DEGREES, AZIMUTH_DEGREES, ELEVATION_DEGREES
     }
 
     public enum Constraint {
-        NONE, FINITE, POSITIVE_UNIFORM, ROTATION_DISABLING_REPEAT
+        NONE, FINITE, POSITIVE_UNIFORM, ROTATION_DISABLING_REPEAT,
+        LIGHT_ACTIVATION("Forward allows at most one enabled, visible light when scene lighting is on"),
+        RGB("#RRGGBB"), NONNEGATIVE(">= 0"), POSITIVE("> 0"),
+        RADIUS(">= " + EditLightRadiusCommand.MIN_RADIUS + " with finite diameter"),
+        OPENING("1..179"), INCLINATION("-90..90"), ZERO_TO_ONE("0..1"),
+        SHADOW_QUALITY("0=None, 1=Hard, 2=PCF"), SHADOW_RESOLUTION("256, 512, 1024");
+
+        public final String domain;
+
+        Constraint() {
+            this(null);
+        }
+
+        Constraint(String domain) {
+            this.domain = domain;
+        }
+
+        /** Interactive fields may snap to a closed boundary. Requests are always validated as submitted. */
+        public float bounded(float value) {
+            if (!Float.isFinite(value)) {
+                return value;
+            }
+            return switch (this) {
+                case NONNEGATIVE -> Math.max(0, value);
+                case RADIUS -> EditLightRadiusCommand.clamp(value);
+                case OPENING -> Math.clamp(value, 1f, 179f);
+                case INCLINATION -> Math.clamp(value, ConeLightComponent.MIN_INCLINATION_DEG,
+                        ConeLightComponent.MAX_INCLINATION_DEG);
+                case ZERO_TO_ONE -> Math.clamp(value, 0f, 1f);
+                default -> value;
+            };
+        }
+
+        boolean accepts(float value) {
+            return Float.isFinite(value) && bounded(value) == value && switch (this) {
+                case POSITIVE, POSITIVE_UNIFORM -> value > 0;
+                case RADIUS -> Float.isFinite(value * 2f);
+                case SHADOW_QUALITY -> value == 0 || value == 1 || value == 2;
+                case SHADOW_RESOLUTION -> value == 256 || value == 512 || value == 1024;
+                default -> true;
+            };
+        }
     }
 
     public enum Reason {
-        INVALID_TARGET, NOT_APPLICABLE, SPECIALIZED_CONTROL, READ_ONLY, PHYSICS_LOCKED,
-        INVALID_VALUE, INVALID_TRANSFORM, HISTORY_BUSY, NOT_APPLIED
+        INVALID_TARGET, NOT_APPLICABLE, FORWARD_LIGHT_LIMIT, READ_ONLY, PHYSICS_LOCKED,
+        INCOMPATIBLE_GROUP, INVALID_VALUE, INVALID_TRANSFORM, HISTORY_BUSY, NOT_APPLIED
     }
 
     public record Description<T>(Key<T> key, T value, Unit unit, Constraint constraint, Reason reason) {
@@ -111,12 +177,12 @@ public final class EntityPropertyService {
         APPLIED, UNCHANGED, REFUSED
     }
 
-    public record Result(Status status, Reason reason) {
-        private static final Result APPLIED = new Result(Status.APPLIED, null);
-        private static final Result UNCHANGED = new Result(Status.UNCHANGED, null);
+    public record Result(Status status, Reason reason, Key<?> invalidKey) {
+        private static final Result APPLIED = new Result(Status.APPLIED, null, null);
+        private static final Result UNCHANGED = new Result(Status.UNCHANGED, null, null);
 
-        private static Result refused(Reason reason) {
-            return new Result(Status.REFUSED, reason);
+        private static Result refused(Reason reason, Key<?> key) {
+            return new Result(Status.REFUSED, reason, key);
         }
     }
 
@@ -178,15 +244,18 @@ public final class EntityPropertyService {
                     return unavailable(key, Reason.NOT_APPLICABLE);
                 }
                 return new Description<>(key, key.type().cast(visibility.visible), Unit.OWN_VISIBILITY,
-                        Constraint.NONE, light ? Reason.SPECIALIZED_CONTROL : null);
+                        light ? Constraint.LIGHT_ACTIVATION : Constraint.NONE, null);
             }
-            if (light) {
+            if (light && key != Field.X && key != Field.Y) {
+                return LightProperty.describe(world, entity, key);
+            }
+            if (!(key instanceof Field field)) {
                 return unavailable(key, Reason.NOT_APPLICABLE);
             }
-            return describeField(world, key, (Field) key);
+            return describeField(world, key, field, light);
         }
 
-        private <T> Description<T> describeField(World world, Key<T> key, Field field) {
+        private <T> Description<T> describeField(World world, Key<T> key, Field field, boolean light) {
             var t = world.getMapper(TransformComponent.class).getSafe(entity, null);
             boolean particle = world.getMapper(ParticleEmitterComponent.class).has(entity);
             boolean group = world.getMapper(GameObjectComponent.class).has(entity);
@@ -208,7 +277,7 @@ public final class EntityPropertyService {
                 return new Description<>(key, key.type().cast(field == Field.WIDTH ? size.width : size.height),
                         Unit.LOCAL_PIXELS, Constraint.NONE, Reason.READ_ONLY);
             }
-            boolean offset = !particle && world.getMapper(AssetRefComponent.class).has(entity);
+            boolean offset = !light && !particle && world.getMapper(AssetRefComponent.class).has(entity);
             float value = switch (field) {
                 case X -> offset ? t.x - t.originX : t.x;
                 case Y -> offset ? t.y - t.originY : t.y;
@@ -234,65 +303,140 @@ public final class EntityPropertyService {
         }
 
         public <T> Result write(Key<T> key, T value) {
-            var description = describe(key);
-            if (!description.editable()) {
-                return Result.refused(description.reason());
+            return writeGroup(Collections.singletonMap(key, value));
+        }
+
+        /** Validate one group completely before constructing a command or allocating a history ID. */
+        public Result writeGroup(Map<Key<?>, ?> values) {
+            return writeGroup(values, false);
+        }
+
+        /** Only the Inspector may request the document's interactive Legacy confirmation. */
+        public Result requestActivation(Key<Boolean> key, boolean value) {
+            return writeGroup(Map.of(key, value), true);
+        }
+
+        private Result writeGroup(Map<Key<?>, ?> values, boolean interactive) {
+            if (values.isEmpty()) {
+                return Result.refused(Reason.INVALID_VALUE, null);
             }
-            if (!key.type().isInstance(value)) {
-                return Result.refused(Reason.INVALID_VALUE);
+            Key<?> first = values.keySet().iterator().next();
+            Snapshot before = null;
+            Snapshot after = null;
+            Object oldValue = null;
+            boolean transform = false;
+            boolean activation = false;
+            for (var entry : values.entrySet()) {
+                var key = entry.getKey();
+                var description = describe(key);
+                if (!description.editable()) {
+                    return Result.refused(description.reason(), key);
+                }
+                if (!first.group().equals(key.group())) {
+                    return Result.refused(Reason.INCOMPATIBLE_GROUP, key);
+                }
+                Object value = entry.getValue();
+                if (!key.type().isInstance(value)) {
+                    return Result.refused(Reason.INVALID_VALUE, key);
+                }
+                if (value instanceof Float number && !description.constraint().accepts(number)) {
+                    return Result.refused(Reason.INVALID_VALUE, key);
+                }
+                if (key == COLOR && !((String) value).matches("#[0-9a-fA-F]{6}")) {
+                    return Result.refused(Reason.INVALID_VALUE, key);
+                }
+                if (key instanceof Field field && description.unit() != Unit.AZIMUTH_DEGREES) {
+                    transform = true;
+                    float number = (Float) value;
+                    // Avoid round-tripping an unchanged axis through a lossy unit conversion.
+                    if (number == (Float) description.value()) {
+                        continue;
+                    }
+                    if (before == null) {
+                        before = Snapshot.capture(owner.world().getMapper(TransformComponent.class).get(entity));
+                        after = before;
+                    }
+                    after = edit(after, field, number, description.unit());
+                    if (after == null) {
+                        return Result.refused(Reason.INVALID_VALUE, key);
+                    }
+                } else {
+                    oldValue = description.value();
+                    activation = description.constraint() == Constraint.LIGHT_ACTIVATION;
+                }
             }
-            if (value instanceof Float number) {
-                if (!Float.isFinite(number)
-                        || (description.constraint() == Constraint.POSITIVE_UNIFORM && number <= 0)) {
-                    return Result.refused(Reason.INVALID_VALUE);
-                }
-                if (number.floatValue() == (Float) description.value()) {
-                    return Result.UNCHANGED;
-                }
-            } else if (value.equals(description.value())) {
+            Object value = values.get(first);
+            if (transform ? before == null || before.sameAs(after) : sameValue(first, value, oldValue)) {
                 return Result.UNCHANGED;
             }
             HistoryManager history = owner.historyManager();
             if (!history.isIdle()) {
-                return Result.refused(Reason.HISTORY_BUSY);
+                return Result.refused(Reason.HISTORY_BUSY, first);
             }
             var world = owner.world();
             var ids = history.historyIds();
             Command command;
-            if (key == NAME) {
+            if (first == NAME) {
                 command = new ChangeEntityNameCommand(world, ids, ids.ensureForEntity(entity),
-                        (String) description.value(), (String) value, EventFlow.tag(this));
-            } else if (key == VISIBLE) {
-                command = new ChangeEntityVisibilityCommand(world, ids, entity, (Boolean) description.value(), (Boolean) value);
-            } else {
-                Field field = (Field) key;
-                var before = Snapshot.capture(world.getMapper(TransformComponent.class).get(entity));
-                var after = edit(before, field, (Float) value, description.unit());
-                if (after == null) {
-                    return Result.refused(Reason.INVALID_VALUE);
+                        (String) oldValue, (String) value, EventFlow.tag(this));
+            } else if (activation) {
+                boolean visibility = first == VISIBLE;
+                boolean enabled = (Boolean) value;
+                if (!interactive && history.exceedsForwardLimit(world, owner.sceneMeta(),
+                        ChangeLightActivationCommand.additionalActiveLights(world, entity, visibility, enabled))) {
+                    return Result.refused(Reason.FORWARD_LIGHT_LIMIT, first);
                 }
-                if (before.sameAs(after)) {
+                command = new ChangeLightActivationCommand(world, ids, entity, visibility, enabled);
+            } else if (first == VISIBLE) {
+                command = new ChangeEntityVisibilityCommand(world, ids, entity, (Boolean) oldValue, (Boolean) value);
+            } else if (!transform) {
+                command = LightProperty.command(world, ids, entity, first, value);
+                if (command instanceof HistoryManager.SupportsNoop check && check.isNoop()) {
                     return Result.UNCHANGED;
                 }
+            } else {
                 try {
-                    var transform = new EditTransformCommand(world, ids, entity, field.op, before, after);
-                    if (transform.isNoop()) {
-                        return Result.refused(Reason.INVALID_TRANSFORM);
+                    var editCommand = new EditTransformCommand(world, ids, entity, ((Field) first).op, before, after);
+                    if (editCommand.isNoop()) {
+                        return Result.refused(Reason.INVALID_TRANSFORM, first);
                     }
-                    command = transform;
+                    command = editCommand;
                 } catch (IllegalArgumentException invalid) {
-                    return Result.refused(Reason.INVALID_TRANSFORM);
+                    return Result.refused(Reason.INVALID_TRANSFORM, first);
                 }
             }
             long revision = history.getMutationRevision();
             int cursor = history.getCursor();
             history.execute(command);
-            return history.getMutationRevision() == revision + 1 && history.getCursor() == cursor + 1
-                    && history.undoHead() == command ? Result.APPLIED : Result.refused(Reason.NOT_APPLIED);
+            if (history.getMutationRevision() != revision + 1 || history.getCursor() != cursor + 1
+                    || history.undoHead() != command) {
+                return Result.refused(Reason.NOT_APPLIED, first);
+            }
+            // Compare in native units for lossy conversions (origin offsets and angles).
+            boolean applied;
+            if (transform) {
+                applied = after.sameAs(Snapshot.capture(world.getMapper(TransformComponent.class).get(entity)));
+            } else if (first == Field.ROTATION) {
+                applied = world.getMapper(TransformComponent.class).get(entity).rotationRad
+                        == LightProperty.rotationRadians((Float) value);
+            } else {
+                applied = sameValue(first, value, describe(first).value());
+            }
+            return applied ? Result.APPLIED : Result.refused(Reason.NOT_APPLIED, first);
+        }
+
+        private static boolean sameValue(Key<?> key, Object value, Object current) {
+            if (key == COLOR) {
+                return ((String) value).equalsIgnoreCase((String) current);
+            }
+            if (value instanceof Float number && current instanceof Float old) {
+                return number.floatValue() == old.floatValue();
+            }
+            return value.equals(current);
         }
     }
 
-    private static <T> Description<T> unavailable(Key<T> key, Reason reason) {
+    static <T> Description<T> unavailable(Key<T> key, Reason reason) {
         return new Description<>(key, null, null, Constraint.NONE, reason);
     }
 

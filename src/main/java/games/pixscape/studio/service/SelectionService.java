@@ -411,8 +411,20 @@ public final class SelectionService {
      * Replaces the entity selection atomically and publishes only the final snapshot.
      */
     public void replaceSelection(IntArray entityIds, SelectionSource source) {
-        inspectedFootprintOwner = -1;
-        exitQuadEdit();
+        applySelection(acceptedSelection(entityIds, source), source);
+    }
+
+    /** Apply tree eligibility to the entire request, then notify the tree as an external selection. */
+    public boolean replaceTreeSelectionIfAllowed(IntArray entityIds) {
+        IntArray accepted = acceptedSelection(entityIds, SelectionSource.TREE);
+        if (accepted.size != entityIds.size) {
+            return false;
+        }
+        applySelection(accepted, SelectionSource.PROGRAMMATIC);
+        return true;
+    }
+
+    private IntArray acceptedSelection(IntArray entityIds, SelectionSource source) {
         IntArray accepted = new IntArray();
         IntSet unique = new IntSet();
         if (entityIds != null) {
@@ -427,12 +439,20 @@ public final class SelectionService {
             }
         }
 
+        return accepted;
+    }
+
+    private void applySelection(IntArray accepted, SelectionSource source) {
+        inspectedFootprintOwner = -1;
+        exitQuadEdit();
         selection.clear();
         firstSelectedEntityId = -1;
         for (int i = 0; i < accepted.size; i++) {
             int entityId = accepted.get(i);
             selection.add(entityId);
-            if (firstSelectedEntityId < 0) firstSelectedEntityId = entityId;
+            if (firstSelectedEntityId < 0) {
+                firstSelectedEntityId = entityId;
+            }
         }
         publish(source, accepted);
     }
@@ -566,6 +586,9 @@ public final class SelectionService {
 
     private boolean lockedLayerIndex(int index) {
         if (index < 0) {
+            return true;
+        }
+        if (layerService.getLayerEntity(index) < 0) {
             return true;
         }
         LayerMetaComponent meta = layerService.meta(index);

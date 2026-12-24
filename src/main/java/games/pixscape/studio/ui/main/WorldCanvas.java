@@ -1595,7 +1595,7 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
         });
     }
 
-    private static boolean isTextEditingFocus(Actor focus) {
+    static boolean isTextEditingFocus(Actor focus) {
         if (focus == null) return false;
 
         for (Actor a = focus; a != null; a = a.getParent()) {

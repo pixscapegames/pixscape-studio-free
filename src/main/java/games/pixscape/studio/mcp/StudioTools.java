@@ -1,5 +1,6 @@
 package games.pixscape.studio.mcp;
 
+import games.pixscape.studio.automation.SceneProperties;
 import games.pixscape.studio.automation.StudioAutomation;
 import games.pixscape.studio.automation.StudioAutomation.Edit;
 import games.pixscape.studio.automation.StudioAutomation.Failure;
@@ -107,13 +108,20 @@ final class StudioTools {
         var cells = object(Map.of("count", INTEGER, "minX", signed, "minY", signed, "maxX", signed, "maxY", signed));
         var selection = merge(entities, Map.of("activeLayer", layer, "primaryRef", REF, "editingMode", STRING,
                 "entityEditMode", STRING, "tiledTargetRef", REF, "cells", cells, "cellMapRef", REF, "blockCount", INTEGER));
+        var selectionSchema = object(merge(selection, Map.of("bodyRef", REF, "jointRef", REF, "shapeSelected", BOOL,
+                "jointSelected", BOOL, "blockMapRef", REF)), "nextOffset", "activeLayer", "primaryRef",
+                "tiledTargetRef", "cells", "cellMapRef", "blockMapRef", "bodyRef", "jointRef");
         register(server, Tool.builder("get_selection", input).annotations(READ)
                 .description("Inspect selection, active layer and edit mode. Total counts entities only. "
                         + "Spatial cells, blocks and physics selections are reported separately.")
-                .outputSchema(object(merge(selection, Map.of("bodyRef", REF, "jointRef", REF, "shapeSelected", BOOL,
-                        "jointSelected", BOOL, "blockMapRef", REF)), "nextOffset", "activeLayer", "primaryRef",
-                        "tiledTargetRef", "cells", "cellMapRef", "blockMapRef", "bodyRef", "jointRef")).build(),
-                (studio, args) -> studio.selection(read(args), page(args)));
+                .outputSchema(selectionSchema).build(), (studio, args) -> studio.selection(read(args), page(args)));
+        register(server, Tool.builder("select_entities", object(merge(read,
+                        Map.of("entityRefs", merge(array(REF), Map.of("uniqueItems", true))))))
+                .description("Replace the selection with up to 100 distinct scene objects. First is primary. "
+                        + "An empty list clears it. No content or history change.")
+                .outputSchema(selectionSchema).build(), (studio, args) -> studio.select((String) args.get("sceneRef"),
+                        revision(args), (List<?>) args.get("entityRefs")));
+        registerProperties(server, merge(read, Map.of("entityRef", REF)), merge(base, Map.of("entityRef", REF)));
         var dimensions = Map.of("maxWidth", dimension(1280), "maxHeight", dimension(720));
         var rect = object(Map.of("x", INTEGER, "y", INTEGER, "width", INTEGER, "height", INTEGER));
         var matrix = object(Map.of("a", NUMBER, "b", NUMBER, "c", NUMBER, "d", NUMBER, "e", NUMBER, "f", NUMBER));
@@ -144,6 +152,32 @@ final class StudioTools {
                 return error(failure);
             }
         });
+    }
+
+    private void registerProperties(McpServer.StreamableSyncSpecification server, Map<String, Object> input,
+                                    Map<String, Object> output) {
+        var fields = new LinkedHashMap<String, Object>();
+        for (var key : SceneProperties.ALLOWED) {
+            fields.put(key.id(), Map.of("type", SceneProperties.type(key)));
+        }
+        var values = merge(object(fields, fields.keySet().toArray(String[]::new)), Map.of("minProperties", 1));
+        var descriptor = object(Map.of("key", Map.of("type", "string", "enum", List.copyOf(fields.keySet())),
+                "type", Map.of("type", "string", "enum", List.of("number", "string", "boolean")),
+                "value", Map.of("anyOf", List.of(STRING, NUMBER, BOOL)), "unit", STRING, "constraint", STRING,
+                "editable", BOOL, "reason", STRING, "group", STRING, "domain", STRING), "reason", "group", "domain");
+        register(server, Tool.builder("get_editable_properties", object(input, "expectedRevision")).annotations(READ)
+                .description("Read applicable Inspector properties without selecting the object. Only editable keys "
+                        + "with the same group may be written together. Visibility is the object's own flag. "
+                        + "Light colors use #RRGGBB. Check the domain for numeric ranges and renderer limits.")
+                .outputSchema(object(merge(output, Map.of("properties", array(descriptor))))).build(),
+                (studio, args) -> studio.editableProperties(read(args), (String) args.get("entityRef")));
+        register(server, Tool.builder("set_properties", object(merge(input, Map.of("properties", values))))
+                .description("Edit one existing object in Inspector units. Use typed keys from get_editable_properties "
+                        + "in one group. One change yields one undo token. Never retry an uncertain edit.")
+                .outputSchema(object(merge(output, Map.of("before", values, "after", values, "changed", BOOL,
+                        "undoToken", REF)), "undoToken")).build(),
+                (studio, args) -> studio.setProperties((String) args.get("sceneRef"), (String) args.get("entityRef"),
+                        revision(args), (Map<?, ?>) args.get("properties")));
     }
 
     private static Map<String, Object> dimension(int value) {
@@ -210,8 +244,17 @@ final class StudioTools {
 
     private static CallToolResult error(Failure failure) {
         String code = failure.getMessage();
-        return CallToolResult.builder().isError(true).addTextContent(code)
-                .structuredContent(Map.of("code", code)).build();
+        if (failure.key == null) {
+            return CallToolResult.builder().isError(true).addTextContent(code)
+                    .structuredContent(Map.of("code", code)).build();
+        }
+        if (failure.domain != null) {
+            return CallToolResult.builder().isError(true)
+                    .addTextContent(code + " (" + failure.key + ") " + failure.domain)
+                    .structuredContent(Map.of("code", code, "key", failure.key, "domain", failure.domain)).build();
+        }
+        return CallToolResult.builder().isError(true).addTextContent(code + " (" + failure.key + ")")
+                .structuredContent(Map.of("code", code, "key", failure.key)).build();
     }
 
     void clear() {

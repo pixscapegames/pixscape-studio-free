@@ -194,6 +194,7 @@ public final class PickingSystem extends BaseSystem {
     private int hoveredPolygonVertexIndex = -1;
     private boolean lightRadiusDragActive = false;
     private int lightRadiusEntityId = -1;
+    private EditLightRadiusCommand.Geometry lightGeometryBefore;
     private float lightRadiusBefore = 0f;
     private float lightRadiusCurrent = 0f;
     private float lightRotationBeforeRad = 0f;
@@ -4214,6 +4215,7 @@ public final class PickingSystem extends BaseSystem {
         if (!HandleHelper.insideSquare(mx, my, tmp2Vec.x, tmp2Vec.y, halfWidthorld)) return false;
 
         lightRadiusEntityId = entityId;
+        lightGeometryBefore = EditLightRadiusCommand.Geometry.capture(world, entityId);
         lightRadiusBefore = readLightRadius(entityId);
         lightRadiusCurrent = lightRadiusBefore;
         lightDragIsCone = mConeLight != null && mConeLight.has(entityId);
@@ -4250,8 +4252,9 @@ public final class PickingSystem extends BaseSystem {
         computeLightRadiusAnchorWorld(entityId, t, tmpLightAnchor);
         float dx = mx - lightRadiusHandleOffsetX - tmpLightAnchor.x, dy = my - lightRadiusHandleOffsetY - tmpLightAnchor.y;
         float distance = LightGizmoGeometry.radiusFromScreenDelta(dx, dy);
-        float newRadius = EditLightRadiusCommand.clamp(lightRadiusBefore
-                + distance - lightRadiusPressDistance);
+        float radialDelta = distance - lightRadiusPressDistance;
+        float newRadius = Math.abs(radialDelta) < 0.0001f ? lightRadiusBefore
+                : EditLightRadiusCommand.clamp(lightRadiusBefore + radialDelta);
         float newRotationRad = lightDragIsCone
                 ? lightRotationBeforeRad + wrappedAngleDelta(lightRadiusPressAngle,
                 (float) Math.atan2(dy, dx))
@@ -4263,7 +4266,7 @@ public final class PickingSystem extends BaseSystem {
         boolean shouldEnd = leftReleased || !leftDown;
         if (!shouldEnd) return;
 
-        float after = EditLightRadiusCommand.clamp(lightRadiusCurrent);
+        float after = lightRadiusCurrent;
         applyLightOverlayLive(entityId, lightRadiusBefore, lightRotationBeforeRad, lightDragIsCone);
         EditLightRadiusCommand cmd = lightDragIsCone
                 ? new EditLightRadiusCommand(
@@ -4296,6 +4299,9 @@ public final class PickingSystem extends BaseSystem {
                 editRotation,
                 dirty
         );
+        if (radius == lightRadiusBefore) {
+            lightGeometryBefore.restore(world, entityId);
+        }
     }
 
     private float readLightRadius(int entityId) {

@@ -18,12 +18,16 @@ import games.pixscape.studio.history.commands.GizmoTransformCommand;
 import games.pixscape.studio.model.EntityKind;
 import games.pixscape.studio.ops.EditorOps;
 import games.pixscape.studio.scene.SceneEditorContext;
+import games.pixscape.studio.service.EntityEditMode;
 import games.pixscape.studio.service.LayerService;
 import games.pixscape.studio.service.SceneService;
+import games.pixscape.studio.service.property.EntityPropertyService.Key;
+import games.pixscape.studio.service.property.EntityPropertyService.Status;
 
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -64,14 +68,31 @@ public final class StudioAutomation {
     public record Undone(String entityRef, boolean exists, Position position, long revision) {}
 
     public static final class Failure extends RuntimeException {
+        public final String key;
+        public final String domain;
+
         public Failure(String code) {
+            this(code, null);
+        }
+
+        Failure(String code, String key) {
+            this(code, key, null);
+        }
+
+        Failure(String code, String key, String domain) {
             super(code);
+            this.key = key;
+            this.domain = domain;
         }
     }
 
     private record Created(int stable, long historyId) {}
+    private sealed interface EditProof permits SpriteProof, PropertyProof {}
+    private record SpriteProof(String layerRef, Position before, Position after) implements EditProof {}
+    private record PropertyProof(int layerStable, long historyId, List<Key<?>> keys,
+                                 Map<String, Object> before, Map<String, Object> after) implements EditProof {}
     private record Undo(String token, long revision, int cursor, WeakReference<Command> head,
-                        String layerRef, String entityRef, Position before, Position after) {}
+                        String entityRef, EditProof edit) {}
 
     private final EditorDocumentManager documents;
     private final Predicate<SceneEditorContext> ready;
@@ -80,6 +101,7 @@ public final class StudioAutomation {
     private final StudioImages images;
     private final BooleanSupplier normal;
     private final BooleanSupplier viewport;
+    private final BooleanSupplier interactionIdle;
     private final SceneReferences entityRefs = new SceneReferences();
     private final SceneReferences layerRefs = new SceneReferences();
     private final Map<String, Created> created = new HashMap<>();
@@ -94,12 +116,13 @@ public final class StudioAutomation {
 
     public StudioAutomation(EditorDocumentManager documents, Predicate<SceneEditorContext> ready,
                             Supplier<EditorOps> ops, BooleanSupplier undoActive, SceneService scenes) {
-        this(documents, ready, ops, undoActive, scenes, () -> true, () -> false);
+        this(documents, ready, ops, undoActive, scenes, () -> true, () -> false, () -> true);
     }
 
     public StudioAutomation(EditorDocumentManager documents, Predicate<SceneEditorContext> ready,
                             Supplier<EditorOps> ops, BooleanSupplier undoActive, SceneService scenes,
-                            BooleanSupplier normal, BooleanSupplier viewport) {
+                            BooleanSupplier normal, BooleanSupplier viewport, BooleanSupplier interactionIdle) {
+        this.interactionIdle = interactionIdle;
         this.normal = normal;
         this.viewport = viewport;
         this.documents = documents;
@@ -229,6 +252,74 @@ public final class StudioAutomation {
         return inspection(checked(read)).selection(page);
     }
 
+    public Map<String, Object> editableProperties(Read read, String ref) {
+        var context = checked(read);
+        int id = inspection(context).resolveEntity(ref);
+        return Map.of("sceneRef", sceneRef, "entityRef", ref, "revision", context.historyManager().getMutationRevision(),
+                "properties", SceneProperties.describe(context, id));
+    }
+
+    private void checkInteraction(SceneEditorContext context, long revision) {
+        require(context.historyManager().getMutationRevision() == revision, "STALE_REVISION");
+        var selection = context.selectionService();
+        var physics = context.physicsSelectionService();
+        require(interactionIdle.getAsBoolean() && selection.isEntityEditingContext()
+                && selection.peekEntityEditMode() == EntityEditMode.TRANSFORM
+                && selection.peekTiledMapEditingTarget() < 0 && selection.getInspectedFootprintOwner() < 0
+                && !context.spatialTileSelectionService().isDragging()
+                && context.spatialBlockSelectionService().getEditingMapEntityId() < 0
+                && physics.getFocusedBodyEid() < 0 && !physics.hasSelectedJoint(), "BUSY");
+    }
+
+    public Map<String, Object> select(String scene, long revision, List<?> refs) {
+        var context = active(scene);
+        checkInteraction(context, revision);
+        require(refs != null && refs.size() <= 100, "INVALID_SELECTION");
+        var inspection = inspection(context);
+        var ids = new IntArray(refs.size());
+        var unique = new HashSet<String>();
+        for (Object value : refs) {
+            require(value instanceof String, "INVALID_REFERENCE");
+            String ref = (String) value;
+            require(unique.add(ref), "DUPLICATE_REFERENCE");
+            ids.add(inspection.resolveEntity(ref));
+        }
+        require(context.selectionService().replaceTreeSelectionIfAllowed(ids), "SELECTION_REJECTED");
+        return inspection.selection(new Page(0, 100));
+    }
+
+    public Map<String, Object> setProperties(String scene, String ref, long revision, Map<?, ?> properties) {
+        var context = active(scene);
+        checkInteraction(context, revision);
+        int id = inspection(context).resolveEntity(ref);
+        int layer = SceneProperties.writableLayer(context, id);
+        var target = context.entityProperties().target(id);
+        var values = SceneProperties.decode(properties);
+        var before = SceneProperties.values(target, values.keySet());
+        var result = target.writeGroup(values);
+        if (result.status() == Status.REFUSED) {
+            var key = result.invalidKey();
+            throw new Failure(result.reason().name(), key.id(), target.describe(key).constraint().domain);
+        }
+        var after = SceneProperties.values(target, values.keySet());
+        var history = context.historyManager();
+        boolean changed = result.status() == Status.APPLIED;
+        var response = new HashMap<String, Object>();
+        response.put("sceneRef", sceneRef);
+        response.put("entityRef", ref);
+        response.put("revision", history.getMutationRevision());
+        response.put("changed", changed);
+        response.put("before", before);
+        response.put("after", after);
+        if (changed) {
+            var proof = new PropertyProof(SceneReferences.stable(context, layer), history.historyIds().historyIdOfEntity(id),
+                    List.copyOf(values.keySet()), before, after);
+            remember(history, ref, proof);
+            response.put("undoToken", last.token);
+        }
+        return Map.copyOf(response);
+    }
+
     public long captureRevision(Read read, SceneEditorContext rendered) {
         var context = checked(read);
         require(rendered == null || rendered == context, "INVALID_REFERENCE");
@@ -300,9 +391,13 @@ public final class StudioAutomation {
     private Change commit(HistoryManager history, int cursor, Edit edit, String ref, Position before, Position after) {
         require(edit.position.equals(after) && history.getMutationRevision() == edit.expectedRevision + 1
                 && history.getCursor() == cursor + 1 && history.undoHead() != null, "OUTCOME_UNKNOWN");
-        last = new Undo(reference(), history.getMutationRevision(), history.getCursor(),
-                new WeakReference<>(history.undoHead()), edit.layerRef, ref, before, after);
+        remember(history, ref, new SpriteProof(edit.layerRef, before, after));
         return new Change(ref, before, after, true, last.revision, last.token);
+    }
+
+    private void remember(HistoryManager history, String ref, EditProof edit) {
+        last = new Undo(reference(), history.getMutationRevision(), history.getCursor(),
+                new WeakReference<>(history.undoHead()), ref, edit);
     }
 
     public Undone undo(String scene, long revision, String token) {
@@ -312,23 +407,43 @@ public final class StudioAutomation {
         require(proof != null && proof.token.equals(token) && proof.revision == history.getMutationRevision()
                 && proof.cursor == history.getCursor() && history.undoHead() != null
                 && proof.head.get() == history.undoHead(), "UNDO_CONFLICT");
-        checkWrite(context, proof.layerRef, revision);
+        if (proof.edit instanceof PropertyProof property) {
+            checkInteraction(context, revision);
+            int id = inspection(context).resolveEntity(proof.entityRef);
+            int layer = SceneProperties.writableLayer(context, id);
+            var target = context.entityProperties().target(id);
+            require(SceneReferences.stable(context, layer) == property.layerStable
+                    && history.historyIds().historyIdOfEntity(id) == property.historyId
+                    && history.historyIds().entityOfHistoryId(property.historyId) == id
+                    && property.after.equals(SceneProperties.values(target, property.keys)), "UNDO_CONFLICT");
+            undoHead(history, proof);
+            require(property.before.equals(SceneProperties.values(target, property.keys)), "OUTCOME_UNKNOWN");
+            Position restored = context.world().getMapper(TransformComponent.class).has(id)
+                    && !context.world().getMapper(GameObjectMemberComponent.class).has(id) ? position(context, id) : null;
+            return new Undone(proof.entityRef, true, restored, history.getMutationRevision());
+        }
+        var sprite = (SpriteProof) proof.edit;
+        checkWrite(context, sprite.layerRef, revision);
         int id = resolve(context, proof.entityRef);
-        require(proof.after.equals(position(context, id)), "UNDO_CONFLICT");
-        last = null;
-        require(undoActive.getAsBoolean() && history.getCursor() == proof.cursor - 1
-                && history.getMutationRevision() == revision + 1, "OUTCOME_UNKNOWN");
+        require(sprite.after.equals(position(context, id)), "UNDO_CONFLICT");
+        undoHead(history, proof);
         Position restored = null;
-        if (proof.before == null) {
+        if (sprite.before == null) {
             var key = created.remove(proof.entityRef);
             entityRefs.remove(key.stable);
             require(context.identityRegistry().findByStableId(key.stable) < 0
                     && history.historyIds().entityOfHistoryId(key.historyId) < 0, "OUTCOME_UNKNOWN");
         } else {
             restored = position(context, resolve(context, proof.entityRef));
-            require(proof.before.equals(restored), "OUTCOME_UNKNOWN");
+            require(sprite.before.equals(restored), "OUTCOME_UNKNOWN");
         }
         return new Undone(proof.entityRef, restored != null, restored, history.getMutationRevision());
+    }
+
+    private void undoHead(HistoryManager history, Undo proof) {
+        last = null;
+        require(undoActive.getAsBoolean() && history.getCursor() == proof.cursor - 1
+                && history.getMutationRevision() == proof.revision + 1, "OUTCOME_UNKNOWN");
     }
 
     private static Position position(SceneEditorContext context, int id) {

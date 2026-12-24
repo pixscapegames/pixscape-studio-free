@@ -43,7 +43,11 @@ public final class ChangeLightActivationCommand implements Command, HistoryManag
     @Override
     public int additionalActiveLights() {
         int e = ids.entityOfHistoryId(id);
-        if (e < 0) return 0;
+        return e < 0 ? 0 : additionalActiveLights(world, e, visibility, after);
+    }
+
+    /** Also used before command creation for edits that must never open a confirmation. */
+    public static int additionalActiveLights(World world, int e, boolean visibility, boolean after) {
         VisibilityComponent v = world.getMapper(VisibilityComponent.class).getSafe(e, null);
         PointLightComponent p = world.getMapper(PointLightComponent.class).getSafe(e, null);
         ConeLightComponent c = world.getMapper(ConeLightComponent.class).getSafe(e, null);
@@ -65,8 +69,10 @@ public final class ChangeLightActivationCommand implements Command, HistoryManag
     private void apply(boolean value) {
         int e = ids.entityOfHistoryId(id);
         if (e < 0) return;
-        if (visibility) world.getMapper(VisibilityComponent.class).create(e).visible = value;
-        else {
+        if (visibility) {
+            world.getMapper(VisibilityComponent.class).create(e).visible = value;
+            EventFlow.i().publish(new EventFlow.EntityVisibilityChanged(e, value, EventFlow.tag(this)));
+        } else {
             PointLightComponent p = world.getMapper(PointLightComponent.class).getSafe(e, null);
             ConeLightComponent c = world.getMapper(ConeLightComponent.class).getSafe(e, null);
             if (p != null) p.enabled = value;

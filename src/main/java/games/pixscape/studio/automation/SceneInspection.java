@@ -4,6 +4,7 @@ import com.artemis.Aspect;
 import com.artemis.World;
 import games.pixscape.runtime.component.*;
 import games.pixscape.runtime.component.light.ConeLightComponent;
+import games.pixscape.studio.service.property.LightProperty;
 import games.pixscape.runtime.component.light.PointLightComponent;
 import games.pixscape.runtime.component.physics.PhysicsJointComponent;
 import games.pixscape.runtime.system.GameObjectHierarchySystem;
@@ -260,9 +261,14 @@ record SceneInspection(SceneEditorContext context, String sceneRef, StudioAutoma
         }
     }
 
-    Map<String, Object> entity(String ref) {
+    int resolveEntity(String ref) {
         int id = refs.resolve(context, ref);
         require(editable(id), "INVALID_REFERENCE");
+        return id;
+    }
+
+    Map<String, Object> entity(String ref) {
+        int id = resolveEntity(ref);
         var detail = new LinkedHashMap<>(summary(row(id)));
         var transform = world().getMapper(TransformComponent.class).getSafe(id, null);
         if (transform != null) {
@@ -331,7 +337,8 @@ record SceneInspection(SceneEditorContext context, String sceneRef, StudioAutoma
         }
         if (cone != null) {
             detail.put("coneAngleDeg", cone.coneAngleDeg);
-            detail.put("rotationDeg", cone.rotationDeg);
+            var transform = world().getMapper(TransformComponent.class).getSafe(id, null);
+            detail.put("rotationDeg", transform == null ? cone.rotationDeg : LightProperty.rotationDegrees(transform));
         }
         var joint = world().getMapper(PhysicsJointComponent.class).getSafe(id, null);
         if (joint != null) {

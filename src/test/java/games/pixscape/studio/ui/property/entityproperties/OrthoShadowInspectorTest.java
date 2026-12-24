@@ -11,16 +11,15 @@ import games.pixscape.runtime.component.TiledLayerComponent;
 import games.pixscape.runtime.component.light.PointLightComponent;
 import games.pixscape.runtime.loading.SceneLoader;
 import games.pixscape.runtime.loading.SceneMetaRuntime;
-import games.pixscape.runtime.service.IdentityRegistry;
 import games.pixscape.runtime.service.PhysicsService;
 import games.pixscape.runtime.tiled.TiledProjection;
 import games.pixscape.studio.asset.AssetMetaDatabase;
 import games.pixscape.studio.configuration.SceneMeta;
-import games.pixscape.studio.history.HistoryManager;
 import games.pixscape.studio.service.IconResolver;
-import games.pixscape.studio.service.LayerService;
 import games.pixscape.studio.service.SceneService;
-import games.pixscape.studio.service.SelectionService;
+import games.pixscape.studio.scene.SceneEditorContext;
+import games.pixscape.studio.service.StudioEditingModeService;
+import games.pixscape.studio.service.tiled.TiledAllocatorService;
 import games.pixscape.studio.service.atlas.AtlasStudioService;
 import games.pixscape.studio.service.physics.PhysicsSelectionService;
 import games.pixscape.studio.ui.widget.SimpleSelectBox;
@@ -39,9 +38,10 @@ public class OrthoShadowInspectorTest {
         SceneMeta scene = new SceneMeta("Ortho", "ortho.json");
         scene.lightingEnabled = true;
         World world = world(scene);
+        var document = document(world, scene);
         try {
-            HistoryManager history = new HistoryManager(8);
-            LightingPanel panel = panel(world, history, scene);
+            var history = document.historyManager();
+            LightingPanel panel = panel(document, scene);
             int mapEntity = world.create();
             world.getMapper(PixscapeIdentityComponent.class).create(mapEntity).stableId = 1;
             var map = world.getMapper(TiledLayerComponent.class).create(mapEntity);
@@ -55,6 +55,7 @@ public class OrthoShadowInspectorTest {
             var light = world.getMapper(PointLightComponent.class).create(entity);
             light.shadowQuality = 0;
             world.process();
+            document.identityRegistry().rebuild();
             panel.setEntityId(entity);
             SimpleSelectBox<String> quality = panel.findActor("light-shadow-quality");
             quality.setSelected("Hard");
@@ -80,24 +81,25 @@ public class OrthoShadowInspectorTest {
             FileHandle file = new FileHandle(files.newFile("ortho.json"));
             SceneService.saveScene(world, file, false);
             World reopened = world(scene);
+            SceneLoader.loadScene(reopened, file, false, scene);
+            var reloaded = document(reopened, scene);
             try {
-                SceneLoader.loadScene(reopened, file, false, scene);
                 reopened.process();
                 int restored = reopened.getAspectSubscriptionManager().get(Aspect.all(PointLightComponent.class))
                         .getEntities().get(0);
-                LightingPanel reopenedPanel = panel(reopened, new HistoryManager(8), scene);
+                LightingPanel reopenedPanel = panel(reloaded, scene);
                 reopenedPanel.setEntityId(restored);
                 SimpleSelectBox<String> reopenedQuality = reopenedPanel.findActor("light-shadow-quality");
                 assertEquals("PCF", reopenedQuality.getSelected());
             } finally {
-                reopened.dispose();
+                reloaded.dispose();
             }
             history.redo();
             assertEquals(0, light.shadowQuality);
             panel.setEntityId(entity);
             assertEquals("None", quality.getSelected());
         } finally {
-            world.dispose();
+            document.dispose();
             VisUiTestBootstrap.unloadSkin();
         }
     }
@@ -107,16 +109,24 @@ public class OrthoShadowInspectorTest {
                 .register(SceneMetaRuntime.class.getName(), scene));
     }
 
-    private static LightingPanel panel(World world, HistoryManager history, SceneMeta scene) {
-        IdentityRegistry identities = new IdentityRegistry();
-        LayerService layers = new LayerService(world, null, history.historyIds(), identities);
+    private static SceneEditorContext document(World world, SceneMeta scene) {
+        var document = new SceneEditorContext("ortho", new StudioEditingModeService());
+        document.initializeWorld(world, new TiledAllocatorService(), scene);
+        document.attached();
+        return document;
+    }
+
+    private static LightingPanel panel(SceneEditorContext document, SceneMeta scene) {
+        var world = document.world();
         AssetMetaDatabase assets = new AssetMetaDatabase();
-        return new LightingPanel(new EntityPropertiesContext(world, history,
-                new PhysicsSelectionService(), new PhysicsService(world, null, scene), layers,
-                new AtlasStudioService(null), new SelectionService(world, layers), identities,
+        var ctx = new EntityPropertiesContext(world, document.historyManager(),
+                new PhysicsSelectionService(), new PhysicsService(world, null, scene), document.layerService(),
+                new AtlasStudioService(null), document.selectionService(), document.identityRegistry(),
                 new IconResolver(world), () -> {
         }, assets::findById, ignored -> {
         }, Array::new,
-                0, scene), true);
+                0, scene);
+        ctx.document = document;
+        return new LightingPanel(ctx, true);
     }
 }

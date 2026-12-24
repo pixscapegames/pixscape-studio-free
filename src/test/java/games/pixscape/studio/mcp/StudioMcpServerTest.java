@@ -82,12 +82,14 @@ public class StudioMcpServerTest {
             try (var client = McpClient.sync(transport).build()) {
                 assertNotNull(client.initialize().capabilities().tools());
                 for (Tool tool : client.listTools().tools()) {
-                    if (!java.util.Set.of("move_entity", "create_sprite", "undo").contains(tool.name())) {
+                    if (!java.util.Set.of("move_entity", "create_sprite", "undo", "set_properties",
+                            "select_entities").contains(tool.name())) {
                         assertEquals(Boolean.TRUE, tool.annotations().readOnlyHint());
                     }
                 }
-                assertEquals(java.util.List.of("capture_viewport", "create_sprite", "get_entity", "get_scene",
-                                "get_selection", "list_assets", "list_entities", "list_layers", "move_entity", "undo"),
+                assertEquals(java.util.List.of("capture_viewport", "create_sprite", "get_editable_properties",
+                                "get_entity", "get_scene", "get_selection", "list_assets", "list_entities",
+                                "list_layers", "move_entity", "select_entities", "set_properties", "undo"),
                         client.listTools().tools().stream().map(Tool::name).sorted().toList());
                 var result = client.callTool(new CallToolRequest("get_scene", Map.of(), null));
                 assertTrue(result.isError());
@@ -99,6 +101,23 @@ public class StudioMcpServerTest {
                     assertTrue(refused.isError());
                     assertTrue(refused.content().stream().noneMatch(
                             io.modelcontextprotocol.spec.McpSchema.ImageContent.class::isInstance));
+                }
+                Map<String, Object> target = Map.of("sceneRef", "s", "entityRef", "e");
+                assertEquals(Map.of("code", "NO_ACTIVE_SCENE"), client.callTool(
+                        new CallToolRequest("get_editable_properties", target, null)).structuredContent());
+                for (var props : java.util.List.of(Map.of(), Map.of("visible", "false"), Map.of("unknown", 1),
+                        Map.of("transform.scaleX", 1.25, "transform.scaleY", "1.25"))) {
+                    var invalid = client.callTool(new CallToolRequest("set_properties", Map.of(
+                            "sceneRef", "s", "entityRef", "e", "expectedRevision", 0, "properties", props), null));
+                    assertTrue(invalid.isError());
+                    assertNotEquals(result.structuredContent(), invalid.structuredContent());
+                }
+                for (var refs : java.util.List.of(java.util.List.of("e", "e"), java.util.List.of(1),
+                        java.util.stream.IntStream.range(0, 101).mapToObj(Integer::toString).toList())) {
+                    var invalid = client.callTool(new CallToolRequest("select_entities", Map.of(
+                            "sceneRef", "s", "entityRefs", refs, "expectedRevision", 0), null));
+                    assertTrue(invalid.isError());
+                    assertNotEquals(result.structuredContent(), invalid.structuredContent());
                 }
                 assertThrows(McpError.class, () -> client.callTool(new CallToolRequest("unknown", Map.of(), null)));
                 var overflow = client.callTool(new CallToolRequest("move_entity", Map.of(

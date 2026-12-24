@@ -101,7 +101,17 @@ public class StudioAutomationGlTest {
             app.getUiStage().addActor(dialog);
             assertEquals("BUSY", assertThrows(Failure.class, () -> studio.create(edit, images.getFirst().assetRef()))
                     .getMessage());
+            assertEquals("BUSY", assertThrows(Failure.class, () ->
+                    studio.select(owner, scene.revision(), java.util.List.of())).getMessage());
             dialog.remove();
+            var text = new com.kotcrab.vis.ui.widget.VisTextField("Editing");
+            app.getUiStage().addActor(text);
+            app.getUiStage().setKeyboardFocus(text);
+            assertEquals("BUSY", assertThrows(Failure.class, () ->
+                    studio.select(owner, scene.revision(), java.util.List.of())).getMessage());
+            assertEquals("BUSY", assertThrows(Failure.class, () ->
+                    studio.setProperties(owner, "ref", scene.revision(), java.util.Map.of("visible", false))).getMessage());
+            text.remove();
             assertTrue(file.parent().child("orig/images/a.png").delete());
             assertThrows(Failure.class, () -> studio.create(edit, images.getFirst().assetRef()));
             assertEquals(scene, studio.scene(PAGE));
@@ -126,6 +136,10 @@ public class StudioAutomationGlTest {
             app.render();
             assertThrows(Failure.class, () -> studio.captureRevision(read, app.getSceneEditorContext()));
             assertThrows(Failure.class, () -> studio.entity(read, existing));
+            assertThrows(Failure.class, () -> studio.editableProperties(read, existing));
+            assertThrows(Failure.class, () -> studio.select(owner, manual.revision(), java.util.List.of(existing)));
+            assertThrows(Failure.class, () -> studio.setProperties(owner, existing, manual.revision(),
+                    java.util.Map.of("visible", false)));
             assertNotEquals(owner, studio.scene(PAGE).sceneRef());
         });
     }

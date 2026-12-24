@@ -1,6 +1,8 @@
 package games.pixscape.studio.history.commands;
 
 import com.artemis.World;
+import games.pixscape.runtime.component.DimensionsComponent;
+import games.pixscape.runtime.component.TransformComponent;
 import games.pixscape.runtime.system.DirtyTrackerSystem;
 import games.pixscape.studio.event.EventFlow;
 import games.pixscape.studio.history.HistoryIdRegistry;
@@ -9,6 +11,30 @@ import games.pixscape.studio.history.HistoryManager;
 public final class EditLightRadiusCommand implements Command, HistoryManager.SupportsNoop {
     public static final float MIN_RADIUS = 1f;
 
+    /** A pre-existing quad need not have been constructed from the current radius. */
+    public record Geometry(float width, float height, float originX, float originY) {
+        public static Geometry capture(World world, int id) {
+            var dim = world.getMapper(DimensionsComponent.class).getSafe(id, null);
+            var transform = world.getMapper(TransformComponent.class).getSafe(id, null);
+            return new Geometry(dim == null ? 0 : dim.width, dim == null ? 0 : dim.height,
+                    transform == null ? 0 : transform.originX, transform == null ? 0 : transform.originY);
+        }
+
+        public void restore(World world, int id) {
+            var dim = world.getMapper(DimensionsComponent.class).getSafe(id, null);
+            if (dim != null) {
+                dim.width = width;
+                dim.height = height;
+            }
+            var transform = world.getMapper(TransformComponent.class).getSafe(id, null);
+            if (transform != null) {
+                transform.originX = originX;
+                transform.originY = originY;
+            }
+        }
+    }
+
+    private final Geometry beforeGeometry;
     private final World world;
     private final HistoryIdRegistry historyIds;
     private final long historyId;
@@ -21,32 +47,25 @@ public final class EditLightRadiusCommand implements Command, HistoryManager.Sup
     private final int sourceTag = EventFlow.tag(this);
 
     public EditLightRadiusCommand(World world, HistoryIdRegistry historyIds, int entityId, float beforeRadius, float afterRadius) {
-        this.world = world;
-        this.historyIds = historyIds;
-        this.historyId = historyIds.ensureForEntity(entityId);
-        this.beforeRadius = clamp(beforeRadius);
-        this.afterRadius = clamp(afterRadius);
-        this.beforeRotationRad = 0f;
-        this.afterRotationRad = 0f;
-        this.editRotation = false;
-        this.dirty = world.getSystem(DirtyTrackerSystem.class);
+        this(world, historyIds, entityId, beforeRadius, afterRadius, 0f, 0f, false);
     }
 
-    public EditLightRadiusCommand(World world,
-                                  HistoryIdRegistry historyIds,
-                                  int entityId,
-                                  float beforeRadius,
-                                  float afterRadius,
-                                  float beforeRotationRad,
-                                  float afterRotationRad) {
+    public EditLightRadiusCommand(World world, HistoryIdRegistry historyIds, int entityId, float beforeRadius,
+                                  float afterRadius, float beforeRotationRad, float afterRotationRad) {
+        this(world, historyIds, entityId, beforeRadius, afterRadius, beforeRotationRad, afterRotationRad, true);
+    }
+
+    private EditLightRadiusCommand(World world, HistoryIdRegistry historyIds, int entityId, float beforeRadius,
+                                   float afterRadius, float beforeRotationRad, float afterRotationRad, boolean rotate) {
         this.world = world;
         this.historyIds = historyIds;
-        this.historyId = historyIds.ensureForEntity(entityId);
-        this.beforeRadius = clamp(beforeRadius);
-        this.afterRadius = clamp(afterRadius);
+        this.beforeGeometry = Geometry.capture(world, entityId);
+        this.beforeRadius = beforeRadius;
+        this.afterRadius = beforeRadius == afterRadius ? beforeRadius : clamp(afterRadius);
         this.beforeRotationRad = beforeRotationRad;
         this.afterRotationRad = afterRotationRad;
-        this.editRotation = true;
+        this.editRotation = rotate;
+        this.historyId = isNoop() ? -1 : historyIds.ensureForEntity(entityId);
         this.dirty = world.getSystem(DirtyTrackerSystem.class);
     }
 
@@ -83,6 +102,9 @@ public final class EditLightRadiusCommand implements Command, HistoryManager.Sup
                 editRotation,
                 dirty
         );
+        if (radius == beforeRadius) {
+            beforeGeometry.restore(world, entityId);
+        }
         if (editedConeRotation) {
             EventFlow.i().publish(new EventFlow.EntityChanged(entityId, TransformOp.ROTATE, sourceTag));
         }

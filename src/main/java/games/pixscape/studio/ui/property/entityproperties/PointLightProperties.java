@@ -1,41 +1,20 @@
 package games.pixscape.studio.ui.property.entityproperties;
 
-import com.artemis.ComponentMapper;
-import com.badlogic.gdx.graphics.Color;
 import com.badlogic.gdx.scenes.scene2d.Actor;
 import com.badlogic.gdx.scenes.scene2d.utils.ChangeListener;
 import com.badlogic.gdx.utils.Array;
-import com.kotcrab.vis.ui.VisUI;
 import com.kotcrab.vis.ui.widget.*;
-import com.kotcrab.vis.ui.widget.color.ColorPicker;
 import games.pixscape.runtime.component.*;
-import games.pixscape.runtime.component.light.PointLightComponent;
-import games.pixscape.runtime.render.GeometryDirty;
 import games.pixscape.studio.component.EntityMetaComponent;
-import games.pixscape.studio.event.EventFlow;
 import games.pixscape.studio.helper.MetaTagsHelper;
-import games.pixscape.studio.history.commands.TransformOp;
 import games.pixscape.studio.model.EntityKind;
-import games.pixscape.studio.ui.StudioColorPickerFactory;
 import games.pixscape.studio.ui.config.CommonLayout;
-import games.pixscape.studio.ui.widget.CollapsibleVisTable;
-import games.pixscape.studio.ui.widget.FloatField;
 import games.pixscape.studio.ui.widget.SimpleTextField;
-import games.pixscape.studio.ui.widget.UiBinders;
 
 import java.util.List;
 
 public final class PointLightProperties extends VisTable {
 
-    // === Mappers ===
-    private final ComponentMapper<VisibilityComponent> mVisibility;
-    private final ComponentMapper<EntityIndexComponent> mEntityIndex;
-    private final ComponentMapper<PointLightComponent> mLight;
-    private final ComponentMapper<TransformComponent> mTransform;
-    private final ComponentMapper<ShaderParamsComponent> mShader;
-    private final ComponentMapper<DimensionsComponent> mDim;
-
-    // === CommonLayout ===
     private final VisLabel entityIdValueLabel = new VisLabel();
     private final VisLabel typeLabelValue = new VisLabel();
     private final VisImage icon = new VisImage();
@@ -49,49 +28,16 @@ public final class PointLightProperties extends VisTable {
     private final SimpleTextField entityName = new SimpleTextField();
     private final VisTextButton editTagsBtn;
 
-    private final VisCheckBox visibleCheckBox;
-    private final UiBinders.CheckBoxBinder visibleBinder;
-
-    // === Point Light ===
-    private final CollapsibleVisTable pointLightBlock = new CollapsibleVisTable(true);
-    private final VisCheckBox enabledCheckBox;
-    private final UiBinders.CheckBoxBinder enabledBinder;
-
-    private final FloatField intensityField;
-    private final FloatField radiusField;
-    private final FloatField falloffField;
-    private final FloatField xField;
-    private final FloatField yField;
-    private final LightingPanel lightingPanel;
-
-    private final ColorPicker picker;
-    private final VisImage colorImage = new VisImage(VisUI.getSkin().getDrawable("white"));
-    private final VisTextButton buttonPicker = new VisTextButton("");
-    private final UiBinders.ColorPickerBinder pickerBinder;
-
-    private final Color tmpColor = new Color();
-
-    // === Context ===
+    private final LightControls controls;
     private final EntityPropertiesContext ctx;
 
-    // === State ===
     private int currentEntityId = -1;
 
     public PointLightProperties(EntityPropertiesContext ctx) {
         super(true);
-        buttonPicker.setColor(CommonLayout.BUTTON_COLOR);
         this.ctx = ctx;
         properties = new EntityPropertyBinding(ctx.document.entityProperties(), entityName);
-        lightingPanel = new LightingPanel(ctx, true);
-
-        mVisibility = ctx.world.getMapper(VisibilityComponent.class);
-        mEntityIndex = ctx.world.getMapper(EntityIndexComponent.class);
-        mLight = ctx.world.getMapper(PointLightComponent.class);
-        mTransform = ctx.world.getMapper(TransformComponent.class);
-        mDim = ctx.world.getMapper(DimensionsComponent.class);
-        mShader = ctx.world.getMapper(ShaderParamsComponent.class);
-
-        // === CommonLayout UI creation ===
+        controls = new LightControls(ctx, properties, false);
         editTagsBtn = new VisTextButton("Edit tags…");
         editTagsBtn.setColor(CommonLayout.BUTTON_COLOR);
         editTagsBtn.addListener(new ChangeListener() {
@@ -102,120 +48,9 @@ public final class PointLightProperties extends VisTable {
         });
         customPropertiesRow = new CustomPropertiesEditorRow(ctx.world, ctx.history, ctx.sourceTag, ctx.markCurrentSceneSaveRequired);
 
-
-        visibleCheckBox = new VisCheckBox("Visible");
-        visibleBinder = new UiBinders.CheckBoxBinder(
-                ctx.world, visibleCheckBox,
-                mVisibility::has,
-                (int e) -> mVisibility.get(e).isVisible(),
-                (Integer e, Boolean v) -> {
-                    if (e == null) return;
-                    changeActivation(e, true, v);
-                }
-        );
-
-        // === Point Light UI ===
-        enabledCheckBox = new VisCheckBox("Enabled");
-        enabledBinder = new UiBinders.CheckBoxBinder(
-                ctx.world,
-                enabledCheckBox,
-                mLight::has,
-                (int e) -> {
-                    PointLightComponent light = mLight.getSafe(e, null);
-                    return light != null && light.enabled;
-                },
-                (Integer e, Boolean v) -> {
-                    if (e == null) return;
-                    changeActivation(e, false, v);
-                }
-        );
-
-        intensityField = new FloatField(ctx.world, this::readIntensity, this::hasPointLight).setDisplayDecimals(3);
-        intensityField.setName("light-intensity");
-        intensityField.setApplier((eid, v) -> setLight(eid, l -> l.intensity = Math.max(0f, v)));
-
-        xField = new FloatField(ctx.world, this::readX, this::hasPointLight).setDisplayDecimals(3);
-        xField.setApplier((eid, v) -> setPositionX(eid, v));
-
-        yField = new FloatField(ctx.world, this::readY, this::hasPointLight).setDisplayDecimals(3);
-        yField.setApplier((eid, v) -> setPositionY(eid, v));
-
-        radiusField = new FloatField(ctx.world, this::readRadius, this::hasPointLight).setDisplayDecimals(3);
-        radiusField.setApplier((eid, v) -> {
-            float radius = Math.max(0f, v);
-            setLight(eid, l -> l.radius = radius);
-            setRadius(eid, radius);
-        });
-
-        falloffField = new FloatField(ctx.world, this::readFalloff, this::hasPointLight).setDisplayDecimals(3);
-        falloffField.setApplier((eid, v) -> {
-            float falloff = Math.max(0f, v);
-            setLight(eid, l -> l.falloff = falloff);
-            setFalloff(eid, falloff);
-        });
-
-        buttonPicker.setColor(Color.WHITE);
-        buttonPicker.add(colorImage).width(50).height(25);
-
-        picker = StudioColorPickerFactory.create("Point light color");
-        pickerBinder = new UiBinders.ColorPickerBinder(
-                ctx.world,
-                picker,
-                mLight::has,
-                this::readColorPacked,
-                (Integer e, Integer before, Integer after) -> setLightColor(e, after),
-                colorImage::setColor
-        );
-
-        buttonPicker.addListener(new com.badlogic.gdx.scenes.scene2d.utils.ClickListener() {
-            @Override
-            public void clicked(com.badlogic.gdx.scenes.scene2d.InputEvent event, float x, float y) {
-                if (getStage() != null) getStage().addActor(picker.fadeIn());
-            }
-        });
-
-        // === Layout ===
         defaults().left().top().pad(5);
-
         add(buildCommonHeader()).growX().left().row();
-
-        VisTable lightContent = pointLightBlock.content();
-        lightContent.left().top();
-        lightContent.defaults().left().pad(1);
-        lightContent.add(enabledCheckBox).left().colspan(2).padBottom(10).row();
-        lightContent.add(new VisLabel("X:")).width(120);
-        lightContent.add(xField).width(120).left().row();
-        lightContent.add(new VisLabel("Y:")).width(120);
-        lightContent.add(yField).width(120).left().row();
-        lightContent.add(new VisLabel("Color:")).width(120);
-        lightContent.add(buttonPicker).left().row();
-        lightContent.add(new VisLabel("Intensity:")).width(120).left();
-        lightContent.add(intensityField).width(120).left().row();
-        lightContent.add(new VisLabel("Radius:")).width(120);
-        lightContent.add(radiusField).width(120).left().row();
-        lightContent.add(new VisLabel("Falloff:")).width(120).padBottom(10);
-        lightContent.add(falloffField).width(120).left().padBottom(10).row();
-        lightContent.add(lightingPanel).colspan(2).pad(0).left().row();
-
-        add(pointLightBlock).growX().left().row();
-
-        EventFlow.i().subscribe(EventFlow.EntityChanged.class, evt -> {
-            if (evt.entityId() != currentEntityId) return;
-            onEntityChanged(evt.op());
-        });
-    }
-
-    private void onEntityChanged(TransformOp op) {
-        lightingPanel.setEntityId(currentEntityId);
-        if (op == TransformOp.MOVE) {
-            xField.refreshFromModel();
-            yField.refreshFromModel();
-            return;
-        }
-        if (op == TransformOp.SCALE) {
-            radiusField.refreshFromModel();
-            intensityField.refreshFromModel();
-        }
+        add(controls.block).growX().left().row();
     }
 
     private VisTable buildCommonHeader() {
@@ -236,7 +71,6 @@ public final class PointLightProperties extends VisTable {
         header.add(new VisLabel("Internal ID:")).left();
         header.add(entityIdValueLabel).colspan(2).left().row();
 
-
         header.add(new VisLabel("Name:")).left();
         header.add(entityName).colspan(2).width(200).left().row();
 
@@ -255,7 +89,7 @@ public final class PointLightProperties extends VisTable {
         header.add(new VisLabel("Zindex:")).left();
         header.add(zIndexValueLabel).colspan(2).left().row();
 
-        header.add(visibleCheckBox).colspan(3).left().padTop(6).row();
+        header.add(controls.visible).colspan(3).left().padTop(6).row();
 
         header.pack();
         return header;
@@ -281,25 +115,14 @@ public final class PointLightProperties extends VisTable {
         typeLabelValue.setText(kind.name());
         properties.bind(entityId);
         // EntityIndexComponent can be absent for some entities.
-        EntityIndexComponent entityIndex = mEntityIndex.getSafe(entityId, null);
+        EntityIndexComponent entityIndex = ctx.mEntityIndex.getSafe(entityId, null);
 
         int zIndex = (entityIndex != null) ? entityIndex.getZIndex() : 0;
         zIndexValueLabel.setText(String.valueOf(zIndex));
 
         refreshLayerInfo();
 
-        visibleBinder.setEntityId(entityId);
-
-        // light fields
-        enabledBinder.setEntityId(entityId);
-        lightingPanel.setEntityId(entityId);
-        xField.setEntityId(entityId);
-        yField.setEntityId(entityId);
-        intensityField.setEntityId(entityId);
-        radiusField.setEntityId(entityId);
-        falloffField.setEntityId(entityId);
-        pickerBinder.setEntityId(entityId);
-
+        controls.bind(entityId);
         refreshTagsLabel();
         customPropertiesRow.setEntityId(entityId);
     }
@@ -333,142 +156,7 @@ public final class PointLightProperties extends VisTable {
         refreshTagsLabel();
     }
 
-    private boolean hasPointLight(int entityId) {
-        return entityId >= 0
-                && ctx.world.getEntityManager().isActive(entityId)
-                && mLight.has(entityId);
-    }
-
-    private interface LightMutator {
-        void apply(PointLightComponent light);
-    }
-
-    private void setLight(int entityId, LightMutator mutator) {
-        if (!hasPointLight(entityId)) return;
-        PointLightComponent light = mLight.get(entityId);
-        if (light == null) return;
-        mutator.apply(light);
-        markLightDirty(entityId);
-    }
-
-    private void setRadius(int entityId, float value) {
-        float d = value * 2f;
-        DimensionsComponent dim = mDim.getSafe(entityId, null);
-        dim.width = d;
-        dim.height = d;
-        TransformComponent t = mTransform.getSafe(entityId, null);
-        t.originX = d * 0.5f;
-        t.originY = d * 0.5f;
-    }
-
-    private void setFalloff(int entityId, float value) {
-        setShaderFloat(entityId, value);
-    }
-
-    private void setShaderFloat(int entityId, float value) {
-        ShaderParamsComponent shader = mShader.get(entityId);
-        if (shader == null) return;
-        if (shader.floats == null) {
-            shader.floats = new Array<>();
-        }
-        for (ShaderFloatParam param : shader.floats) {
-            if (param != null && "u_falloff".equals(param.name)) {
-                param.value = value;
-                return;
-            }
-        }
-        shader.floats.add(new ShaderFloatParam("u_falloff", value));
-    }
-
-    private void setPositionX(int entityId, float value) {
-        TransformComponent transform = mTransform.getSafe(entityId, null);
-        if (transform == null || transform.x == value) return;
-        transform.x = value;
-        markPositionDirty(entityId);
-    }
-
-    private void setPositionY(int entityId, float value) {
-        TransformComponent transform = mTransform.getSafe(entityId, null);
-        if (transform == null || transform.y == value) return;
-        transform.y = value;
-        markPositionDirty(entityId);
-    }
-
-    private float readIntensity(int entityId) {
-        PointLightComponent light = mLight.getSafe(entityId, null);
-        return light != null ? light.intensity : 0f;
-    }
-
-    private float readRadius(int entityId) {
-        PointLightComponent light = mLight.getSafe(entityId, null);
-        return light != null ? light.radius : 0f;
-    }
-
-    private float readFalloff(int entityId) {
-        PointLightComponent light = mLight.getSafe(entityId, null);
-        return light != null ? light.falloff : 0f;
-    }
-
-    private float readX(int entityId) {
-        TransformComponent transform = mTransform.getSafe(entityId, null);
-        return transform != null ? transform.x : 0f;
-    }
-
-    private float readY(int entityId) {
-        TransformComponent transform = mTransform.getSafe(entityId, null);
-        return transform != null ? transform.y : 0f;
-    }
-
-    private int readColorPacked(int entityId) {
-        PointLightComponent light = mLight.getSafe(entityId, null);
-        if (light == null) return Color.rgba8888(Color.WHITE);
-        tmpColor.set(light.r, light.g, light.b, 1f);
-        return Color.rgba8888(tmpColor);
-    }
-
-    private void setLightColor(int entityId, int packed) {
-        if (!hasPointLight(entityId)) return;
-        PointLightComponent light = mLight.get(entityId);
-        if (light == null) return;
-        Color.rgba8888ToColor(tmpColor, packed);
-        if (light.r == tmpColor.r && light.g == tmpColor.g && light.b == tmpColor.b) return;
-        light.r = tmpColor.r;
-        light.g = tmpColor.g;
-        light.b = tmpColor.b;
-        markLightDirty(entityId);
-    }
-
-    private void changeActivation(int entity, boolean visibility, boolean enabled) {
-        try {
-            ctx.history.execute(new games.pixscape.studio.history.commands.ChangeLightActivationCommand(
-                    ctx.world, ctx.history.historyIds(), entity, visibility, enabled));
-        } catch (games.pixscape.runtime.render.lighting.LightingAdmissionException refusal) {
-            if (getStage() != null)
-                games.pixscape.studio.ui.modal.Dialogs.showOKDialog(getStage(), "Lighting", refusal.getMessage());
-        }
-        visibleBinder.refresh();
-        enabledBinder.refresh();
-    }
-
-    private void markLightDirty(int entityId) {
-        if (ctx.dirtyTracker != null) {
-            // Radius affects geometry; falloff/intensity use GPU parameters; color remains packed tint.
-            ctx.dirtyTracker.geometry(entityId, GeometryDirty.SIZE);
-            ctx.dirtyTracker.color(entityId);
-            ctx.dirtyTracker.material(entityId);
-        }
-    }
-
-    private void markPositionDirty(int entityId) {
-        if (ctx.dirtyTracker != null) {
-            ctx.dirtyTracker.geometry(entityId, GeometryDirty.POSITION);
-        }
-    }
-
-    /** Releases the color picker owned by this scene editor. */
     public void dispose() {
-        picker.remove();
-        picker.dispose();
+        controls.dispose();
     }
-
 }

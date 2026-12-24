@@ -1652,7 +1652,8 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
                         && inspectedTileProperties() == null && inspectedTileAnimationProperties() == null,
                 () -> sceneService.isProjectSceneReadyForRendering() && canvas.canCaptureScene()
                         && (!(Gdx.graphics instanceof Lwjgl3Graphics graphics) || !graphics.getWindow().isIconified())
-                        && Gdx.graphics.getBackBufferWidth() > 0 && Gdx.graphics.getBackBufferHeight() > 0);
+                        && Gdx.graphics.getBackBufferWidth() > 0 && Gdx.graphics.getBackBufferHeight() > 0,
+                () -> !WorldCanvas.isTextEditingFocus(uiStage.getKeyboardFocus()) && !Gdx.input.isTouched());
     }
 
     private boolean automationReady(SceneEditorContext context) {
