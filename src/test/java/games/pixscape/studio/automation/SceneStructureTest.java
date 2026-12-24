@@ -73,6 +73,8 @@ public class SceneStructureTest {
         // Keep real graph preparation, deletion, history and undo, without a canvas or asset files.
         var ops = (EditorOps) Proxy.newProxyInstance(EditorOps.class.getClassLoader(), new Class<?>[]{EditorOps.class},
                 (proxy, method, args) -> switch (method.getName()) {
+                    case "placement" -> new games.pixscape.studio.service.EntityPlacementService(
+                            world, context.selectionService(), () -> null);
                     case "validateDuplicateAssets" -> null;
                     case "prepareDuplicate" -> graph.prepareDuplicate((EntityGraph) args[0], (int) args[1],
                             (float) args[2], (float) args[3]);
@@ -156,6 +158,117 @@ public class SceneStructureTest {
 
     private Map<String, Object> batch(boolean dry, List<?> items) {
         return studio.batch(scene, history.getMutationRevision(), "Grove", dry, items);
+    }
+
+    private void geometry(int id, int width, int height) {
+        var size = world.getMapper(DimensionsComponent.class).create(id);
+        size.width = width;
+        size.height = height;
+        world.getMapper(TextureRegionComponent.class).create(id).valid = true;
+    }
+
+    private Map<String, Object> align(String mode, String... targets) {
+        return Map.of("operation", "align_entities", "mode", mode, "entityRefs", List.of(targets));
+    }
+
+    @Test
+    public void projectedBottomThenPackingUsesScaledGeometryAndRebindsCopies() {
+        geometry(oak, 160, 208);
+        var pose = world.getMapper(TransformComponent.class).get(oak);
+        pose.originX = 74;
+        pose.originY = 40;
+        pose.y = 157;
+        var ops = List.of(copy(ref, "$a"), edit("$a", Map.of("transform.scaleX", 1.25, "transform.scaleY", 1.25)),
+                copy("$a", "$b"), edit("$b", Map.of("transform.scaleX", 0.8, "transform.scaleY", 0.8)),
+                edit("$b", Map.of("transform.y", 90)),
+                Map.of("operation", "align_entities", "mode", "BOTTOM", "entityRefs", List.of("$b", ref, "$a"),
+                        "referenceRef", ref),
+                align("PACK_HORIZONTAL", "$b", ref, "$a"));
+        int next = context.sceneMeta().nextEntityStableId;
+        var dry = batch(true, ops);
+        assertEquals(next, context.sceneMeta().nextEntityStableId);
+        assertEquals(0, history.getMutationRevision());
+        var applied = batch(false, ops);
+        var predicted = rows(dry, "operations").subList(5, 7);
+        assertEquals(predicted, rows(applied, "operations").subList(5, 7));
+        assertEquals(2, predicted.getFirst().get("movedCount"));
+        assertEquals(ref, predicted.getFirst().get("referenceRef"));
+        assertFalse(predicted.getLast().containsKey("referenceRef"));
+        var aliases = (Map<?, ?>) applied.get("aliases");
+        String a = (String) aliases.get("$a");
+        String b = (String) aliases.get("$b");
+        for (int n = 0; n < 3; n++) {
+            world.process();
+            assertEquals(1, history.getCursor());
+            assertEquals(new Position(352, 157), entity(ref).get("worldPosition"));
+            assertEquals(new Position(530.5f, 167), entity(a).get("worldPosition"));
+            assertEquals(new Position(697.2f, 149), entity(b).get("worldPosition"));
+            history.undo();
+            world.process();
+            if (n == 0) {
+                create("Foreign", 0, 10);
+                create("Foreign", 0, 11);
+                world.process();
+            }
+            assertThrows(Failure.class, () -> entity(a));
+            assertThrows(Failure.class, () -> entity(b));
+            history.redo();
+        }
+    }
+
+    @Test
+    public void packingTiesUseProjectedLeftThenNativeIdentityAndCreationOrder() {
+        geometry(oak, 30, 20);
+        int other = create("Other", 0, 50);
+        geometry(other, 50, 20);
+        String second = lookup("Other");
+        var ops = List.of(copy(ref, "$a"), copy("$a", "$b"),
+                Map.of("operation", "align_entities", "mode", "LEFT", "entityRefs", List.of("$b", second, "$a", ref),
+                        "referenceRef", "$a"),
+                align("PACK_HORIZONTAL", "$b", second, "$a", ref));
+        var result = batch(false, ops);
+        var aliases = (Map<?, ?>) result.get("aliases");
+        assertEquals("$a", rows(result, "operations").get(2).get("referenceRef"));
+        assertEquals(new Position(576, 0), entity(ref).get("worldPosition"));
+        assertEquals(new Position(606, 0), entity(second).get("worldPosition"));
+        assertEquals(new Position(656, 0), entity((String) aliases.get("$a")).get("worldPosition"));
+        assertEquals(new Position(686, 0), entity((String) aliases.get("$b")).get("worldPosition"));
+        studio.undo(scene, 1, (String) result.get("undoToken"));
+        assertEquals(new Position(352, 0), entity(ref).get("worldPosition"));
+    }
+
+    @Test
+    public void explicitPlacementNoopsRefusalsAndSupersededTokensKeepTheirBoundaries() {
+        geometry(oak, 40, 35);
+        int second = create("Second", 0, 10);
+        geometry(second, 30, 12);
+        var target = lookup("Second");
+        var witness = lookupAfterCreate("Witness");
+        geometry(context.identityRegistry().firstByName("Witness"), 40, 40);
+        studio.select(scene, 0, List.of(witness));
+        var refs = List.of(target, ref);
+        var result = studio.align(scene, 0, refs, "RIGHT", ref);
+        assertEquals(ref, result.get("referenceRef"));
+        assertEquals(1, result.get("movedCount"));
+        assertEquals(witness, studio.selection(read(), page).get("primaryRef"));
+        assertEquals(new Position(362, 0), entity(target).get("worldPosition"));
+        assertEquals(false, studio.align(scene, 1, refs, "RIGHT", ref).get("changed"));
+        refused("INVALID_PLACEMENT_REFERENCE", () -> studio.align(scene, 1, refs, "PACK_VERTICAL", ref));
+        refused("INVALID_PLACEMENT_REFERENCE", () -> studio.align(scene, 1, refs, "TOP", witness));
+        refused("INVALID_PLACEMENT_MODE", () -> studio.align(scene, 1, refs, "SPACE", null));
+        refused("DUPLICATE_TARGET", () -> studio.align(scene, 1, List.of(ref, ref), "LEFT", null));
+        refused("UNKNOWN_ALIAS", () -> batch(false, List.of(align("BOTTOM", ref, "$later"), copy(ref, "$later"))));
+        refused("UNKNOWN_ALIAS", () -> batch(true, List.of(Map.of("operation", "align_entities", "mode", "TOP",
+                "entityRefs", refs, "referenceRef", "$missing"))));
+        refused("PLACEMENT_LIMIT", () -> batch(true, java.util.Collections.nCopies(86,
+                align("LEFT", target, ref, witness))));
+        studio.undo(scene, 1, (String) result.get("undoToken"));
+        assertEquals(false, studio.align(scene, 2, refs, "BOTTOM", null).get("changed"));
+        assertTrue(history.canRedo());
+        var changed = studio.align(scene, 2, refs, "LEFT", null);
+        assertEquals(target, changed.get("referenceRef"));
+        studio.setProperties(scene, ref, 3, Map.of("name", "Human edit"));
+        refused("UNDO_CONFLICT", () -> studio.undo(scene, 4, (String) changed.get("undoToken")));
     }
 
     @Test

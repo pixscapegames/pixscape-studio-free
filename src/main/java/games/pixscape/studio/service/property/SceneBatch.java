@@ -1,6 +1,7 @@
 package games.pixscape.studio.service.property;
 
 import com.artemis.World;
+import com.badlogic.gdx.utils.IntArray;
 import com.badlogic.gdx.utils.IntSet;
 import games.pixscape.runtime.component.AssetRefComponent;
 import games.pixscape.runtime.component.EntityIndexComponent;
@@ -25,6 +26,9 @@ import games.pixscape.studio.history.commands.AtomicCommand;
 import games.pixscape.studio.history.commands.Command;
 import games.pixscape.studio.model.EntityKind;
 import games.pixscape.studio.scene.SceneEditorContext;
+import games.pixscape.studio.service.AlignService;
+import games.pixscape.studio.service.EntityPlacementService;
+import games.pixscape.studio.service.EntityPlacementService.Plan;
 import games.pixscape.studio.service.entitygraph.EntityGraph;
 import games.pixscape.studio.service.entitygraph.EntityGraphInstantiationService;
 import games.pixscape.studio.service.property.EntityPropertyService.Key;
@@ -33,6 +37,7 @@ import games.pixscape.studio.service.property.EntityPropertyService.Status;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -42,24 +47,35 @@ import java.util.function.Consumer;
 public final class SceneBatch {
     public static final int MAX_OPERATIONS = 128;
     public static final int MAX_COPIES = 32;
+    public static final int MAX_PLACEMENT_TARGETS = 64;
+    public static final int MAX_TARGET_VISITS = 256;
+    private static final int MAX_CONTENT = 2048;
     public static final int MAX_NAME = 256;
     public static final int MAX_LABEL = 80;
 
     public sealed interface Reference permits Existing, Created {}
     public record Existing(int stable) implements Reference {}
     public record Created(int operationIndex) implements Reference {}
-    public sealed interface Operation permits Duplicate, Edit {
+    public sealed interface Operation permits Single, Align {}
+    public sealed interface Single extends Operation permits Duplicate, Edit {
         Reference target();
     }
-    public record Duplicate(Reference target, float dx, float dy) implements Operation {}
-    public record Edit(Reference target, Map<Key<?>, Object> values) implements Operation {
+    public record Duplicate(Reference target, float dx, float dy) implements Single {}
+    public record Edit(Reference target, Map<Key<?>, Object> values) implements Single {
         public Edit {
             values = Map.copyOf(values);
         }
     }
 
+    public record Align(List<Reference> entities, Reference reference, AlignService.Operation mode) implements Operation {
+        public Align {
+            entities = List.copyOf(entities);
+        }
+    }
+
     public record Result(List<Boolean> changes, int affected, int copies, int dataUnits,
-                         Map<Integer, Integer> created, List<Integer> targets) {}
+                         Map<Integer, Integer> created, List<Integer> targets,
+                         Map<Integer, Plan> placements, int visits) {}
 
     public static final class Invalid extends IllegalArgumentException {
         public final int index;
@@ -87,6 +103,19 @@ public final class SceneBatch {
     /** Validation is read-only. Asset checks are supplied by the document owner, never retained by history. */
     public Result apply(long revision, String label, List<Operation> operations, boolean dryRun,
                         Consumer<EntityGraph> validateAssets) {
+        return run(revision, label, operations, dryRun, validateAssets, null);
+    }
+
+    /** The wider native hierarchy contract applies only to a single live placement. */
+    public Result align(long revision, Align alignment, EntityPlacementService live) {
+        if (live == null || !live.isBoundTo(world)) {
+            throw new Invalid(-1, "BUSY");
+        }
+        return run(revision, alignment.mode.label(), List.of(alignment), false, null, live);
+    }
+
+    private Result run(long revision, String label, List<Operation> operations, boolean dryRun,
+                       Consumer<EntityGraph> validateAssets, EntityPlacementService live) {
         var history = context.historyManager();
         if (context.documentType() != EditorDocumentType.SCENE || !context.isActive()
                 || context.world() != world || !history.isIdle()) {
@@ -108,20 +137,21 @@ public final class SceneBatch {
         var steps = new ArrayList<AtomicCommand.Step>();
         var changes = new ArrayList<Boolean>();
         var budget = new SpriteTemplate.Budget();
+        var placements = new HashMap<Integer, Plan>();
+        int visits = 0;
         for (int i = 0; i < operations.size(); i++) {
             var operation = operations.get(i);
-            Slot source;
-            if (operation.target() instanceof Existing existing) {
-                source = originals.get(existing.stable);
-                if (source == null) {
-                    source = original(i, existing.stable);
-                    originals.put(existing.stable, source);
-                }
-            } else if (operation.target() instanceof Created created && copies.containsKey(created.operationIndex)) {
-                source = copies.get(created.operationIndex);
-            } else {
-                throw new Invalid(i, "INVALID_REFERENCE");
+            visits += operation instanceof Align align ? align.entities.size() : 1;
+            if (visits > MAX_TARGET_VISITS) {
+                throw new Invalid(i, "PLACEMENT_LIMIT");
             }
+            if (operation instanceof Align alignment) {
+                var plan = place(i, alignment, live, originals, copies, steps);
+                placements.put(i, plan);
+                changes.add(!plan.moves().isEmpty());
+                continue;
+            }
+            Slot source = resolve(i, ((Single) operation).target(), originals, copies, false);
             int base = registry.findByStableId(source.template);
             var before = source.state;
             if (operation instanceof Duplicate duplicate) {
@@ -191,10 +221,68 @@ public final class SceneBatch {
             targets.addAll(created.values());
         }
         return new Result(List.copyOf(changes), originals.size() + copies.size(), copies.size(), budget.used,
-                Map.copyOf(created), List.copyOf(targets));
+                Map.copyOf(created), List.copyOf(targets), Map.copyOf(placements), visits);
     }
 
-    private Slot original(int i, int stable) {
+    private Slot resolve(int i, Reference ref, Map<Integer, Slot> originals, Map<Integer, Slot> copies,
+                         boolean nativePlacement) {
+        if (ref instanceof Existing existing) {
+            return originals.computeIfAbsent(existing.stable, stable -> original(i, stable, nativePlacement));
+        }
+        if (ref instanceof Created created && copies.containsKey(created.operationIndex)) {
+            return copies.get(created.operationIndex);
+        }
+        throw new Invalid(i, "INVALID_REFERENCE");
+    }
+
+    private Plan place(int i, Align alignment, EntityPlacementService live, Map<Integer, Slot> originals,
+                       Map<Integer, Slot> copies, List<AtomicCommand.Step> steps) {
+        var refs = alignment.entities;
+        if (refs.size() < 2 || refs.size() > MAX_PLACEMENT_TARGETS) {
+            throw new Invalid(i, "PLACEMENT_LIMIT");
+        }
+        if (new HashSet<>(refs).size() != refs.size()) {
+            throw new Invalid(i, "DUPLICATE_TARGET");
+        }
+        int reference = alignment.reference == null ? 0 : refs.indexOf(alignment.reference);
+        if (reference < 0 || alignment.reference != null && alignment.mode.packing()) {
+            throw new Invalid(i, "INVALID_PLACEMENT_REFERENCE");
+        }
+        var slots = new ArrayList<Slot>(refs.size());
+        var entities = new IntArray(refs.size());
+        var projected = new ArrayList<EntityPlacementService.Projected>();
+        for (var ref : refs) {
+            Slot slot = resolve(i, ref, originals, copies, live != null);
+            slots.add(slot);
+            int id = registry.findByStableId(slot.template);
+            if (live != null) {
+                entities.add(id);
+            } else {
+                int order = ref instanceof Created copy ? copy.operationIndex : -1;
+                projected.add(new EntityPlacementService.Projected(id, slot.state.pose(), order));
+            }
+        }
+        Plan plan;
+        try {
+            plan = live != null ? live.current(entities, reference, alignment.mode, MAX_CONTENT)
+                    : new EntityPlacementService(world, context.selectionService(), () -> null)
+                            .projected(projected, reference, alignment.mode);
+        } catch (EntityPlacementService.Invalid invalid) {
+            throw new Invalid(i, invalid.getMessage());
+        } catch (IllegalArgumentException invalid) {
+            throw new Invalid(i, "INVALID_HIERARCHY");
+        }
+        for (var move : plan.moves()) {
+            var slot = slots.get(move.index());
+            var before = slot.state;
+            slot.state = new Projection(move.after(), before.name(), before.visible());
+            // The plan is already in local pivot coordinates. Do not apply Inspector origin offsets again.
+            steps.add(new PropertyEdit(i, slot, EntityPropertyService.Field.X, before, slot.state));
+        }
+        return plan;
+    }
+
+    private Slot original(int i, int stable, boolean nativePlacement) {
         int entity = registry.findByStableId(stable);
         if (stable <= 0 || entity < 0 || registry.getStableId(entity) != stable) {
             throw new Invalid(i, "INVALID_REFERENCE");
@@ -202,33 +290,36 @@ public final class SceneBatch {
         var meta = world.getMapper(EntityMetaComponent.class).getSafe(entity, null);
         var index = world.getMapper(EntityIndexComponent.class).getSafe(entity, null);
         var state = context.entityProperties().target(entity).snapshot();
-        if (meta == null || (meta.kind != EntityKind.SPRITE && meta.kind != EntityKind.ANIMATION)
-                || state == null || state.name() == null || index == null
+        if (state == null || state.name() == null || index == null
+                || world.getMapper(PhysicsJointComponent.class).has(entity)
+                || world.getMapper(TiledLayerComponent.class).has(entity)
+                || TiledEntityRole.of(world, entity) != TiledEntityRole.NONE) {
+            throw new Invalid(i, "UNSUPPORTED_TARGET");
+        }
+        if (!nativePlacement && (meta == null || (meta.kind != EntityKind.SPRITE && meta.kind != EntityKind.ANIMATION)
                 || world.getMapper(GameObjectComponent.class).has(entity)
                 || world.getMapper(GameObjectMemberComponent.class).has(entity)
-                || world.getMapper(PhysicsJointComponent.class).has(entity)
                 || world.getMapper(PhysicsBodyComponent.class).has(entity)
                 || world.getMapper(PhysicsShapesComponent.class).has(entity)
                 || world.getMapper(SpatialRepresentationComponent.class).has(entity)
                 || world.getMapper(RenderRepeatComponent.class).has(entity)
                 || world.getMapper(PointLightComponent.class).has(entity)
-                || world.getMapper(ConeLightComponent.class).has(entity)
-                || world.getMapper(TiledLayerComponent.class).has(entity)
-                || TiledEntityRole.of(world, entity) != TiledEntityRole.NONE) {
+                || world.getMapper(ConeLightComponent.class).has(entity))) {
             throw new Invalid(i, "UNSUPPORTED_TARGET");
         }
         int layer = context.layerService().getEffectiveLayerEntity(entity);
         if (layer < 0 || !context.layerService().isLayerEntity(layer) || registry.getStableId(layer) <= 0
                 || registry.findByStableId(registry.getStableId(layer)) != layer
-                || context.layerService().getLayerEntity(index.layerIndex) != layer
-                || world.getMapper(LayerComponent.class).get(layer).layerIndex != index.layerIndex) {
+                || !world.getMapper(GameObjectMemberComponent.class).has(entity)
+                && (context.layerService().getLayerEntity(index.layerIndex) != layer
+                || world.getMapper(LayerComponent.class).get(layer).layerIndex != index.layerIndex)) {
             throw new Invalid(i, "INCOMPATIBLE_LAYER");
         }
         var flags = world.getMapper(LayerMetaComponent.class).getSafe(layer, null);
         if (flags != null && flags.locked) {
             throw new Invalid(i, "LAYER_LOCKED");
         }
-        if (state.name().length() > MAX_NAME) {
+        if (!nativePlacement && state.name().length() > MAX_NAME) {
             throw new Invalid(i, "NAME_LIMIT");
         }
         var source = new Slot(stable, index.layerIndex, registry.getStableId(layer), index.zIndex, state);
@@ -269,7 +360,7 @@ public final class SceneBatch {
             }
             var index = world.getMapper(EntityIndexComponent.class).getSafe(id, null);
             return index != null && index.layerIndex == layer && index.zIndex == z
-                    && registry.findByStableId(layerStable) == context.layerService().getLayerEntity(layer)
+                    && registry.findByStableId(layerStable) == context.layerService().getEffectiveLayerEntity(id)
                     && value.sameAs(context.entityProperties().target(id).snapshot());
         }
     }

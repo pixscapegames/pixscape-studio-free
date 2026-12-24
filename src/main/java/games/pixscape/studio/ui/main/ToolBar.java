@@ -50,8 +50,8 @@ public class ToolBar extends VisTable {
         alignTopButton = createToolButton("align-top", "Align top", this::onAlignTop);
         alignBottomButton = createToolButton("align-bottom", "Align bottom", this::onAlignBottom);
 
-        centerVerticalButton = createToolButton("center-vertically", "Center horizontally", this::onCenterVertical);
-        centerHorizontalButton = createToolButton("center-horizontally", "Center vertically", this::onCenterHorizontal);
+        centerVerticalButton = createToolButton("center-vertically", "Align vertical centers (move on Y)", this::onCenterVertical);
+        centerHorizontalButton = createToolButton("center-horizontally", "Align horizontal centers (move on X)", this::onCenterHorizontal);
 
         packHorizontalButton = createToolButton("pack-horizontally", "Pack horizontally", this::onPackHorizontal);
         packVerticalButton = createToolButton("pack-vertically", "Pack vertically", this::onPackVertical);

@@ -339,6 +339,22 @@ public final class StudioAutomation {
         return Map.copyOf(response);
     }
 
+    public Map<String, Object> align(String scene, long revision, List<?> refs, String mode, String reference) {
+        var context = active(scene);
+        checkInteraction(context, revision);
+        var request = new BatchRequest(context, inspection(context), propertiesCodec);
+        var result = request.align(revision, refs, mode, reference, ops.get().placement());
+        var response = request.placement(0, result);
+        response.put("sceneRef", scene);
+        response.put("revision", context.historyManager().getMutationRevision());
+        response.put("changed", result.changes().getFirst());
+        if (!result.targets().isEmpty()) {
+            remember(context.historyManager(), entityRefs.issue(result.targets().getFirst()), request.proof(result));
+            response.put("undoToken", last.token);
+        }
+        return Map.copyOf(response);
+    }
+
     public Map<String, Object> batch(String scene, long revision, String label, boolean dryRun, List<?> items) {
         long start = System.nanoTime();
         var context = active(scene);
@@ -507,7 +523,9 @@ public final class StudioAutomation {
             require(accepted && history.getCursor() == proof.cursor - 1
                     && history.getMutationRevision() == proof.revision + 1, "OUTCOME_UNKNOWN");
             last = null;
-            return new Undone(proof.entityRef, true, position(context, original), history.getMutationRevision());
+            Position restored = context.world().getMapper(GameObjectMemberComponent.class).has(original)
+                    ? null : position(context, original);
+            return new Undone(proof.entityRef, true, restored, history.getMutationRevision());
         }
         if (proof.edit instanceof SceneStructure.Proof structureProof) {
             checkInteraction(context, revision);

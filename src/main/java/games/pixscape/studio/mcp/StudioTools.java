@@ -8,6 +8,7 @@ import games.pixscape.studio.automation.StudioAutomation.Page;
 import games.pixscape.studio.automation.StudioAutomation.Position;
 import games.pixscape.studio.automation.StudioAutomation.Read;
 import games.pixscape.studio.automation.StudioAutomation.Filter;
+import games.pixscape.studio.service.AlignService;
 import games.pixscape.studio.service.ClipboardService;
 import games.pixscape.studio.service.property.EntityPropertyService;
 import games.pixscape.studio.service.property.SceneBatch;
@@ -96,13 +97,33 @@ final class StudioTools {
                 "offsetX", "offsetY", "resultRef");
         var edit = object(Map.of("operation", Map.of("const", "set_properties", "type", "string"),
                 "entityRef", REF, "properties", values));
+        var mode = Map.of("type", "string", "enum", java.util.Arrays.stream(AlignService.Operation.values())
+                .map(Enum::name).toList());
+        var placement = Map.of("mode", mode, "referenceRef", REF, "entityRefs",
+                merge(array(REF), Map.of("minItems", 2, "maxItems", SceneBatch.MAX_PLACEMENT_TARGETS, "uniqueItems", true)));
+        var align = object(merge(placement, Map.of("operation", Map.of("const", "align_entities", "type", "string"))),
+                "referenceRef");
+        var movement = object(Map.of("entityRef", REF, "dx", NUMBER, "dy", NUMBER));
+        var details = Map.of("mode", mode, "referenceRef", REF, "independentCount", INTEGER, "movedCount", INTEGER,
+                "movements", merge(array(movement), Map.of("maxItems", SceneBatch.MAX_PLACEMENT_TARGETS)));
+        var placementInput = object(merge(placement, Map.of("sceneRef", REF, "expectedRevision", INTEGER)), "referenceRef");
+        var placementOutput = object(merge(details, Map.of("sceneRef", REF, "revision", INTEGER,
+                "changed", BOOL, "undoToken", REF)), "referenceRef", "undoToken");
+        register(server, Tool.builder("align_entities", placementInput).outputSchema(placementOutput)
+                .description("Align world bounds of images, animations and Game Objects, including independent members. "
+                        + "The reference must be listed and defaults to the first target. PACK modes have no reference "
+                        + "and place edges together. Centers move on X (horizontal) or Y (vertical). Selection stays intact.")
+                .build(), (studio, args) -> studio.align((String) args.get("sceneRef"), revision(args),
+                        (List<?>) args.get("entityRefs"), (String) args.get("mode"), (String) args.get("referenceRef")));
         var operations = Map.of("type", "array", "minItems", 1, "maxItems", SceneBatch.MAX_OPERATIONS,
-                "items", Map.of("oneOf", List.of(duplicate, edit)));
+                "items", Map.of("oneOf", List.of(duplicate, edit, align)));
         var input = object(Map.of("sceneRef", REF, "expectedRevision", INTEGER, "operations", operations,
                 "label", Map.of("type", "string", "minLength", 1, "maxLength", SceneBatch.MAX_LABEL),
                 "dryRun", merge(BOOL, Map.of("default", false))), "label", "dryRun");
-        var row = object(Map.of("index", INTEGER, "operation", STRING, "changed", BOOL, "entityRef", REF), "entityRef");
-        var cost = object(Map.of("operations", INTEGER, "copies", INTEGER, "entities", INTEGER, "dataUnits", INTEGER));
+        var row = object(merge(Map.of("index", INTEGER, "operation", STRING, "changed", BOOL, "entityRef", REF), details),
+                "entityRef", "mode", "referenceRef", "independentCount", "movedCount", "movements");
+        var cost = object(Map.of("operations", INTEGER, "copies", INTEGER, "entities", INTEGER, "dataUnits", INTEGER,
+                "targetVisits", INTEGER));
         var output = object(Map.of("mode", STRING, "sceneRef", REF, "revision", INTEGER, "changed", BOOL,
                 "operations", merge(array(row), Map.of("maxItems", SceneBatch.MAX_OPERATIONS)),
                 "cost", cost, "studioNanos", INTEGER, "prediction", STRING, "undoToken", REF,
@@ -110,7 +131,9 @@ final class StudioTools {
         register(server, Tool.builder("apply_batch", input)
                 .description("Atomically duplicate standalone sprites (max 32, default offset +16,-16) and edit "
                         + "standalone sprites or animations in Inspector units. One group per set_properties. "
-                        + "A resultRef like $tree1 becomes an entityRef only in later operations of this call. "
+                        + "Use align_entities on projected bounds, first or listed reference, none for PACK. "
+                        + "Earlier aliases like $tree1 are valid in entityRef, entityRefs and referenceRef. "
+                        + "Maximum 256 target visits. "
                         + "dryRun predicts changed without reserving IDs. A real change gives one undo token. Never retry uncertain writes.")
                 .outputSchema(output).build(), (studio, args) -> studio.batch((String) args.get("sceneRef"),
                         revision(args), (String) args.getOrDefault("label", "Batch edit"),

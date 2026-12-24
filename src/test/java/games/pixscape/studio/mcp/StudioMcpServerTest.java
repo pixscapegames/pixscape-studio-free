@@ -82,12 +82,12 @@ public class StudioMcpServerTest {
             try (var client = McpClient.sync(transport).build()) {
                 assertNotNull(client.initialize().capabilities().tools());
                 for (Tool tool : client.listTools().tools()) {
-                    if (!java.util.Set.of("apply_batch", "move_entity", "create_sprite", "undo", "set_properties",
+                    if (!java.util.Set.of("align_entities", "apply_batch", "move_entity", "create_sprite", "undo", "set_properties",
                             "select_entities", "duplicate_entity", "move_to_layer", "delete_entity").contains(tool.name())) {
                         assertEquals(Boolean.TRUE, tool.annotations().readOnlyHint());
                     }
                 }
-                assertEquals(java.util.List.of("apply_batch", "capture_viewport", "create_sprite", "delete_entity", "duplicate_entity",
+                assertEquals(java.util.List.of("align_entities", "apply_batch", "capture_viewport", "create_sprite", "delete_entity", "duplicate_entity",
                                 "get_editable_properties",
                                 "get_entity", "get_scene", "get_selection", "list_assets", "list_entities",
                                 "list_layers", "move_entity", "move_to_layer", "select_entities", "set_properties", "undo"),

@@ -39,6 +39,7 @@ import games.pixscape.studio.history.initializer.GenericEntityInitializer;
 import games.pixscape.studio.io.StudioFs;
 import games.pixscape.studio.scene.SceneEditorContext;
 import games.pixscape.studio.service.GpuSnapshotManager;
+import games.pixscape.studio.service.EntityPlacementService;
 import games.pixscape.studio.service.entitygraph.EntityGraph;
 import games.pixscape.studio.service.entitygraph.EntityGraphInstantiationService.PreparedCreation;
 import games.pixscape.studio.service.SceneService;
@@ -482,6 +483,11 @@ public class EditorOpsImpl implements EditorOps {
     @Override
     public void setAtlasInputsChangedListener(AtlasInputsChangedListener listener) {
         this.atlasInputsChangedListener = listener;
+    }
+
+    @Override
+    public EntityPlacementService placement() {
+        return canvas.getAlignService().placement();
     }
 
     @Override

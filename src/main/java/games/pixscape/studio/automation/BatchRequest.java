@@ -3,7 +3,9 @@ package games.pixscape.studio.automation;
 import games.pixscape.studio.automation.StudioAutomation.Failure;
 import games.pixscape.studio.history.commands.AtomicCommand;
 import games.pixscape.studio.scene.SceneEditorContext;
+import games.pixscape.studio.service.AlignService;
 import games.pixscape.studio.service.ClipboardService;
+import games.pixscape.studio.service.EntityPlacementService;
 import games.pixscape.studio.service.entitygraph.EntityGraph;
 import games.pixscape.studio.service.property.SceneBatch;
 
@@ -23,6 +25,7 @@ final class BatchRequest {
 
     record Proof(List<Integer> targets, List<String> operations) implements StudioAutomation.EditProof {}
 
+    private final Map<SceneBatch.Reference, String> names = new HashMap<>();
     private final Map<String, Integer> aliases = new HashMap<>();
     private final List<SceneBatch.Operation> operations = new ArrayList<>();
     private final List<String> types = new ArrayList<>();
@@ -46,8 +49,8 @@ final class BatchRequest {
         return number.floatValue();
     }
 
-    private SceneBatch.Operation parse(int index, String type, Map<?, ?> item) {
-        if (!(item.get("entityRef") instanceof String ref) || ref.isBlank() || ref.length() > 64) {
+    private SceneBatch.Reference target(Object value) {
+        if (!(value instanceof String ref) || ref.isBlank() || ref.length() > 64) {
             throw new Failure("INVALID_REFERENCE");
         }
         SceneBatch.Reference target;
@@ -57,9 +60,51 @@ final class BatchRequest {
             target = new SceneBatch.Created(prior);
         } else {
             int id = inspection.resolveEntity(ref);
-            SceneProperties.writableLayer(context, id);
+            try {
+                SceneProperties.writableLayer(context, id);
+            } catch (IllegalArgumentException invalid) {
+                throw new Failure("INVALID_HIERARCHY");
+            }
             target = new SceneBatch.Existing(SceneReferences.stable(context, id));
         }
+        names.put(target, ref);
+        return target;
+    }
+
+    private SceneBatch.Align alignment(Object mode, Object entities, Object reference) {
+        if (!(entities instanceof List<?> list) || list.size() < 2 || list.size() > SceneBatch.MAX_PLACEMENT_TARGETS) {
+            throw new Failure("PLACEMENT_LIMIT");
+        }
+        AlignService.Operation operation;
+        try {
+            operation = AlignService.Operation.valueOf(String.valueOf(mode));
+        } catch (IllegalArgumentException invalid) {
+            throw new Failure("INVALID_PLACEMENT_MODE");
+        }
+        return new SceneBatch.Align(list.stream().map(this::target).toList(),
+                reference == null ? null : target(reference), operation);
+    }
+
+    SceneBatch.Result align(long revision, List<?> refs, String mode, String reference, EntityPlacementService live) {
+        var alignment = alignment(mode, refs, reference);
+        operations.add(alignment);
+        types.add("align_entities");
+        try {
+            return new SceneBatch(context).align(revision, alignment, live);
+        } catch (SceneBatch.Invalid invalid) {
+            throw new Failure(invalid.getMessage());
+        } catch (AtomicCommand.Failure failed) {
+            throw failure(failed, types);
+        }
+    }
+
+    private SceneBatch.Operation parse(int index, String type, Map<?, ?> item) {
+        if ("align_entities".equals(type)) {
+            require(Set.of("operation", "mode", "entityRefs", "referenceRef").containsAll(item.keySet()),
+                    "INVALID_OPERATION");
+            return alignment(item.get("mode"), item.get("entityRefs"), item.get("referenceRef"));
+        }
+        var target = target(item.get("entityRef"));
         if ("duplicate_entity".equals(type)) {
             require(Set.of("operation", "entityRef", "offsetX", "offsetY", "resultRef").containsAll(item.keySet()),
                     "INVALID_OPERATION");
@@ -83,13 +128,20 @@ final class BatchRequest {
         if (items == null || items.isEmpty()) {
             throw new StudioAutomation.BatchFailure("EMPTY_BATCH", -1, "batch", "validation");
         }
+        int visits = 0;
         for (int i = 0; i < items.size(); i++) {
             var item = items.get(i) instanceof Map<?, ?> map ? map : Map.of();
             Object raw = item.get("operation");
-            String type = "duplicate_entity".equals(raw) || "set_properties".equals(raw) ? (String) raw : "unknown";
+            String type = switch (String.valueOf(raw)) {
+                case "duplicate_entity", "set_properties", "align_entities" -> (String) raw;
+                default -> "unknown";
+            };
             types.add(type);
             try {
                 require(i < SceneBatch.MAX_OPERATIONS, "OPERATION_LIMIT");
+                visits += "align_entities".equals(type) && item.get("entityRefs") instanceof List<?> refs
+                        ? refs.size() : 1;
+                require(visits <= SceneBatch.MAX_TARGET_VISITS, "PLACEMENT_LIMIT");
                 operations.add(parse(i, type, item));
             } catch (Failure invalid) {
                 throw new StudioAutomation.BatchFailure(invalid.getMessage(), i, type, "validation");
@@ -115,6 +167,25 @@ final class BatchRequest {
         return new Proof(result.targets(), List.copyOf(types));
     }
 
+    Map<String, Object> placement(int index, SceneBatch.Result result) {
+        var alignment = (SceneBatch.Align) operations.get(index);
+        var plan = result.placements().get(index);
+        var fields = new HashMap<String, Object>();
+        fields.put("mode", alignment.mode().name());
+        if (plan.referenceIndex() >= 0) {
+            fields.put("referenceRef", names.get(alignment.entities().get(plan.referenceIndex())));
+        }
+        fields.put("independentCount", plan.independentCount());
+        fields.put("movedCount", plan.moves().size());
+        var movements = new ArrayList<Map<String, Object>>();
+        for (var move : plan.moves()) {
+            movements.add(Map.of("entityRef", names.get(alignment.entities().get(move.index())),
+                    "dx", move.dx(), "dy", move.dy()));
+        }
+        fields.put("movements", movements);
+        return fields;
+    }
+
     Map<String, Object> response(SceneBatch.Result result, SceneReferences refs, boolean dryRun) {
         var rows = new ArrayList<Map<String, Object>>();
         for (int i = 0; i < types.size(); i++) {
@@ -125,6 +196,9 @@ final class BatchRequest {
             if (result.created().containsKey(i)) {
                 row.put("entityRef", refs.issue(result.created().get(i)));
             }
+            if (result.placements().containsKey(i)) {
+                row.putAll(placement(i, result));
+            }
             rows.add(row);
         }
         var response = new HashMap<String, Object>();
@@ -133,7 +207,7 @@ final class BatchRequest {
         response.put("changed", result.changes().contains(true));
         response.put("operations", rows);
         response.put("cost", Map.of("operations", rows.size(), "entities", result.affected(),
-                "copies", result.copies(), "dataUnits", result.dataUnits()));
+                "copies", result.copies(), "dataUnits", result.dataUnits(), "targetVisits", result.visits()));
         if (dryRun) {
             response.put("prediction", "Validation only. No IDs reserved. The real call checks the document again.");
         } else if (!aliases.isEmpty()) {
