@@ -172,6 +172,92 @@ public class SceneStructureTest {
     }
 
     @Test
+    public void relativeTransformRefusalsAndNeutralEditsPreserveUndoAndRedo() {
+        geometry(oak, 20, 40);
+        int b = create("Second", 0, 60);
+        geometry(b, 20, 40);
+        String other = lookup("Second");
+        var refs = List.of(ref, other);
+        var move = Map.<String, Object>of("mode", "TRANSLATE", "entityRefs", refs, "dx", 10, "dy", -2);
+        var pivot = Map.of("kind", "INDIVIDUAL");
+        studio.select(scene, 0, List.of(other));
+        var done = studio.transform(scene, 0, move);
+        assertEquals(2, done.get("changedCount"));
+        assertEquals(other, studio.selection(read(), page).get("primaryRef"));
+        refused("STALE_REVISION", () -> studio.transform(scene, 0, move));
+        refused("INVALID_FACTOR", () -> studio.transform(scene, 1, Map.of(
+                "entityRefs", refs, "mode", "SCALE", "factor", 0, "pivot", pivot)));
+        refused("INVALID_FACTOR", () -> studio.transform(scene, 1, Map.of(
+                "entityRefs", refs, "mode", "SCALE", "factor", -1, "pivot", pivot)));
+        refused("INVALID_OPERATION", () -> studio.transform(scene, 1, Map.of(
+                "entityRefs", refs, "mode", "TRANSLATE", "dx", 1, "dy", 2, "pivot", pivot)));
+        refused("INVALID_PIVOT", () -> studio.transform(scene, 1, Map.of(
+                "entityRefs", refs, "mode", "ROTATE", "angleDeg", 3, "pivot", Map.of("kind", "WORLD_POINT"))));
+        refused("INVALID_NUMBER", () -> studio.transform(scene, 1, Map.of(
+                "entityRefs", refs, "mode", "TRANSLATE", "dx", Double.NaN, "dy", 2)));
+        refused("INVALID_COORDINATES", () -> studio.transform(scene, 1, Map.of(
+                "entityRefs", refs, "mode", "TRANSLATE", "dx", Double.MAX_VALUE, "dy", 2)));
+        refused("DUPLICATE_TARGET", () -> studio.transform(scene, 1, Map.of(
+                "entityRefs", List.of(ref, ref), "mode", "TRANSLATE", "dx", 1, "dy", 2)));
+        for (var noop : List.of(
+                Map.<String, Object>of("entityRefs", refs, "mode", "ROTATE", "angleDeg", -720, "pivot", pivot),
+                Map.<String, Object>of("entityRefs", refs, "mode", "SCALE", "factor", 1, "pivot", pivot),
+                Map.<String, Object>of("entityRefs", refs, "mode", "TRANSLATE", "dx", 0, "dy", 0))) {
+            var result = studio.transform(scene, 1, noop);
+            assertEquals(false, result.get("changed"));
+            assertFalse(result.containsKey("undoToken"));
+        }
+        studio.undo(scene, 1, (String) done.get("undoToken"));
+        var neutral = Map.of("operation", "transform_entities", "entityRefs", refs,
+                "mode", "ROTATE", "angleDeg", 360, "pivot", pivot);
+        assertEquals(false, batch(false, List.of(neutral)).get("changed"));
+        assertTrue(history.canRedo());
+        String witness = lookupAfterCreate("Third");
+        refused("PLACEMENT_LIMIT", () -> batch(true, java.util.Collections.nCopies(86,
+                Map.of("operation", "transform_entities", "entityRefs", List.of(ref, other, witness),
+                        "mode", "TRANSLATE", "dx", 0, "dy", 0))));
+    }
+
+    @Test
+    public void projectedGroupTransformUsesCurrentAliasBoundsAndSurvivesRecycledSlots() {
+        geometry(oak, 20, 40);
+        var refs = List.of("$a", "$b");
+        var ops = List.of(copy(ref, "$a"), copy("$a", "$b"),
+                edit("$a", Map.of("transform.scaleX", 2, "transform.scaleY", 2)),
+                Map.of("operation", "transform_entities", "entityRefs", refs,
+                        "mode", "ROTATE", "angleDeg", 90, "pivot", Map.of("kind", "BOUNDS_CENTER")),
+                Map.of("operation", "transform_entities", "entityRefs", refs,
+                        "mode", "SCALE", "factor", 1.5, "pivot", Map.of("kind", "INDIVIDUAL")),
+                Map.of("operation", "align_entities", "entityRefs", refs, "mode", "SPACE_HORIZONTAL", "gap", 24));
+        int next = context.sceneMeta().nextEntityStableId;
+        var dry = batch(true, ops);
+        assertFalse(dry.containsKey("aliases"));
+        assertEquals(next, context.sceneMeta().nextEntityStableId);
+        var predicted = rows(dry, "operations").subList(3, 6);
+        assertEquals(Map.of("x", 698d, "y", 40d), predicted.getFirst().get("worldPivot"));
+        var result = batch(false, ops);
+        assertEquals(predicted, rows(result, "operations").subList(3, 6));
+        var aliases = (Map<?, ?>) result.get("aliases");
+        String a = (String) aliases.get("$a"), b = (String) aliases.get("$b");
+        for (int i = 0; i < 3; i++) {
+            world.process();
+            assertEquals(1, history.getCursor());
+            assertEquals(new Position(658, 162), entity(a).get("worldPosition"));
+            assertEquals(new Position(802, -62), entity(b).get("worldPosition"));
+            history.undo();
+            world.process();
+            if (i == 0) {
+                create("Foreign", 0, 10);
+                create("Foreign", 0, 11);
+                world.process();
+            }
+            assertThrows(Failure.class, () -> entity(a));
+            assertThrows(Failure.class, () -> entity(b));
+            history.redo();
+        }
+    }
+
+    @Test
     public void spacingRejectsBadNumbersAndReportsMissingWorldUnitsWithoutSideEffects() {
         geometry(oak, 40, 20);
         int b = create("B", 0, 10);

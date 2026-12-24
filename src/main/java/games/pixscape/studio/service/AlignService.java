@@ -149,17 +149,18 @@ public final class AlignService {
         }
     }
 
-    private EntityPlacementService.Placement prepare(IntArray selection, boolean afterEcsStep) {
+    public boolean canEditSelection() {
         SceneEditorContext context = canvas.getAttachedSceneContext();
-        if (context == null || context.world() != world
-                || !canvas.getStudioEditingModeService().allowsWorldEditingActions()
-                || !selectionService.isEntityEditingContext()
-                || selectionService.isTiledMapEditingTargetActive()
-                || context.spatialBlockSelectionService().isEditingActive()
-                || context.physicsSelectionService().isPhysicsEditingActive()) {
-            return null;
-        }
-        if (selection.size < 2) {
+        return context != null && context.world() == world
+                && canvas.getStudioEditingModeService().allowsWorldEditingActions()
+                && selectionService.isEntityEditingContext()
+                && !selectionService.isTiledMapEditingTargetActive()
+                && !context.spatialBlockSelectionService().isEditingActive()
+                && !context.physicsSelectionService().isPhysicsEditingActive();
+    }
+
+    private EntityPlacementService.Placement prepare(IntArray selection, boolean afterEcsStep) {
+        if (!canEditSelection() || selection.size < 2) {
             return null;
         }
         try {

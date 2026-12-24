@@ -8,6 +8,10 @@ import com.badlogic.gdx.utils.IntMap;
 import com.badlogic.gdx.utils.IntSet;
 import games.pixscape.runtime.component.*;
 import games.pixscape.runtime.component.physics.PhysicsBodyComponent;
+import games.pixscape.runtime.component.spatial.SpatialRepresentationComponent;
+import games.pixscape.runtime.tiled.TiledEntityRole;
+import games.pixscape.studio.history.commands.EditTransformCommand;
+import games.pixscape.studio.history.commands.GameObjectHierarchyCommandSupport;
 import games.pixscape.runtime.helper.QuadGeometryHelper;
 import games.pixscape.runtime.helper.OrientedBoundsHelper;
 import games.pixscape.runtime.render.DynamicEntityRenderState;
@@ -29,7 +33,8 @@ import java.util.function.Supplier;
 /** One read-only placement evaluation. Plans address the input list, never durable ECS slots. */
 public final class EntityPlacementService {
     public record Move(int index, float dx, float dy, Snapshot before, Snapshot after) {}
-    public record Plan(int referenceIndex, int independentCount, List<Move> moves, Double interval) {}
+    public record Plan(int referenceIndex, int independentCount, List<Move> moves, Double interval,
+                       GroupTransform.Result transformation) {}
 
     /** A root borrows immutable geometry from its source. Negative creation order denotes a real entity. */
     public record Projected(int source, Snapshot pose, int creationOrder) {}
@@ -37,7 +42,7 @@ public final class EntityPlacementService {
     public static final class Invalid extends IllegalArgumentException {
         public final Double missingSpace;
 
-        private Invalid(String code) {
+        Invalid(String code) {
             this(code, null);
         }
 
@@ -47,7 +52,7 @@ public final class EntityPlacementService {
         }
     }
 
-    private record Target(int index, int entity, int creationOrder, Snapshot pose, Bounds bounds, Affine2 inverseParent) {}
+    record Target(int index, int entity, int creationOrder, Snapshot pose, Bounds bounds, Affine2 inverseParent) {}
     record Placement(ArrayList<Target> targets, Target reference, Geometry geometry, boolean projected) {}
 
     private final World world;
@@ -140,6 +145,19 @@ public final class EntityPlacementService {
 
     /** Independent projected roots, including copies not yet present in Artemis. */
     public Plan projected(List<Projected> inputs, int referenceIndex, Operation operation, Double gap) {
+        return plan(prepareProjected(inputs, referenceIndex), operation, gap);
+    }
+
+    public Plan transform(IntArray entities, GroupTransform operation, int limit) {
+        checkInputs(entities.size, 0);
+        return operation.plan(prepare(entities, entities.first(), false, limit));
+    }
+
+    public Plan transformProjected(List<Projected> inputs, GroupTransform operation) {
+        return operation.plan(prepareProjected(inputs, 0));
+    }
+
+    private Placement prepareProjected(List<Projected> inputs, int referenceIndex) {
         checkInputs(inputs.size(), referenceIndex);
         Geometry geometry = new Geometry(false, inputs.size());
         var targets = new ArrayList<Target>();
@@ -160,7 +178,7 @@ public final class EntityPlacementService {
             checkBounds(bounds);
             targets.add(new Target(i, id, input.creationOrder, input.pose, bounds, new Affine2()));
         }
-        return plan(new Placement(targets, targets.get(referenceIndex), geometry, true), operation, gap);
+        return new Placement(targets, targets.get(referenceIndex), geometry, true);
     }
 
     private void admit(int entity) {
@@ -301,7 +319,7 @@ public final class EntityPlacementService {
             }
         }
         return new Plan(op.usesReference() ? placement.reference.index : -1, targets.size(), List.copyOf(moves),
-                op.centers() || op.spacing() ? step : null);
+                op.centers() || op.spacing() ? step : null, null);
     }
 
     private int representative(int entity, IntSet selected, Map<Integer, Integer> resolved, int depth) {
@@ -378,7 +396,7 @@ public final class EntityPlacementService {
     /**
      * One evaluation only: memoized authored frames, never a second persistent geometry cache.
      */
-    private final class Geometry {
+    final class Geometry {
         private final Map<Integer, Frame> worldFrames = new HashMap<>();
         private final boolean afterEcsStep;
         private IntMap<IntArray> childrenByParent;
@@ -388,6 +406,59 @@ public final class EntityPlacementService {
         private final int limit;
         private int visited;
         private IntMap<TransformComponent> overrides;
+
+        GroupTransform.Point pivot(int entity, Snapshot pose) {
+            // GameObjectTransformMath.toFrame rotates about x + origin. Ordinary drawable
+            // origins shift their corners only. Neither pivot is the matrix translation.
+            double x = pose.x();
+            double y = pose.y();
+            if (roots.has(entity)) {
+                x += pose.originX();
+                y += pose.originY();
+            }
+            int parent = parent(entity);
+            if (parent < 0) {
+                return new GroupTransform.Point(x, y);
+            }
+            Affine2 m = frame(parent, 0).matrix;
+            return new GroupTransform.Point(m.m00 * x + m.m01 * y + m.m02, m.m10 * x + m.m11 * y + m.m12);
+        }
+
+        boolean disablesRepeat(int entity, Snapshot after) {
+            return EditTransformCommand.disablesRepeat(world, entity, after.rotationRad());
+        }
+
+        void checkGroupTarget(int entity, GroupTransform.Mode mode, boolean neutral) {
+            boolean scaling = mode == GroupTransform.Mode.SCALE && !neutral;
+            if (scaling && GameObjectHierarchyCommandSupport.isPhysicsAncestorScaleLocked(world, entity)) {
+                throw new Invalid("PHYSICS_LOCKED");
+            }
+            checkContent(entity, scaling, mode == GroupTransform.Mode.ROTATE && !neutral, 0);
+        }
+
+        private void checkContent(int entity, boolean scaling, boolean rotating, int depth) {
+            requireActive(entity, depth);
+            if (world.getMapper(SpatialRepresentationComponent.class).has(entity)
+                    || TiledEntityRole.of(world, entity) != TiledEntityRole.NONE
+                    || world.getMapper(TiledLayerComponent.class).has(entity)) {
+                throw new Invalid("UNSUPPORTED_TARGET");
+            }
+            if (world.getMapper(PhysicsBodyComponent.class).has(entity) && (depth == 0 || scaling)) {
+                throw new Invalid("PHYSICS_LOCKED");
+            }
+            if (rotating && world.getMapper(RenderRepeatComponent.class).has(entity)
+                    && (depth > 0 || members.has(entity))) {
+                throw new Invalid("UNSUPPORTED_REPEAT");
+            }
+            if (roots.has(entity)) {
+                var children = childrenByParent.get(IdentityRegistry.boundTo(world).getStableId(entity));
+                if (children != null) {
+                    for (int i = 0; i < children.size; i++) {
+                        checkContent(children.get(i), scaling, rotating, depth + 1);
+                    }
+                }
+            }
+        }
 
         Geometry verification() {
             Geometry check = new Geometry(false, limit);
@@ -612,7 +683,7 @@ public final class EntityPlacementService {
     private record Frame(TransformComponent transform, Affine2 matrix, boolean unitScaleAncestry, boolean visible) {
     }
 
-    private record Bounds(float left, float right, float bottom, float top) {
+    record Bounds(float left, float right, float bottom, float top) {
         double low(boolean horizontal) {
             return horizontal ? left : bottom;
         }

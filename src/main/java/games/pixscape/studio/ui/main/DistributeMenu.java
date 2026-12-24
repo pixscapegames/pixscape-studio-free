@@ -3,13 +3,11 @@ package games.pixscape.studio.ui.main;
 import com.badlogic.gdx.Input;
 import com.badlogic.gdx.scenes.scene2d.Actor;
 import com.badlogic.gdx.scenes.scene2d.utils.ChangeListener;
-import com.badlogic.gdx.utils.IntSet;
 import com.kotcrab.vis.ui.widget.MenuItem;
 import com.kotcrab.vis.ui.widget.PopupMenu;
 import com.kotcrab.vis.ui.widget.VisLabel;
 import com.kotcrab.vis.ui.widget.VisTextField;
 import games.pixscape.studio.document.SceneEditorDocument;
-import games.pixscape.studio.scene.SceneEditorContext;
 import games.pixscape.studio.service.AlignService.Operation;
 import games.pixscape.studio.service.EntityPlacementService;
 import games.pixscape.studio.ui.modal.Dialogs;
@@ -55,7 +53,7 @@ final class DistributeMenu extends MenuItem {
         return item;
     }
 
-    void refresh(boolean enabled) {
+    int refresh(boolean enabled) {
         int count = enabled && app.getEditorDocumentManager().activeDocument() instanceof SceneEditorDocument doc
                 && app.getCanvas().isAttached(doc.context())
                 ? app.getCanvas().getAlignService().independentCountAfterEcsStep() : 0;
@@ -63,6 +61,7 @@ final class DistributeMenu extends MenuItem {
         for (int i = 0; i < actions.length; i++) {
             actions[i].setDisabled(count < (i < 4 ? 3 : 2));
         }
+        return count;
     }
 
     private void execute(Operation operation, Double gap) {
@@ -78,12 +77,7 @@ final class DistributeMenu extends MenuItem {
     }
 
     private final class GapDialog extends StudioDialog {
-        private final SceneEditorDocument document;
-        private final SceneEditorContext context;
-        private final long generation;
-        private final int attachment;
-        private final long revision;
-        private final IntSet stableIds = new IntSet();
+        private final PlacementSelection selection;
         private final Operation operation;
         private final VisTextField field = new VisTextField("0");
         private final VisLabel error = new VisLabel("");
@@ -91,15 +85,8 @@ final class DistributeMenu extends MenuItem {
 
         GapDialog(SceneEditorDocument document, Operation operation) {
             super(operation.horizontal() ? "Set horizontal gap" : "Set vertical gap");
-            this.document = document;
             this.operation = operation;
-            context = document.context();
-            generation = context.generation();
-            attachment = context.attachCount();
-            revision = context.historyManager().getMutationRevision();
-            for (int entity : context.selectionService().getSelectionSnapshot().toArray()) {
-                stableIds.add(context.identityRegistry().getStableId(entity));
-            }
+            selection = new PlacementSelection(document);
             field.setName("placement-gap");
             getContentTable().defaults().pad(6).left();
             getContentTable().add(new VisLabel("Gap (world units)"));
@@ -116,28 +103,6 @@ final class DistributeMenu extends MenuItem {
             show(app.getUiStage());
             app.getUiStage().setKeyboardFocus(field);
             field.selectAll();
-        }
-
-        private boolean current() {
-            if (document != app.getEditorDocumentManager().activeDocument() || document.isClosed()
-                    || !app.getCanvas().isAttached(context) || document.context() != context
-                    || generation != context.generation() || attachment != context.attachCount()
-                    || revision != context.historyManager().getMutationRevision() || !context.historyManager().isIdle()) {
-                return false;
-            }
-            var selection = context.selectionService().getSelectionSnapshot();
-            if (selection.size != stableIds.size || selection.size < 2) {
-                return false;
-            }
-            var registry = context.identityRegistry();
-            for (int i = 0; i < selection.size; i++) {
-                int entity = selection.get(i);
-                int stable = registry.getStableId(entity);
-                if (stable <= 0 || !stableIds.contains(stable) || registry.findByStableId(stable) != entity) {
-                    return false;
-                }
-            }
-            return true;
         }
 
         @Override
@@ -159,7 +124,7 @@ final class DistributeMenu extends MenuItem {
                 return;
             }
             finished = true;
-            if (current()) {
+            if (selection.current(app)) {
                 execute(operation, gap);
             }
         }

@@ -1,7 +1,10 @@
 package games.pixscape.studio.automation;
 
 import games.pixscape.studio.automation.StudioAutomation.Failure;
+import games.pixscape.studio.helper.GeometryHelper;
 import games.pixscape.studio.history.commands.AtomicCommand;
+import games.pixscape.studio.history.commands.EditTransformCommand.Snapshot;
+import games.pixscape.studio.service.GroupTransform;
 import games.pixscape.studio.scene.SceneEditorContext;
 import games.pixscape.studio.service.AlignService;
 import games.pixscape.studio.service.ClipboardService;
@@ -87,13 +90,68 @@ final class BatchRequest {
                 reference == null ? null : target(reference), operation, gap);
     }
 
+    private static double number(Map<?, ?> item, String key) {
+        if (!(item.get(key) instanceof Number number) || !Double.isFinite(number.doubleValue())) {
+            throw new Failure("INVALID_NUMBER");
+        }
+        return number.doubleValue();
+    }
+
+    private static GroupTransform action(Map<?, ?> item) {
+        try {
+            var mode = GroupTransform.Mode.valueOf(String.valueOf(item.get("mode")));
+            if (mode == GroupTransform.Mode.TRANSLATE) {
+                require(item.keySet().equals(Set.of("entityRefs", "mode", "dx", "dy")), "INVALID_OPERATION");
+                return GroupTransform.translate(number(item, "dx"), number(item, "dy"));
+            }
+            String key = mode == GroupTransform.Mode.ROTATE ? "angleDeg" : "factor";
+            require(item.keySet().equals(Set.of("entityRefs", "mode", key, "pivot")), "INVALID_OPERATION");
+            if (!(item.get("pivot") instanceof Map<?, ?> pivot)) {
+                throw new Failure("INVALID_PIVOT");
+            }
+            var kind = GroupTransform.Pivot.valueOf(String.valueOf(pivot.get("kind")));
+            GroupTransform.Point point = null;
+            if (kind == GroupTransform.Pivot.WORLD_POINT) {
+                require(pivot.keySet().equals(Set.of("kind", "x", "y")), "INVALID_PIVOT");
+                point = new GroupTransform.Point(number(pivot, "x"), number(pivot, "y"));
+            } else {
+                require(pivot.keySet().equals(Set.of("kind")), "INVALID_PIVOT");
+            }
+            return GroupTransform.around(mode, number(item, key), kind, point);
+        } catch (EntityPlacementService.Invalid invalid) {
+            throw new Failure(invalid.getMessage());
+        } catch (IllegalArgumentException invalid) {
+            throw new Failure("INVALID_TRANSFORM");
+        }
+    }
+
+    private SceneBatch.Transform transform(Map<?, ?> item) {
+        var action = action(item);
+        if (!(item.get("entityRefs") instanceof List<?> list) || list.size() < 2
+                || list.size() > SceneBatch.MAX_PLACEMENT_TARGETS) {
+            throw new Failure("PLACEMENT_LIMIT");
+        }
+        return new SceneBatch.Transform(list.stream().map(this::target).toList(), action);
+    }
+
+    SceneBatch.Result transform(long revision, Map<String, Object> input, EntityPlacementService live) {
+        var fields = new HashMap<>(input);
+        fields.remove("sceneRef");
+        fields.remove("expectedRevision");
+        return group(revision, transform(fields), live, "transform_entities");
+    }
+
     SceneBatch.Result align(long revision, List<?> refs, String mode, String reference, Double gap,
                             EntityPlacementService live) {
         var alignment = alignment(mode, refs, reference, gap);
+        return group(revision, alignment, live, "align_entities");
+    }
+
+    private SceneBatch.Result group(long revision, SceneBatch.Group alignment, EntityPlacementService live, String type) {
         operations.add(alignment);
-        types.add("align_entities");
+        types.add(type);
         try {
-            return new SceneBatch(context).align(revision, alignment, live);
+            return new SceneBatch(context).group(revision, alignment, live);
         } catch (SceneBatch.Invalid invalid) {
             throw new Failure(invalid.getMessage(), null, null, invalid.missingSpace);
         } catch (AtomicCommand.Failure failed) {
@@ -102,6 +160,11 @@ final class BatchRequest {
     }
 
     private SceneBatch.Operation parse(int index, String type, Map<?, ?> item) {
+        if ("transform_entities".equals(type)) {
+            var fields = new HashMap<>(item);
+            fields.remove("operation");
+            return transform(fields);
+        }
         if ("align_entities".equals(type)) {
             require(Set.of("operation", "mode", "entityRefs", "referenceRef", "gap").containsAll(item.keySet()),
                     "INVALID_OPERATION");
@@ -136,13 +199,13 @@ final class BatchRequest {
             var item = items.get(i) instanceof Map<?, ?> map ? map : Map.of();
             Object raw = item.get("operation");
             String type = switch (String.valueOf(raw)) {
-                case "duplicate_entity", "set_properties", "align_entities" -> (String) raw;
+                case "duplicate_entity", "set_properties", "align_entities", "transform_entities" -> (String) raw;
                 default -> "unknown";
             };
             types.add(type);
             try {
                 require(i < SceneBatch.MAX_OPERATIONS, "OPERATION_LIMIT");
-                visits += "align_entities".equals(type) && item.get("entityRefs") instanceof List<?> refs
+                visits += item.get("entityRefs") instanceof List<?> refs
                         ? refs.size() : 1;
                 require(visits <= SceneBatch.MAX_TARGET_VISITS, "PLACEMENT_LIMIT");
                 operations.add(parse(i, type, item));
@@ -171,9 +234,41 @@ final class BatchRequest {
         return new Proof(result.targets(), List.copyOf(types));
     }
 
+    private static Map<String, Object> pose(GroupTransform.Point pivot, Snapshot local) {
+        return Map.of("pivotX", pivot.x(), "pivotY", pivot.y(), "localX", local.x(), "localY", local.y(),
+                "rotationDeg", GeometryHelper.rotationRadToEditorDeg(local.rotationRad()),
+                "scaleX", local.scaleX(), "scaleY", local.scaleY());
+    }
+
+    private Map<String, Object> transformed(SceneBatch.Transform transform, EntityPlacementService.Plan plan) {
+        var fields = new HashMap<String, Object>();
+        var action = transform.action();
+        fields.put("mode", action.mode().name());
+        if (action.pivot() != null) {
+            fields.put("pivotKind", action.pivot().name());
+        }
+        var result = plan.transformation();
+        if (result.center() != null) {
+            fields.put("worldPivot", Map.of("x", result.center().x(), "y", result.center().y()));
+        }
+        fields.put("independentCount", plan.independentCount());
+        fields.put("changedCount", plan.moves().size());
+        var targets = new ArrayList<Map<String, Object>>();
+        for (var change : result.targets()) {
+            targets.add(Map.of("entityRef", names.get(transform.entities().get(change.index())),
+                    "before", pose(change.from(), change.before()), "after", pose(change.to(), change.after()),
+                    "repeatDisabled", change.repeatDisabled()));
+        }
+        fields.put("transforms", targets);
+        return fields;
+    }
+
     Map<String, Object> placement(int index, SceneBatch.Result result) {
-        var alignment = (SceneBatch.Align) operations.get(index);
         var plan = result.placements().get(index);
+        if (operations.get(index) instanceof SceneBatch.Transform transform) {
+            return transformed(transform, plan);
+        }
+        var alignment = (SceneBatch.Align) operations.get(index);
         var fields = new HashMap<String, Object>();
         fields.put("mode", alignment.mode().name());
         if (plan.referenceIndex() >= 0) {

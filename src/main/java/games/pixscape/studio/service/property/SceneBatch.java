@@ -24,9 +24,11 @@ import games.pixscape.studio.document.EditorDocumentType;
 import games.pixscape.studio.history.HistoryIdRegistry;
 import games.pixscape.studio.history.commands.AtomicCommand;
 import games.pixscape.studio.history.commands.Command;
+import games.pixscape.studio.history.commands.EditTransformCommand;
 import games.pixscape.studio.model.EntityKind;
 import games.pixscape.studio.scene.SceneEditorContext;
 import games.pixscape.studio.service.AlignService;
+import games.pixscape.studio.service.GroupTransform;
 import games.pixscape.studio.service.EntityPlacementService;
 import games.pixscape.studio.service.EntityPlacementService.Plan;
 import games.pixscape.studio.service.entitygraph.EntityGraph;
@@ -56,7 +58,25 @@ public final class SceneBatch {
     public sealed interface Reference permits Existing, Created {}
     public record Existing(int stable) implements Reference {}
     public record Created(int operationIndex) implements Reference {}
-    public sealed interface Operation permits Single, Align {}
+    public sealed interface Operation permits Single, Group {}
+    public sealed interface Group extends Operation permits Align, Transform {
+        List<Reference> entities();
+
+        String label();
+    }
+    public record Transform(List<Reference> entities, GroupTransform action) implements Group {
+        public Transform {
+            entities = List.copyOf(entities);
+        }
+
+        public String label() {
+            return switch (action.mode()) {
+                case TRANSLATE -> "Move Selection";
+                case ROTATE -> "Rotate Selection";
+                case SCALE -> "Scale Selection";
+            };
+        }
+    }
     public sealed interface Single extends Operation permits Duplicate, Edit {
         Reference target();
     }
@@ -68,9 +88,13 @@ public final class SceneBatch {
     }
 
     public record Align(List<Reference> entities, Reference reference, AlignService.Operation mode,
-                        Double gap) implements Operation {
+                        Double gap) implements Group {
         public Align {
             entities = List.copyOf(entities);
+        }
+
+        public String label() {
+            return mode.label();
         }
     }
 
@@ -115,11 +139,11 @@ public final class SceneBatch {
     }
 
     /** The wider native hierarchy contract applies only to a single live placement. */
-    public Result align(long revision, Align alignment, EntityPlacementService live) {
+    public Result group(long revision, Group alignment, EntityPlacementService live) {
         if (live == null || !live.isBoundTo(world)) {
             throw new Invalid(-1, "BUSY");
         }
-        return run(revision, alignment.mode.label(), List.of(alignment), false, null, live);
+        return run(revision, alignment.label(), List.of(alignment), false, null, live);
     }
 
     private Result run(long revision, String label, List<Operation> operations, boolean dryRun,
@@ -149,11 +173,11 @@ public final class SceneBatch {
         int visits = 0;
         for (int i = 0; i < operations.size(); i++) {
             var operation = operations.get(i);
-            visits += operation instanceof Align align ? align.entities.size() : 1;
+            visits += operation instanceof Group group ? group.entities().size() : 1;
             if (visits > MAX_TARGET_VISITS) {
                 throw new Invalid(i, "PLACEMENT_LIMIT");
             }
-            if (operation instanceof Align alignment) {
+            if (operation instanceof Group alignment) {
                 var plan = place(i, alignment, live, originals, copies, steps);
                 placements.put(i, plan);
                 changes.add(!plan.moves().isEmpty());
@@ -243,18 +267,21 @@ public final class SceneBatch {
         throw new Invalid(i, "INVALID_REFERENCE");
     }
 
-    private Plan place(int i, Align alignment, EntityPlacementService live, Map<Integer, Slot> originals,
+    private Plan place(int i, Group group, EntityPlacementService live, Map<Integer, Slot> originals,
                        Map<Integer, Slot> copies, List<AtomicCommand.Step> steps) {
-        var refs = alignment.entities;
+        var refs = group.entities();
         if (refs.size() < 2 || refs.size() > MAX_PLACEMENT_TARGETS) {
             throw new Invalid(i, "PLACEMENT_LIMIT");
         }
         if (new HashSet<>(refs).size() != refs.size()) {
             throw new Invalid(i, "DUPLICATE_TARGET");
         }
-        int reference = alignment.reference == null ? 0 : refs.indexOf(alignment.reference);
-        if (reference < 0 || alignment.reference != null && !alignment.mode.usesReference()) {
-            throw new Invalid(i, "INVALID_PLACEMENT_REFERENCE");
+        int reference = 0;
+        if (group instanceof Align align && align.reference != null) {
+            reference = refs.indexOf(align.reference);
+            if (reference < 0 || !align.mode.usesReference()) {
+                throw new Invalid(i, "INVALID_PLACEMENT_REFERENCE");
+            }
         }
         var slots = new ArrayList<Slot>(refs.size());
         var entities = new IntArray(refs.size());
@@ -271,10 +298,23 @@ public final class SceneBatch {
             }
         }
         Plan plan;
+        EntityPropertyService.Field field = EntityPropertyService.Field.X;
+        var service = live != null ? live : new EntityPlacementService(world, context.selectionService(), () -> null);
         try {
-            plan = live != null ? live.current(entities, reference, alignment.mode, MAX_CONTENT, alignment.gap)
-                    : new EntityPlacementService(world, context.selectionService(), () -> null)
-                            .projected(projected, reference, alignment.mode, alignment.gap);
+            if (group instanceof Transform transform) {
+                var action = transform.action;
+                plan = live != null ? service.transform(entities, action, MAX_CONTENT)
+                        : service.transformProjected(projected, action);
+                field = switch (action.mode()) {
+                    case TRANSLATE -> EntityPropertyService.Field.X;
+                    case ROTATE -> EntityPropertyService.Field.ROTATION;
+                    case SCALE -> EntityPropertyService.Field.SCALE;
+                };
+            } else {
+                var align = (Align) group;
+                plan = live != null ? service.current(entities, reference, align.mode, MAX_CONTENT, align.gap)
+                        : service.projected(projected, reference, align.mode, align.gap);
+            }
         } catch (EntityPlacementService.Invalid invalid) {
             throw new Invalid(i, invalid.getMessage(), invalid.missingSpace);
         } catch (IllegalArgumentException invalid) {
@@ -285,7 +325,7 @@ public final class SceneBatch {
             var before = slot.state;
             slot.state = new Projection(move.after(), before.name(), before.visible());
             // The plan is already in local pivot coordinates. Do not apply Inspector origin offsets again.
-            steps.add(new PropertyEdit(i, slot, EntityPropertyService.Field.X, before, slot.state));
+            steps.add(new PropertyEdit(i, slot, field, before, slot.state));
         }
         return plan;
     }
@@ -394,7 +434,8 @@ public final class SceneBatch {
         }
 
         public boolean matches(boolean applied) {
-            return slot.matches(applied ? after : before);
+            return slot.matches(applied ? after : before)
+                    && (!(command instanceof EditTransformCommand edit) || edit.repeatMatches(applied));
         }
 
         public Command command() {

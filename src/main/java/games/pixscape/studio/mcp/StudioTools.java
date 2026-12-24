@@ -124,14 +124,42 @@ final class StudioTools {
                 .build(), (studio, args) -> studio.align((String) args.get("sceneRef"), revision(args),
                         (List<?>) args.get("entityRefs"), (String) args.get("mode"), (String) args.get("referenceRef"),
                         StudioAutomation.gap(args)));
+        var pivot = Map.of("oneOf", List.of(
+                object(Map.of("kind", Map.of("type", "string", "enum", List.of("INDIVIDUAL", "BOUNDS_CENTER")))),
+                object(Map.of("kind", Map.of("type", "string", "const", "WORLD_POINT"), "x", NUMBER, "y", NUMBER))));
+        var transformModes = Map.of("type", "string", "enum", List.of("TRANSLATE", "ROTATE", "SCALE"));
+        var transformFields = Map.of("mode", transformModes, "entityRefs", placement.get("entityRefs"),
+                "dx", NUMBER, "dy", NUMBER, "angleDeg", NUMBER, "factor", Map.of("type", "number", "exclusiveMinimum", 0),
+                "pivot", pivot);
+        String[] optional = {"dx", "dy", "angleDeg", "factor", "pivot"};
+        var transformInput = object(merge(transformFields, Map.of("sceneRef", REF, "expectedRevision", INTEGER)), optional);
+        var transform = object(merge(transformFields, Map.of("operation",
+                Map.of("const", "transform_entities", "type", "string"))), optional);
+        var pose = object(Map.of("pivotX", NUMBER, "pivotY", NUMBER, "localX", NUMBER, "localY", NUMBER,
+                "rotationDeg", NUMBER, "scaleX", NUMBER, "scaleY", NUMBER));
+        var target = object(Map.of("entityRef", REF, "before", pose, "after", pose, "repeatDisabled", BOOL));
+        var transformed = Map.of("mode", transformModes, "pivotKind", STRING, "worldPivot", POSITION,
+                "independentCount", INTEGER, "changedCount", INTEGER,
+                "transforms", merge(array(target), Map.of("maxItems", SceneBatch.MAX_PLACEMENT_TARGETS)));
+        var transformOutput = object(merge(transformed, Map.of("sceneRef", REF, "revision", INTEGER,
+                "changed", BOOL, "undoToken", REF)), "pivotKind", "worldPivot", "undoToken");
+        String transformHelp = "TRANSLATE uses world dx, dy without pivot. ROTATE uses relative clockwise angleDeg. "
+                + "SCALE uses a positive uniform factor. Rotation and scale require pivot.kind BOUNDS_CENTER, "
+                + "INDIVIDUAL or WORLD_POINT with x,y. Output pivots are world coordinates, angles and scales are local. ";
+        register(server, Tool.builder("transform_entities", transformInput).outputSchema(transformOutput)
+                .description("Transform 2-64 sprites, animations, Game Objects or independent members in one undo. "
+                        + transformHelp + "Selection stays intact. A rotation may disable Repeat.")
+                .build(), (studio, args) -> studio.transform((String) args.get("sceneRef"), revision(args), args));
         var operations = Map.of("type", "array", "minItems", 1, "maxItems", SceneBatch.MAX_OPERATIONS,
-                "items", Map.of("oneOf", List.of(duplicate, edit, align)));
+                "items", Map.of("oneOf", List.of(duplicate, edit, align, transform)));
         var input = object(Map.of("sceneRef", REF, "expectedRevision", INTEGER, "operations", operations,
                 "label", Map.of("type", "string", "minLength", 1, "maxLength", SceneBatch.MAX_LABEL),
                 "dryRun", merge(BOOL, Map.of("default", false))), "label", "dryRun");
-        var row = object(merge(Map.of("index", INTEGER, "operation", STRING, "changed", BOOL, "entityRef", REF), details),
+        var rowDetails = merge(details, transformed);
+        rowDetails.put("mode", Map.of("anyOf", List.of(mode, transformModes)));
+        var row = object(merge(Map.of("index", INTEGER, "operation", STRING, "changed", BOOL, "entityRef", REF), rowDetails),
                 "entityRef", "mode", "referenceRef", "independentCount", "movedCount", "movements",
-                "axis", "units", "spacingSource", "centerStep", "gap");
+                "axis", "units", "spacingSource", "centerStep", "gap", "pivotKind", "worldPivot", "changedCount", "transforms");
         var cost = object(Map.of("operations", INTEGER, "copies", INTEGER, "entities", INTEGER, "dataUnits", INTEGER,
                 "targetVisits", INTEGER));
         var output = object(Map.of("mode", STRING, "sceneRef", REF, "revision", INTEGER, "changed", BOOL,
@@ -142,6 +170,7 @@ final class StudioTools {
                 .description("Atomically duplicate standalone sprites (max 32, default offset +16,-16) and edit "
                         + "standalone sprites or animations in Inspector units. One group per set_properties. "
                         + "Use align_entities on projected bounds. " + distribution
+                        + "Use transform_entities for relative group operations. " + transformHelp
                         + "Earlier aliases like $tree1 are valid in entityRef, entityRefs and referenceRef. "
                         + "Maximum 256 target visits. "
                         + "dryRun predicts changed without reserving IDs. A real change gives one undo token. Never retry uncertain writes.")

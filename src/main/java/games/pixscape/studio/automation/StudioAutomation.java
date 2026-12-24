@@ -19,6 +19,7 @@ import games.pixscape.studio.history.commands.GizmoTransformCommand;
 import games.pixscape.studio.model.EntityKind;
 import games.pixscape.studio.ops.EditorOps;
 import games.pixscape.studio.scene.SceneEditorContext;
+import games.pixscape.studio.service.property.SceneBatch;
 import games.pixscape.studio.service.EntityEditMode;
 import games.pixscape.studio.service.LayerService;
 import games.pixscape.studio.service.SceneService;
@@ -370,6 +371,19 @@ public final class StudioAutomation {
         checkInteraction(context, revision);
         var request = new BatchRequest(context, inspection(context), propertiesCodec);
         var result = request.align(revision, refs, mode, reference, gap, ops.get().placement());
+        return groupResponse(context, scene, request, result);
+    }
+
+    public Map<String, Object> transform(String scene, long revision, Map<String, Object> input) {
+        var context = active(scene);
+        checkInteraction(context, revision);
+        var request = new BatchRequest(context, inspection(context), propertiesCodec);
+        var result = request.transform(revision, input, ops.get().placement());
+        return groupResponse(context, scene, request, result);
+    }
+
+    private Map<String, Object> groupResponse(SceneEditorContext context, String scene, BatchRequest request,
+                                              SceneBatch.Result result) {
         var response = request.placement(0, result);
         response.put("sceneRef", scene);
         response.put("revision", context.historyManager().getMutationRevision());

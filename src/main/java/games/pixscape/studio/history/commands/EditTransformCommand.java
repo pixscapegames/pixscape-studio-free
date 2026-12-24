@@ -193,6 +193,20 @@ public final class EditTransformCommand implements Command, HistoryManager.Suppo
                 || (before.sameAs(after) && repeatSnapshotsSame(beforeRepeat, afterRepeat));
     }
 
+    public static boolean disablesRepeat(World world, int entity, float rotationRad) {
+        var before = RepeatRotationConstraint.captureRepeat(world, entity);
+        return before.enabled() && !RepeatRotationConstraint.repeatAfterRotation(before, rotationRad).enabled();
+    }
+
+    public boolean repeatMatches(boolean applied) {
+        if (op != TransformOp.ROTATE) {
+            return true;
+        }
+        int entity = resolveEntityId();
+        return entity >= 0 && RepeatRotationConstraint.captureRepeat(world, entity)
+                .sameAs(applied ? afterRepeat : beforeRepeat);
+    }
+
     private static boolean isValidGameObjectScale(Snapshot snapshot) {
         if (snapshot == null) return false;
         try {
@@ -256,6 +270,10 @@ public final class EditTransformCommand implements Command, HistoryManager.Suppo
         }
 
         RepeatRotationConstraint.applyRepeat(world, entityId, repeatSnapshot, EventFlow.tag(this));
+        if ((op == TransformOp.ROTATE || op == TransformOp.SCALE)
+                && (before.x != after.x || before.y != after.y)) {
+            EventFlow.i().publish(new EventFlow.EntityChanged(entityId, TransformOp.MOVE, EventFlow.tag(this)));
+        }
         EventFlow.i().publish(new EventFlow.EntityChanged(entityId, op, EventFlow.tag(this)));
     }
 

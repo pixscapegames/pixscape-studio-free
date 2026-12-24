@@ -72,6 +72,7 @@ public class TopMenuBar extends MenuBar {
 
     private final Menu editMenu;
     private final DistributeMenu distribute;
+    private final MenuItem transformSelection;
     private final Menu shaderMenu;
     private final Menu viewMenu;
     private final MenuItem cut;
@@ -164,6 +165,13 @@ public class TopMenuBar extends MenuBar {
         // --------------------------------------------------------------------
         editMenu = new Menu("Edit");
         distribute = new DistributeMenu(app);
+        transformSelection = new MenuItem("Transform Selection…");
+        onClick(transformSelection, () -> {
+            if (!transformSelection.isDisabled() && app.getEditorDocumentManager().activeDocument()
+                    instanceof games.pixscape.studio.document.SceneEditorDocument doc) {
+                new TransformSelectionDialog(app, doc).open();
+            }
+        });
 
         cut = new MenuItem("Cut");
         cut.setShortcut("Ctrl+X");
@@ -355,6 +363,7 @@ public class TopMenuBar extends MenuBar {
         editMenu.addItem(redo);
         editMenu.addSeparator();
         editMenu.addItem(distribute);
+        editMenu.addItem(transformSelection);
         editMenu.openButton.addListener(new com.badlogic.gdx.scenes.scene2d.InputListener() {
             @Override
             public boolean touchDown(com.badlogic.gdx.scenes.scene2d.InputEvent event,
@@ -731,7 +740,8 @@ public class TopMenuBar extends MenuBar {
         var tileProperties = app.inspectedTileProperties();
         var tileAnimation = app.inspectedTileAnimationProperties();
         editMenu.openButton.setDisabled(!projectActive || (active == null && tileProperties == null && tileAnimation == null));
-        distribute.refresh(worldAllowed && tileProperties == null && tileAnimation == null);
+        int independent = distribute.refresh(worldAllowed && tileProperties == null && tileAnimation == null);
+        transformSelection.setDisabled(independent < 2);
         cut.setDisabled(!worldAllowed);
         copy.setDisabled(!worldAllowed);
         paste.setDisabled(!worldAllowed);
