@@ -28,6 +28,7 @@ import games.pixscape.studio.history.commands.CreateLayerCommand;
 import games.pixscape.studio.history.commands.DeleteLayerCommand;
 import games.pixscape.studio.scene.SceneEditorContext;
 import games.pixscape.studio.service.LayerService;
+import games.pixscape.studio.service.property.LayerPropertyService.Patch;
 import games.pixscape.studio.service.LayerService.LayerUI;
 import games.pixscape.studio.service.SelectionService;
 import games.pixscape.studio.service.StudioEditingModeService;
@@ -57,7 +58,6 @@ public class LayersPanel extends DockablePanel {
     private SelectionService selectionService;
     private PhysicsSelectionService physicsSelectionService;
     private HistoryManager historyManager;
-    private final Runnable markCurrentSceneSaveRequired;
     private final StudioEditingModeService editingModeService;
 
     private final LayerInsertionPreview listTable;
@@ -111,7 +111,6 @@ public class LayersPanel extends DockablePanel {
         var sceneContext = app.getSceneEditorContext();
         bindServices(sceneContext);
         this.editingModeService = canvas.getStudioEditingModeService();
-        this.markCurrentSceneSaveRequired = app.getSceneService()::markCurrentSceneSaveRequired;
         bindRefresh(sceneContext);
 
         listTable = new LayerInsertionPreview();
@@ -135,6 +134,11 @@ public class LayersPanel extends DockablePanel {
 
         markDirty();
 
+        EventFlow.i().subscribe(EventFlow.LayerPropertiesChanged.class, evt -> {
+            if (evt.layers() == layerService && evt.visibility()) {
+                markDirty();
+            }
+        });
         EventFlow.i().subscribe(EventFlow.LayerNameChanged.class, evt -> {
             if (evt.sourceTag() == MY_TAG) return;
             markDirty();
@@ -237,12 +241,7 @@ public class LayersPanel extends DockablePanel {
                 if (!editingModeService.allowsWorldEditingActions()) return;
                 if (syncingBulk) return;
 
-                boolean visible = cbAllVisible.isChecked();
-                Array<LayerUI> layers = layerService.getLayerUIs();
-                for (LayerUI ui : layers) {
-                    layerService.setLayerVisible(ui.layerEntityId(), visible);
-                }
-                flagPreviewSaveRequired();
+                sceneContext.layerProperties().prepareAllVisible(cbAllVisible.isChecked()).execute();
                 markDirty();
                 event.stop();
             }
@@ -254,12 +253,7 @@ public class LayersPanel extends DockablePanel {
                 if (!editingModeService.allowsWorldEditingActions()) return;
                 if (syncingBulk) return;
 
-                boolean locked = cbAllLocked.isChecked();
-                Array<LayerUI> layers = layerService.getLayerUIs();
-                for (LayerUI ui : layers) {
-                    layerService.setLayerLocked(ui.layerEntityId(), locked);
-                }
-                flagPreviewSaveRequired();
+                sceneContext.layerProperties().prepareAllLocked(cbAllLocked.isChecked()).execute();
                 markDirty();
                 event.stop();
             }
@@ -365,19 +359,6 @@ public class LayersPanel extends DockablePanel {
         });
     }
 
-    private void flagPreviewSaveRequired() {
-        if (app.getEditorDocumentManager().isActive(
-                games.pixscape.studio.document.EditorDocumentType.GAME_OBJECT)) {
-            // A Game Object tab owns its isolated World. Layer visibility is authored asset
-            // state here, so it must not mark the project Scene selected before the tab opened.
-            sceneContext.markExplicitSaveRequired();
-            return;
-        }
-        if (markCurrentSceneSaveRequired != null) {
-            markCurrentSceneSaveRequired.run();
-        }
-    }
-
     private void updateIfDirty() {
         if (!dirty) return;
         dirty = false;
@@ -460,6 +441,7 @@ public class LayersPanel extends DockablePanel {
             }
 
             final LayerUI ui = entry.worldLayer();
+            var target = sceneContext.layerProperties().target(ui.layerEntityId());
 
             LayerRow row = new LayerRow();
             row.setData(
@@ -481,17 +463,17 @@ public class LayersPanel extends DockablePanel {
             row.setListener(new LayerRow.Listener() {
                 @Override
                 public void onVisibleChanged(LayerRow row, boolean visible) {
-                    if (!editingModeService.allowsWorldEditingActions()) return;
-                    layerService.setLayerVisible(ui.layerEntityId(), visible);
-                    flagPreviewSaveRequired();
+                    if (editingModeService.allowsWorldEditingActions()) {
+                        sceneContext.layerProperties().apply(target, Patch.visibility(visible));
+                    }
                     markDirty();
                 }
 
                 @Override
                 public void onLockedChanged(LayerRow row, boolean locked) {
-                    if (!editingModeService.allowsWorldEditingActions()) return;
-                    layerService.setLayerLocked(ui.layerEntityId(), locked);
-                    flagPreviewSaveRequired();
+                    if (editingModeService.allowsWorldEditingActions()) {
+                        sceneContext.layerProperties().apply(target, Patch.lock(locked));
+                    }
                     markDirty();
                 }
 

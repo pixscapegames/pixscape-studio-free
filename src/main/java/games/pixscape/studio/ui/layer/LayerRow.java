@@ -71,6 +71,11 @@ public class LayerRow extends VisTable {
 
         activation = new ClickListener() {
             @Override
+            public boolean touchDown(InputEvent event, float x, float y, int pointer, int button) {
+                return isDragHandle(event.getTarget()) && super.touchDown(event, x, y, pointer, button);
+            }
+
+            @Override
             public void clicked(InputEvent event, float x, float y) {
                 if (listener != null) {
                     listener.onRowClicked(LayerRow.this);

@@ -40,6 +40,7 @@ public abstract class BaseField<T> extends VisValidatableTextField implements Te
     private int entityId = -1;
     private boolean internalUpdate = false;
     private boolean trimOnCommit = true;
+    private boolean blurOnEnter;
     private boolean keepInvalidInput;
 
     private Supplier<Actor> nextFocusSupplier;
@@ -57,6 +58,9 @@ public abstract class BaseField<T> extends VisValidatableTextField implements Te
                 if (keycode == Input.Keys.ENTER || keycode == Input.Keys.NUMPAD_ENTER) {
                     commit();
 
+                    if (blurOnEnter && getStage() != null) {
+                        getStage().setKeyboardFocus(null);
+                    }
                     if (nextFocusSupplier != null) {
                         Actor next = nextFocusSupplier.get();
                         if (next != null && getStage() != null) {
@@ -89,6 +93,10 @@ public abstract class BaseField<T> extends VisValidatableTextField implements Te
 
     public final void setApplier(HistoryApplier<T> applier) {
         this.applier = applier;
+    }
+
+    public final void blurOnEnter() {
+        blurOnEnter = true;
     }
 
     public final void setTrimOnCommit(boolean trim) {

@@ -20,42 +20,18 @@ public final class UiFieldFactory {
 
     }
 
-    public TextField layerName() {
-        TextField f = new TextField(
-                world,
-                (int e) -> {
-                    LayerMetaComponent ui = mLayerM.get(e);
-                    return ui != null ? (ui.name != null ? ui.name : "") : "";
-                },
-                (int e) -> true,                 // active even if component is missing
-                true,
-                TextField.nonEmpty(),
-                TextField.safeNameFilter()
-        );
-        f.setApplier((eid, v) -> {
-            LayerMetaComponent ui = mLayerM.has(eid) ? mLayerM.get(eid) : mLayerM.create(eid);
-            ui.name = v;
-        });
-        return f;
+    public TextField layerName(BaseField.HistoryApplier<String> apply) {
+        TextField field = new TextField(world, e -> mLayerM.get(e).name, mLayerM::has,
+                true, TextField.nonEmpty(), TextField.safeNameFilter());
+        field.setApplier(apply);
+        return field;
     }
 
-    public TextField layerDescription() {
-        TextField f = new TextField(
-                world,
-                (int e) -> {
-                    LayerMetaComponent ui = mLayerM.get(e);
-                    return ui != null ? (ui.description != null ? ui.description : "") : "";
-                },
-                (int e) -> true,                 // create when missing
-                true,
-                TextField.acceptAll(),
-                null
-        );
-        f.setApplier((eid, v) -> {
-            LayerMetaComponent ui = mLayerM.has(eid) ? mLayerM.get(eid) : mLayerM.create(eid);
-            ui.description = v;
-        });
-        return f;
+    public TextField layerDescription(BaseField.HistoryApplier<String> apply) {
+        TextField field = new TextField(world, e -> mLayerM.get(e).description, mLayerM::has,
+                true, TextField.acceptAll(), null);
+        field.setApplier(apply);
+        return field;
     }
 
     public BoundTextArea entityNote() {

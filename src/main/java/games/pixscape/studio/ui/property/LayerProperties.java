@@ -17,12 +17,16 @@ import games.pixscape.studio.history.HistoryManager;
 import games.pixscape.studio.history.commands.Command;
 import games.pixscape.studio.history.commands.ToggleSpatialActorLayerCommand;
 import games.pixscape.studio.service.LayerService;
-import games.pixscape.studio.ui.modal.StudioDialog;
+import games.pixscape.studio.service.property.LayerPropertyService;
+import games.pixscape.studio.service.property.LayerPropertyService.Patch;
 import games.pixscape.studio.ui.config.CommonLayout;
+import games.pixscape.studio.ui.modal.StudioDialog;
 import games.pixscape.studio.ui.widget.CollapsibleVisTable;
 import games.pixscape.studio.ui.widget.TextField;
 import games.pixscape.studio.ui.widget.UiBinders;
 import games.pixscape.studio.ui.widget.UiFieldFactory;
+
+import java.util.function.BooleanSupplier;
 
 public class LayerProperties extends VisTable {
 
@@ -47,7 +51,9 @@ public class LayerProperties extends VisTable {
     private final CollapsibleVisTable spatialRow = new CollapsibleVisTable(false, true);
     private final CollapsibleVisTable parallaxBlock = new CollapsibleVisTable(true, true);
 
-    private final int MY_TAG = EventFlow.tag(this);
+    private final LayerPropertyService properties;
+    private final BooleanSupplier editable;
+    private LayerPropertyService.Target target;
     private boolean internalParallaxRefresh = false;
     private boolean internalSpatialRefresh = false;
     private final Runnable markCurrentSceneSaveRequired;
@@ -56,7 +62,16 @@ public class LayerProperties extends VisTable {
             World world, HistoryManager history,
             LayerService layerService,
             Runnable markCurrentSceneSaveRequired) {
+        this(world, history, layerService, markCurrentSceneSaveRequired,
+                new LayerPropertyService(layerService, history, () -> true, () -> 0L, () -> 0), () -> true);
+    }
+
+    LayerProperties(World world, HistoryManager history, LayerService layerService,
+                    Runnable markCurrentSceneSaveRequired, LayerPropertyService properties,
+                    BooleanSupplier editable) {
         super(true);
+        this.properties = properties;
+        this.editable = editable;
         this.world = world;
         this.history = history;
         this.layerService = layerService;
@@ -72,14 +87,11 @@ public class LayerProperties extends VisTable {
         VisLabel indexLabel = new VisLabel("Index:");
 
         indexValueLabel = new VisLabel();
-        nameField = factory.layerName();
-        nameField.onEnter(() -> {
-            EventFlow.i().publish(
-                    new EventFlow.LayerNameChanged(nameField.getEntityId(),
-                            nameField.getText(),
-                            MY_TAG));
-        });
-        descriptionField = factory.layerDescription();
+        nameField = factory.layerName((eid, value) ->
+                apply(new Patch(value, null, null, null, null, null, null)));
+        nameField.blurOnEnter();
+        descriptionField = factory.layerDescription((eid, value) ->
+                apply(new Patch(null, value, null, null, null, null, null)));
 
         parallaxCheckBox = new VisCheckBox("Parallax");
         parallaxCheckBox.left();
@@ -87,77 +99,29 @@ public class LayerProperties extends VisTable {
         spatialCheckBox = new VisCheckBox("Spatial");
         spatialCheckBox.left();
 
-        SimpleFloatSpinnerModel modelX = new SimpleFloatSpinnerModel(1f, 0f, 10f, 0.01f);
-        SimpleFloatSpinnerModel modelY = new SimpleFloatSpinnerModel(1f, 0f, 10f, 0.01f);
+        SimpleFloatSpinnerModel modelX = factorModel();
+        SimpleFloatSpinnerModel modelY = factorModel();
 
         Spinner parallaxXSpinner = new Spinner("Parallax x", modelX);
         Spinner parallaxYSpinner = new Spinner("Parallax y", modelY);
         modelX.setPrecision(2);
         modelY.setPrecision(2);
 
-        parallaxXBinder = new UiBinders.FloatSpinnerBinder(
-                world,
-                parallaxXSpinner,
-                modelX,
-                mParallax::has,
-                eid -> {
-                    LayerParallaxComponent lp = mParallax.getSafe(eid, null);
-                    return (lp != null) ? lp.factorX : 1f;
-                },
-                (eid, value) -> {
-                    LayerParallaxComponent lp = mParallax.getSafe(eid, null);
-                    if (lp == null) return;
-                    lp.factorX = value;
-                    flagPreviewSaveRequired();
-                }
-        );
-
-        parallaxYBinder = new UiBinders.FloatSpinnerBinder(
-                world,
-                parallaxYSpinner,
-                modelY,
-                mParallax::has,
-                eid -> {
-                    LayerParallaxComponent lp = mParallax.getSafe(eid, null);
-                    return (lp != null) ? lp.factorY : 1f;
-                },
-                (eid, value) -> {
-                    LayerParallaxComponent lp = mParallax.getSafe(eid, null);
-                    if (lp == null) return;
-                    lp.factorY = value;
-                    flagPreviewSaveRequired();
-                }
-        );
+        parallaxXBinder = new UiBinders.FloatSpinnerBinder(world, parallaxXSpinner, modelX,
+                mParallax::has, eid -> displayFactor(mParallax.get(eid).factorX),
+                (eid, value) -> apply(new Patch(null, null, null, null, null, value, null)));
+        parallaxYBinder = new UiBinders.FloatSpinnerBinder(world, parallaxYSpinner, modelY,
+                mParallax::has, eid -> displayFactor(mParallax.get(eid).factorY),
+                (eid, value) -> apply(new Patch(null, null, null, null, null, null, value)));
 
         parallaxCheckBox.addListener(new ChangeListener() {
             @Override
             public void changed(ChangeEvent event, Actor actor) {
-                if (internalParallaxRefresh) return;
-
-                int layerEntityId = nameField.getEntityId();
-                if (layerEntityId == -1) return;
-                if (!supportsEditableParallax(layerEntityId)) return;
-
-                if (parallaxCheckBox.isChecked()) {
-                    parallaxBlock.show(true);
-                    LayerParallaxComponent lp = mParallax.getSafe(layerEntityId, null);
-                    if (lp == null) {
-                        lp = mParallax.create(layerEntityId);
-                        lp.factorX = 1f;
-                        lp.factorY = 1f;
-                        flagPreviewSaveRequired();
-                    }
-                    parallaxXBinder.setEntityId(layerEntityId);
-                    parallaxYBinder.setEntityId(layerEntityId);
-                } else {
-                    parallaxBlock.show(false);
-                    if (mParallax.has(layerEntityId)) {
-                        mParallax.remove(layerEntityId);
-                        flagPreviewSaveRequired();
-                    }
-                    parallaxXBinder.setEntityId(-1);
-                    parallaxYBinder.setEntityId(-1);
+                if (internalParallaxRefresh || nameField.getEntityId() < 0) {
+                    return;
                 }
+                apply(new Patch(null, null, null, null, parallaxCheckBox.isChecked(), null, null));
+                refreshFromModel(nameField.getEntityId());
             }
         });
 
@@ -223,7 +187,37 @@ public class LayerProperties extends VisTable {
         }
     }
 
+    private static SimpleFloatSpinnerModel factorModel() {
+        return new SimpleFloatSpinnerModel(LayerPropertyService.DEFAULT_FACTOR, LayerPropertyService.MIN_FACTOR,
+                LayerPropertyService.MAX_FACTOR, 0.01f);
+    }
+
+    private static float displayFactor(float value) {
+        return Float.isFinite(value)
+                ? Math.clamp(value, LayerPropertyService.MIN_FACTOR, LayerPropertyService.MAX_FACTOR)
+                : LayerPropertyService.DEFAULT_FACTOR;
+    }
+
+    private void apply(Patch patch) {
+        if (editable.getAsBoolean()) {
+            properties.apply(target, patch);
+        }
+    }
+
+    void refreshChanged(EventFlow.LayerPropertiesChanged change) {
+        if (change.name()) {
+            nameField.refreshFromModel();
+        }
+        if (change.description()) {
+            descriptionField.refreshFromModel();
+        }
+        if (change.parallax()) {
+            refreshFromModel(change.layerEntityId());
+        }
+    }
+
     public void setLayerEntityId(int layerEntityId) {
+        target = properties.target(layerEntityId);
         nameField.setEntityId(layerEntityId);
         descriptionField.setEntityId(layerEntityId);
         refreshFromModel(layerEntityId);
@@ -274,11 +268,6 @@ public class LayerProperties extends VisTable {
         }
 
         invalidateHierarchy();
-    }
-
-    private boolean supportsEditableParallax(int layerEntityId) {
-        LayerComponent lic = mIndex.getSafe(layerEntityId, null);
-        return supportsEditableParallax(lic);
     }
 
     private boolean supportsEditableParallax(LayerComponent lic) {

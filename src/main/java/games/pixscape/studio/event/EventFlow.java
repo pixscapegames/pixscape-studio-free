@@ -126,6 +126,11 @@ public final class EventFlow {
     ) {
     }
 
+    /** Scoped refresh of the affected layer controls, including history replay. */
+    public record LayerPropertiesChanged(games.pixscape.studio.service.LayerService layers, int layerEntityId,
+                                         boolean name, boolean description, boolean visibility, boolean parallax) {
+    }
+
     /**
      * Layer lock/unlock changed.
      */

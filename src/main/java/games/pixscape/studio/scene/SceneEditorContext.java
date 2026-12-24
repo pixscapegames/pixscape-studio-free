@@ -15,6 +15,7 @@ import games.pixscape.studio.service.StudioEditingModeService;
 import games.pixscape.studio.service.physics.PhysicsSelectionReconciler;
 import games.pixscape.studio.service.physics.PhysicsSelectionService;
 import games.pixscape.studio.service.property.EntityPropertyService;
+import games.pixscape.studio.service.property.LayerPropertyService;
 import games.pixscape.studio.service.spatial.SpatialBlockSelectionService;
 import games.pixscape.studio.service.spatial.SpatialTileSelectionService;
 import games.pixscape.studio.service.tiled.TiledAllocatorService;
@@ -64,6 +65,7 @@ public final class SceneEditorContext implements Disposable {
     private SceneMeta sceneMeta;
     private IdentityRegistry identityRegistry;
     private LayerService layerService;
+    private LayerPropertyService layerProperties;
     private SelectionService selectionService;
     private String sceneIdentity;
     private StudioEditingMode sceneSubmode = StudioEditingMode.NORMAL;
@@ -123,6 +125,8 @@ public final class SceneEditorContext implements Disposable {
                 Objects.requireNonNull(tiledAllocatorService, "tiledAllocatorService"),
                 historyManager.historyIds(),
                 identityRegistry, documentType);
+        layerProperties = new LayerPropertyService(layerService, historyManager,
+                this::isActive, this::generation, this::attachCount);
         selectionService = new SelectionService(world, layerService, editingModeService);
         layerService.bindEditorVisibility(
                 games.pixscape.studio.configuration.ProjectConfig.getInstance().projectDirectoryPath,
@@ -243,6 +247,11 @@ public final class SceneEditorContext implements Disposable {
     public SceneMeta sceneMeta() {
         ensureInitialized();
         return sceneMeta;
+    }
+
+    public LayerPropertyService layerProperties() {
+        ensureInitialized();
+        return layerProperties;
     }
 
     public EntityPropertyService entityProperties() {

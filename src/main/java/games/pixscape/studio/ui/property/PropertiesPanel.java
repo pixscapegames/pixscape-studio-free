@@ -203,6 +203,11 @@ public class PropertiesPanel extends DockablePanel {
         });
 
         EventFlow.i().subscribe(EventFlow.LayerOrderChanged.class, evt -> transformTitleDirty = true);
+        EventFlow.i().subscribe(EventFlow.LayerPropertiesChanged.class, evt -> {
+            if (evt.layers() == layerService && evt.layerEntityId() == boundLayer && layerProperties != null) {
+                layerProperties.refreshChanged(evt);
+            }
+        });
         EventFlow.i().subscribe(EventFlow.LayerNameChanged.class, evt -> transformTitleDirty = true);
 
         EventFlow.i().subscribe(EventFlow.FixtureSelectionChanged.class, evt -> {
@@ -512,7 +517,8 @@ public class PropertiesPanel extends DockablePanel {
         Runnable markSaveRequired = sceneContext::markExplicitSaveRequired;
         if (view == PendingView.LAYER) {
             layerProperties = new LayerProperties(
-                    world, sceneContext.historyManager(), layerService, markSaveRequired);
+                    world, sceneContext.historyManager(), layerService, markSaveRequired,
+                    sceneContext.layerProperties(), canvas.getStudioEditingModeService()::allowsWorldEditingActions);
         }
         if (view == PendingView.SCENE) {
             sceneProperties = new SceneProperties(

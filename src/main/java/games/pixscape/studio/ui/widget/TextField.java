@@ -8,6 +8,7 @@ import com.badlogic.gdx.scenes.scene2d.InputListener;
 import com.badlogic.gdx.scenes.scene2d.utils.FocusListener;
 import com.kotcrab.vis.ui.util.InputValidator;
 import com.kotcrab.vis.ui.widget.VisTextField;
+import games.pixscape.studio.service.property.LayerPropertyService;
 
 import java.util.function.IntFunction;
 import java.util.function.IntPredicate;
@@ -66,7 +67,7 @@ public class TextField extends BaseField<String> {
     }
 
     public static VisTextField.TextFieldFilter safeNameFilter() {
-        return (tf, c) -> Character.isLetterOrDigit(c) || c == '_' || c == '-' || c == ' ';
+        return (tf, c) -> LayerPropertyService.acceptsNameCharacter(c);
     }
 
     /**
