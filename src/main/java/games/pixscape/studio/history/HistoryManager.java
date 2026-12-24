@@ -188,6 +188,15 @@ public final class HistoryManager {
         return cursor;
     }
 
+    public boolean isIdle() {
+        return opDepth == 0 && capturing == null && groupStack.isEmpty();
+    }
+
+    /** Identity of the applied command, only observable at a stable command boundary. */
+    public Command undoHead() {
+        return isIdle() ? undo.peek() : null;
+    }
+
     /** Last saved position, even if discarded. Use isDirty() to check the current state. */
     public int getSavedCursor() {
         return savedCursor;

@@ -1,0 +1,67 @@
+package games.pixscape.studio.mcp;
+
+import games.pixscape.studio.automation.StudioAutomation.Failure;
+import org.junit.Test;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.junit.Assert.*;
+
+public class StudioQueueTest {
+    @Test
+    public void expiredCallsCannotMutateLaterOrGrowTheLibGdxQueue() {
+        var pending = new ArrayList<Runnable>();
+        var writes = new AtomicInteger();
+        try (var queue = new StudioQueue(pending::add, Duration.ZERO)) {
+            for (int i = 0; i < 32; i++) {
+                assertEquals("BUSY", assertThrows(Failure.class, () -> queue.call(writes::incrementAndGet)).getMessage());
+            }
+            assertEquals(16, pending.size());
+            pending.forEach(Runnable::run);
+            assertEquals(0, writes.get());
+        }
+    }
+
+    @Test
+    public void shutdownRevokesPostedWorkAndRejectsNewCalls() {
+        var pending = new ArrayList<Runnable>();
+        var writes = new AtomicInteger();
+        var posted = new CompletableFuture<Void>();
+        var queue = new StudioQueue(task -> {
+            pending.add(task);
+            posted.complete(null);
+        }, Duration.ofSeconds(5));
+        var call = CompletableFuture.supplyAsync(() ->
+                assertThrows(Failure.class, () -> queue.call(writes::incrementAndGet)));
+        posted.join();
+        queue.close();
+        assertEquals("BUSY", call.join().getMessage());
+        pending.forEach(Runnable::run);
+        assertThrows(Failure.class, () -> queue.call(writes::incrementAndGet));
+        assertEquals(0, writes.get());
+    }
+
+    @Test
+    public void interruptionAfterClaimIsNotReportedAsCancellation() {
+        var writes = new AtomicInteger();
+        var worker = Thread.currentThread();
+        try (var queue = new StudioQueue(Thread::startVirtualThread, Duration.ofSeconds(5))) {
+            var done = new CompletableFuture<Void>();
+            try {
+                var error = assertThrows(Failure.class, () -> queue.call(() -> {
+                    writes.incrementAndGet();
+                    worker.interrupt();
+                    return done.join();
+                }));
+                assertEquals("OUTCOME_UNKNOWN", error.getMessage());
+                assertEquals(1, writes.get());
+            } finally {
+                Thread.interrupted();
+                done.complete(null);
+            }
+        }
+    }
+}

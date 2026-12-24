@@ -1,0 +1,293 @@
+package games.pixscape.studio.automation;
+
+import com.artemis.Aspect;
+import com.badlogic.gdx.utils.IntArray;
+import games.pixscape.runtime.component.AssetRefComponent;
+import games.pixscape.runtime.component.GameObjectComponent;
+import games.pixscape.runtime.component.GameObjectMemberComponent;
+import games.pixscape.runtime.component.LayerComponent;
+import games.pixscape.runtime.component.TransformComponent;
+import games.pixscape.studio.component.EntityMetaComponent;
+import games.pixscape.studio.component.LayerMetaComponent;
+import games.pixscape.studio.document.EditorDocumentManager;
+import games.pixscape.studio.document.SceneEditorDocument;
+import games.pixscape.studio.history.HistoryManager;
+import games.pixscape.studio.history.commands.Command;
+import games.pixscape.studio.history.commands.CreateEntityCommand;
+import games.pixscape.studio.history.commands.GizmoTransformCommand;
+import games.pixscape.studio.model.EntityKind;
+import games.pixscape.studio.ops.EditorOps;
+import games.pixscape.studio.scene.SceneEditorContext;
+import games.pixscape.studio.service.LayerService;
+import games.pixscape.studio.service.SceneService;
+
+import java.lang.ref.WeakReference;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
+
+/** One client session. All calls, including reads and reference resolution, run on the Studio thread. */
+public final class StudioAutomation {
+    public record Position(float x, float y) {
+        public Position {
+            require(Float.isFinite(x) && Float.isFinite(y), "INVALID_COORDINATES");
+        }
+    }
+
+    public record Page(int offset, int limit) {
+        public Page {
+            require(offset >= 0 && limit > 0 && limit <= 100, "INVALID_PAGE");
+        }
+
+        boolean includes(int index) {
+            return index >= offset && index - offset < limit;
+        }
+    }
+
+    public record Sprite(String entityRef, Position position) {}
+    public record Layer(String layerRef, String type, boolean locked) {}
+    public record Scene(String name, String sceneRef, long revision, Layer activeLayer, List<Sprite> sprites,
+                        int offset, int limit, int total, int cursor, boolean dirty) {}
+    public record Asset(String assetRef, String name) {}
+    public record Assets(List<Asset> images, int offset, int limit, int total) {}
+    public record Edit(String sceneRef, String layerRef, long expectedRevision, Position position) {}
+    public record Change(String entityRef, Position before, Position position, boolean changed,
+                         long revision, String undoToken) {}
+    public record Undone(String entityRef, boolean exists, Position position, long revision) {}
+
+    public static final class Failure extends RuntimeException {
+        public Failure(String code) {
+            super(code);
+        }
+    }
+
+    private record Created(int stable, long historyId) {}
+    private record Undo(String token, long revision, int cursor, WeakReference<Command> head,
+                        String layerRef, String entityRef, Position before, Position after) {}
+
+    private final EditorDocumentManager documents;
+    private final Predicate<SceneEditorContext> ready;
+    private final Supplier<EditorOps> ops;
+    private final BooleanSupplier undoActive;
+    private final StudioImages images;
+    private final Map<Integer, String> entityRefs = new HashMap<>();
+    private final Map<String, Created> created = new HashMap<>();
+    private WeakReference<SceneEditorDocument> owner = new WeakReference<>(null);
+    private long generation;
+    private int attachment;
+    private String sceneRef;
+    private String layerRef;
+    private int layerStable;
+    private long layerRevision;
+    private Undo last;
+
+    public StudioAutomation(EditorDocumentManager documents, Predicate<SceneEditorContext> ready,
+                            Supplier<EditorOps> ops, BooleanSupplier undoActive, SceneService scenes) {
+        this.documents = documents;
+        this.ready = ready;
+        this.ops = ops;
+        this.undoActive = undoActive;
+        this.images = new StudioImages(scenes);
+    }
+
+    private SceneEditorDocument active() {
+        if (!(documents.activeDocument() instanceof SceneEditorDocument document) || document.isClosed()) {
+            throw new Failure("NO_ACTIVE_SCENE");
+        }
+        var context = document.context();
+        require(!context.isDisposed() && context.isInitialized() && context.isActive()
+                && ready.test(context) && context.historyManager().isIdle(), "BUSY");
+        if (owner.get() != document || generation != context.generation() || attachment != context.attachCount()) {
+            owner = new WeakReference<>(document);
+            generation = context.generation();
+            attachment = context.attachCount();
+            sceneRef = reference();
+            layerRef = null;
+            last = null;
+            entityRefs.clear();
+            created.clear();
+            images.clear();
+        }
+        return document;
+    }
+
+    private SceneEditorContext active(String requested) {
+        var context = active().context();
+        require(sceneRef.equals(requested), "INVALID_REFERENCE");
+        return context;
+    }
+
+    private Layer activeLayer(SceneEditorContext context) {
+        var selection = context.selectionService();
+        int id = selection.getActivelayerId();
+        int stable = context.identityRegistry().getStableId(id);
+        if (stable <= 0 || context.identityRegistry().findByStableId(stable) != id
+                || !context.layerService().isLayerEntity(id)
+                || context.layerService().getLayerEntity(selection.getActiveLayerIndex()) != id) {
+            layerRef = null;
+            return null;
+        }
+        if (layerRef == null || stable != layerStable || layerRevision != selection.activeLayerRevision()) {
+            layerStable = stable;
+            layerRevision = selection.activeLayerRevision();
+            layerRef = reference();
+        }
+        var meta = context.world().getMapper(LayerMetaComponent.class).getSafe(id, null);
+        var layer = context.world().getMapper(LayerComponent.class).get(id);
+        String type = LayerService.isSpatialActorLayer(layer) ? "SPATIAL" : "CLASSIC";
+        return new Layer(layerRef, type, meta != null && meta.locked);
+    }
+
+    private void checkWrite(SceneEditorContext context, String layer, long revision) {
+        require(context.historyManager().getMutationRevision() == revision, "STALE_REVISION");
+        var current = activeLayer(context);
+        require(current != null && current.layerRef.equals(layer), "INVALID_REFERENCE");
+        require(!current.locked, "LAYER_LOCKED");
+        require("CLASSIC".equals(current.type), "INCOMPATIBLE_LAYER");
+    }
+
+    /** Explicit cold enumeration. Only root sprites have a local transform in world coordinates. */
+    public Scene scene(Page page) {
+        var document = active();
+        var context = document.context();
+        var history = context.historyManager();
+        var world = context.world();
+        var entities = world.getAspectSubscriptionManager().get(Aspect.all(EntityMetaComponent.class,
+                TransformComponent.class).exclude(GameObjectMemberComponent.class)).getEntities();
+        var sprites = new ArrayList<Sprite>();
+        int count = 0;
+        for (int i = 0; i < entities.size(); i++) {
+            int id = entities.get(i);
+            if (world.getMapper(EntityMetaComponent.class).get(id).kind != EntityKind.SPRITE) {
+                continue;
+            }
+            int stable = context.identityRegistry().getStableId(id);
+            if (stable <= 0 || context.identityRegistry().findByStableId(stable) != id) {
+                continue;
+            }
+            if (page.includes(count++)) {
+                sprites.add(new Sprite(entityRefs.computeIfAbsent(stable, key -> reference()), position(context, id)));
+            }
+        }
+        String title = document.title().replace('\\', '/');
+        return new Scene(title.substring(title.lastIndexOf('/') + 1), sceneRef, history.getMutationRevision(),
+                activeLayer(context), List.copyOf(sprites), page.offset, page.limit, count,
+                history.getCursor(), document.isDirty());
+    }
+
+    public Assets assets(String scene, Page page) {
+        active(scene);
+        return images.list(page);
+    }
+
+    /** The drop point already is Transform.x/y. The initializer sets the pivot to half the texture size. */
+    public Change create(Edit edit, String assetRef) {
+        var context = active(edit.sceneRef);
+        checkWrite(context, edit.layerRef, edit.expectedRevision);
+        var image = images.resolve(assetRef);
+        var history = context.historyManager();
+        int cursor = history.getCursor();
+        int id = ops.get().createStandaloneSprite(image.relative(), edit.position.x, edit.position.y, image.name());
+        require(id >= 0, history.getMutationRevision() == edit.expectedRevision ? "CREATION_FAILED" : "OUTCOME_UNKNOWN");
+        int stable = context.identityRegistry().getStableId(id);
+        long historyId = history.historyIds().historyIdOfEntity(id);
+        var source = context.world().getMapper(AssetRefComponent.class).getSafe(id, null);
+        require(stable > 0 && historyId > 0 && source != null && source.assetId == image.id()
+                && history.undoHead() instanceof CreateEntityCommand command && command.getCreatedEntityId() == id
+                && context.layerService().getEffectiveLayerEntity(id) == context.selectionService().getActivelayerId(),
+                "OUTCOME_UNKNOWN");
+        String ref = reference();
+        var change = commit(history, cursor, edit, ref, null, position(context, id));
+        entityRefs.put(stable, ref);
+        created.put(ref, new Created(stable, historyId));
+        return change;
+    }
+
+    private int resolve(SceneEditorContext context, String ref) {
+        var key = created.get(ref);
+        require(key != null, "INVALID_REFERENCE");
+        int id = context.identityRegistry().findByStableId(key.stable);
+        var world = context.world();
+        var ids = context.historyManager().historyIds();
+        require(id >= 0 && context.identityRegistry().getStableId(id) == key.stable
+                && ids.entityOfHistoryId(key.historyId) == id && ids.historyIdOfEntity(id) == key.historyId
+                && world.getMapper(EntityMetaComponent.class).has(id)
+                && world.getMapper(EntityMetaComponent.class).get(id).kind == EntityKind.SPRITE
+                && !world.getMapper(GameObjectMemberComponent.class).has(id)
+                && !world.getMapper(GameObjectComponent.class).has(id)
+                && world.getMapper(TransformComponent.class).has(id)
+                && context.layerService().getEffectiveLayerEntity(id) == context.selectionService().getActivelayerId(),
+                "INVALID_REFERENCE");
+        return id;
+    }
+
+    public Change move(Edit edit, String ref) {
+        var context = active(edit.sceneRef);
+        checkWrite(context, edit.layerRef, edit.expectedRevision);
+        int id = resolve(context, ref);
+        var before = position(context, id);
+        if (before.x == edit.position.x && before.y == edit.position.y) {
+            return new Change(ref, before, before, false, edit.expectedRevision, null);
+        }
+        var history = context.historyManager();
+        int cursor = history.getCursor();
+        ops.get().applyTransform(IntArray.with(id), edit.position.x, edit.position.y,
+                null, null, null, null, null, null, null);
+        require(history.undoHead() instanceof GizmoTransformCommand, "OUTCOME_UNKNOWN");
+        return commit(history, cursor, edit, ref, before, position(context, resolve(context, ref)));
+    }
+
+    private Change commit(HistoryManager history, int cursor, Edit edit, String ref, Position before, Position after) {
+        require(edit.position.equals(after) && history.getMutationRevision() == edit.expectedRevision + 1
+                && history.getCursor() == cursor + 1 && history.undoHead() != null, "OUTCOME_UNKNOWN");
+        last = new Undo(reference(), history.getMutationRevision(), history.getCursor(),
+                new WeakReference<>(history.undoHead()), edit.layerRef, ref, before, after);
+        return new Change(ref, before, after, true, last.revision, last.token);
+    }
+
+    public Undone undo(String scene, long revision, String token) {
+        var context = active(scene);
+        Undo proof = last;
+        var history = context.historyManager();
+        require(proof != null && proof.token.equals(token) && proof.revision == history.getMutationRevision()
+                && proof.cursor == history.getCursor() && history.undoHead() != null
+                && proof.head.get() == history.undoHead(), "UNDO_CONFLICT");
+        checkWrite(context, proof.layerRef, revision);
+        int id = resolve(context, proof.entityRef);
+        require(proof.after.equals(position(context, id)), "UNDO_CONFLICT");
+        last = null;
+        require(undoActive.getAsBoolean() && history.getCursor() == proof.cursor - 1
+                && history.getMutationRevision() == revision + 1, "OUTCOME_UNKNOWN");
+        Position restored = null;
+        if (proof.before == null) {
+            var key = created.remove(proof.entityRef);
+            entityRefs.remove(key.stable);
+            require(context.identityRegistry().findByStableId(key.stable) < 0
+                    && history.historyIds().entityOfHistoryId(key.historyId) < 0, "OUTCOME_UNKNOWN");
+        } else {
+            restored = position(context, resolve(context, proof.entityRef));
+            require(proof.before.equals(restored), "OUTCOME_UNKNOWN");
+        }
+        return new Undone(proof.entityRef, restored != null, restored, history.getMutationRevision());
+    }
+
+    private static Position position(SceneEditorContext context, int id) {
+        var transform = context.world().getMapper(TransformComponent.class).get(id);
+        return new Position(transform.x, transform.y);
+    }
+
+    static String reference() {
+        return UUID.randomUUID().toString();
+    }
+
+    static void require(boolean valid, String code) {
+        if (!valid) {
+            throw new Failure(code);
+        }
+    }
+}

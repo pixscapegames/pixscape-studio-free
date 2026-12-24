@@ -1,0 +1,103 @@
+package games.pixscape.studio.mcp;
+
+import games.pixscape.studio.automation.StudioAutomation;
+import games.pixscape.studio.document.EditorDocumentManager;
+import io.modelcontextprotocol.client.McpClient;
+import io.modelcontextprotocol.client.transport.HttpClientStreamableHttpTransport;
+import io.modelcontextprotocol.spec.McpError;
+import io.modelcontextprotocol.spec.McpSchema.CallToolRequest;
+import io.modelcontextprotocol.spec.McpSchema.Tool;
+import org.junit.Test;
+
+import java.net.ServerSocket;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.util.ArrayList;
+import java.util.Map;
+import java.util.UUID;
+
+import static org.junit.Assert.*;
+
+public class StudioMcpServerTest {
+    private final String token = UUID.randomUUID().toString();
+    private final ArrayList<String> messages = new ArrayList<>();
+
+    private StudioMcpServer start(boolean enabled, String bearer, int port) {
+        return StudioMcpServer.start(enabled, bearer, port, Runnable::run,
+                () -> new StudioAutomation(new EditorDocumentManager(), context -> true,
+                        () -> null, () -> false, null), messages::add);
+    }
+
+    @Test
+    public void disabledOrMissingSecretNeverStarts() {
+        assertNull(start(false, token, 0));
+        assertTrue(messages.isEmpty());
+        assertNull(start(true, null, 0));
+        assertNull(start(true, " ", 0));
+        assertEquals(2, messages.size());
+    }
+
+    @Test
+    public void bindFailureIsNonFatalAndCloseReleasesPort() throws Exception {
+        int port;
+        try (var server = start(true, token, 0)) {
+            port = server.port();
+            assertNull(start(true, token, port));
+            assertFalse(messages.toString().contains(token));
+        }
+        try (var socket = new ServerSocket(port, 1, java.net.InetAddress.getByName("127.0.0.1"))) {
+            assertEquals(port, socket.getLocalPort());
+        }
+    }
+
+    @Test
+    public void authenticatesAllMethodsRejectsOriginsAndLimitsMessages() throws Exception {
+        try (var server = start(true, token, 0); var http = HttpClient.newHttpClient()) {
+            var uri = URI.create("http://127.0.0.1:" + server.port() + "/mcp");
+            var discard = HttpResponse.BodyHandlers.discarding();
+            for (String method : new String[]{"GET", "POST", "DELETE"}) {
+                var request = HttpRequest.newBuilder(uri).method(method, HttpRequest.BodyPublishers.noBody());
+                assertEquals(401, http.send(request.build(), discard).statusCode());
+                request.header("Authorization", "Bearer invalid");
+                assertEquals(401, http.send(request.build(), discard).statusCode());
+                request.setHeader("Authorization", "Bearer " + token).header("Origin", "https://example.org");
+                var reply = http.send(request.build(), discard);
+                assertEquals(403, reply.statusCode());
+                assertTrue(reply.headers().firstValue("Access-Control-Allow-Origin").isEmpty());
+            }
+            var large = HttpRequest.newBuilder(uri).header("Authorization", "Bearer " + token)
+                    .POST(HttpRequest.BodyPublishers.ofString("a".repeat(65537))).build();
+            assertEquals(413, http.send(large, discard).statusCode());
+        }
+    }
+
+    @Test
+    public void sdkHandshakeDiscoveryStrictSchemaAndToolFailure() {
+        try (var server = start(true, token, 0)) {
+            var transport = HttpClientStreamableHttpTransport.builder("http://127.0.0.1:" + server.port())
+                    .endpoint("/mcp").addHttpRequestCustomizer((builder, method, uri, body, context) ->
+                            builder.header("Authorization", "Bearer " + token)).build();
+            try (var client = McpClient.sync(transport).build()) {
+                assertNotNull(client.initialize().capabilities().tools());
+                assertEquals(java.util.List.of("create_sprite", "get_scene", "list_assets", "move_entity", "undo"),
+                        client.listTools().tools().stream().map(Tool::name).sorted().toList());
+                var result = client.callTool(new CallToolRequest("get_scene", Map.of(), null));
+                assertTrue(result.isError());
+                assertEquals(Map.of("code", "NO_ACTIVE_SCENE"), result.structuredContent());
+                assertThrows(McpError.class, () -> client.callTool(new CallToolRequest("unknown", Map.of(), null)));
+                var overflow = client.callTool(new CallToolRequest("move_entity", Map.of(
+                        "sceneRef", "s", "layerRef", "l", "entityRef", "e", "expectedRevision", 0,
+                        "x", 1e100, "y", 1), null));
+                assertTrue(overflow.isError());
+                assertEquals(Map.of("code", "INVALID_COORDINATES"), overflow.structuredContent());
+                for (String key : new String[]{"extra", "limit"}) {
+                    var invalid = client.callTool(new CallToolRequest("get_scene", Map.of(key, 101), null));
+                    assertTrue(invalid.isError());
+                    assertNotEquals(result.structuredContent(), invalid.structuredContent());
+                }
+            }
+        }
+    }
+}

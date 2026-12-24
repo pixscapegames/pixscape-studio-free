@@ -3271,6 +3271,11 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
         return coordSpaces;
     }
 
+    boolean editingTransform() {
+        return inputState.isLeftDown() || inputState.isDragging()
+                || keyboardNudgeService != null && keyboardNudgeService.isActive();
+    }
+
     public InputState getInputState() {
         return inputState;
     }

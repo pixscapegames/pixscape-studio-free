@@ -52,6 +52,9 @@ distributions {
 }
 
 dependencies {
+  implementation "io.modelcontextprotocol.sdk:mcp:2.2.1"
+  implementation "org.eclipse.jetty.ee11:jetty-ee11-servlet:12.1.16"
+
   implementation "games.pixscape:pixscape-runtime:${pixscapeRuntimeVersion}"
 
   implementation platform("org.lwjgl:lwjgl-bom:${lwjglVersion}")

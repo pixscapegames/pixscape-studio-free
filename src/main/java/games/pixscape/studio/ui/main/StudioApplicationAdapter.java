@@ -18,9 +18,9 @@ import com.badlogic.gdx.scenes.scene2d.Group;
 import com.badlogic.gdx.scenes.scene2d.Stage;
 import com.badlogic.gdx.scenes.scene2d.Touchable;
 import com.badlogic.gdx.scenes.scene2d.ui.Cell;
-import com.badlogic.gdx.scenes.scene2d.ui.Dialog;
 import com.badlogic.gdx.scenes.scene2d.ui.Skin;
 import com.badlogic.gdx.scenes.scene2d.ui.Table;
+import com.badlogic.gdx.scenes.scene2d.ui.Window;
 import com.badlogic.gdx.scenes.scene2d.utils.Layout;
 import com.badlogic.gdx.utils.Array;
 import com.badlogic.gdx.utils.IntArray;
@@ -31,6 +31,7 @@ import com.kotcrab.vis.ui.widget.VisTable;
 import games.pixscape.runtime.configuration.AtlasFilter;
 import games.pixscape.runtime.service.ShaderRegistry;
 import games.pixscape.studio.OsFilesDropTarget;
+import games.pixscape.studio.automation.StudioAutomation;
 import games.pixscape.studio.configuration.EditorSettings;
 import games.pixscape.studio.configuration.ProjectConfig;
 import games.pixscape.studio.configuration.SceneMeta;
@@ -44,10 +45,12 @@ import games.pixscape.studio.helper.StudioHomeBootstrap;
 import games.pixscape.studio.io.StudioFs;
 import games.pixscape.studio.logging.StudioLogCapture;
 import games.pixscape.studio.logging.StudioLogLevel;
+import games.pixscape.studio.mcp.StudioMcpServer;
 import games.pixscape.studio.scene.SceneEditorContext;
 import games.pixscape.studio.service.ProjectOpenFailure;
 import games.pixscape.studio.service.SceneService;
 import games.pixscape.studio.service.StandaloneTextureCache;
+import games.pixscape.studio.service.StudioEditingMode;
 import games.pixscape.studio.service.StudioEditingModeService;
 import games.pixscape.studio.service.entitygraph.EntityGraphCaptureService;
 import games.pixscape.studio.service.gameobject.GameObjectAssetService;
@@ -87,6 +90,7 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
     private ItemTreePanel itemTreePanel;
     private AssetsPanel assetsPanel;
     private SceneService sceneService;
+    private StudioMcpServer mcpServer;
     private games.pixscape.studio.service.gameobject.GameObjectThumbnailService gameObjectThumbnails;
     private HudEditorSession hudEditorSession;
     private HudCanvasInputHost hudCanvasInputHost;
@@ -445,6 +449,9 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
                     warning
             ));
         }
+        mcpServer = StudioMcpServer.start(Gdx.app::postRunnable,
+                this::automationSession,
+                message -> Gdx.app.log("MCP", message));
         games.pixscape.studio.service.StartupDiagnostics.record("adapter-create", diagnosticStarted);
 
     }
@@ -1235,6 +1242,10 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
 
     @Override
     public void dispose() {
+        if (mcpServer != null) {
+            mcpServer.close();
+            mcpServer = null;
+        }
         if (disposing) return;
         disposing = true;
         if (gameObjectThumbnails != null) {
@@ -1621,8 +1632,26 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
         return itemTreePanel != null && itemTreePanel.ownsHudKeyboardFocus(focus);
     }
 
+    StudioAutomation automationSession() {
+        return new StudioAutomation(editorDocumentManager, this::automationReady,
+                canvas::getEditorOps, this::undoActiveDocument, sceneService);
+    }
+
+    private boolean automationReady(SceneEditorContext context) {
+        return canvas.getAttachedSceneContext() == context && context.sceneMeta() != null
+                && context.sceneMeta() == ProjectConfig.getInstance().getCurrentSceneMeta()
+                && !sceneService.isOpeningProject() && !sceneService.isTilesetImportInProgress()
+                && !previewActive && studioEditingModeService.allowsWorldEditingActions()
+                && studioEditingModeService.getCurrentMode() == StudioEditingMode.NORMAL
+                && !canvas.editingTransform()
+                && inspectedTileProperties() == null && inspectedTileAnimationProperties() == null
+                && !hasVisibleModalDialog(uiStage.getRoot());
+    }
+
     private static boolean hasVisibleModalDialog(Actor actor) {
-        if (actor instanceof Dialog dialog && dialog.isVisible() && dialog.isModal()) return true;
+        if (actor instanceof Window dialog && dialog.isVisible() && dialog.isModal()) {
+            return true;
+        }
         if (actor instanceof Group group) {
             for (Actor child : group.getChildren()) {
                 if (hasVisibleModalDialog(child)) return true;
