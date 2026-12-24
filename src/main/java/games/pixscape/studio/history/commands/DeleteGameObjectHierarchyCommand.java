@@ -11,7 +11,6 @@ import games.pixscape.runtime.component.PixscapeIdentityComponent;
 import games.pixscape.runtime.component.physics.PhysicsJointComponent;
 import games.pixscape.runtime.component.physics.PhysicsBodyComponent;
 import games.pixscape.runtime.service.IdentityRegistry;
-import games.pixscape.runtime.service.PhysicsService;
 import games.pixscape.runtime.system.Box2dSyncSystem;
 import games.pixscape.studio.history.HistoryIdRegistry;
 import games.pixscape.studio.history.initializer.Initializer;
@@ -79,7 +78,7 @@ public final class DeleteGameObjectHierarchyCommand implements Command {
                 }
                 continue;
             }
-            collectPreOrder(entityId, included, collected, 0);
+            collectPreOrder(world, children, entityId, included, collected, 0);
         }
 
         for (int i = 0; i < collected.size; i++) {
@@ -125,13 +124,11 @@ public final class DeleteGameObjectHierarchyCommand implements Command {
         IntSet capturedJoints = new IntSet();
         // Capture the current dependency index once; redo never recaptures restored entities.
         removedEntities.addAll(explicitlySelectedJoints);
-        IntArray affectedJoints = PhysicsService.collectJointsAffectedByEntityRemoval(
-                world, removedEntities, new IntArray(false, 8));
-        for (int i = 0; i < explicitlySelectedJoints.size; i++) {
-            captureJoint(explicitlySelectedJoints.get(i), capturedJoints);
-        }
-        for (int i = 0; i < affectedJoints.size; i++) {
-            captureJoint(affectedJoints.get(i), capturedJoints);
+        IntArray expanded = DeleteEntitiesCommand.expandWithDependentJoints(world, removedEntities);
+        for (int i = 0; i < expanded.size; i++) {
+            if (world.getMapper(PhysicsJointComponent.class).has(expanded.get(i))) {
+                captureJoint(expanded.get(i), capturedJoints);
+            }
         }
         children = null; // Preparation-only adjacency, never retained as a scene cache.
     }
@@ -218,8 +215,8 @@ public final class DeleteGameObjectHierarchyCommand implements Command {
         }
     }
 
-    private void collectPreOrder(
-            int entityId, IntSet included, IntArray collected, int depth) {
+    static void collectPreOrder(World world, IntMap<IntArray> children,
+                                int entityId, IntSet included, IntArray collected, int depth) {
         if (depth > MAX_DEPTH) {
             throw new IllegalArgumentException("Game Object hierarchy depth limit exceeded.");
         }
@@ -234,7 +231,7 @@ public final class DeleteGameObjectHierarchyCommand implements Command {
         }
         IntArray currentChildren = children.get(identity.stableId);
         if (currentChildren != null) for (int i = 0; i < currentChildren.size; i++) {
-            collectPreOrder(currentChildren.get(i), included, collected, depth + 1);
+            collectPreOrder(world, children, currentChildren.get(i), included, collected, depth + 1);
         }
     }
 

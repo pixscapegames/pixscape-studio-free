@@ -39,6 +39,8 @@ import games.pixscape.studio.history.initializer.GenericEntityInitializer;
 import games.pixscape.studio.io.StudioFs;
 import games.pixscape.studio.scene.SceneEditorContext;
 import games.pixscape.studio.service.GpuSnapshotManager;
+import games.pixscape.studio.service.entitygraph.EntityGraph;
+import games.pixscape.studio.service.entitygraph.EntityGraphInstantiationService.PreparedCreation;
 import games.pixscape.studio.service.SceneService;
 import games.pixscape.studio.service.SelectionService;
 import games.pixscape.studio.service.StandaloneTextureCache;
@@ -480,6 +482,11 @@ public class EditorOpsImpl implements EditorOps {
     @Override
     public void setAtlasInputsChangedListener(AtlasInputsChangedListener listener) {
         this.atlasInputsChangedListener = listener;
+    }
+
+    @Override
+    public PreparedCreation prepareDuplicate(EntityGraph graph, int layer, float dx, float dy) {
+        return canvas.getClipboardService().prepareDuplicate(graph, layer, dx, dy);
     }
 
     @Override

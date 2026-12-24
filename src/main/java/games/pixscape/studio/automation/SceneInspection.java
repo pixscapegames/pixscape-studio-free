@@ -60,7 +60,7 @@ record SceneInspection(SceneEditorContext context, String sceneRef, StudioAutoma
         return context.world();
     }
 
-    private boolean editable(int id) {
+    boolean editable(int id) {
         return stable(context, id) > 0 && world().getMapper(PixscapeIdentityComponent.class).has(id)
                 && !world().getMapper(LayerComponent.class).has(id)
                 && (world().getMapper(EntityIndexComponent.class).has(id)

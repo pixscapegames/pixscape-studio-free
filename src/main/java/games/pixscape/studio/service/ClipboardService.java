@@ -25,8 +25,8 @@ import java.util.function.BooleanSupplier;
 
 public final class ClipboardService {
 
-    private static final float PASTE_STEP_X = 16f;
-    private static final float PASTE_STEP_Y = -16f;
+    public static final float PASTE_STEP_X = 16f;
+    public static final float PASTE_STEP_Y = -16f;
 
     private final WorldCanvas canvas;
     private final World world;
@@ -205,6 +205,15 @@ public final class ClipboardService {
         } catch (RuntimeException rejected) {
             report(rejected);
         }
+    }
+
+    /** Independent of the user's clipboard contents, paste count, selection and active layer. */
+    public EntityGraphInstantiationService.PreparedCreation prepareDuplicate(EntityGraph graph, int layer, float dx, float dy) {
+        if (!current()) {
+            throw new IllegalStateException("Scene is no longer attached.");
+        }
+        canvas.validateClipboardAssets(graph);
+        return graphInstantiationService.prepareDuplicate(graph, layer, dx, dy);
     }
 
     public boolean paste() {

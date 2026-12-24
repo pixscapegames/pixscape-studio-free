@@ -375,6 +375,20 @@ public final class ItemMovePreparation {
             if (entry.getValue().equals(next)) continue;
             if (next.size() - 1 > SortKey64.MAX_Z)
                 throw new IllegalArgumentException("Too many siblings for Runtime Z range.");
+            // Moving one root to another layer's front needs no renumbering of existing items.
+            if (parent == 0 && sources.size() == 1 && destination.insertionIndex == 0
+                    && current.states.get(sources.getFirst()).parentStableId == 0 && before.size() == 2) {
+                if (!group.equals(targetGroup)) {
+                    continue;
+                }
+                int front = next.size() == 1 ? -1 : current.states.get(next.get(1)).z;
+                if (front < SortKey64.MAX_Z) {
+                    State state = updated.get(sources.getFirst());
+                    updated.put(state.stableId, new State(state.stableId, 0, state.storedLayer,
+                            Math.max(0, front + 1), state.pose, state.composition));
+                    continue;
+                }
+            }
             for (int i = 0; i < next.size(); i++) {
                 int id = next.get(i);
                 State state = updated.getOrDefault(id, current.states.get(id));

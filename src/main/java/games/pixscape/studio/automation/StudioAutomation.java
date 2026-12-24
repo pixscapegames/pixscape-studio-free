@@ -32,6 +32,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
@@ -87,7 +88,7 @@ public final class StudioAutomation {
     }
 
     private record Created(int stable, long historyId) {}
-    private sealed interface EditProof permits SpriteProof, PropertyProof {}
+    sealed interface EditProof permits SpriteProof, PropertyProof, SceneStructure.Proof {}
     private record SpriteProof(String layerRef, Position before, Position after) implements EditProof {}
     private record PropertyProof(int layerStable, long historyId, List<Key<?>> keys,
                                  Map<String, Object> before, Map<String, Object> after) implements EditProof {}
@@ -114,6 +115,7 @@ public final class StudioAutomation {
     private int layerStable;
     private long layerRevision;
     private Undo last;
+    private SceneStructure.Preview preview;
 
     public StudioAutomation(EditorDocumentManager documents, Predicate<SceneEditorContext> ready,
                             Supplier<EditorOps> ops, BooleanSupplier undoActive, SceneService scenes) {
@@ -148,6 +150,7 @@ public final class StudioAutomation {
             sceneRef = reference();
             layerRef = null;
             last = null;
+            preview = null;
             entityRefs.clear();
             layerRefs.clear();
             created.clear();
@@ -322,6 +325,49 @@ public final class StudioAutomation {
         return Map.copyOf(response);
     }
 
+    public Map<String, Object> duplicate(String scene, String ref, long revision, Position offset) {
+        return structure(scene, revision, edit -> edit.duplicate(ref, offset));
+    }
+
+    public Map<String, Object> moveToLayer(String scene, String ref, long revision, String layer) {
+        return structure(scene, revision, edit -> edit.move(ref, layer));
+    }
+
+    public Map<String, Object> delete(String scene, String ref, long revision, boolean previewOnly, List<?> confirmed) {
+        return structure(scene, revision, edit -> edit.delete(ref, previewOnly, confirmed, preview));
+    }
+
+    private SceneStructure structure(SceneEditorContext context) {
+        return new SceneStructure(owner.get(), entityRefs, layerRefs, inspection(context), ops);
+    }
+
+    private Map<String, Object> structure(String scene, long revision,
+                                          Function<SceneStructure, SceneStructure.Result> edit) {
+        var context = active(scene);
+        checkInteraction(context, revision);
+        var history = context.historyManager();
+        SceneStructure.Result result;
+        try {
+            result = edit.apply(structure(context));
+        } catch (IllegalArgumentException | IllegalStateException rejected) {
+            // Native diagnostics can contain paths and raw IDs. Keep those inside Studio.
+            throw new Failure(history.getMutationRevision() == revision ? "STRUCTURE_REJECTED" : "OUTCOME_UNKNOWN");
+        }
+        var response = new HashMap<>(result.fields());
+        response.put("sceneRef", scene);
+        response.put("entityRef", result.ref());
+        response.put("revision", history.getMutationRevision());
+        response.put("changed", result.proof() != null);
+        if (result.preview() != null) {
+            preview = result.preview();
+        }
+        if (result.proof() != null) {
+            remember(history, result.ref(), result.proof());
+            response.put("undoToken", last.token);
+        }
+        return Map.copyOf(response);
+    }
+
     public long captureRevision(Read read, SceneEditorContext rendered) {
         var context = checked(read);
         require(rendered == null || rendered == context, "INVALID_REFERENCE");
@@ -398,6 +444,7 @@ public final class StudioAutomation {
     }
 
     private void remember(HistoryManager history, String ref, EditProof edit) {
+        preview = null;
         last = new Undo(reference(), history.getMutationRevision(), history.getCursor(),
                 new WeakReference<>(history.undoHead()), ref, edit);
     }
@@ -409,6 +456,11 @@ public final class StudioAutomation {
         require(proof != null && proof.token.equals(token) && proof.revision == history.getMutationRevision()
                 && proof.cursor == history.getCursor() && history.undoHead() != null
                 && proof.head.get() == history.undoHead(), "UNDO_CONFLICT");
+        if (proof.edit instanceof SceneStructure.Proof structureProof) {
+            checkInteraction(context, revision);
+            Position restored = structure(context).undo(structureProof, () -> undoHead(history, proof));
+            return new Undone(proof.entityRef, restored != null, restored, history.getMutationRevision());
+        }
         if (proof.edit instanceof PropertyProof property) {
             checkInteraction(context, revision);
             int id = inspection(context).resolveEntity(proof.entityRef);

@@ -8,6 +8,7 @@ import games.pixscape.studio.automation.StudioAutomation.Page;
 import games.pixscape.studio.automation.StudioAutomation.Position;
 import games.pixscape.studio.automation.StudioAutomation.Read;
 import games.pixscape.studio.automation.StudioAutomation.Filter;
+import games.pixscape.studio.service.ClipboardService;
 import io.modelcontextprotocol.server.McpServer;
 import io.modelcontextprotocol.spec.McpSchema.CallToolResult;
 import io.modelcontextprotocol.spec.McpSchema.Tool;
@@ -54,6 +55,7 @@ final class StudioTools {
                 "cursor", INTEGER, "dirty", BOOL), Map.of("entityTotal", INTEGER, "layerTotal", INTEGER,
                         "editingMode", STRING, "viewportAvailable", BOOL)), "activeLayer");
         registerInspection(server, pagination, layer);
+        registerStructure(server);
         register(server, Tool.builder("get_scene", object(pagination, "offset", "limit"))
                 .annotations(READ)
                 .description("Read the active scene and root sprite world pivots. Default 50, maximum 100.")
@@ -75,6 +77,41 @@ final class StudioTools {
                 .outputSchema(object(Map.of("entityRef", REF, "exists", BOOL, "position", nullable(POSITION),
                         "revision", INTEGER), "position")).build(), (studio, args) -> studio.undo(
                                 (String) args.get("sceneRef"), revision(args), (String) args.get("undoToken")));
+    }
+
+    private void registerStructure(McpServer.StreamableSyncSpecification server) {
+        var input = Map.of("sceneRef", REF, "entityRef", REF, "expectedRevision", INTEGER);
+        var output = Map.of("sceneRef", REF, "entityRef", REF, "revision", INTEGER, "changed", BOOL,
+                "undoToken", REF, "layerRef", REF, "position", POSITION);
+        var offsets = Map.of("offsetX", merge(NUMBER, Map.of("default", ClipboardService.PASTE_STEP_X)),
+                "offsetY", merge(NUMBER, Map.of("default", ClipboardService.PASTE_STEP_Y)));
+        register(server, Tool.builder("duplicate_entity", object(merge(input, offsets), "offsetX", "offsetY"))
+                .description("Duplicate one scene root with its hierarchy on its source layer. World offsets default "
+                        + "to +16, -16 and may be zero. entityRef in the result is the new root. Selection stays unchanged.")
+                .outputSchema(object(merge(output, Map.of("originalRef", REF, "createdCount", INTEGER))))
+                .build(), (studio, args) -> studio.duplicate((String) args.get("sceneRef"), (String) args.get("entityRef"),
+                        revision(args), new Position(((Number) args.getOrDefault("offsetX", ClipboardService.PASTE_STEP_X)).floatValue(),
+                                ((Number) args.getOrDefault("offsetY", ClipboardService.PASTE_STEP_Y)).floatValue())));
+        var signed = Map.of("type", "integer");
+        register(server, Tool.builder("move_to_layer", object(merge(input, Map.of("targetLayerRef", REF))))
+                .description("Move one scene root and its descendants to the top of an existing layer. Order is "
+                        + "zero-based from the top. Logical world pose stays fixed. Same layer does nothing.")
+                .outputSchema(object(merge(output, Map.of("previousLayerRef", REF, "previousPosition", POSITION,
+                        "previousOrder", INTEGER, "order", INTEGER, "previousZ", signed, "zIndex", signed)), "undoToken"))
+                .build(), (studio, args) -> studio.moveToLayer((String) args.get("sceneRef"), (String) args.get("entityRef"),
+                        revision(args), (String) args.get("targetLayerRef")));
+        var confirmation = merge(array(REF), Map.of("minItems", 1, "uniqueItems", true));
+        var affected = object(Map.of("entityRef", REF, "role", Map.of("type", "string",
+                "enum", List.of("root", "descendant", "dependency"))));
+        register(server, Tool.builder("delete_entity", object(merge(input, Map.of("previewOnly", BOOL,
+                        "expectedAffectedRefs", confirmation)), "previewOnly", "expectedAffectedRefs"))
+                .description("Delete one scene root only, never its asset. Use previewOnly=true for a read-only impact. "
+                        + "For cascades, preview first and confirm every affected entityRef including the root in "
+                        + "expectedAffectedRefs at that revision. Maximum 100 including joints. Undo restores the same references.")
+                .outputSchema(object(merge(output, Map.of("previewOnly", BOOL, "affectedCount", INTEGER,
+                        "affected", array(affected))), "undoToken"))
+                .build(), (studio, args) -> studio.delete((String) args.get("sceneRef"), (String) args.get("entityRef"),
+                        revision(args), Boolean.TRUE.equals(args.get("previewOnly")), (List<?>) args.get("expectedAffectedRefs")));
     }
 
     private void registerInspection(McpServer.StreamableSyncSpecification server, Map<String, ?> pagination,

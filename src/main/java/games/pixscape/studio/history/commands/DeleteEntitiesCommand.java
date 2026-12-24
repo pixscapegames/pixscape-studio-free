@@ -63,7 +63,7 @@ public final class DeleteEntitiesCommand implements Command {
             }
         }
 
-        IntArray expanded = expandWithDependentJoints(entityIdsToDelete);
+        IntArray expanded = expandWithDependentJoints(world, entityIdsToDelete);
         var mJoint = world.getMapper(PhysicsJointComponent.class);
 
         for (int i = 0; i < expanded.size; i++) {
@@ -143,7 +143,7 @@ public final class DeleteEntitiesCommand implements Command {
         }
     }
 
-    private IntArray expandWithDependentJoints(IntArray requested) {
+    static IntArray expandWithDependentJoints(World world, IntArray requested) {
         IntSet selected = new IntSet();
         IntArray out = new IntArray(false, requested.size + 8);
 

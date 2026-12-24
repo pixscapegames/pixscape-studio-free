@@ -67,7 +67,7 @@ public final class SceneProperties {
         return layer;
     }
 
-    private static String layerRestriction(SceneEditorContext context, int layer) {
+    static String layerRestriction(SceneEditorContext context, int layer) {
         if (SceneReferences.stable(context, layer) <= 0 || !context.layerService().isLayerEntity(layer)) {
             return "INCOMPATIBLE_LAYER";
         }

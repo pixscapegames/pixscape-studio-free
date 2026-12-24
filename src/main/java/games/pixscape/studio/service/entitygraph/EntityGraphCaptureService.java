@@ -119,6 +119,22 @@ public final class EntityGraphCaptureService {
         IntArray internalJoints = visualOnly ? new IntArray() : requireSupportedGameObjectHierarchyPhysics(entities);
         IntMap<Integer> stableToSource = new IntMap<>();
         for (int i = 0; i < entities.size; i++) stableToSource.put(mIdentity.get(entities.get(i)).stableId, i + 1);
+        // Reserve graph slots once, including internal joints that can be OBJECT targets.
+        IntIntMap jointToSource = new IntIntMap(internalJoints.size);
+        int nextSlot = entities.size + 1;
+        for (int i = 0; i < internalJoints.size; i++) {
+            int joint = internalJoints.get(i);
+            var identity = mIdentity.getSafe(joint, null);
+            int stable = identity == null ? -1 : identity.stableId;
+            Integer slot = stableToSource.get(stable);
+            if (slot == null) {
+                slot = nextSlot++;
+                if (stable > 0) {
+                    stableToSource.put(stable, slot);
+                }
+            }
+            jointToSource.put(joint, slot);
+        }
         List<EntityGraphEntry> entries = new ArrayList<>(entities.size);
         for (int i = 0; i < entities.size; i++) {
             int entityId = entities.get(i);
@@ -138,7 +154,7 @@ public final class EntityGraphCaptureService {
                     initializer,
                     ClipboardPropertyReferenceNormalizer.normalize(properties != null ? properties.properties : null, stableToSource)));
         }
-        appendClipboardJoints(entries, entities, internalJoints);
+        appendClipboardJoints(entries, entities, internalJoints, stableToSource, jointToSource);
         return new EntityGraph(entries);
     }
 
@@ -214,18 +230,11 @@ public final class EntityGraphCaptureService {
         return CompositionJointScope.classify(world, scope);
     }
 
-    private void appendClipboardJoints(List<EntityGraphEntry> entries, IntArray entityIds, IntArray jointEntities) {
+    private void appendClipboardJoints(List<EntityGraphEntry> entries, IntArray entityIds, IntArray jointEntities,
+                                       IntMap<Integer> stableToSource, IntIntMap jointToSource) {
         if (jointEntities.size == 0) return;
         IntIntMap entityToSource = new IntIntMap(entityIds.size);
         for (int i = 0; i < entityIds.size; i++) entityToSource.put(entityIds.get(i), i + 1);
-        IntIntMap jointToSource = new IntIntMap(jointEntities.size);
-        int nextJointSource = entries.size() + 1;
-        for (int i = 0; i < jointEntities.size; i++) {
-            int jointEntityId = jointEntities.get(i);
-            int existingSource = entityToSource.get(jointEntityId, -1);
-            jointToSource.put(jointEntityId,
-                    existingSource > 0 ? existingSource : nextJointSource++);
-        }
         for (int i = 0; i < jointEntities.size; i++) {
             int jointEntityId = jointEntities.get(i);
             GenericEntityInitializer initializer = new GenericEntityInitializer(world);
@@ -246,7 +255,9 @@ public final class EntityGraphCaptureService {
                         existing.sourceEntityId(), existing.parentSourceEntityId(),
                         false, "", initializer, existing.customProperties()));
             } else {
-                entries.add(new EntityGraphEntry(sourceId, -1, false, "", initializer, null));
+                var custom = world.getMapper(CustomPropertiesComponent.class).getSafe(jointEntityId, null);
+                entries.add(new EntityGraphEntry(sourceId, -1, false, "", initializer,
+                        ClipboardPropertyReferenceNormalizer.normalize(custom == null ? null : custom.properties, stableToSource)));
             }
         }
     }

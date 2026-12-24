@@ -5,7 +5,10 @@ import com.artemis.World;
 import com.badlogic.gdx.utils.IntArray;
 import games.pixscape.runtime.component.GameObjectComponent;
 import games.pixscape.runtime.component.GameObjectMemberComponent;
+import com.badlogic.gdx.utils.IntSet;
+import games.pixscape.runtime.service.IdentityRegistry;
 import games.pixscape.studio.history.HistoryIdRegistry;
+import games.pixscape.studio.service.entitygraph.CurrentGameObjectRelations;
 
 import java.util.function.IntConsumer;
 
@@ -14,6 +17,18 @@ import java.util.function.IntConsumer;
  */
 public final class DeleteEntitiesCommandFactory {
     private DeleteEntitiesCommandFactory() {
+    }
+
+    /** Read-only command scope, including dependent gears. Never capture snapshots or assign history IDs here. */
+    public static IntArray impact(World world, int root) {
+        IntArray targets = new IntArray();
+        if (world.getMapper(GameObjectComponent.class).has(root)) {
+            var children = CurrentGameObjectRelations.collectCurrentChildrenByParentStableId(world, IdentityRegistry.boundTo(world));
+            DeleteGameObjectHierarchyCommand.collectPreOrder(world, children, root, new IntSet(), targets, 0);
+        } else {
+            targets.add(root);
+        }
+        return DeleteEntitiesCommand.expandWithDependentJoints(world, targets);
     }
 
     public static Command create(

@@ -2,6 +2,8 @@ package games.pixscape.studio.ops;
 
 import com.badlogic.gdx.utils.IntArray;
 import games.pixscape.runtime.tiled.TiledProjection;
+import games.pixscape.studio.service.entitygraph.EntityGraph;
+import games.pixscape.studio.service.entitygraph.EntityGraphInstantiationService.PreparedCreation;
 import games.pixscape.studio.service.spatial.SpatialBlockPlacementTarget;
 
 public interface EditorOps {
@@ -77,6 +79,8 @@ public interface EditorOps {
 
     default void setAtlasInputsChangedListener(AtlasInputsChangedListener listener) {
     }
+
+    PreparedCreation prepareDuplicate(EntityGraph graph, int layer, float dx, float dy);
 
     void deleteEntities(IntArray entities);
 

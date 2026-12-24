@@ -334,10 +334,15 @@ public final class SelectionService {
      * Surviving selections keep their current primary entity and bypass selection gates.
      */
     public void reconcileActiveSelection() {
+        reconcileActiveSelection(null);
+    }
+
+    /** Explicit removals may still have live Artemis slots until the next ECS step. */
+    public void reconcileActiveSelection(IntSet removed) {
         IntArray inactive = null;
         for (IntSet.IntSetIterator it = selection.iterator(); it.hasNext; ) {
             int entityId = it.next();
-            if (!isEntityActive(entityId)) {
+            if (!isEntityActive(entityId) || (removed != null && removed.contains(entityId))) {
                 if (inactive == null) inactive = new IntArray();
                 inactive.add(entityId);
             }
