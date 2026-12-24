@@ -55,6 +55,14 @@ public final class EditTransformCommand implements Command, HistoryManager.Suppo
             );
         }
 
+        public float x() {
+            return x;
+        }
+
+        public float y() {
+            return y;
+        }
+
         public float originX() {
             return originX;
         }

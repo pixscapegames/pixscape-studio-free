@@ -9,6 +9,8 @@ import games.pixscape.studio.automation.StudioAutomation.Position;
 import games.pixscape.studio.automation.StudioAutomation.Read;
 import games.pixscape.studio.automation.StudioAutomation.Filter;
 import games.pixscape.studio.service.ClipboardService;
+import games.pixscape.studio.service.property.EntityPropertyService;
+import games.pixscape.studio.service.property.SceneBatch;
 import io.modelcontextprotocol.server.McpServer;
 import io.modelcontextprotocol.spec.McpSchema.CallToolResult;
 import io.modelcontextprotocol.spec.McpSchema.Tool;
@@ -56,6 +58,7 @@ final class StudioTools {
                         "editingMode", STRING, "viewportAvailable", BOOL)), "activeLayer");
         registerInspection(server, pagination, layer);
         registerStructure(server);
+        registerBatch(server);
         register(server, Tool.builder("get_scene", object(pagination, "offset", "limit"))
                 .annotations(READ)
                 .description("Read the active scene and root sprite world pivots. Default 50, maximum 100.")
@@ -77,6 +80,41 @@ final class StudioTools {
                 .outputSchema(object(Map.of("entityRef", REF, "exists", BOOL, "position", nullable(POSITION),
                         "revision", INTEGER), "position")).build(), (studio, args) -> studio.undo(
                                 (String) args.get("sceneRef"), revision(args), (String) args.get("undoToken")));
+    }
+
+    private void registerBatch(McpServer.StreamableSyncSpecification server) {
+        var fields = new LinkedHashMap<String, Object>();
+        for (var key : EntityPropertyService.PROJECTABLE) {
+            fields.put(key.id(), key == EntityPropertyService.NAME
+                    ? Map.of("type", "string", "maxLength", SceneBatch.MAX_NAME)
+                    : Map.of("type", SceneProperties.type(key)));
+        }
+        var values = merge(object(fields, fields.keySet().toArray(String[]::new)), Map.of("minProperties", 1));
+        var alias = Map.of("type", "string", "pattern", "^[$][A-Za-z][A-Za-z0-9_]{0,30}$");
+        var duplicate = object(Map.of("operation", Map.of("const", "duplicate_entity", "type", "string"),
+                "entityRef", REF, "offsetX", NUMBER, "offsetY", NUMBER, "resultRef", alias),
+                "offsetX", "offsetY", "resultRef");
+        var edit = object(Map.of("operation", Map.of("const", "set_properties", "type", "string"),
+                "entityRef", REF, "properties", values));
+        var operations = Map.of("type", "array", "minItems", 1, "maxItems", SceneBatch.MAX_OPERATIONS,
+                "items", Map.of("oneOf", List.of(duplicate, edit)));
+        var input = object(Map.of("sceneRef", REF, "expectedRevision", INTEGER, "operations", operations,
+                "label", Map.of("type", "string", "minLength", 1, "maxLength", SceneBatch.MAX_LABEL),
+                "dryRun", merge(BOOL, Map.of("default", false))), "label", "dryRun");
+        var row = object(Map.of("index", INTEGER, "operation", STRING, "changed", BOOL, "entityRef", REF), "entityRef");
+        var cost = object(Map.of("operations", INTEGER, "copies", INTEGER, "entities", INTEGER, "dataUnits", INTEGER));
+        var output = object(Map.of("mode", STRING, "sceneRef", REF, "revision", INTEGER, "changed", BOOL,
+                "operations", merge(array(row), Map.of("maxItems", SceneBatch.MAX_OPERATIONS)),
+                "cost", cost, "studioNanos", INTEGER, "prediction", STRING, "undoToken", REF,
+                "aliases", Map.of("type", "object", "additionalProperties", REF)), "prediction", "aliases", "undoToken");
+        register(server, Tool.builder("apply_batch", input)
+                .description("Atomically duplicate standalone sprites (max 32, default offset +16,-16) and edit "
+                        + "standalone sprites or animations in Inspector units. One group per set_properties. "
+                        + "A resultRef like $tree1 becomes an entityRef only in later operations of this call. "
+                        + "dryRun predicts changed without reserving IDs. A real change gives one undo token. Never retry uncertain writes.")
+                .outputSchema(output).build(), (studio, args) -> studio.batch((String) args.get("sceneRef"),
+                        revision(args), (String) args.getOrDefault("label", "Batch edit"),
+                        Boolean.TRUE.equals(args.get("dryRun")), (List<?>) args.get("operations")));
     }
 
     private void registerStructure(McpServer.StreamableSyncSpecification server) {
@@ -284,6 +322,27 @@ final class StudioTools {
 
     private static CallToolResult error(Failure failure) {
         String code = failure.getMessage();
+        if (failure instanceof StudioAutomation.BatchFailure batch) {
+            String reason = switch (batch.phase) {
+                case "restored" -> "The edit did not complete. The previous state was restored.";
+                case "unknown" -> "Recovery could not be verified. Inspect the scene before continuing.";
+                default -> switch (code) {
+                    case "INCOMPATIBLE_GROUP" -> "Use a separate set_properties for each property group.";
+                    case "UNKNOWN_ALIAS" -> "Declare resultRef earlier in the same batch.";
+                    case "DUPLICATE_ALIAS" -> "Each resultRef must be unique in the batch.";
+                    case "UNSUPPORTED_TARGET" -> "Use a standalone sprite or edit a standalone animation.";
+                    case "LAYER_LOCKED" -> "The target layer is locked.";
+                    case "INVALID_REFERENCE" -> "Read the current scene and entity references again.";
+                    case "DUPLICATE_REJECTED" -> "Check the sprite's assets, object references and layer.";
+                    case "DATA_LIMIT", "COPY_LIMIT", "OPERATION_LIMIT" -> "Reduce the size of the batch.";
+                    default -> "Invalid batch operation: " + code;
+                };
+            };
+            return CallToolResult.builder().isError(true).addTextContent(
+                    code + " at " + batch.index + " (" + batch.operation + "). " + reason)
+                    .structuredContent(Map.of("code", code, "index", batch.index, "operation", batch.operation,
+                            "phase", batch.phase, "reason", reason)).build();
+        }
         if (failure.key == null) {
             return CallToolResult.builder().isError(true).addTextContent(code)
                     .structuredContent(Map.of("code", code)).build();

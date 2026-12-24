@@ -140,11 +140,15 @@ public final class EntityGraphInstantiationService {
     }
 
     /** Caller owns light admission and execution. This path never offers a renderer conversion. */
-    public PreparedCreation prepareDuplicate(EntityGraph graph, int layer, float dx, float dy) {
+    public void validateDuplicate(EntityGraph graph, int layer) {
         SpatialActorAdmission.requireGraphDestination(world, graph, layer, documentType);
         if (graph.isEmpty() || !isInstantiationAllowed(graph)) {
             throw new IllegalArgumentException("The graph cannot be duplicated in this scene.");
         }
+    }
+
+    public PreparedCreation prepareDuplicate(EntityGraph graph, int layer, float dx, float dy) {
+        validateDuplicate(graph, layer);
         return prepare(graph, layer, dx, dy, "Duplicate entity", null);
     }
 

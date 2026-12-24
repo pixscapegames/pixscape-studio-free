@@ -12,6 +12,7 @@ import games.pixscape.studio.component.LayerMetaComponent;
 import games.pixscape.studio.document.EditorDocumentManager;
 import games.pixscape.studio.document.SceneEditorDocument;
 import games.pixscape.studio.history.HistoryManager;
+import games.pixscape.studio.history.commands.AtomicCommand;
 import games.pixscape.studio.history.commands.Command;
 import games.pixscape.studio.history.commands.CreateEntityCommand;
 import games.pixscape.studio.history.commands.GizmoTransformCommand;
@@ -68,7 +69,7 @@ public final class StudioAutomation {
                          long revision, String undoToken) {}
     public record Undone(String entityRef, boolean exists, Position position, long revision) {}
 
-    public static final class Failure extends RuntimeException {
+    public static sealed class Failure extends RuntimeException {
         public final String key;
         public final String domain;
 
@@ -87,8 +88,21 @@ public final class StudioAutomation {
         }
     }
 
+    public static final class BatchFailure extends Failure {
+        public final int index;
+        public final String operation;
+        public final String phase;
+
+        BatchFailure(String code, int index, String operation, String phase) {
+            super(code);
+            this.index = index;
+            this.operation = operation;
+            this.phase = phase;
+        }
+    }
+
     private record Created(int stable, long historyId) {}
-    sealed interface EditProof permits SpriteProof, PropertyProof, SceneStructure.Proof {}
+    sealed interface EditProof permits SpriteProof, PropertyProof, SceneStructure.Proof, BatchRequest.Proof {}
     private record SpriteProof(String layerRef, Position before, Position after) implements EditProof {}
     private record PropertyProof(int layerStable, long historyId, List<Key<?>> keys,
                                  Map<String, Object> before, Map<String, Object> after) implements EditProof {}
@@ -325,6 +339,22 @@ public final class StudioAutomation {
         return Map.copyOf(response);
     }
 
+    public Map<String, Object> batch(String scene, long revision, String label, boolean dryRun, List<?> items) {
+        long start = System.nanoTime();
+        var context = active(scene);
+        checkInteraction(context, revision);
+        var request = new BatchRequest(context, inspection(context), propertiesCodec);
+        var result = request.apply(items, label, revision, dryRun, graph -> ops.get().validateDuplicateAssets(graph));
+        var response = request.response(result, entityRefs, dryRun);
+        response.put("sceneRef", scene);
+        if (!result.targets().isEmpty()) {
+            remember(context.historyManager(), entityRefs.issue(result.targets().getFirst()), request.proof(result));
+            response.put("undoToken", last.token);
+        }
+        response.put("studioNanos", System.nanoTime() - start);
+        return Map.copyOf(response);
+    }
+
     public Map<String, Object> duplicate(String scene, String ref, long revision, Position offset) {
         return structure(scene, revision, edit -> edit.duplicate(ref, offset));
     }
@@ -456,6 +486,29 @@ public final class StudioAutomation {
         require(proof != null && proof.token.equals(token) && proof.revision == history.getMutationRevision()
                 && proof.cursor == history.getCursor() && history.undoHead() != null
                 && proof.head.get() == history.undoHead(), "UNDO_CONFLICT");
+        if (proof.edit instanceof BatchRequest.Proof batch) {
+            checkInteraction(context, revision);
+            for (int stable : batch.targets()) {
+                int id = context.identityRegistry().findByStableId(stable);
+                require(id >= 0 && SceneReferences.stable(context, id) == stable, "UNDO_CONFLICT");
+                SceneProperties.writableLayer(context, id);
+            }
+            var command = (AtomicCommand) history.undoHead();
+            int original = entityRefs.resolve(context, proof.entityRef);
+            boolean accepted;
+            try {
+                accepted = undoActive.getAsBoolean();
+            } catch (AtomicCommand.Failure failed) {
+                throw BatchRequest.failure(failed, batch.operations());
+            }
+            if (command.failure() != null) {
+                throw BatchRequest.failure(command.failure(), batch.operations());
+            }
+            require(accepted && history.getCursor() == proof.cursor - 1
+                    && history.getMutationRevision() == proof.revision + 1, "OUTCOME_UNKNOWN");
+            last = null;
+            return new Undone(proof.entityRef, true, position(context, original), history.getMutationRevision());
+        }
         if (proof.edit instanceof SceneStructure.Proof structureProof) {
             checkInteraction(context, revision);
             Position restored = structure(context).undo(structureProof, () -> undoHead(history, proof));

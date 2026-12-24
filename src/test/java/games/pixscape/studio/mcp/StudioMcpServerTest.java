@@ -82,12 +82,12 @@ public class StudioMcpServerTest {
             try (var client = McpClient.sync(transport).build()) {
                 assertNotNull(client.initialize().capabilities().tools());
                 for (Tool tool : client.listTools().tools()) {
-                    if (!java.util.Set.of("move_entity", "create_sprite", "undo", "set_properties",
+                    if (!java.util.Set.of("apply_batch", "move_entity", "create_sprite", "undo", "set_properties",
                             "select_entities", "duplicate_entity", "move_to_layer", "delete_entity").contains(tool.name())) {
                         assertEquals(Boolean.TRUE, tool.annotations().readOnlyHint());
                     }
                 }
-                assertEquals(java.util.List.of("capture_viewport", "create_sprite", "delete_entity", "duplicate_entity",
+                assertEquals(java.util.List.of("apply_batch", "capture_viewport", "create_sprite", "delete_entity", "duplicate_entity",
                                 "get_editable_properties",
                                 "get_entity", "get_scene", "get_selection", "list_assets", "list_entities",
                                 "list_layers", "move_entity", "move_to_layer", "select_entities", "set_properties", "undo"),
@@ -113,6 +113,18 @@ public class StudioMcpServerTest {
                         assertTrue(invalid.isError());
                         assertNotEquals(result.structuredContent(), invalid.structuredContent());
                     }
+                }
+                var duplicate = Map.of("operation", "duplicate_entity", "entityRef", "e");
+                for (var invalidOps : java.util.List.of(java.util.List.of(), java.util.Collections.nCopies(129, duplicate),
+                        java.util.List.of(Map.of("operation", "apply_batch", "entityRef", "e")),
+                        java.util.List.of(Map.of("operation", "delete_entity", "entityRef", "e")),
+                        java.util.List.of(Map.of("operation", "duplicate_entity", "entityRef", "e", "path", "file")),
+                        java.util.List.of(Map.of("operation", "set_properties", "entityRef", "e",
+                                "properties", Map.of("visible", "false"))))) {
+                    var invalid = client.callTool(new CallToolRequest("apply_batch", Map.of(
+                            "sceneRef", "s", "expectedRevision", 0, "operations", invalidOps), null));
+                    assertTrue(invalid.isError());
+                    assertNotEquals(result.structuredContent(), invalid.structuredContent());
                 }
                 for (var props : java.util.List.of(Map.of(), Map.of("visible", "false"), Map.of("unknown", 1),
                         Map.of("transform.scaleX", 1.25, "transform.scaleY", "1.25"))) {

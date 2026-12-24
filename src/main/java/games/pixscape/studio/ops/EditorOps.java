@@ -80,6 +80,8 @@ public interface EditorOps {
     default void setAtlasInputsChangedListener(AtlasInputsChangedListener listener) {
     }
 
+    void validateDuplicateAssets(EntityGraph graph);
+
     PreparedCreation prepareDuplicate(EntityGraph graph, int layer, float dx, float dy);
 
     void deleteEntities(IntArray entities);

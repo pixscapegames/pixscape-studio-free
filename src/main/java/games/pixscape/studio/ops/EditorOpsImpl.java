@@ -485,6 +485,11 @@ public class EditorOpsImpl implements EditorOps {
     }
 
     @Override
+    public void validateDuplicateAssets(EntityGraph graph) {
+        canvas.validateClipboardAssets(graph);
+    }
+
+    @Override
     public PreparedCreation prepareDuplicate(EntityGraph graph, int layer, float dx, float dy) {
         return canvas.getClipboardService().prepareDuplicate(graph, layer, dx, dy);
     }

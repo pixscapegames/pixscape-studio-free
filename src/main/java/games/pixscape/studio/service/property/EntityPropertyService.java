@@ -220,6 +220,27 @@ public final class EntityPropertyService {
         return new Target(entity);
     }
 
+    /** Immutable native values. Projection never constructs a command or binds an identity. */
+    record Projection(Snapshot pose, String name, Boolean visible) {
+        public boolean sameAs(Projection other) {
+            return other != null && pose.sameAs(other.pose) && Objects.equals(name, other.name)
+                    && Objects.equals(visible, other.visible);
+        }
+    }
+
+    record ProjectedEdit(Result result, Projection after) {}
+
+    private static final class Group {
+        Snapshot before;
+        Snapshot after;
+        Object oldValue;
+        boolean transform;
+        boolean activation;
+    }
+
+    public static final List<Key<?>> PROJECTABLE = List.of(NAME, VISIBLE, Field.X, Field.Y,
+            Field.SCALE_X, Field.SCALE_Y, Field.ROTATION, Field.ORIGIN_X, Field.ORIGIN_Y);
+
     public final class Target {
         private final int entity;
         private final int stable;
@@ -246,6 +267,10 @@ public final class EntityPropertyService {
         }
 
         public <T> Description<T> describe(Key<T> key) {
+            return describe(key, null);
+        }
+
+        private <T> Description<T> describe(Key<T> key, Projection projected) {
             if (!valid()) {
                 return unavailable(key, Reason.INVALID_TARGET);
             }
@@ -255,7 +280,7 @@ public final class EntityPropertyService {
                 return unavailable(key, Reason.NOT_APPLICABLE);
             }
             if (key == NAME) {
-                String name = world.getMapper(PixscapeIdentityComponent.class).get(entity).name;
+                String name = projected != null ? projected.name : world.getMapper(PixscapeIdentityComponent.class).get(entity).name;
                 return new Description<>(key, key.type().cast(Objects.requireNonNullElse(name, "")),
                         Unit.TEXT, Constraint.NONE, null);
             }
@@ -266,7 +291,7 @@ public final class EntityPropertyService {
                 if (visibility == null) {
                     return unavailable(key, Reason.NOT_APPLICABLE);
                 }
-                return new Description<>(key, key.type().cast(visibility.visible), Unit.OWN_VISIBILITY,
+                return new Description<>(key, key.type().cast(projected != null ? projected.visible : visibility.visible), Unit.OWN_VISIBILITY,
                         light ? Constraint.LIGHT_ACTIVATION : Constraint.NONE, null);
             }
             if (light && key != Field.X && key != Field.Y) {
@@ -278,7 +303,7 @@ public final class EntityPropertyService {
             if (!(key instanceof Field field)) {
                 return MaterialProperties.describe(world, entity, key);
             }
-            return describeField(world, key, field, light);
+            return describeField(world, key, field, light, projected);
         }
 
         /** Enumerate current choices only for explicit discovery or an Inspector list refresh. */
@@ -290,7 +315,7 @@ public final class EntityPropertyService {
                     : MaterialProperties.choices(owner.world(), owner.sceneMeta(), entity, key);
         }
 
-        private <T> Description<T> describeField(World world, Key<T> key, Field field, boolean light) {
+        private <T> Description<T> describeField(World world, Key<T> key, Field field, boolean light, Projection projected) {
             var t = world.getMapper(TransformComponent.class).getSafe(entity, null);
             boolean particle = world.getMapper(ParticleEmitterComponent.class).has(entity);
             boolean group = world.getMapper(GameObjectComponent.class).has(entity);
@@ -311,6 +336,10 @@ public final class EntityPropertyService {
                 }
                 return new Description<>(key, key.type().cast(field == Field.WIDTH ? size.width : size.height),
                         Unit.LOCAL_PIXELS, Constraint.NONE, Reason.READ_ONLY);
+            }
+            if (projected != null) {
+                t = new TransformComponent();
+                projected.pose.apply(t);
             }
             boolean offset = !light && !particle && world.getMapper(AssetRefComponent.class).has(entity);
             float value = switch (field) {
@@ -351,20 +380,55 @@ public final class EntityPropertyService {
             return writeGroup(Map.of(key, value), true);
         }
 
-        private Result writeGroup(Map<Key<?>, ?> values, boolean interactive) {
+        Projection snapshot() {
+            var pose = owner.world().getMapper(TransformComponent.class).getSafe(entity, null);
+            if (!valid() || pose == null) {
+                return null;
+            }
+            return new Projection(Snapshot.capture(pose), describe(NAME).value(), describe(VISIBLE).value());
+        }
+
+        /** For ordinary, independently transformable entities only. */
+        ProjectedEdit project(Projection projected, Map<Key<?>, ?> values) {
+            var plan = new Group();
+            for (var key : values.keySet()) {
+                if (!PROJECTABLE.contains(key)) {
+                    return new ProjectedEdit(Result.refused(Reason.NOT_APPLICABLE, key), projected);
+                }
+            }
+            Result result = validate(values, projected, plan);
+            if (result != null) {
+                return new ProjectedEdit(result, projected);
+            }
+            var next = new Projection(plan.transform ? plan.after : projected.pose,
+                    values.containsKey(NAME) ? (String) values.get(NAME) : projected.name,
+                    values.containsKey(VISIBLE) ? (Boolean) values.get(VISIBLE) : projected.visible);
+            return new ProjectedEdit(Result.APPLIED, next);
+        }
+
+        Command projectedCommand(Key<?> key, Projection before, Projection after) {
+            var world = owner.world();
+            var ids = owner.historyManager().historyIds();
+            if (key == NAME) {
+                return new ChangeEntityNameCommand(world, ids, ids.ensureForEntity(entity),
+                        before.name, after.name, EventFlow.tag(this));
+            }
+            if (key == VISIBLE) {
+                return new ChangeEntityVisibilityCommand(world, ids, entity, before.visible, after.visible);
+            }
+            return new EditTransformCommand(world, ids, entity, ((Field) key).op, before.pose, after.pose);
+        }
+
+        /** Null means an effective, validated group ready for command construction. */
+        private Result validate(Map<Key<?>, ?> values, Projection projected, Group plan) {
             if (values.isEmpty()) {
                 return Result.refused(Reason.INVALID_VALUE, null);
             }
             Key<?> first = values.keySet().iterator().next();
-            Snapshot before = null;
-            Snapshot after = null;
-            Object oldValue = null;
-            boolean transform = false;
-            boolean activation = false;
             boolean changed = false;
             for (var entry : values.entrySet()) {
                 var key = entry.getKey();
-                var description = describe(key);
+                var description = describe(key, projected);
                 if (!description.editable()) {
                     return Result.refused(description.reason(), key);
                 }
@@ -387,30 +451,46 @@ public final class EntityPropertyService {
                     return Result.refused(Reason.INVALID_CHOICE, key);
                 }
                 if (key instanceof Field field && description.unit() != Unit.AZIMUTH_DEGREES) {
-                    transform = true;
+                    plan.transform = true;
                     float number = (Float) value;
                     // Avoid round-tripping an unchanged axis through a lossy unit conversion.
                     if (number == (Float) description.value()) {
                         continue;
                     }
-                    if (before == null) {
-                        before = Snapshot.capture(owner.world().getMapper(TransformComponent.class).get(entity));
-                        after = before;
+                    if (plan.before == null) {
+                        plan.before = projected != null ? projected.pose
+                                : Snapshot.capture(owner.world().getMapper(TransformComponent.class).get(entity));
+                        plan.after = plan.before;
                     }
-                    after = edit(after, field, number, description.unit());
-                    if (after == null) {
+                    plan.after = edit(plan.after, field, number, description.unit());
+                    if (plan.after == null) {
                         return Result.refused(Reason.INVALID_VALUE, key);
                     }
                 } else {
-                    oldValue = description.value();
-                    changed |= !sameValue(key, value, oldValue);
-                    activation = description.constraint() == Constraint.LIGHT_ACTIVATION;
+                    plan.oldValue = description.value();
+                    changed |= !sameValue(key, value, plan.oldValue);
+                    plan.activation = description.constraint() == Constraint.LIGHT_ACTIVATION;
                 }
             }
-            Object value = values.get(first);
-            if (transform ? before == null || before.sameAs(after) : !changed) {
+            if (plan.transform ? plan.before == null || plan.before.sameAs(plan.after) : !changed) {
                 return Result.UNCHANGED;
             }
+            return null;
+        }
+
+        private Result writeGroup(Map<Key<?>, ?> values, boolean interactive) {
+            var plan = new Group();
+            var result = validate(values, null, plan);
+            if (result != null) {
+                return result;
+            }
+            Key<?> first = values.keySet().iterator().next();
+            Object value = values.get(first);
+            Snapshot before = plan.before;
+            Snapshot after = plan.after;
+            Object oldValue = plan.oldValue;
+            boolean transform = plan.transform;
+            boolean activation = plan.activation;
             HistoryManager history = owner.historyManager();
             if (!history.isIdle()) {
                 return Result.refused(Reason.HISTORY_BUSY, first);

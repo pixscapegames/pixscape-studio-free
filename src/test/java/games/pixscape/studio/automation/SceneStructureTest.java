@@ -27,6 +27,8 @@ import games.pixscape.studio.scene.SceneEditorContext;
 import games.pixscape.studio.service.StudioEditingModeService;
 import games.pixscape.studio.service.entitygraph.EntityGraph;
 import games.pixscape.studio.service.entitygraph.EntityGraphInstantiationService;
+import games.pixscape.studio.service.property.EntityPropertyService;
+import games.pixscape.studio.service.property.SceneBatch;
 import games.pixscape.studio.service.tiled.TiledAllocatorService;
 import org.junit.After;
 import org.junit.Before;
@@ -71,6 +73,7 @@ public class SceneStructureTest {
         // Keep real graph preparation, deletion, history and undo, without a canvas or asset files.
         var ops = (EditorOps) Proxy.newProxyInstance(EditorOps.class.getClassLoader(), new Class<?>[]{EditorOps.class},
                 (proxy, method, args) -> switch (method.getName()) {
+                    case "validateDuplicateAssets" -> null;
                     case "prepareDuplicate" -> graph.prepareDuplicate((EntityGraph) args[0], (int) args[1],
                             (float) args[2], (float) args[3]);
                     case "deleteEntities" -> {
@@ -140,6 +143,178 @@ public class SceneStructureTest {
 
     private Map<?, ?> entity(String key) {
         return (Map<?, ?>) studio.entity(read(), key).get("entity");
+    }
+
+    private Map<String, Object> copy(String target, String alias) {
+        return Map.of("operation", "duplicate_entity", "entityRef", target,
+                "resultRef", alias, "offsetX", 224, "offsetY", 0);
+    }
+
+    private Map<String, Object> edit(String target, Map<String, Object> properties) {
+        return Map.of("operation", "set_properties", "entityRef", target, "properties", properties);
+    }
+
+    private Map<String, Object> batch(boolean dry, List<?> items) {
+        return studio.batch(scene, history.getMutationRevision(), "Grove", dry, items);
+    }
+
+    @Test
+    public void projectedDependenciesSelfLinksAndRecycledSlotsSurviveHistory() {
+        var registry = context.identityRegistry();
+        int original = registry.getStableId(oak);
+        world.getMapper(CustomPropertiesComponent.class).create(oak).properties =
+                new PropertySet().putObjectStableId("self", original);
+        var plan = List.of(edit(ref, Map.of("name", "$literal")), edit(ref, Map.of("transform.x", 110)),
+                copy(ref, "$a"), edit("$a", Map.of("transform.scaleX", 1.25, "transform.scaleY", 0.9)),
+                edit("$a", Map.of("visible", false)), copy("$a", "$b"), edit("$a", Map.of("name", "First")),
+                edit(ref, Map.of("transform.x", 600)), edit(ref, Map.of("name", "Source")));
+        int nextId = context.sceneMeta().nextEntityStableId;
+        long before = history.historyIds().allocateHistoryId();
+        var dry = batch(true, plan);
+        assertEquals(before + 1, history.historyIds().allocateHistoryId());
+        assertEquals(nextId, context.sceneMeta().nextEntityStableId);
+        assertFalse(dry.containsKey("undoToken"));
+        assertFalse(dry.containsKey("aliases"));
+        assertEquals("Oak", entity(ref).get("name"));
+        assertFalse(history.canUndo());
+        assertNull(context.takeGraphVisuals());
+        var applied = batch(false, plan);
+        assertEquals(dry.get("cost"), applied.get("cost"));
+        assertEquals("Grove", history.peekUndoLabel());
+        assertEquals(1, history.getMutationRevision());
+        var aliases = (Map<?, ?>) applied.get("aliases");
+        String a = (String) aliases.get("$a");
+        String b = (String) aliases.get("$b");
+        int first = registry.firstByName("First");
+        int stable = registry.getStableId(first);
+        long binding = history.historyIds().historyIdOfEntity(first);
+        assertTrue(binding > 0);
+        for (int cycle = 0; cycle < 3; cycle++) {
+            world.process();
+            int current = registry.findByStableId(stable);
+            assertEquals(current, history.historyIds().entityOfHistoryId(binding));
+            assertEquals(stable, world.getMapper(CustomPropertiesComponent.class).get(current)
+                    .properties.getObjectStableId("self", -1));
+            assertEquals("First", entity(a).get("name"));
+            assertEquals("$literal", entity(b).get("name"));
+            assertEquals(false, entity(b).get("visible"));
+            assertEquals(new Position(334, 0), entity(a).get("worldPosition"));
+            assertEquals(new Position(558, 0), entity(b).get("worldPosition"));
+            assertEquals(1.25f, world.getMapper(TransformComponent.class).get(current).scaleX, 0);
+            assertEquals(new Position(600, 0), entity(ref).get("worldPosition"));
+            studio.select(scene, history.getMutationRevision(), List.of(a, ref));
+            history.undo();
+            assertEquals(0, history.getCursor());
+            assertEquals(-1, registry.findByStableId(stable));
+            assertEquals(-1, history.historyIds().entityOfHistoryId(binding));
+            world.process();
+            assertEquals(ref, studio.selection(read(), page).get("primaryRef"));
+            assertEquals("Oak", entity(ref).get("name"));
+            assertEquals(new Position(352, 0), entity(ref).get("worldPosition"));
+            assertThrows(Failure.class, () -> entity(a));
+            if (cycle == 0) {
+                create("Foreign", 0, 5);
+                create("Foreign", 0, 6);
+                world.process();
+                assertEquals("Foreign", registry.getName(first));
+            }
+            history.redo();
+            assertEquals(1, history.getCursor());
+            assertEquals("Foreign", registry.getName(first));
+        }
+    }
+
+    @Test
+    public void invalidPlansAndNoopsPreservePreviousTokenAndSavedRedo() {
+        var applied = studio.setProperties(scene, ref, 0, Map.of("name", "Existing"));
+        var plan = List.of(copy(ref, "$a"), edit("$a", Map.of("name", "A")));
+        var unchanged = List.of(edit(ref, Map.of("name", "Existing")));
+        assertFalse(batch(false, unchanged).containsKey("undoToken"));
+        assertEquals(true, batch(true, plan).get("changed"));
+        refused("UNKNOWN_ALIAS", () -> batch(false, List.of(edit("$a", Map.of("name", "B")))));
+        studio.undo(scene, 1, (String) applied.get("undoToken"));
+        history.redo();
+        history.markSaved();
+        history.undo();
+        int next = context.sceneMeta().nextEntityStableId;
+        for (boolean dry : List.of(true, false)) {
+            refused("DUPLICATE_ALIAS", () -> batch(dry, List.of(copy(ref, "$a"), copy(ref, "$a"))));
+            refused("UNKNOWN_ALIAS", () -> batch(dry, List.of(copy("$a", "$b"), copy(ref, "$a"))));
+            refused("INVALID_ALIAS", () -> batch(dry, List.of(copy(ref, "$123"))));
+            refused("INCOMPATIBLE_GROUP", () -> batch(dry, List.of(copy(ref, "$a"),
+                    edit("$a", Map.of("transform.scaleX", 1, "transform.rotation", 30)))));
+            refused("INVALID_VALUE", () -> batch(dry, List.of(copy(ref, "$a"),
+                    edit("$a", Map.of("transform.y", Double.MAX_VALUE)))));
+            refused("OPERATION_LIMIT", () -> batch(dry, java.util.Collections.nCopies(129, edit(ref, Map.of("name", "X")))));
+            refused("COPY_LIMIT", () -> batch(dry, java.util.Collections.nCopies(33,
+                    Map.of("operation", "duplicate_entity", "entityRef", ref))));
+            refused("INVALID_OPERATION", () -> batch(dry, List.of(Map.of("operation", "delete_entity", "entityRef", ref))));
+            assertEquals(false, batch(dry, List.of(edit(ref, Map.of("name", "Oak")))).get("changed"));
+        }
+        assertEquals(next, context.sceneMeta().nextEntityStableId);
+        assertTrue(history.canRedo());
+        history.redo();
+        assertFalse(history.isDirty());
+        assertEquals("Existing", entity(ref).get("name"));
+    }
+
+    @Test
+    public void nativeProjectionUsesOriginUnitsAndValidatesAssetsOnceWithoutChangingIdentity() {
+        var worldPose = world.getMapper(TransformComponent.class).get(oak);
+        worldPose.originX = 74;
+        world.getMapper(AssetRefComponent.class).create(oak).assetId = 42;
+        var source = new SceneBatch.Existing(context.identityRegistry().getStableId(oak));
+        var edits = List.<SceneBatch.Operation>of(
+                new SceneBatch.Edit(source, Map.of(EntityPropertyService.Field.X, 40f)),
+                new SceneBatch.Duplicate(source, 10, 0),
+                new SceneBatch.Edit(new SceneBatch.Created(1), Map.of(EntityPropertyService.Field.ORIGIN_X, 50f)),
+                new SceneBatch.Duplicate(new SceneBatch.Created(1), 5, 0));
+        var batch = new SceneBatch(context);
+        int next = context.sceneMeta().nextEntityStableId;
+        var refused = assertThrows(SceneBatch.Invalid.class, () -> batch.apply(0, "test", edits, false,
+                graph -> {
+                    throw new IllegalArgumentException("private file");
+                }));
+        assertEquals(1, refused.index);
+        assertEquals("DUPLICATE_REJECTED", refused.getMessage());
+        assertEquals(next, context.sceneMeta().nextEntityStableId);
+        assertEquals(352, worldPose.x, 0);
+        int[] checks = {0};
+        var result = batch.apply(0, "test", edits, false, graph -> checks[0]++);
+        assertEquals(1, checks[0]);
+        int id = context.identityRegistry().findByStableId(result.created().get(3));
+        var copyPose = world.getMapper(TransformComponent.class).get(id);
+        assertEquals(129, copyPose.x, 0);
+        assertEquals(50, copyPose.originX, 0);
+        assertEquals(114, worldPose.x, 0);
+        history.undo();
+        assertEquals(352, worldPose.x, 0);
+    }
+
+    @Test
+    public void plannedBatchDoesNotAdmitChangedRevisionLocksOrUnsafeTargets() {
+        var plan = List.of(copy(ref, "$a"));
+        batch(true, plan);
+        studio.setProperties(scene, ref, 0, Map.of("visible", false));
+        refused("STALE_REVISION", () -> studio.batch(scene, 0, "Test", false, plan));
+        context.layerService().setLayerLocked(context.layerService().getLayerEntity(0), true);
+        refused("LAYER_LOCKED", () -> batch(true, plan));
+        context.layerService().setLayerLocked(context.layerService().getLayerEntity(0), false);
+        var meta = world.getMapper(EntityMetaComponent.class).get(oak);
+        meta.kind = EntityKind.ANIMATION;
+        world.getMapper(AnimationComponent.class).create(oak);
+        refused("UNSUPPORTED_TARGET", () -> batch(false, plan));
+        batch(false, List.of(edit(ref, Map.of("transform.rotation", 45))));
+        history.undo();
+        assertEquals(0, world.getMapper(TransformComponent.class).get(oak).rotationRad, 0);
+        world.getMapper(AnimationComponent.class).remove(oak);
+        meta.kind = EntityKind.SPRITE;
+        meta.note = "x".repeat(4096);
+        refused("DATA_LIMIT", () -> batch(false, java.util.Collections.nCopies(20,
+                Map.of("operation", "duplicate_entity", "entityRef", ref))));
+        meta.note = "";
+        world.getMapper(GameObjectComponent.class).create(oak);
+        refused("UNSUPPORTED_TARGET", () -> batch(false, plan));
     }
 
     @Test
