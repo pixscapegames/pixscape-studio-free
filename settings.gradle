@@ -9,6 +9,14 @@ dependencyResolutionManagement {
     repositoriesMode = RepositoriesMode.PREFER_SETTINGS
 
     repositories {
+        mavenLocal {
+            content {
+                includeGroup("games.pixscape")
+            }
+            mavenContent {
+                snapshotsOnly()
+            }
+        }
         mavenCentral()
         maven { url = uri("https://oss.sonatype.org/content/repositories/snapshots/") }
         maven {
