@@ -5,6 +5,7 @@ import games.pixscape.studio.history.initializer.LayerInitializer;
 import games.pixscape.studio.service.LayerService;
 
 import java.util.function.IntConsumer;
+import java.util.function.IntSupplier;
 
 public final class CreateLayerCommand implements Command {
 
@@ -15,6 +16,7 @@ public final class CreateLayerCommand implements Command {
     private long historyId = -1L;
     private final IntConsumer onLayerSelected;
     private final long undoSelectionHistoryId;
+    private final IntSupplier activeLayer;
 
     private LayerService.LayerSnapshot snapshot;
 
@@ -30,6 +32,12 @@ public final class CreateLayerCommand implements Command {
                               String name,
                               int undoSelectionLayerEntityId,
                               IntConsumer onLayerSelected) {
+        this(layerService, insertionIndex, name, undoSelectionLayerEntityId, onLayerSelected, null);
+    }
+
+    public CreateLayerCommand(LayerService layerService, int insertionIndex, String name,
+                              int undoSelectionLayerEntityId, IntConsumer onLayerSelected, IntSupplier activeLayer) {
+        this.activeLayer = activeLayer;
         this.layerService = layerService;
         this.insertionIndex = insertionIndex;
         this.onLayerSelected = onLayerSelected;
@@ -84,7 +92,8 @@ public final class CreateLayerCommand implements Command {
         snapshot = layerService.snapshotLayer(index);
         layerService.removeLayerSnapshot(snapshot);
 
-        if (onLayerSelected != null) {
+        // An intervening activation is not a document edit. Preserve that choice on undo.
+        if (onLayerSelected != null && (activeLayer == null || activeLayer.getAsInt() == entityId)) {
             int previousSelection = undoSelectionHistoryId > 0L
                     ? historyIds.entityOfHistoryId(undoSelectionHistoryId)
                     : -1;

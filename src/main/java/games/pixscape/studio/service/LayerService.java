@@ -363,6 +363,11 @@ public final class LayerService {
         return -1;
     }
 
+    public int insertionIndexAbove(int activeLayerId) {
+        int activeIndex = indexOfLayerEntity(activeLayerId);
+        return activeIndex >= 0 ? activeIndex + 1 : count();
+    }
+
     // ---------- Mutations (actions utilisateur) ----------
 
     /**
@@ -591,13 +596,42 @@ public final class LayerService {
         }
     }
 
+    // Authored roots can precede ECS publication. Also retain published items without an authored identity.
+    private IntArray currentItems() {
+        var subscription = world.getAspectSubscriptionManager().get(Aspect.all(EntityIndexComponent.class));
+        var published = subscription.getEntities();
+        var items = new IntArray(false, published.size());
+        identityRegistry.collectIndexedEntityIds(items);
+        for (int i = items.size - 1; i >= 0; i--) {
+            if (subscription.getActiveEntityIds().get(items.get(i))) {
+                items.removeIndex(i);
+            }
+        }
+        items.addAll(published.getData(), 0, published.size());
+        return items;
+    }
+
+    public boolean hasRootContent(int layerIndex) {
+        var items = currentItems();
+        var members = world.getMapper(GameObjectMemberComponent.class);
+        for (int i = 0; i < items.size; i++) {
+            int id = items.get(i);
+            var index = mEntityIndex.getSafe(id, null);
+            if (index != null && !members.has(id) && index.layerIndex == layerIndex) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private void swapItemsLayerIndices(int indexA, int indexB) {
-        IntBag bag = world.getAspectSubscriptionManager()
-                .get(Aspect.all(EntityIndexComponent.class))
-                .getEntities();
-        int[] data = bag.getData();
-        for (int i = 0, n = bag.size(); i < n; i++) {
-            int e = data[i];
+        var items = currentItems();
+        var members = world.getMapper(GameObjectMemberComponent.class);
+        for (int i = 0; i < items.size; i++) {
+            int e = items.get(i);
+            if (members.has(e)) {
+                continue;
+            }
             EntityIndexComponent index = mEntityIndex.getSafe(e, null);
             if (index == null) continue;
             int current = index.getLayerIndex();

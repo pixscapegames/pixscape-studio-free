@@ -143,12 +143,13 @@ public class ImmediateLayerCreationTest {
                 "games/pixscape/studio/ui/layer/NewLayerRequest.java")));
 
         try (var paths = Files.walk(sourceRoot)) {
-            long commandCallers = paths
+            var commandCallers = paths
                     .filter(path -> path.toString().endsWith(".java"))
-                    .map(ImmediateLayerCreationTest::readUnchecked)
-                    .filter(source -> source.contains("new CreateLayerCommand("))
-                    .count();
-            assertEquals(1L, commandCallers);
+                    .filter(path -> readUnchecked(path).contains("new CreateLayerCommand("))
+                    .map(path -> path.getFileName().toString())
+                    .sorted()
+                    .toList();
+            assertEquals(java.util.List.of("LayersPanel.java", "SceneLayers.java"), commandCallers);
         }
     }
 

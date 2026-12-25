@@ -96,7 +96,7 @@ record SceneInspection(SceneEditorContext context, String sceneRef, StudioAutoma
                 && !world().getMapper(GameObjectMemberComponent.class).has(id));
     }
 
-    Map<String, Object> layers(Page page) {
+    Map<String, Object> layers(Page page, boolean includeProperties) {
         var list = context.layerService().getLayerUIs();
         int[] counts = new int[list.size];
         int[] maps = new int[list.size];
@@ -114,11 +114,15 @@ record SceneInspection(SceneEditorContext context, String sceneRef, StudioAutoma
             var ui = list.get(i);
             int id = ui.layerEntityId();
             var layer = world().getMapper(LayerComponent.class).get(id);
-            String ref = layers.issue(stable(context, id));
-            rows.add(Map.of("layerRef", ref, "index", ui.index(), "name", label(ui.name()),
+            String ref = layers.issueLayer(context, stable(context, id));
+            var row = new LinkedHashMap<String, Object>(Map.of("layerRef", ref, "index", ui.index(), "name", label(ui.name()),
                     "visible", ui.visible(), "locked", ui.locked(), "spatialEnabled", layer.spatialEnabled,
                     "active", active != null && ref.equals(active.layerRef()),
                     "entityCount", counts[i], "tiledMapCount", maps[i]));
+            if (includeProperties) {
+                row.put("properties", SceneLayers.describe(context, id));
+            }
+            rows.add(row);
         }
         var out = result(page, list.size);
         out.put("layers", List.copyOf(rows));
@@ -227,7 +231,7 @@ record SceneInspection(SceneEditorContext context, String sceneRef, StudioAutoma
         int layer = context.layerService().getLayerEntity(row.layer());
         int stable = stable(context, layer);
         if (stable > 0) {
-            out.put("layerRef", layers.issue(stable));
+            out.put("layerRef", layers.issueLayer(context, stable));
             out.put("layerIndex", row.layer());
             visibility(out, "layerVisible", layer);
         }

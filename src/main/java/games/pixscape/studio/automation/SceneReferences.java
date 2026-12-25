@@ -10,12 +10,16 @@ final class SceneReferences {
     private final Map<Integer, String> byStable = new HashMap<>();
     private final Map<String, Integer> byRef = new HashMap<>();
 
+    private final Map<Integer, Long> layerHistory = new HashMap<>();
+
     void clear() {
+        layerHistory.clear();
         byStable.clear();
         byRef.clear();
     }
 
     void remove(int stable) {
+        layerHistory.remove(stable);
         byRef.remove(byStable.remove(stable));
     }
 
@@ -26,6 +30,24 @@ final class SceneReferences {
             byRef.put(ref, key);
             return ref;
         });
+    }
+
+    String issueLayer(SceneEditorContext context, int key) {
+        int id = context.identityRegistry().findByStableId(key);
+        long history = context.historyManager().historyIds().historyIdOfEntity(id);
+        if (layerHistory.getOrDefault(key, history) != history) {
+            remove(key);
+        }
+        layerHistory.put(key, history);
+        return issue(key);
+    }
+
+    int resolveLayer(SceneEditorContext context, String ref) {
+        int id = resolve(context, ref);
+        long history = layerHistory.getOrDefault(resolveKey(ref), -1L);
+        StudioAutomation.require(history > 0 && context.historyManager().historyIds().entityOfHistoryId(history) == id,
+                "INVALID_REFERENCE");
+        return id;
     }
 
     int resolveKey(String ref) {

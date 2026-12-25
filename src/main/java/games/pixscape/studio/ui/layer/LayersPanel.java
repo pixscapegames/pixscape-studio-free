@@ -32,7 +32,6 @@ import games.pixscape.studio.service.property.LayerPropertyService.Patch;
 import games.pixscape.studio.service.LayerService.LayerUI;
 import games.pixscape.studio.service.SelectionService;
 import games.pixscape.studio.service.StudioEditingModeService;
-import games.pixscape.studio.service.physics.PhysicsSelectionService;
 import games.pixscape.studio.system.UiRefreshDispatchSystem;
 import games.pixscape.studio.ui.docking.DockablePanel;
 import games.pixscape.studio.ui.main.StudioApplicationAdapter;
@@ -56,7 +55,6 @@ public class LayersPanel extends DockablePanel {
     private SceneEditorContext sceneContext;
     private LayerService layerService;
     private SelectionService selectionService;
-    private PhysicsSelectionService physicsSelectionService;
     private HistoryManager historyManager;
     private final StudioEditingModeService editingModeService;
 
@@ -145,6 +143,11 @@ public class LayersPanel extends DockablePanel {
         });
         EventFlow.i().subscribe(EventFlow.CurrentLayerChanged.class, evt -> {
             if (evt.sourceTag() == MY_TAG) return;
+            if (selectionService != null && evt.layerEntityId() >= 0
+                    && evt.layerEntityId() == selectionService.getActivelayerId()) {
+                selectedEntryKind = EntryKind.WORLD;
+                selectedHudScreenId = null;
+            }
             markDirty();
         });
         EventFlow.i().subscribe(EventFlow.LayerOrderChanged.class, evt -> {
@@ -299,8 +302,7 @@ public class LayersPanel extends DockablePanel {
     static int insertionIndexForNewLayer(LayerService layerService, int activeLayerId,
                                          EntryKind selectedEntryKind) {
         if (selectedEntryKind == EntryKind.HUD) return layerService.count();
-        int activeIndex = layerService.indexOfLayerEntity(activeLayerId);
-        return activeIndex >= 0 ? activeIndex + 1 : layerService.count();
+        return layerService.insertionIndexAbove(activeLayerId);
     }
 
     static boolean removeSelectedHudIfCurrent(EntryKind selectedEntryKind,
@@ -381,7 +383,6 @@ public class LayersPanel extends DockablePanel {
         sceneContext = context;
         layerService = context.layerService();
         selectionService = context.selectionService();
-        physicsSelectionService = context.physicsSelectionService();
         historyManager = context.historyManager();
     }
 
@@ -486,10 +487,7 @@ public class LayersPanel extends DockablePanel {
                         int newLayer = ui.layerEntityId();
 
                         focusSelectedRowOnReload = false;
-                        selectionService.clearSelection();
-                        physicsSelectionService.clear();
-                        selectionService.setActivelayerId(newLayer);
-
+                        sceneContext.activateLayer(newLayer);
                     }
                     refreshActionAvailability();
                 }

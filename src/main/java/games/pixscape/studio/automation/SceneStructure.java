@@ -134,14 +134,14 @@ final class SceneStructure {
             require(key != stable(context, source) && original.layer == after.layer && expected.equals(after.position)
                     && copies.put(key, after) == null, "OUTCOME_UNKNOWN");
             rows.add(Map.of("originalRef", sources.get(source), "entityRef", entities.issue(key),
-                    "layerRef", layers.issue(after.layer), "position", after.position));
+                    "layerRef", layers.issueLayer(context, after.layer), "position", after.position));
         }
         int first = copies.keySet().iterator().next();
         var after = copies.get(first);
         Map<String, Object> fields = collective
                 ? Map.of("copies", rows, "rootCount", rows.size(), "createdCount", created.size())
                 : Map.of("originalRef", refs.getFirst(), "createdCount", created.size(),
-                        "layerRef", layers.issue(after.layer), "position", after.position);
+                        "layerRef", layers.issueLayer(context, after.layer), "position", after.position);
         return new Result(entities.issue(first), fields, new Proof(first, null, after, created, Map.copyOf(copies)), null);
     }
 
@@ -187,7 +187,7 @@ final class SceneStructure {
         int to = slot(id, destination);
         require(after.layer == destination && after.position.equals(before.position)
                 && to == (changed ? 0 : from), "OUTCOME_UNKNOWN");
-        return new Result(ref, Map.of("previousLayerRef", layers.issue(before.layer), "layerRef", target,
+        return new Result(ref, Map.of("previousLayerRef", layers.issueLayer(context, before.layer), "layerRef", target,
                 "previousPosition", before.position, "position", after.position, "previousOrder", from,
                 "order", to, "previousZ", before.z, "zIndex", after.z),
                 changed ? new Proof(key, before, after, List.of(key), Map.of()) : null, null);
@@ -223,7 +223,7 @@ final class SceneStructure {
         requireNoSurvivingReferences(Set.copyOf(keys));
         var impact = new Preview(revision, key, before, Map.copyOf(roles));
         var rows = roles.entrySet().stream().map(e -> Map.of("entityRef", e.getKey(), "role", e.getValue())).toList();
-        var fields = Map.<String, Object>of("previewOnly", previewOnly, "layerRef", layers.issue(before.layer),
+        var fields = Map.<String, Object>of("previewOnly", previewOnly, "layerRef", layers.issueLayer(context, before.layer),
                 "affectedCount", rows.size(), "affected", rows, "position", before.position);
         if (previewOnly) {
             require(confirmed == null, "INVALID_CONFIRMATION");

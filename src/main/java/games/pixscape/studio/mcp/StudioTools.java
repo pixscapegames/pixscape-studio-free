@@ -11,6 +11,7 @@ import games.pixscape.studio.automation.StudioAutomation.Filter;
 import games.pixscape.studio.service.AlignService;
 import games.pixscape.studio.service.ClipboardService;
 import games.pixscape.studio.service.property.EntityPropertyService;
+import games.pixscape.studio.service.property.LayerPropertyService;
 import games.pixscape.studio.service.property.SceneBatch;
 import io.modelcontextprotocol.server.McpServer;
 import io.modelcontextprotocol.spec.McpSchema.CallToolResult;
@@ -58,6 +59,7 @@ final class StudioTools {
                 "cursor", INTEGER, "dirty", BOOL), Map.of("entityTotal", INTEGER, "layerTotal", INTEGER,
                         "editingMode", STRING, "viewportAvailable", BOOL)), "activeLayer");
         registerInspection(server, pagination, layer);
+        registerLayers(server);
         registerStructure(server);
         registerBatch(server);
         register(server, Tool.builder("get_scene", object(pagination, "offset", "limit"))
@@ -77,10 +79,83 @@ final class StudioTools {
                 .description("Move a sprite created by this session to absolute world pivot x,y.")
                 .outputSchema(CHANGE).build(), (studio, args) -> studio.move(edit(args), (String) args.get("entityRef")));
         register(server, Tool.builder("undo", object(Map.of("sceneRef", REF, "expectedRevision", INTEGER, "undoToken", REF)))
-                .description("Undo only this session's verified latest edit. Never retry an uncertain edit.")
-                .outputSchema(object(Map.of("entityRef", REF, "exists", BOOL, "position", nullable(POSITION),
-                        "revision", INTEGER), "position")).build(), (studio, args) -> studio.undo(
+                .description("Undo only this session's verified latest edit. UNDO_CONFLICT preserves other work. "
+                        + "Returns entityRef or layerRef, exists and revision. Discard a removed handle. Never retry an uncertain edit.")
+                .outputSchema(Map.of("type", "object", "oneOf", List.of(
+                        object(Map.of("entityRef", REF, "exists", BOOL, "position", nullable(POSITION),
+                                "revision", INTEGER), "position"),
+                        object(Map.of("layerRef", REF, "exists", BOOL, "revision", INTEGER))))).build(), (studio, args) -> studio.undo(
                                 (String) args.get("sceneRef"), revision(args), (String) args.get("undoToken")));
+    }
+
+    private static final Map<String, Object> LAYER_NAME = Map.of("type", "string", "maxLength", 256);
+    private static final Map<String, Object> DESCRIPTION = Map.of("type", "string", "maxLength", 2048);
+    private static final Map<String, Object> FACTOR = Map.of("type", "number",
+            "minimum", LayerPropertyService.MIN_FACTOR, "maximum", LayerPropertyService.MAX_FACTOR);
+
+    private static Map<String, Object> layerProperties(boolean partial) {
+        var axis = partial ? FACTOR : NUMBER;
+        var parallax = Map.of("enabled", BOOL, "factorX", axis, "factorY", axis);
+        var properties = Map.of("name", LAYER_NAME, "description", DESCRIPTION, "visible", BOOL, "locked", BOOL,
+                "parallax", partial ? patch(parallax) : object(parallax));
+        return partial ? patch(properties) : object(properties);
+    }
+
+    private static Map<String, Object> patch(Map<String, ?> fields) {
+        return merge(object(fields, fields.keySet().toArray(String[]::new)), Map.of("minProperties", 1));
+    }
+
+    private void registerLayers(McpServer.StreamableSyncSpecification server) {
+        var write = Map.of("sceneRef", REF, "expectedRevision", INTEGER);
+        var target = merge(write, Map.of("layerRef", REF));
+        var anchors = Map.of("above", REF, "below", REF);
+        var result = Map.of("sceneRef", REF, "layerRef", REF, "revision", INTEGER, "changed", BOOL,
+                "active", BOOL, "visible", BOOL, "locked", BOOL, "index", INTEGER);
+        var mutation = merge(result, Map.of("undoToken", REF));
+        String contract = " Returns layerRef, logical index (0 is bottom), state and revision. "
+                + "Document changes alone return undoToken. BUSY, INVALID_REFERENCE or STALE_REVISION: "
+                + "inspect the scene again. Never retry an uncertain edit.";
+        register(server, Tool.builder("create_layer", merge(object(merge(write, merge(anchors, Map.of("name", LAYER_NAME))),
+                        "above", "below"), Map.of("not", Map.of("required", List.of("above", "below")))))
+                .description("Create and activate an empty classic layer. Supply at most one anchor layerRef. "
+                        + "Default: above the active layer, otherwise at the top. Use a nonempty name with letters, "
+                        + "digits, spaces, hyphens or underscores. INVALID_NAME rejects invalid names. "
+                        + "Refresh list_layers after activation." + contract)
+                .outputSchema(object(mutation)).build(), (studio, args) -> studio.createLayer(
+                        (String) args.get("sceneRef"), revision(args), (String) args.get("name"),
+                        (String) args.get("above"), (String) args.get("below")));
+        register(server, Tool.builder("set_active_layer", object(target))
+                .description("Activate a scene layer. Changing the active layer clears selection and expires the "
+                        + "previous active handle. Reread list_layers. No document revision or undo token." + contract)
+                .outputSchema(object(result)).build(), (studio, args) -> studio.setActiveLayer(
+                        (String) args.get("sceneRef"), revision(args), (String) args.get("layerRef")));
+        register(server, Tool.builder("set_layer_properties", object(merge(target, Map.of("properties", layerProperties(true)))))
+                .description("Edit a layer atomically without activating it. Supply at least one property. "
+                        + "Use parallax.enabled=true with optional factorX and factorY (0..10). "
+                        + "On a locked layer only locked=false alone is allowed. Check list_layers with includeProperties. "
+                        + "LAYER_LOCKED, INVALID_NAME, PARALLAX_DISABLED or INVALID_FACTOR reject the entire patch." + contract)
+                .outputSchema(object(mutation, "undoToken")).build(), (studio, args) -> studio.setLayerProperties(
+                        (String) args.get("sceneRef"), revision(args), (String) args.get("layerRef"),
+                        layerPatch((Map<?, ?>) args.get("properties"))));
+        register(server, Tool.builder("reorder_layer", merge(object(merge(target, anchors), "above", "below"),
+                        Map.of("oneOf", List.of(Map.of("required", List.of("above")), Map.of("required", List.of("below"))))))
+                .description("Place an unlocked scene layer immediately above or below one other layerRef in panel order. "
+                        + "Preserves activation and selection. Returns previousIndex and final index. "
+                        + "Self anchors fail with INVALID_ANCHOR, locked sources with LAYER_LOCKED." + contract)
+                .outputSchema(object(merge(mutation, Map.of("previousIndex", INTEGER)), "undoToken")).build(),
+                (studio, args) -> studio.reorderLayer((String) args.get("sceneRef"), revision(args),
+                        (String) args.get("layerRef"), (String) args.get("above"), (String) args.get("below")));
+    }
+
+    private static LayerPropertyService.Patch layerPatch(Map<?, ?> values) {
+        Map<?, ?> parallax = values.get("parallax") instanceof Map<?, ?> fields ? fields : Map.of();
+        return new LayerPropertyService.Patch((String) values.get("name"), (String) values.get("description"),
+                (Boolean) values.get("visible"), (Boolean) values.get("locked"), (Boolean) parallax.get("enabled"),
+                factor(parallax.get("factorX")), factor(parallax.get("factorY")));
+    }
+
+    private static Float factor(Object value) {
+        return value == null ? null : ((Number) value).floatValue();
     }
 
     private void registerBatch(McpServer.StreamableSyncSpecification server) {
@@ -244,11 +319,16 @@ final class StudioTools {
         var base = Map.of("sceneRef", REF, "revision", INTEGER);
         var page = merge(base, Map.of("offset", INTEGER, "limit", INTEGER, "total", INTEGER, "nextOffset", INTEGER));
         var row = object(Map.of("name", STRING, "layerRef", REF, "index", INTEGER, "visible", BOOL,
-                "locked", BOOL, "active", BOOL, "spatialEnabled", BOOL, "entityCount", INTEGER, "tiledMapCount", INTEGER));
-        register(server, Tool.builder("list_layers", input).annotations(READ)
-                .description("List scene layers in Studio panel order, with object and Tiled map counts.")
+                "locked", BOOL, "active", BOOL, "spatialEnabled", BOOL, "entityCount", INTEGER, "tiledMapCount", INTEGER,
+                "properties", layerProperties(false)), "properties");
+        var list = object(merge(paged, Map.of("includeProperties", BOOL)), "expectedRevision", "offset", "limit",
+                "includeProperties");
+        register(server, Tool.builder("list_layers", list).annotations(READ)
+                .description("List scene layers top to bottom with object and Tiled map counts. "
+                        + "includeProperties adds exact values or fails with DATA_LIMIT above 256 name or 2048 description "
+                        + "characters. Refresh after changing the active layer.")
                 .outputSchema(object(merge(page, Map.of("layers", array(row))), "nextOffset")).build(),
-                (studio, args) -> studio.layers(read(args), page(args)));
+                (studio, args) -> studio.layers(read(args), page(args), Boolean.TRUE.equals(args.get("includeProperties"))));
         var filters = Map.of("kind", REF, "layerRef", REF, "nameContains", Map.of("type", "string", "maxLength", 256));
         var entities = merge(page, Map.of("entities", array(entitySchema(false))));
         register(server, Tool.builder("list_entities", object(merge(paged, filters),

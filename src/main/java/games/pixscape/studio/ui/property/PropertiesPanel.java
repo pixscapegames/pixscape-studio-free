@@ -870,6 +870,9 @@ public class PropertiesPanel extends DockablePanel {
         }
         if (transformTitleDirty) {
             transformTitleDirty = false;
+            if (boundLayer >= 0 && layerService.isLayerEntity(boundLayer)) {
+                layerProperties.indexValueLabel.setText(layerService.indexOfLayerEntity(boundLayer));
+            }
             if (boundEntity >= 0) {
                 entityProperties.refreshTransformTitle();
                 entityProperties.refreshLayerInfo();

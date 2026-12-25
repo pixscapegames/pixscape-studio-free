@@ -264,6 +264,14 @@ public final class SceneEditorContext implements Disposable {
         return historyManager;
     }
 
+    /** Native layer-row activation. Callers decide whether reselecting a row is intentional. */
+    public void activateLayer(int layer) {
+        ensureInitialized();
+        selectionService.clearSelection();
+        physicsSelectionService.clear();
+        selectionService.setActivelayerId(layer);
+    }
+
     public SelectionService selectionService() {
         ensureInitialized();
         return selectionService;

@@ -121,6 +121,14 @@ public final class LayerPropertyService {
         return Character.isLetterOrDigit(c) || c == '_' || c == '-' || c == ' ';
     }
 
+    public static String normalizedName(String input) {
+        if (input == null) {
+            return null;
+        }
+        String name = input.trim();
+        return !name.isEmpty() && name.chars().allMatch(LayerPropertyService::acceptsNameCharacter) ? name : null;
+    }
+
     public Target target(int entity) {
         long id = available() ? history.historyIds().historyIdOfEntity(entity) : -1;
         return new Target(entity >= 0 && resolve(id) == entity ? id : -1);
@@ -168,8 +176,8 @@ public final class LayerPropertyService {
         if (before == null) {
             return new Preparation(Result.INVALID_TARGET);
         }
-        String name = patch.name == null ? before.name : patch.name.trim();
-        if (patch.name != null && (name.isEmpty() || !name.chars().allMatch(LayerPropertyService::acceptsNameCharacter))) {
+        String name = patch.name == null ? before.name : normalizedName(patch.name);
+        if (patch.name != null && name == null) {
             return new Preparation(Result.INVALID_NAME);
         }
         boolean enabled = patch.parallax == null ? before.parallax : patch.parallax;
