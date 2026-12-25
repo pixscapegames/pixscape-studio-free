@@ -2060,7 +2060,7 @@ public class ResourceAssetInspectorGlTest {
         assertEquals("Closing Studio releases the active preview", 0, closingTexture[0].getTextureObjectHandle());
     }
 
-    private static int addParticle(FileHandle dir, String name, boolean continuous) throws Exception {
+    static int addParticle(FileHandle dir, String name, boolean continuous) throws Exception {
         Pixmap pixels = new Pixmap(16, 16, Pixmap.Format.RGBA8888);
         pixels.setColor(1f, 0.45f, 0.05f, 0.8f);
         pixels.fillCircle(8, 8, 7);

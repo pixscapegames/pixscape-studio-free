@@ -293,7 +293,7 @@ public class AnimationAssetInspectorGlTest {
         if (failure[0] != null) throw new AssertionError("Animation inspector workflow failed", failure[0]);
     }
 
-    private static AnimationAssetMeta animation(AssetMetaDatabase db, FileHandle directory, String name) {
+    static AnimationAssetMeta animation(AssetMetaDatabase db, FileHandle directory, String name) {
         String source = StudioFs.DIR_ORIG_ANIMATIONS + "/" + name;
         var meta = (AnimationAssetMeta) db.registerIfAbsent(AssetType.ANIMATION,
                 "animations/" + name, source, AssetMeta.AssetScope.USER);

@@ -334,7 +334,7 @@ public class EditorOpsImpl implements EditorOps {
                 && firstVisual != null
                 && firstVisual.source() == games.pixscape.studio.service.asset.StudioAssetVisual.Source.ATLAS;
 
-        String currentClip = resolveInitialClip(animationMeta);
+        String currentClip = games.pixscape.studio.service.asset.StudioAnimationAssets.initialClip(animationMeta);
         if (currentClip == null) {
             return -1;
         }
@@ -342,6 +342,10 @@ public class EditorOpsImpl implements EditorOps {
 
         GenericEntityInitializer init = new GenericEntityInitializer(world);
         var creationClip = animationMeta.clips.get(currentClip);
+        if (creationClip == null || creationClip.start < 0 || creationClip.end < 0 || creationClip.start >= frameCount
+                || creationClip.end >= frameCount) {
+            return -1;
+        }
         if (alreadyPacked) {
             TextureAtlas.AtlasRegion firstPackedFrame = animationBinding.regionAt(creationClip.start);
             float originX = firstPackedFrame.originalWidth * 0.5f;
@@ -406,22 +410,6 @@ public class EditorOpsImpl implements EditorOps {
         }
 
         return createdEntityId;
-    }
-
-    private static String resolveInitialClip(AnimationAssetMeta meta) {
-        if (meta == null || meta.clips == null || meta.clips.size == 0) return null;
-        if (meta.currentClip != null
-                && !meta.currentClip.isBlank()
-                && meta.clips.containsKey(meta.currentClip)) {
-            return meta.currentClip;
-        }
-        Array<String> names = new Array<>();
-        for (String name : meta.clips.keys()) {
-            if (name != null && !name.isBlank() && meta.clips.get(name) != null) names.add(name);
-        }
-        if (names.size == 0) return null;
-        names.sort();
-        return names.first();
     }
 
     @Override
@@ -1199,18 +1187,12 @@ public class EditorOpsImpl implements EditorOps {
         for (String rawPath : rawPaths) {
             if (rawPath == null || rawPath.isEmpty()) continue;
 
-            String normalized = rawPath.replace('\\', '/');
-            String fileName = fileNameFromPath(normalized);
-
-            FileHandle source = effectFile.parent().child(normalized);
-            if (!source.exists()) {
-                source = imagesRoot.child(fileName);
-            }
-
+            FileHandle source = StudioFs.particleImageSource(effectFile, imagesRoot, rawPath);
+            String fileName = source.name();
             if (!source.exists()) {
                 Gdx.app.error("EditorOps",
                         "ensureParticleEffectImagesInAtlasInput: image introuvable pour l'effet "
-                                + effectPath + " -> " + normalized);
+                                + effectPath + " -> " + rawPath);
                 continue;
             }
 
@@ -1242,12 +1224,6 @@ public class EditorOpsImpl implements EditorOps {
 
     private String resolveSceneAtlasTag(String requestedTag) {
         return getCurrentSceneTag();
-    }
-
-    private static String fileNameFromPath(String path) {
-        if (path == null) return "";
-        int slash = path.lastIndexOf('/');
-        return (slash >= 0) ? path.substring(slash + 1) : path;
     }
 
     private void execute(Command cmd) {

@@ -73,6 +73,20 @@ final class StudioTools {
                 .description("List registered standalone PNG and JPEG images. Default 50, maximum 100.")
                 .outputSchema(object(Map.of("images", array(asset), "offset", INTEGER, "limit", INTEGER, "total", INTEGER)))
                 .build(), (studio, args) -> studio.assets((String) args.get("sceneRef"), page(args)));
+        var type = Map.of("type", "string", "enum", List.of("IMAGE", "ANIMATION", "PARTICLE"));
+        var placeable = object(Map.of("assetRef", REF, "assetType", type, "name", STRING));
+        register(server, Tool.builder("list_placeable_assets", object(Map.of("sceneRef", REF, "assetType", type,
+                        "offset", pagination.get("offset"), "limit", pagination.get("limit")), "assetType", "offset", "limit"))
+                .annotations(READ)
+                .description("List registered images, animations and particle effects available for placement. Default 50, maximum 100.")
+                .outputSchema(object(Map.of("assets", array(placeable), "offset", INTEGER, "limit", INTEGER, "total", INTEGER)))
+                .build(), (studio, args) -> studio.placeableAssets((String) args.get("sceneRef"),
+                        (String) args.get("assetType"), page(args)));
+        register(server, Tool.builder("create_entity_from_asset", editSchema("assetRef"))
+                .annotations(ToolAnnotations.builder().readOnlyHint(false).destructiveHint(false)
+                        .idempotentHint(false).openWorldHint(false).build())
+                .description("Drop one existing image, animation or particle effect at absolute world x,y on the active classic layer. Never retry an uncertain result.")
+                .outputSchema(CHANGE).build(), (studio, args) -> studio.place(edit(args), (String) args.get("assetRef")));
         register(server, Tool.builder("create_sprite", editSchema("assetRef"))
                 .description("Create a sprite centered at absolute world x,y on the active layer.")
                 .outputSchema(CHANGE).build(), (studio, args) -> studio.create(edit(args), (String) args.get("assetRef")));

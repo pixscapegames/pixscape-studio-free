@@ -2,11 +2,11 @@ package games.pixscape.studio.automation;
 
 import com.artemis.Aspect;
 import com.badlogic.gdx.utils.IntArray;
-import games.pixscape.runtime.component.AssetRefComponent;
 import games.pixscape.runtime.component.GameObjectComponent;
 import games.pixscape.runtime.component.GameObjectMemberComponent;
 import games.pixscape.runtime.component.LayerComponent;
 import games.pixscape.runtime.component.TransformComponent;
+import games.pixscape.studio.asset.AssetType;
 import games.pixscape.studio.component.EntityMetaComponent;
 import games.pixscape.studio.component.LayerMetaComponent;
 import games.pixscape.studio.document.EditorDocumentManager;
@@ -64,6 +64,8 @@ public final class StudioAutomation {
                         int entityTotal, int layerTotal, String editingMode, boolean viewportAvailable) {}
     public record Read(String sceneRef, Long expectedRevision) {}
     public record Filter(String layerRef, String kind, String nameContains) {}
+    public record Placeable(String assetRef, String assetType, String name) {}
+    public record Catalogue(List<Placeable> assets, int offset, int limit, int total) {}
     public record Asset(String assetRef, String name) {}
     public record Assets(List<Asset> images, int offset, int limit, int total) {}
     public record Edit(String sceneRef, String layerRef, long expectedRevision, Position position) {}
@@ -127,8 +129,10 @@ public final class StudioAutomation {
     }
 
     private record Created(int stable, long historyId) {}
-    sealed interface EditProof permits SpriteProof, PropertyProof, SceneStructure.Proof, BatchRequest.Proof,
+    sealed interface EditProof permits PlacementProof, SpriteProof, PropertyProof, SceneStructure.Proof, BatchRequest.Proof,
             SceneLayers.Proof, SceneLayerDeletion.Proof {}
+    private record PlacementProof(String layerRef, Created key, StudioImages.Source source,
+                                  PlacementState state) implements EditProof {}
     private record SpriteProof(String layerRef, Position before, Position after) implements EditProof {}
     private record PropertyProof(int layerStable, long historyId, List<Key<?>> keys,
                                  Map<String, Object> before, Map<String, Object> after) implements EditProof {}
@@ -591,45 +595,95 @@ public final class StudioAutomation {
         return images.list(page);
     }
 
-    /** The drop point already is Transform.x/y. The initializer sets the pivot to half the texture size. */
+    public Catalogue placeableAssets(String scene, String type, Page page) {
+        active(scene);
+        return images.catalogue(type, page);
+    }
+
     public Change create(Edit edit, String assetRef) {
-        var context = active(edit.sceneRef);
+        return drop(edit, assetRef, true);
+    }
+
+    public Change place(Edit edit, String assetRef) {
+        return drop(edit, assetRef, false);
+    }
+
+    private void checkDrop(SceneEditorContext context, Edit edit) {
         checkWrite(context, edit.layerRef, edit.expectedRevision);
-        var image = images.resolve(assetRef);
+        checkInteraction(context, edit.expectedRevision);
+    }
+
+    private Change drop(Edit edit, String assetRef, boolean imagesOnly) {
+        var context = active(edit.sceneRef);
+        checkDrop(context, edit);
         var history = context.historyManager();
         int cursor = history.getCursor();
-        int id = ops.get().createStandaloneSprite(image.relative(), edit.position.x, edit.position.y, image.name());
+        var editor = ops.get();
+        var source = images.resolve(assetRef, imagesOnly, context.sceneIdentity());
+        require(active(edit.sceneRef) == context, "INVALID_REFERENCE");
+        checkDrop(context, edit);
+        float x = edit.position.x;
+        float y = edit.position.y;
+        int id;
+        try {
+            id = switch (source.type()) {
+                case IMAGE -> editor.createStandaloneSprite(source.relative(), x, y, source.name());
+                case ANIMATION -> editor.createAnimationSprite(source.relative(), x, y, source.name());
+                case PARTICLE -> editor.createParticleEffect(source.relative(), x, y, source.name());
+                default -> throw new Failure("INVALID_REFERENCE");
+            };
+        } finally {
+            // A repack request can throw after native registration, before the editor returns the ID.
+            if (history.getMutationRevision() == edit.expectedRevision + 1
+                    && history.getCursor() == cursor + 1 && history.undoHead() instanceof CreateEntityCommand head) {
+                // Native creation assigns the stable ID now, but ECS subscription delivery can be later.
+                context.identityRegistry().indexEntityImmediately(head.getCreatedEntityId());
+                int stable = SceneReferences.stable(context, head.getCreatedEntityId());
+                if (stable > 0) {
+                    trackCreations(context, List.of(stable));
+                }
+            }
+        }
         require(id >= 0, history.getMutationRevision() == edit.expectedRevision ? "CREATION_FAILED" : "OUTCOME_UNKNOWN");
-        int stable = context.identityRegistry().getStableId(id);
+        int stable = SceneReferences.stable(context, id);
         long historyId = history.historyIds().historyIdOfEntity(id);
-        var source = context.world().getMapper(AssetRefComponent.class).getSafe(id, null);
-        require(stable > 0 && historyId > 0 && source != null && source.assetId == image.id()
+        var key = new Created(stable, historyId);
+        require(stable > 0 && historyId > 0 && bound(context, key) == id
                 && history.undoHead() instanceof CreateEntityCommand command && command.getCreatedEntityId() == id
-                && context.layerService().getEffectiveLayerEntity(id) == context.selectionService().getActivelayerId(),
+                && history.getMutationRevision() == edit.expectedRevision + 1 && history.getCursor() == cursor + 1
+                && edit.layerRef.equals(activeLayer(context).layerRef) && edit.position.equals(position(context, id)),
                 "OUTCOME_UNKNOWN");
+        var state = PlacementState.read(context, id, source.type(), source.id(), source.relative());
+        require(state != null, "OUTCOME_UNKNOWN");
         String ref = entityRefs.issue(stable);
-        var change = commit(history, cursor, edit, ref, null, position(context, id));
-        created.put(ref, new Created(stable, historyId));
-        trackCreations(context, List.of(stable));
-        return change;
+        if (source.type() == AssetType.IMAGE) {
+            created.put(ref, key);
+        }
+        remember(history, ref, new PlacementProof(edit.layerRef, key, source, state));
+        return new Change(ref, null, position(context, id), true, last.revision, last.token);
     }
 
     private int resolve(SceneEditorContext context, String ref) {
         var key = created.get(ref);
         require(key != null, "INVALID_REFERENCE");
+        int id = bound(context, key);
+        require(id >= 0 && context.world().getMapper(EntityMetaComponent.class).get(id).kind == EntityKind.SPRITE,
+                "INVALID_REFERENCE");
+        return id;
+    }
+
+    private static int bound(SceneEditorContext context, Created key) {
         int id = context.identityRegistry().findByStableId(key.stable);
         var world = context.world();
         var ids = context.historyManager().historyIds();
-        require(id >= 0 && context.identityRegistry().getStableId(id) == key.stable
+        return id >= 0 && context.identityRegistry().getStableId(id) == key.stable
                 && ids.entityOfHistoryId(key.historyId) == id && ids.historyIdOfEntity(id) == key.historyId
                 && world.getMapper(EntityMetaComponent.class).has(id)
-                && world.getMapper(EntityMetaComponent.class).get(id).kind == EntityKind.SPRITE
                 && !world.getMapper(GameObjectMemberComponent.class).has(id)
                 && !world.getMapper(GameObjectComponent.class).has(id)
                 && world.getMapper(TransformComponent.class).has(id)
-                && context.layerService().getEffectiveLayerEntity(id) == context.selectionService().getActivelayerId(),
-                "INVALID_REFERENCE");
-        return id;
+                && context.layerService().getEffectiveLayerEntity(id) == context.selectionService().getActivelayerId()
+                ? id : -1;
     }
 
     public Change move(Edit edit, String ref) {
@@ -770,22 +824,27 @@ public final class StudioAutomation {
                     && !context.world().getMapper(GameObjectMemberComponent.class).has(id) ? position(context, id) : null;
             return new Undone(proof.ref, true, restored, history.getMutationRevision());
         }
+        if (proof.edit instanceof PlacementProof creation) {
+            checkWrite(context, creation.layerRef, revision);
+            var key = creation.key;
+            int id = bound(context, key);
+            var source = creation.source;
+            require(id >= 0 && creation.state.equals(PlacementState.read(context, id,
+                    source.type(), source.id(), source.relative())), "UNDO_CONFLICT");
+            undoHead(history, proof);
+            // A legitimate Redo restores these bindings. Discarding that branch expires the handle.
+            require(context.identityRegistry().findByStableId(key.stable) < 0
+                    && history.historyIds().entityOfHistoryId(key.historyId) < 0, "OUTCOME_UNKNOWN");
+            return new Undone(proof.ref, false, null, history.getMutationRevision());
+        }
         var sprite = (SpriteProof) proof.edit;
         checkWrite(context, sprite.layerRef, revision);
         int id = resolve(context, proof.ref);
         require(sprite.after.equals(position(context, id)), "UNDO_CONFLICT");
         undoHead(history, proof);
-        Position restored = null;
-        if (sprite.before == null) {
-            var key = created.remove(proof.ref);
-            entityRefs.remove(key.stable);
-            require(context.identityRegistry().findByStableId(key.stable) < 0
-                    && history.historyIds().entityOfHistoryId(key.historyId) < 0, "OUTCOME_UNKNOWN");
-        } else {
-            restored = position(context, resolve(context, proof.ref));
-            require(sprite.before.equals(restored), "OUTCOME_UNKNOWN");
-        }
-        return new Undone(proof.ref, restored != null, restored, history.getMutationRevision());
+        var restored = position(context, resolve(context, proof.ref));
+        require(sprite.before.equals(restored), "OUTCOME_UNKNOWN");
+        return new Undone(proof.ref, true, restored, history.getMutationRevision());
     }
 
     private static Failure undoFailure(EditProof edit, AtomicCommand.Failure failed) {

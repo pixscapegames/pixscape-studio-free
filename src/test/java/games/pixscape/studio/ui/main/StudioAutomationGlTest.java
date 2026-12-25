@@ -2,12 +2,20 @@ package games.pixscape.studio.ui.main;
 
 import com.badlogic.gdx.scenes.scene2d.ui.Window;
 import com.badlogic.gdx.utils.IntArray;
+import games.pixscape.runtime.component.AnimationComponent;
+import games.pixscape.runtime.component.LayerComponent;
 import games.pixscape.runtime.component.TransformComponent;
+import games.pixscape.studio.asset.AnimationAssetMeta;
+import games.pixscape.studio.asset.AssetMeta;
+import games.pixscape.studio.asset.AssetMetaDatabase;
+import games.pixscape.studio.asset.AssetType;
 import games.pixscape.studio.automation.StudioAutomation.Edit;
 import games.pixscape.studio.automation.StudioAutomation.Failure;
 import games.pixscape.studio.automation.StudioAutomation.Page;
 import games.pixscape.studio.automation.StudioAutomation.Position;
 import games.pixscape.studio.automation.StudioAutomation.Read;
+import games.pixscape.studio.component.LayerMetaComponent;
+import games.pixscape.studio.history.HistoryManager;
 import org.junit.Test;
 
 import static games.pixscape.studio.ui.main.ResourceAssetInspectorGlTest.*;
@@ -16,6 +24,187 @@ import static org.junit.Assert.*;
 /** Opt-in test of the actual desktop commands and the active document router. */
 public class StudioAutomationGlTest {
     private static final Page PAGE = new Page(0, 50);
+
+    @Test
+    public void catalogueUsesLiveUniqueSourcesAndSessionScopedHandles() throws Exception {
+        withStudio(800, (app, directory) -> {
+            var file = project(app, directory.child("catalogue"));
+            var root = file.parent();
+            int first = addImage(root, "first", 12, 12);
+            int second = addImage(root, "second", 16, 16);
+            addParticle(root, "effect", true);
+            var db = AssetMetaDatabase.load(root.child("assets.json"));
+            db.updateLogicalPath(first, "one/twin");
+            db.updateLogicalPath(second, "two/twin");
+            db.registerIfAbsent(AssetType.IMAGE, "spark", "orig/images/spark.png", AssetMeta.AssetScope.INTERNAL);
+            AnimationAssetInspectorGlTest.animation(db, root, "actor");
+            db.save(root.child("assets.json"));
+            open(app, file);
+            app.render();
+            var client = app.automationSession();
+            var scene = client.scene(PAGE);
+            String owner = scene.sceneRef();
+            var edit = new Edit(owner, scene.activeLayer().layerRef(), scene.revision(), new Position(12, 20));
+            var all = client.placeableAssets(owner, null, PAGE);
+            assertEquals(4, all.total());
+            var entries = all.assets();
+            assertEquals(java.util.List.of("twin", "twin", "actor", "effect"),
+                    entries.stream().map(a -> a.name()).toList());
+            String ref = entries.getFirst().assetRef();
+            assertNotEquals(ref, entries.get(1).assetRef());
+            assertEquals(ref, client.assets(owner, PAGE).images().getFirst().assetRef());
+            assertEquals(entries.get(1), client.placeableAssets(owner, "IMAGE", new Page(1, 1)).assets().getFirst());
+            assertEquals(1, client.placeableAssets(owner, "PARTICLE", new Page(1, 100)).total());
+            assertTrue(client.placeableAssets(owner, null, new Page(Integer.MAX_VALUE, 100)).assets().isEmpty());
+            assertEquals(all, client.placeableAssets(owner, null, PAGE));
+            var other = app.automationSession();
+            String foreign = other.scene(PAGE).sceneRef();
+            String alien = other.placeableAssets(foreign, "IMAGE", PAGE).assets().getFirst().assetRef();
+            for (String invalid : java.util.List.of(alien, "1", "orig/images/first.png", "twin")) {
+                assertThrows(Failure.class, () -> client.place(edit, invalid));
+            }
+            var live = app.getSceneService().getAssetMetaDatabase();
+            assertThrows(IllegalStateException.class, () -> live.updateSourceRelPath(first, "orig/images/second.png"));
+            live.updateSourceRelPath(first, "orig/images/unavailable.png");
+            assertEquals(1, client.placeableAssets(owner, "IMAGE", PAGE).total());
+            assertThrows(Failure.class, () -> client.place(edit, ref));
+            live.updateSourceRelPath(first, "orig/images/first.png");
+            assertNotEquals(ref, client.placeableAssets(owner, "IMAGE", PAGE).assets().getFirst().assetRef());
+            assertThrows(Failure.class, () -> client.place(edit, ref));
+            assertTrue(root.child("orig/images/first.png").delete());
+            assertEquals(3, client.placeableAssets(owner, null, PAGE).total());
+            assertEquals(scene, client.scene(PAGE));
+            open(app, project(app, directory.child("empty")));
+            app.render();
+            var empty = client.scene(PAGE);
+            assertEquals(0, client.placeableAssets(empty.sceneRef(), null, PAGE).total());
+            assertThrows(Failure.class, () -> client.place(new Edit(empty.sceneRef(), empty.activeLayer().layerRef(),
+                    empty.revision(), edit.position()), entries.get(1).assetRef()));
+        });
+    }
+
+    @Test
+    public void typedDropsProtectUndoFromRefusalsAndIncompatibleChanges() throws Exception {
+        withStudio(800, (app, directory) -> {
+            var file = project(app, directory.child("typed"));
+            var root = file.parent();
+            addImage(root, "image", 18, 18);
+            addParticle(root, "fire", true);
+            var db = AssetMetaDatabase.load(root.child("assets.json"));
+            db.registerIfAbsent(AssetType.IMAGE, "spark", "orig/images/spark.png", AssetMeta.AssetScope.INTERNAL);
+            int actor = AnimationAssetInspectorGlTest.animation(db, root, "actor").id();
+            db.save(root.child("assets.json"));
+            open(app, file);
+            app.render();
+            var client = app.automationSession();
+            var scene = client.scene(PAGE);
+            String owner = scene.sceneRef();
+            String layer = scene.activeLayer().layerRef();
+            var context = app.getSceneEditorContext();
+            var world = context.world();
+            int active = context.selectionService().getActivelayerId();
+            var entries = client.placeableAssets(owner, null, PAGE).assets();
+            var image = entries.getFirst().assetRef();
+            var anim = entries.get(1).assetRef();
+            var effect = entries.getLast().assetRef();
+            var start = new Edit(owner, layer, scene.revision(), new Position(352, 157));
+            var meta = world.getMapper(LayerMetaComponent.class).get(active);
+            meta.locked = true;
+            assertEquals("LAYER_LOCKED", assertThrows(Failure.class, () -> client.place(start, image)).getMessage());
+            meta.locked = false;
+            var target = world.getMapper(LayerComponent.class).get(active);
+            target.spatialEnabled = true;
+            assertEquals("INCOMPATIBLE_LAYER", assertThrows(Failure.class, () -> client.place(start, anim)).getMessage());
+            target.spatialEnabled = false;
+            assertEquals(scene, client.scene(PAGE));
+            var sprite = client.place(start, image);
+            app.render();
+            var next = new Edit(owner, layer, sprite.revision(), start.position());
+            assertFalse(client.move(next, sprite.entityRef()).changed());
+            var prior = client.scene(PAGE);
+            assertEquals("STALE_REVISION", assertThrows(Failure.class, () -> client.place(start, effect)).getMessage());
+            assertThrows(Failure.class, () -> client.create(next, anim));
+            assertThrows(Failure.class, () -> client.create(next, effect));
+            var animation = (AnimationAssetMeta) app.getSceneService().getAssetMeta(actor);
+            animation.clips.get("idle").start = 4;
+            assertEquals("CREATION_FAILED", assertThrows(Failure.class, () -> client.place(next, anim)).getMessage());
+            animation.clips.get("idle").start = 0;
+            var spark = root.child("orig/images/spark.png");
+            var duplicate = root.child("orig/effects/spark.png");
+            spark.copyTo(duplicate);
+            assertEquals("CREATION_FAILED", assertThrows(Failure.class, () -> client.place(next, effect)).getMessage());
+            assertTrue(duplicate.delete());
+            assertTrue(spark.delete());
+            assertEquals("CREATION_FAILED", assertThrows(Failure.class, () -> client.place(next, effect)).getMessage());
+            root.child("orig/effects/fire.p").writeString("broken", false);
+            var broken = client.placeableAssets(owner, "PARTICLE", PAGE).assets().getFirst().assetRef();
+            assertThrows(Failure.class, () -> client.place(next, effect));
+            assertEquals("CREATION_FAILED", assertThrows(Failure.class, () -> client.place(next, broken)).getMessage());
+            assertEquals(prior, client.scene(PAGE));
+            var removed = client.undo(owner, sprite.revision(), sprite.undoToken());
+            app.render();
+            var retry = new Edit(owner, layer, removed.revision(), start.position());
+            assertThrows(Failure.class, () -> client.place(retry, broken));
+            assertTrue(context.historyManager().canRedo());
+            assertTrue(app.redoActiveDocument());
+            app.render();
+            assertEquals(sprite.entityRef(), client.scene(PAGE).sprites().getFirst().entityRef());
+            assertTrue(app.undoActiveDocument());
+            app.render();
+            var placed = client.place(new Edit(owner, layer, client.scene(PAGE).revision(), start.position()), anim);
+            app.render();
+            assertFalse(context.historyManager().canRedo());
+            assertThrows(Failure.class, () -> client.entity(new Read(owner, null), sprite.entityRef()));
+            assertThrows(Failure.class, () -> client.move(new Edit(owner, layer, placed.revision(), start.position()),
+                    placed.entityRef()));
+            int id = context.selectionService().getFirstSelectedEntityId();
+            world.getMapper(AnimationComponent.class).get(id).fps = 21f;
+            assertEquals("UNDO_CONFLICT", assertThrows(Failure.class, () ->
+                    client.undo(owner, placed.revision(), placed.undoToken())).getMessage());
+            assertEquals(21f, world.getMapper(AnimationComponent.class).get(id).fps, 0);
+        });
+    }
+
+    @Test
+    public void notificationFailureAfterRegistrationKeepsOneNativeUndoAndTheUnsavedWitness() throws Exception {
+        withStudio(800, (app, directory) -> {
+            var file = project(app, directory.child("late"));
+            var root = file.parent();
+            addImage(root, "image", 18, 18);
+            addParticle(root, "fire", true);
+            var db = AssetMetaDatabase.load(root.child("assets.json"));
+            db.registerIfAbsent(AssetType.IMAGE, "spark", "orig/images/spark.png", AssetMeta.AssetScope.INTERNAL);
+            db.save(root.child("assets.json"));
+            open(app, file);
+            app.render();
+            var client = app.automationSession();
+            app.getCanvas().getEditorOps().createStandaloneSprite("image.png", 30, 40);
+            app.render();
+            var witness = client.scene(PAGE);
+            var owner = witness.sceneRef();
+            var edit = new Edit(owner, witness.activeLayer().layerRef(), witness.revision(), new Position(100, 120));
+            String ref = client.placeableAssets(owner, "PARTICLE", PAGE).assets().getFirst().assetRef();
+            var history = app.getSceneEditorContext().historyManager();
+            var listener = (HistoryManager.Listener) field(history, "listener");
+            try {
+                history.setListener((undo, redo, undoLabel, redoLabel, dirty) -> {
+                    throw new IllegalStateException("late observer");
+                });
+                assertThrows(RuntimeException.class, () -> client.place(edit, ref));
+            } finally {
+                history.setListener(listener);
+            }
+            app.render();
+            assertEquals(witness.revision() + 1, history.getMutationRevision());
+            assertEquals(witness.cursor() + 1, history.getCursor());
+            assertEquals(witness.entityTotal() + 1, client.scene(PAGE).entityTotal());
+            assertTrue(app.undoActiveDocument());
+            app.render();
+            assertEquals(witness.sprites(), client.scene(PAGE).sprites());
+            assertEquals(witness.entityTotal(), client.scene(PAGE).entityTotal());
+            assertTrue(history.isDirty());
+        });
+    }
 
     @Test
     public void sessionWritesShareTheNativeHistoryAndCannotUndoManualEdits() throws Exception {
@@ -103,6 +292,8 @@ public class StudioAutomationGlTest {
                     .getMessage());
             assertEquals("BUSY", assertThrows(Failure.class, () ->
                     studio.select(owner, scene.revision(), java.util.List.of())).getMessage());
+            assertEquals("BUSY", assertThrows(Failure.class, () -> studio.place(edit, images.getFirst().assetRef()))
+                    .getMessage());
             dialog.remove();
             var text = new com.kotcrab.vis.ui.widget.VisTextField("Editing");
             app.getUiStage().addActor(text);

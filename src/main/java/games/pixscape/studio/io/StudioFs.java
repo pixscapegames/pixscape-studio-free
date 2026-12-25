@@ -175,6 +175,13 @@ public final class StudioFs {
         return lower.endsWith(EXT_PNG) || lower.endsWith(EXT_JPG) || lower.endsWith(EXT_JPEG) || lower.endsWith(EXT_WEBP);
     }
 
+    /** Native particle drop lookup, without importing or copying the texture. */
+    public static FileHandle particleImageSource(FileHandle effect, FileHandle images, String rawPath) {
+        String path = rawPath.replace('\\', '/');
+        FileHandle sibling = effect.parent().child(path);
+        return sibling.exists() ? sibling : images.child(path.substring(path.lastIndexOf('/') + 1));
+    }
+
     public static boolean isParticleFile(String name) {
         if (name == null) return false;
         return normalizeExtension(name).equals("p");

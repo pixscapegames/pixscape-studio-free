@@ -86,17 +86,17 @@ public class StudioMcpServerTest {
                         assertEquals(Boolean.TRUE, tool.annotations().destructiveHint());
                         assertEquals(Boolean.FALSE, tool.annotations().readOnlyHint());
                     }
-                    if (!java.util.Set.of("align_entities", "apply_batch", "move_entity", "create_sprite", "undo", "set_properties",
+                    if (!java.util.Set.of("align_entities", "apply_batch", "move_entity", "create_sprite", "create_entity_from_asset", "undo", "set_properties",
                             "select_entities", "duplicate_entities", "duplicate_entity", "move_to_layer", "delete_entity", "transform_entities",
                             "create_layer", "set_active_layer", "set_layer_properties", "reorder_layer", "delete_layer").contains(tool.name())) {
                         assertEquals(Boolean.TRUE, tool.annotations().readOnlyHint());
                     }
                 }
-                assertEquals(java.util.List.of("align_entities", "apply_batch", "capture_viewport", "create_layer", "create_sprite", "delete_entity", "delete_layer",
+                assertEquals(java.util.List.of("align_entities", "apply_batch", "capture_viewport", "create_entity_from_asset", "create_layer", "create_sprite", "delete_entity", "delete_layer",
                                 "duplicate_entities", "duplicate_entity",
                                 "get_editable_properties",
                                 "get_entity", "get_scene", "get_selection", "list_assets", "list_entities",
-                                "list_layers", "move_entity", "move_to_layer", "reorder_layer", "select_entities", "set_active_layer",
+                                "list_layers", "list_placeable_assets", "move_entity", "move_to_layer", "reorder_layer", "select_entities", "set_active_layer",
                                 "set_layer_properties", "set_properties", "transform_entities", "undo"),
                         client.listTools().tools().stream().map(Tool::name).sorted().toList());
                 var result = client.callTool(new CallToolRequest("get_scene", Map.of(), null));
@@ -110,6 +110,34 @@ public class StudioMcpServerTest {
                     assertTrue(refused.content().stream().noneMatch(
                             io.modelcontextprotocol.spec.McpSchema.ImageContent.class::isInstance));
                 }
+                for (var bad : java.util.List.<Map<String, Object>>of(Map.of(),
+                        Map.of("sceneRef", "s", "assetType", "TILE"), Map.of("sceneRef", "s", "offset", -1),
+                        Map.of("sceneRef", "s", "limit", 0), Map.of("sceneRef", "s", "limit", 101),
+                        Map.of("sceneRef", "s", "path", "file"))) {
+                    var invalid = client.callTool(new CallToolRequest("list_placeable_assets", bad, null));
+                    assertTrue(invalid.isError());
+                    assertNotEquals(result.structuredContent(), invalid.structuredContent());
+                }
+                Map<String, Object> drop = Map.of("sceneRef", "s", "layerRef", "l", "expectedRevision", 0,
+                        "assetRef", "a", "x", 1, "y", 1);
+                for (String key : drop.keySet()) {
+                    var missing = new java.util.HashMap<>(drop);
+                    missing.remove(key);
+                    var invalid = client.callTool(new CallToolRequest("create_entity_from_asset", missing, null));
+                    assertTrue(invalid.isError());
+                    assertNotEquals(result.structuredContent(), invalid.structuredContent());
+                }
+                for (String extra : java.util.List.of("assetType", "path", "fileName", "data", "id")) {
+                    var extended = new java.util.HashMap<>(drop);
+                    extended.put(extra, "image");
+                    var invalid = client.callTool(new CallToolRequest("create_entity_from_asset", extended, null));
+                    assertTrue(invalid.isError());
+                    assertNotEquals(result.structuredContent(), invalid.structuredContent());
+                }
+                var large = new java.util.HashMap<>(drop);
+                large.put("x", 1e100);
+                assertEquals(Map.of("code", "INVALID_COORDINATES"), client.callTool(
+                        new CallToolRequest("create_entity_from_asset", large, null)).structuredContent());
                 Map<String, Object> target = Map.of("sceneRef", "s", "entityRef", "e");
                 assertEquals(Map.of("code", "NO_ACTIVE_SCENE"), client.callTool(
                         new CallToolRequest("get_editable_properties", target, null)).structuredContent());
