@@ -3695,11 +3695,17 @@ public final class SceneService {
 
         if (pendingCatalog) {
             assetMetaDatabase.save(ctx.projectDir.child(StudioFs.FILE_ASSETS_JSON));
+        }
+        refreshImportedAssets(pendingCatalog);
+        StudioLog.info("Assets imported: " + importedCount);
+    }
+
+    public void refreshImportedAssets(boolean publishCatalog) {
+        if (publishCatalog) {
             canvas.publishAssetMetaDatabase(assetMetaDatabase);
         }
         refreshAssetsPanel();
         app.getHudEditorSession().refreshAssetOptions();
-        StudioLog.info("Assets imported: " + importedCount);
     }
 
     public void importAssetsWithProgress(Array<ImportDialog.ImportItem> items, Stage stage,
@@ -3907,7 +3913,7 @@ public final class SceneService {
 
         int id = meta.id();
 
-        String newFileName = base + "__a" + id + "." + item.file.extension();
+        String newFileName = StudioFs.importedImageFileName(base, id, item.file.extension());
         FileHandle dst = ctx.imagesRoot.child(newFileName);
 
         if (!dst.exists()) {

@@ -7,6 +7,7 @@ import io.modelcontextprotocol.client.transport.HttpClientStreamableHttpTranspor
 import io.modelcontextprotocol.spec.McpError;
 import io.modelcontextprotocol.spec.McpSchema.CallToolRequest;
 import io.modelcontextprotocol.spec.McpSchema.Tool;
+import org.junit.Rule;
 import org.junit.Test;
 
 import java.net.ServerSocket;
@@ -28,6 +29,51 @@ public class StudioMcpServerTest {
         return StudioMcpServer.start(enabled, bearer, port, Runnable::run,
                 () -> new StudioAutomation(new EditorDocumentManager(), context -> true,
                         () -> null, () -> false, null), messages::add);
+    }
+
+    @Rule
+    public final org.junit.rules.TemporaryFolder directory = new org.junit.rules.TemporaryFolder();
+
+    @Test
+    public void imageImportsAreOptInAndDoNotRelaxTheRequestSchema() throws Exception {
+        String valid = directory.newFolder("input").getAbsolutePath();
+        for (String root : new String[]{valid + "/missing", valid}) {
+            try (var server = StudioMcpServer.start(true, token, 0, Runnable::run,
+                    () -> new StudioAutomation(new EditorDocumentManager(), context -> true,
+                            () -> null, () -> false, null), messages::add, root)) {
+                var transport = HttpClientStreamableHttpTransport.builder("http://127.0.0.1:" + server.port())
+                        .endpoint("/mcp").addHttpRequestCustomizer((builder, method, uri, body, context) ->
+                                builder.header("Authorization", "Bearer " + token)).build();
+                try (var client = McpClient.sync(transport).build()) {
+                    client.initialize();
+                    var tools = client.listTools().tools();
+                    assertEquals(root.equals(valid) ? 29 : 27, tools.size());
+                    if (!root.equals(valid)) {
+                        continue;
+                    }
+                    var preview = tools.stream().filter(t -> t.name().equals("preview_image_import")).findFirst().orElseThrow();
+                    var publish = tools.stream().filter(t -> t.name().equals("import_image_asset")).findFirst().orElseThrow();
+                    assertEquals(Boolean.TRUE, preview.annotations().readOnlyHint());
+                    assertEquals(Boolean.FALSE, publish.annotations().readOnlyHint());
+                    assertEquals(Boolean.FALSE, publish.annotations().idempotentHint());
+                    assertEquals(Boolean.FALSE, publish.annotations().destructiveHint());
+                    for (String tool : new String[]{preview.name(), publish.name()}) {
+                        var args = new java.util.HashMap<String, Object>();
+                        args.put("sceneRef", "s");
+                        assertTrue(client.callTool(new CallToolRequest(tool, args, null)).isError());
+                        args.put(tool.equals(preview.name()) ? "sourceFile" : "importToken", "test.png");
+                        var validCall = client.callTool(new CallToolRequest(tool, args, null));
+                        assertEquals(Map.of("code", "NO_ACTIVE_SCENE"), validCall.structuredContent());
+                        args.put("path", "other");
+                        var extra = client.callTool(new CallToolRequest(tool, args, null));
+                        assertTrue(extra.isError());
+                        assertNotEquals(validCall.structuredContent(), extra.structuredContent());
+                    }
+                }
+            }
+        }
+        assertFalse(messages.toString().contains(valid));
+        assertFalse(messages.toString().contains(token));
     }
 
     @Test

@@ -16,6 +16,8 @@ import games.pixscape.studio.automation.StudioAutomation.Position;
 import games.pixscape.studio.automation.StudioAutomation.Read;
 import games.pixscape.studio.component.LayerMetaComponent;
 import games.pixscape.studio.history.HistoryManager;
+import games.pixscape.studio.service.asset.ImageImportService;
+import games.pixscape.studio.service.asset.ImageImportSource;
 import org.junit.Test;
 
 import static games.pixscape.studio.ui.main.ResourceAssetInspectorGlTest.*;
@@ -24,6 +26,79 @@ import static org.junit.Assert.*;
 /** Opt-in test of the actual desktop commands and the active document router. */
 public class StudioAutomationGlTest {
     private static final Page PAGE = new Page(0, 50);
+
+    @Test
+    public void persistentImageImportKeepsSceneProofsAndManualHistoryAcrossRedo() throws Exception {
+        withStudio(800, (app, directory) -> {
+            var file = project(app, directory.child("import"));
+            addImage(file.parent(), "existing", 16, 16);
+            var inbox = directory.child("inbox");
+            inbox.mkdirs();
+            file.parent().child("orig/images/existing.png").copyTo(inbox.child("incoming.png"));
+            var input = new ImageImportSource(inbox.file().toPath());
+            open(app, file);
+            app.render();
+            var client = app.automationSession();
+            var other = app.automationSession();
+            var scene = client.scene(PAGE);
+            String owner = scene.sceneRef();
+            String layer = scene.activeLayer().layerRef();
+            String old = client.assets(owner, PAGE).images().getFirst().assetRef();
+            var context = app.getSceneEditorContext();
+            var history = context.historyManager();
+            app.getCanvas().getEditorOps().createStandaloneSprite("existing.png", 15, 20);
+            app.render();
+            var witness = client.scene(PAGE);
+            var edit = new Edit(owner, layer, witness.revision(), new Position(100, 120));
+            var placed = client.place(edit, old);
+            app.render();
+            var current = client.scene(PAGE);
+            var initial = client.beginImport(owner, null);
+            var approval = ImageImportService.preview(input, initial.snapshot(), "incoming.png", "new_stone");
+            String token = (String) client.approveImport(owner, initial, approval).get("importToken");
+            var foreign = other.scene(PAGE);
+            assertThrows(Failure.class, () -> other.beginImport(foreign.sceneRef(), token));
+            var request = client.beginImport(owner, token);
+            assertThrows(Failure.class, () -> client.beginImport(owner, token));
+            String ref;
+            try (var staged = ImageImportService.stage(input, request.snapshot(), request.approval())) {
+                ref = (String) client.publishImport(owner, request, staged).get("assetRef");
+            }
+            assertEquals(current, client.scene(PAGE));
+            assertEquals(old, client.assets(owner, PAGE).images().getFirst().assetRef());
+            assertEquals(ref, client.assets(owner, PAGE).images().getLast().assetRef());
+            client.undo(owner, placed.revision(), placed.undoToken());
+            app.render();
+            assertTrue(history.canRedo());
+            assertEquals(witness.sprites(), client.scene(PAGE).sprites());
+            var previous = client.scene(PAGE);
+            String manual = previous.sprites().getFirst().entityRef();
+            client.delete(owner, manual, previous.revision(), true, null);
+            var start = client.beginImport(owner, null);
+            var second = ImageImportService.preview(input, start.snapshot(), "incoming.png", "another");
+            String next = (String) client.approveImport(owner, start, second).get("importToken");
+            var claim = client.beginImport(owner, next);
+            try (var staged = ImageImportService.stage(input, claim.snapshot(), claim.approval())) {
+                client.publishImport(owner, claim, staged);
+            }
+            assertEquals(previous, client.scene(PAGE));
+            assertTrue(history.canRedo());
+            assertTrue(history.isDirty());
+            int active = context.selectionService().getActivelayerId();
+            var meta = context.world().getMapper(LayerMetaComponent.class).get(active);
+            meta.locked = true;
+            var locked = new Edit(owner, layer, previous.revision(), edit.position());
+            assertEquals("LAYER_LOCKED", assertThrows(Failure.class, () -> client.place(locked, ref)).getMessage());
+            meta.locked = false;
+            assertTrue(history.canRedo());
+            client.delete(owner, manual, previous.revision(), false, java.util.List.of(manual));
+            app.render();
+            assertTrue(app.undoActiveDocument());
+            app.render();
+            assertEquals(witness.sprites(), client.scene(PAGE).sprites());
+            assertEquals(3, client.assets(owner, PAGE).total());
+        });
+    }
 
     @Test
     public void catalogueUsesLiveUniqueSourcesAndSessionScopedHandles() throws Exception {

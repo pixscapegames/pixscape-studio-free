@@ -9,6 +9,7 @@ import games.pixscape.runtime.component.TransformComponent;
 import games.pixscape.studio.asset.AssetType;
 import games.pixscape.studio.component.EntityMetaComponent;
 import games.pixscape.studio.component.LayerMetaComponent;
+import games.pixscape.studio.configuration.ProjectConfig;
 import games.pixscape.studio.document.EditorDocumentManager;
 import games.pixscape.studio.document.SceneEditorDocument;
 import games.pixscape.studio.history.HistoryManager;
@@ -16,6 +17,7 @@ import games.pixscape.studio.history.commands.AtomicCommand;
 import games.pixscape.studio.history.commands.Command;
 import games.pixscape.studio.history.commands.CreateEntityCommand;
 import games.pixscape.studio.history.commands.GizmoTransformCommand;
+import games.pixscape.studio.io.StudioFs;
 import games.pixscape.studio.model.EntityKind;
 import games.pixscape.studio.ops.EditorOps;
 import games.pixscape.studio.scene.SceneEditorContext;
@@ -24,6 +26,8 @@ import games.pixscape.studio.service.property.SceneBatch;
 import games.pixscape.studio.service.EntityEditMode;
 import games.pixscape.studio.service.LayerService;
 import games.pixscape.studio.service.SceneService;
+import games.pixscape.studio.service.asset.ImageImportService;
+import games.pixscape.studio.service.asset.ImageImportSource;
 import games.pixscape.studio.service.property.EntityPropertyService.Key;
 import games.pixscape.studio.service.property.EntityPropertyService.Status;
 
@@ -144,6 +148,8 @@ public final class StudioAutomation {
     private final Supplier<EditorOps> ops;
     private final BooleanSupplier undoActive;
     private final StudioImages images;
+    private final SceneService scenes;
+    private ImportRequest pendingImport;
     private final BooleanSupplier normal;
     private final BooleanSupplier viewport;
     private final BooleanSupplier interactionIdle;
@@ -177,6 +183,7 @@ public final class StudioAutomation {
         this.ready = ready;
         this.ops = ops;
         this.undoActive = undoActive;
+        this.scenes = scenes;
         this.images = new StudioImages(scenes);
     }
 
@@ -201,6 +208,7 @@ public final class StudioAutomation {
             layerRefs = new SceneReferences(context);
             created.clear();
             images.clear();
+            pendingImport = null;
             propertiesCodec.clear();
         }
         // Native Undo and Redo can also fail while the head and applied revision stay unchanged.
@@ -593,6 +601,60 @@ public final class StudioAutomation {
     public Assets assets(String scene, Page page) {
         active(scene);
         return images.list(page);
+    }
+
+    public record ImportRequest(ImageImportService.Snapshot snapshot, ImageImportService.Approval approval,
+                                String token, long expires) {}
+
+    private ImageImportService.Snapshot importSnapshot(String scene) {
+        active(scene);
+        var project = StudioFs.requireStudioProjectDir(ProjectConfig.getInstance()).file().toPath();
+        return new ImageImportService.Snapshot(project, scenes.getAssetMetaDatabase().toSnapshotJson());
+    }
+
+    public ImportRequest beginImport(String scene, String token) {
+        var snapshot = importSnapshot(scene);
+        if (token == null) {
+            pendingImport = null;
+            return new ImportRequest(snapshot, null, null, 0);
+        }
+        var pending = pendingImport;
+        require(pending != null && pending.token.equals(token), "INVALID_REFERENCE");
+        pendingImport = null;
+        require(System.nanoTime() - pending.expires < 0, "IMPORT_EXPIRED");
+        return new ImportRequest(snapshot, pending.approval, token, pending.expires);
+    }
+
+    public Map<String, Object> approveImport(String scene, ImportRequest request, ImageImportService.Approval approval) {
+        require(request.snapshot.equals(importSnapshot(scene)), "STALE_IMPORT");
+        String token = reference();
+        // Retain digests only, never the source bytes or the catalog snapshot.
+        pendingImport = new ImportRequest(null, approval, token,
+                System.nanoTime() + java.time.Duration.ofMinutes(2).toNanos());
+        return Map.of("name", approval.name(), "assetType", "IMAGE", "format", approval.format(),
+                "width", approval.width(), "height", approval.height(), "bytes", approval.bytes(), "importToken", token);
+    }
+
+    public Map<String, Object> publishImport(String scene, ImportRequest request, ImageImportService.Staged staged) {
+        active(scene);
+        require(System.nanoTime() - request.expires < 0, "IMPORT_EXPIRED");
+        var project = StudioFs.requireStudioProjectDir(ProjectConfig.getInstance()).file().toPath();
+        int id;
+        try {
+            id = staged.publish(scenes.getAssetMetaDatabase(), project);
+        } catch (ImageImportSource.Rejected refused) {
+            throw new Failure(refused.getMessage());
+        } catch (java.io.IOException | RuntimeException failed) {
+            throw new Failure("IMPORT_FAILED");
+        }
+        try {
+            scenes.refreshImportedAssets(true);
+            var image = request.approval;
+            return Map.of("assetRef", images.publishedImage(id), "name", image.name(), "assetType", "IMAGE",
+                    "width", image.width(), "height", image.height(), "imported", true);
+        } catch (RuntimeException late) {
+            throw new Failure("OUTCOME_UNKNOWN");
+        }
     }
 
     public Catalogue placeableAssets(String scene, String type, Page page) {

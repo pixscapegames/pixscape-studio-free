@@ -1,7 +1,9 @@
 package games.pixscape.studio.mcp;
 
 import com.badlogic.gdx.utils.viewport.Viewport;
+import games.pixscape.studio.configuration.ProjectConfig;
 import games.pixscape.studio.scene.SceneEditorContext;
+import games.pixscape.studio.service.asset.ImageImportSource;
 import games.pixscape.studio.automation.StudioAutomation;
 import io.modelcontextprotocol.server.McpServer;
 import io.modelcontextprotocol.server.McpSyncServer;
@@ -43,11 +45,17 @@ public final class StudioMcpServer implements AutoCloseable {
     public static StudioMcpServer start(Consumer<Runnable> post, Supplier<StudioAutomation> factory,
                                         Consumer<String> log) {
         return start(Boolean.parseBoolean(System.getenv("PIXSCAPE_MCP_ENABLED")),
-                System.getenv("PIXSCAPE_MCP_TOKEN"), 37651, post, factory, log);
+                System.getenv("PIXSCAPE_MCP_TOKEN"), 37651, post, factory, log,
+                System.getenv("PIXSCAPE_MCP_IMPORT_DIR"));
     }
 
     static StudioMcpServer start(boolean enabled, String token, int port, Consumer<Runnable> post,
                                  Supplier<StudioAutomation> factory, Consumer<String> log) {
+        return start(enabled, token, port, post, factory, log, null);
+    }
+
+    static StudioMcpServer start(boolean enabled, String token, int port, Consumer<Runnable> post,
+                                 Supplier<StudioAutomation> factory, Consumer<String> log, String input) {
         if (!enabled) {
             return null;
         }
@@ -57,7 +65,7 @@ public final class StudioMcpServer implements AutoCloseable {
         }
         var instance = new StudioMcpServer(post, factory);
         try {
-            instance.listen(token, port);
+            instance.listen(token, port, importSource(input, log));
             log.accept("MCP listening on IPv4 loopback port " + instance.port());
             return instance;
         } catch (Exception | LinkageError failure) {
@@ -72,7 +80,25 @@ public final class StudioMcpServer implements AutoCloseable {
         }
     }
 
-    private void listen(String token, int port) throws Exception {
+    private static ImageImportSource importSource(String input, Consumer<String> log) {
+        if (input == null || input.isBlank()) {
+            log.accept("MCP image import disabled. No input directory configured.");
+            return null;
+        }
+        try {
+            var source = new ImageImportSource(java.nio.file.Path.of(input));
+            String project = ProjectConfig.getInstance().projectDirectoryPath;
+            if (project != null && !project.isBlank()) {
+                source.checkProject(java.nio.file.Path.of(project).toRealPath());
+            }
+            return source;
+        } catch (Exception | LinkageError unavailable) {
+            log.accept("MCP image import disabled. Invalid or inaccessible local input directory.");
+            return null;
+        }
+    }
+
+    private void listen(String token, int port, ImageImportSource input) throws Exception {
         var connector = new ServerConnector(jetty, 1, 1);
         connector.setHost("127.0.0.1");
         connector.setPort(port);
@@ -96,7 +122,7 @@ public final class StudioMcpServer implements AutoCloseable {
         // The SDK servlet blocks on each handler. Use the bounded Jetty workers directly.
         spec.immediateExecution(true).serverInfo("pixscape-studio-free", "MCP1")
                 .capabilities(ServerCapabilities.builder().tools(false).build());
-        tools.register(spec);
+        tools.register(spec, input);
         server = spec.build();
         jetty.start();
     }

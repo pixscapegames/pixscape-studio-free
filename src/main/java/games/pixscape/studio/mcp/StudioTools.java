@@ -9,6 +9,8 @@ import games.pixscape.studio.automation.StudioAutomation.Position;
 import games.pixscape.studio.automation.StudioAutomation.Read;
 import games.pixscape.studio.automation.StudioAutomation.Filter;
 import games.pixscape.studio.service.AlignService;
+import games.pixscape.studio.service.asset.ImageImportService;
+import games.pixscape.studio.service.asset.ImageImportSource;
 import games.pixscape.studio.service.ClipboardService;
 import games.pixscape.studio.service.property.EntityPropertyService;
 import games.pixscape.studio.service.property.LayerPropertyService;
@@ -37,6 +39,8 @@ final class StudioTools {
             "entityRef", REF, "before", nullable(POSITION), "position", POSITION, "changed", BOOL,
             "revision", INTEGER, "undoToken", nullable(REF)), "before", "undoToken");
 
+    // One bounded decode/staging job per endpoint. Studio never waits for a worker.
+    private final java.util.concurrent.atomic.AtomicBoolean importing = new java.util.concurrent.atomic.AtomicBoolean();
     private final StudioQueue queue;
     final ViewportCapture capture = new ViewportCapture(Duration.ofSeconds(5));
     private final Supplier<StudioAutomation> factory;
@@ -48,7 +52,10 @@ final class StudioTools {
         this.factory = factory;
     }
 
-    void register(McpServer.StreamableSyncSpecification server) {
+    void register(McpServer.StreamableSyncSpecification server, ImageImportSource input) {
+        if (input != null) {
+            registerImports(server, input);
+        }
         var pagination = Map.of("offset", Map.of("type", "integer", "minimum", 0, "maximum", Integer.MAX_VALUE),
                 "limit", Map.of("type", "integer", "minimum", 1, "maximum", 100, "default", 50));
         var layer = object(Map.of("layerRef", REF, "type", STRING, "locked", BOOL));
@@ -530,19 +537,79 @@ final class StudioTools {
         return new Read((String) args.get("sceneRef"), args.containsKey("expectedRevision") ? revision(args) : null);
     }
 
+    private StudioAutomation session(String id) {
+        var studio = sessions.computeIfAbsent(id, key -> factory.get());
+        if (sessions.size() > 16) {
+            sessions.pollFirstEntry();
+        }
+        return studio;
+    }
+
+    private void registerImports(McpServer.StreamableSyncSpecification server, ImageImportSource input) {
+        var name = Map.of("type", "string", "minLength", 1, "maxLength", 120);
+        var image = Map.of("assetType", Map.of("type", "string", "enum", List.of("IMAGE")),
+                "name", name, "width", INTEGER, "height", INTEGER);
+        var preview = Tool.builder("preview_image_import", object(Map.of("sceneRef", REF, "sourceFile",
+                        Map.of("type", "string", "minLength", 1, "maxLength", 125), "name", name), "name"))
+                .annotations(READ)
+                .description("Check one PNG or JPEG filename in the configured input directory. Optional simple name without extension. No project write. The session token expires in two minutes.")
+                .outputSchema(object(merge(image, Map.of("importToken", REF, "format", STRING, "bytes", INTEGER))))
+                .build();
+        var publish = Tool.builder("import_image_asset", object(Map.of("sceneRef", REF, "importToken", REF)))
+                .annotations(ToolAnnotations.builder().readOnlyHint(false).destructiveHint(false)
+                        .idempotentHint(false).openWorldHint(false).build())
+                .description("Add the previewed image permanently to the project. Ctrl+Z only undoes later placement. The token is not user consent. Never retry an uncertain result. Read the catalog again.")
+                .outputSchema(object(merge(image, Map.of("assetRef", REF, "imported", BOOL)))).build();
+        server.toolCall(preview, (exchange, request) -> importImage(input, exchange.sessionId(), request.arguments(), false));
+        server.toolCall(publish, (exchange, request) -> importImage(input, exchange.sessionId(), request.arguments(), true));
+    }
+
+    private CallToolResult importImage(ImageImportSource input, String id, Map<String, Object> args, boolean publish) {
+        if (!importing.compareAndSet(false, true)) {
+            return error(new Failure("BUSY"));
+        }
+        try {
+            String scene = (String) args.get("sceneRef");
+            String token = publish ? (String) args.get("importToken") : null;
+            var request = (StudioAutomation.ImportRequest) queue.call(() -> session(id).beginImport(scene, token));
+            Object result;
+            if (publish) {
+                try (var staged = ImageImportService.stage(input, request.snapshot(), request.approval())) {
+                    result = queue.call(() -> session(id).publishImport(scene, request, staged));
+                }
+            } else {
+                var approval = ImageImportService.preview(input, request.snapshot(),
+                        (String) args.get("sourceFile"), (String) args.get("name"));
+                result = queue.call(() -> session(id).approveImport(scene, request, approval));
+            }
+            return CallToolResult.builder().structuredContent(result).build();
+        } catch (ImageImportSource.Rejected refused) {
+            return importFailure(refused.getMessage());
+        } catch (Failure failed) {
+            return importFailure(failed.getMessage());
+        } catch (java.io.IOException | RuntimeException unavailable) {
+            return importFailure("IMPORT_FAILED");
+        } finally {
+            importing.set(false);
+        }
+    }
+
+    private static CallToolResult importFailure(String code) {
+        if ("OUTCOME_UNKNOWN".equals(code)) {
+            String reason = "Read the project catalog again. Do not retry the import automatically.";
+            return CallToolResult.builder().isError(true).addTextContent(code + ". " + reason)
+                    .structuredContent(Map.of("code", code, "reason", reason)).build();
+        }
+        return error(new Failure(code));
+    }
+
     private void register(McpServer.StreamableSyncSpecification server, Tool tool,
                           BiFunction<StudioAutomation, Map<String, Object>, Object> handler) {
         server.toolCall(tool, (exchange, request) -> {
             String id = exchange.sessionId();
             Map<String, Object> args = request.arguments() == null ? Map.of() : Map.copyOf(request.arguments());
             try {
-                Object result = queue.call(() -> {
-                    var studio = sessions.computeIfAbsent(id, key -> factory.get());
-                    if (sessions.size() > 16) {
-                        sessions.pollFirstEntry();
-                    }
-                    return handler.apply(studio, args);
-                });
+                Object result = queue.call(() -> handler.apply(session(id), args));
                 return CallToolResult.builder().structuredContent(result).build();
             } catch (Failure failure) {
                 return error(failure);

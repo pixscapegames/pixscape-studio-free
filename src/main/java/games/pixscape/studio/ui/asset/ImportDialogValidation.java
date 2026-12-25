@@ -8,7 +8,7 @@ import games.pixscape.studio.service.asset.TilesetSliceLayout;
 
 final class ImportDialogValidation {
 
-    static final int MAX_IMAGE_SIZE = 2048;
+    static final int MAX_IMAGE_SIZE = games.pixscape.studio.io.StudioFs.MAX_IMAGE_SIZE;
     static final int MAX_TILESET_OFFSET = 4096;
 
     private ImportDialogValidation() {

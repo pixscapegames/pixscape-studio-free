@@ -112,8 +112,15 @@ public class SceneServiceAtlasRepackFlowContractTest {
                 "public void importAssets(Array<ImportDialog.ImportItem> items)"
         );
 
-        assertTrue(importBody.contains("assetMetaDatabase.save("));
-        assertTrue(importBody.contains("refreshAssetsPanel();"));
+        int save = importBody.indexOf("assetMetaDatabase.save(");
+        assertTrue(save >= 0);
+        assertTrue(importBody.indexOf("refreshImportedAssets(pendingCatalog);") > save);
+        String refresh = methodBody(source, "public void refreshImportedAssets(boolean publishCatalog)");
+        int publish = refresh.indexOf("canvas.publishAssetMetaDatabase(assetMetaDatabase);");
+        int panel = refresh.indexOf("refreshAssetsPanel();");
+        assertTrue(publish >= 0);
+        assertTrue(panel > publish);
+        assertTrue(refresh.indexOf("app.getHudEditorSession().refreshAssetOptions();") > panel);
     }
 
     @Test

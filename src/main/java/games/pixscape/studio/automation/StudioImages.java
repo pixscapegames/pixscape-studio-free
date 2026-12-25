@@ -90,6 +90,12 @@ final class StudioImages {
         return ref;
     }
 
+    String publishedImage(int id) {
+        var source = candidate(scenes.getAssetMeta(id));
+        StudioAutomation.require(source != null && source.type == AssetType.IMAGE, "OUTCOME_UNKNOWN");
+        return issue(source);
+    }
+
     void describe(int assetId, Map<String, Object> out) {
         var meta = scenes == null ? null : scenes.getAssetMeta(assetId);
         if (meta != null && meta.isUserVisible()) {

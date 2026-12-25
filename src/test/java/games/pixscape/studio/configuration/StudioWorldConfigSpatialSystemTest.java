@@ -106,9 +106,14 @@ public class StudioWorldConfigSpatialSystemTest {
     @Test
     public void assetImportsRefreshStudioTilesetProfileRegistryFromLiveDatabase() throws Exception {
         String source = read("src/main/java/games/pixscape/studio/service/SceneService.java");
-        assertPublishesSavedMetadata(
-                methodBody(source, "public void importAssets("),
-                "assetMetaDatabase.save(ctx.projectDir.child(StudioFs.FILE_ASSETS_JSON));");
+        String imports = methodBody(source, "public void importAssets(");
+        int save = imports.indexOf("assetMetaDatabase.save(ctx.projectDir.child(StudioFs.FILE_ASSETS_JSON));");
+        assertTrue(save >= 0);
+        assertTrue(imports.indexOf("refreshImportedAssets(pendingCatalog);") > save);
+        String refresh = methodBody(source, "public void refreshImportedAssets(boolean publishCatalog)");
+        assertTrue(methodBody(refresh, "if (publishCatalog)").contains(
+                "canvas.publishAssetMetaDatabase(assetMetaDatabase);"));
+        assertTrue(refresh.indexOf("refreshAssetsPanel();") > refresh.indexOf("canvas.publishAssetMetaDatabase("));
         assertPublishesSavedMetadata(
                 methodBody(source, "private TilesetImportResult applyTilesetImportPlan("),
                 "assetMetaDatabase.save(project.child(StudioFs.FILE_ASSETS_JSON));");

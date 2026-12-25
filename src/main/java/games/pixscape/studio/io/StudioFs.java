@@ -17,6 +17,12 @@ public final class StudioFs {
     public static final String STUDIO_HOME_DIR = System.getProperty("user.home") + "/.pixscape-studio";
     public static final String DEFAULT_USER_PROJECTS_DIR = Paths.get(System.getProperty("user.home"), "Pixscape Projects").toString();
 
+    public static final int MAX_IMAGE_SIZE = 2048;
+
+    public static String importedImageFileName(String base, int assetId, String extension) {
+        return base + "__a" + assetId + "." + extension;
+    }
+
     public static final String FILE_ASSETS_JSON = "assets.json";
 
     public static final String DIR_INPUT = "input";

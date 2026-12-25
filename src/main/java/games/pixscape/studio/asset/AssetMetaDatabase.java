@@ -539,13 +539,17 @@ public final class AssetMetaDatabase implements Json.Serializable {
     public void save(FileHandle file) {
         if (file == null) throw new IllegalArgumentException("file is null");
 
+        synchronized (AssetMetaDatabase.class) {
+            byte[] bytes = storageBytes();
+            StudioIO.writeAtomic(file, out -> out.write(bytes));
+        }
+    }
+
+    public byte[] storageBytes() {
         version = CURRENT_VERSION;
         normalizeAssetDefaults();
         verifyInternalState();
-
-        String text = buildJson().prettyPrint(this);
-        byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
-        StudioIO.writeAtomic(file, out -> out.write(bytes));
+        return buildJson().prettyPrint(this).getBytes(StandardCharsets.UTF_8);
     }
 
     @Override
