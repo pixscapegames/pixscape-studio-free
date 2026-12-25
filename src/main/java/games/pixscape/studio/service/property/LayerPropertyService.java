@@ -304,6 +304,39 @@ public final class LayerPropertyService {
         }
 
         @Override
+        public boolean repair(boolean applied) {
+            if (matches(applied)) {
+                return true;
+            }
+            if (!matches(!applied)) {
+                return false;
+            }
+            // Only reverse values owned by this edit. Do not call failed observers or layer setters.
+            int entity = resolve(id);
+            var value = applied ? after : before;
+            var meta = world.getMapper(LayerMetaComponent.class).get(entity);
+            if (!Objects.equals(before.name, after.name)) {
+                meta.name = value.name;
+            }
+            if (!Objects.equals(before.description, after.description)) {
+                meta.description = value.description;
+            }
+            if (before.locked != after.locked) {
+                meta.locked = value.locked;
+            }
+            if (before.visible != after.visible) {
+                var visibility = world.getMapper(VisibilityComponent.class);
+                if (!applied && !hadVisibility) {
+                    visibility.remove(entity);
+                } else {
+                    visibility.create(entity).visible = value.visible;
+                }
+            }
+            restoreParallax(entity, value);
+            return true;
+        }
+
+        @Override
         public void redo() {
             write(after);
         }
@@ -319,9 +352,6 @@ public final class LayerPropertyService {
             boolean name = !Objects.equals(before.name, after.name);
             boolean description = !Objects.equals(before.description, after.description);
             boolean visibility = before.visible != after.visible;
-            boolean parallax = before.parallax != after.parallax
-                    || Float.compare(before.factorX, after.factorX) != 0
-                    || Float.compare(before.factorY, after.factorY) != 0;
             if (name) {
                 meta.name = value.name;
                 EventFlow.i().publish(new EventFlow.LayerNameChanged(entity, value.name, 0));
@@ -339,6 +369,17 @@ public final class LayerPropertyService {
             if (before.locked != after.locked) {
                 layers.setLayerLocked(entity, value.locked);
             }
+            boolean parallax = restoreParallax(entity, value);
+            if (name || description || visibility || parallax) {
+                EventFlow.i().publish(new EventFlow.LayerPropertiesChanged(
+                        layers, entity, name, description, visibility, parallax));
+            }
+        }
+
+        private boolean restoreParallax(int entity, State value) {
+            boolean parallax = before.parallax != after.parallax
+                    || Float.compare(before.factorX, after.factorX) != 0
+                    || Float.compare(before.factorY, after.factorY) != 0;
             if (parallax) {
                 var mapper = world.getMapper(LayerParallaxComponent.class);
                 if (value.parallax) {
@@ -349,10 +390,7 @@ public final class LayerPropertyService {
                     mapper.remove(entity);
                 }
             }
-            if (name || description || visibility || parallax) {
-                EventFlow.i().publish(new EventFlow.LayerPropertiesChanged(
-                        layers, entity, name, description, visibility, parallax));
-            }
+            return parallax;
         }
     }
 }

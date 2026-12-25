@@ -10,6 +10,7 @@ import games.pixscape.studio.document.SceneEditorDocument;
 import games.pixscape.studio.history.commands.AtomicCommand;
 import games.pixscape.studio.history.commands.Command;
 import games.pixscape.studio.history.commands.ItemMovePreparation;
+import games.pixscape.studio.history.commands.MoveItemsCommand;
 import games.pixscape.studio.scene.SceneEditorContext;
 import games.pixscape.studio.service.entitygraph.DuplicationLimits;
 import games.pixscape.studio.service.property.EntityPropertyService.Projection;
@@ -208,7 +209,8 @@ public final class BatchOrder {
         private final Projection pose;
         private final List<Group> before;
         private final List<Group> after;
-        private Command command;
+        private MoveItemsCommand command;
+        private long history;
 
         Move(SceneEditorDocument document, int operation, IntSupplier subject, Projection pose,
              List<Group> before, List<Group> after) {
@@ -242,9 +244,24 @@ public final class BatchOrder {
                 if (!result.accepted() || !predicted(result.move())) {
                     throw new IllegalStateException("Native transfer differs from the projected order.");
                 }
+                var context = document.context();
+                int id = context.identityRegistry().findByStableId(subject.getAsInt());
+                history = context.historyManager().historyIds().historyIdOfEntity(id);
                 command = result.move().command();
             }
             return command;
+        }
+
+        @Override
+        public boolean repair(boolean applied) {
+            var context = document.context();
+            int id = context.identityRegistry().findByStableId(subject.getAsInt());
+            var ids = context.historyManager().historyIds();
+            if (command == null || id < 0 || ids.historyIdOfEntity(id) != history
+                    || history > 0 && ids.entityOfHistoryId(history) != id) {
+                return false;
+            }
+            return command.restoreTransfer(applied);
         }
 
         private boolean predicted(ItemMovePreparation.Prepared move) {

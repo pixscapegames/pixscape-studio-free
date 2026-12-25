@@ -368,6 +368,11 @@ public final class LayerProjection {
         }
 
         @Override
+        public boolean repair(boolean applied) {
+            return edit != null && entry.identity.resolve(context) >= 0 && edit.repair(applied);
+        }
+
+        @Override
         public Command command() {
             if (command == null) {
                 if (from < 0) {

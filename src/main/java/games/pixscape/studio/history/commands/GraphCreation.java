@@ -3,6 +3,7 @@ package games.pixscape.studio.history.commands;
 import com.badlogic.gdx.utils.IntSet;
 import games.pixscape.runtime.component.AnimationComponent;
 import games.pixscape.runtime.component.AssetRefComponent;
+import games.pixscape.runtime.component.PixscapeIdentityComponent;
 import games.pixscape.runtime.service.IdentityRegistry;
 import games.pixscape.studio.event.Notifications;
 import games.pixscape.studio.scene.SceneEditorContext;
@@ -17,6 +18,7 @@ import java.util.function.Supplier;
 /** Native graph creators as individual steps of the caller's transaction. */
 public final class GraphCreation implements AtomicCommand.Completion {
     private final SceneEditorContext context;
+    private final long generation;
     private final int operation;
     private final List<Node> nodes;
     private Supplier<PreparedCreation> prepare;
@@ -26,6 +28,7 @@ public final class GraphCreation implements AtomicCommand.Completion {
     public GraphCreation(SceneEditorContext context, int operation, int count,
                          Supplier<PreparedCreation> prepare, Consumer<EntityGraphInstantiationResult> bind) {
         this.context = context;
+        generation = context.generation();
         this.operation = operation;
         this.prepare = prepare;
         this.bind = bind;
@@ -59,6 +62,9 @@ public final class GraphCreation implements AtomicCommand.Completion {
         var removed = new IntSet();
         for (var node : nodes) {
             if (node.detached >= 0) {
+                if (!node.ownsDetached()) {
+                    throw new IllegalStateException("Detached creation no longer belongs to this graph");
+                }
                 removed.add(node.detached);
                 context.world().delete(node.detached);
                 node.detached = -1;
@@ -164,19 +170,61 @@ public final class GraphCreation implements AtomicCommand.Completion {
                     && context.historyManager().historyIds().historyIdOfEntity(id) == history;
         }
 
-        public void redo() {
+        private boolean ownsDetached() {
+            if (context.generation() != generation || detached < 0 || detached != creator.getCreatedEntityId()
+                    || !context.world().getEntityManager().isActive(detached)) {
+                return false;
+            }
+            var identity = context.world().getMapper(PixscapeIdentityComponent.class).getSafe(detached, null);
             var ids = context.historyManager().historyIds();
+            return identity != null && identity.stableId == stable && history > 0
+                    && context.identityRegistry().findByStableId(stable) < 0
+                    && ids.entityOfHistoryId(history) < 0 && ids.historyIdOfEntity(detached) < 0;
+        }
+
+        @Override
+        public boolean repair(boolean applied) {
+            // Keep the actual instance, including any links. Never invoke the initializer or bind callback.
+            if (context.generation() != generation || creator == null || stable <= 0 || history <= 0) {
+                return false;
+            }
             if (detached >= 0) {
-                ids.bind(detached, history);
-                context.identityRegistry().indexEntityImmediately(detached);
-                detached = -1;
+                if (!ownsDetached()) {
+                    return false;
+                }
+                if (applied) {
+                    attach();
+                }
+            } else {
+                if (!matches(true) || creator.getCreatedEntityId() != creator.liveBinding()) {
+                    return false;
+                }
+                if (!applied) {
+                    detach();
+                }
+            }
+            return true;
+        }
+
+        private void attach() {
+            context.historyManager().historyIds().bind(detached, history);
+            context.identityRegistry().indexEntityImmediately(detached);
+            detached = -1;
+        }
+
+        public void redo() {
+            if (detached >= 0) {
+                if (!ownsDetached()) {
+                    throw new IllegalStateException("Lost detached graph binding");
+                }
+                attach();
                 return;
             }
             creator.redo();
             if (stable < 0) {
                 int id = creator.liveBinding();
                 stable = context.identityRegistry().getStableId(id);
-                history = ids.historyIdOfEntity(id);
+                history = context.historyManager().historyIds().historyIdOfEntity(id);
             }
             if (ordinal == nodes.size() - 1) {
                 // All endpoints now exist. Native joint remaps only write to these fresh nodes.
@@ -186,6 +234,10 @@ public final class GraphCreation implements AtomicCommand.Completion {
         }
 
         public void undo() {
+            detach();
+        }
+
+        private void detach() {
             detached = creator.liveBinding();
             IdentityRegistry.unindexEntityImmediately(context.world(), detached);
             context.historyManager().historyIds().unbindEntity(detached);

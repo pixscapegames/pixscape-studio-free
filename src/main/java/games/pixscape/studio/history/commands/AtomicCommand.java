@@ -15,6 +15,11 @@ public final class AtomicCommand implements Command, OutcomeAwareCommand {
         int index();
         boolean matches(boolean after);
         Command command();
+
+        /** Prove or restore the local pre-attempt state while its resources are still owned. */
+        default boolean repair(boolean applied) {
+            return false;
+        }
     }
 
     /** Settle native resources before running any fallible presentation callbacks. */
@@ -151,9 +156,18 @@ public final class AtomicCommand implements Command, OutcomeAwareCommand {
                             }
                         }
                     } catch (Throwable recovery) {
-                        recoveryFailed = true;
-                        problem.addSuppressed(new IllegalStateException(
-                                "Compensation failed at operation " + previous.index(), recovery));
+                        var diagnostic = new IllegalStateException(
+                                "Compensation failed at operation " + previous.index(), recovery);
+                        problem.addSuppressed(diagnostic);
+                        try {
+                            // Check here, before earlier steps supersede this step's input.
+                            if (recovery instanceof Error || !previous.repair(undo) || !previous.matches(undo)) {
+                                recoveryFailed = true;
+                            }
+                        } catch (Throwable repair) {
+                            diagnostic.addSuppressed(repair);
+                            recoveryFailed = true;
+                        }
                     }
                 }
                 try {

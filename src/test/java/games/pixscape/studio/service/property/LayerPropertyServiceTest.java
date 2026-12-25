@@ -8,6 +8,7 @@ import games.pixscape.runtime.component.VisibilityComponent;
 import games.pixscape.studio.configuration.SceneMeta;
 import games.pixscape.studio.event.EventFlow;
 import games.pixscape.studio.history.HistoryManager;
+import games.pixscape.studio.history.commands.AtomicCommand;
 import games.pixscape.studio.history.commands.ChangeLayerOrderCommand;
 import games.pixscape.studio.history.commands.DeleteLayerCommand;
 import games.pixscape.studio.scene.SceneEditorContext;
@@ -71,6 +72,77 @@ public class LayerPropertyServiceTest {
         assertEquals(revision, history.getMutationRevision());
         assertEquals(cursor, history.getCursor());
         assertEquals(cursor != 0, context.isDirty());
+    }
+
+    @Test
+    public void interruptedLockRestoresSavedStateAndKeepsRedo() {
+        assertEquals(APPLIED, service.apply(vegetation, Patch.visibility(true)));
+        history.undo();
+        var before = states();
+        var plan = interruptBinding(Patch.lock(true), false);
+        assertEquals(REJECTED, plan.execute());
+        assertRepaired(plan);
+        assertEquals(before, states());
+        world.process();
+        assertEquals(before, states());
+        position(2, 0);
+        history.redo();
+        assertTrue(service.read(vegetation).visible());
+        history.undo();
+        position(4, 0);
+    }
+
+    @Test
+    public void interruptedVisibilityRestoresAbsentComponent() {
+        world.getMapper(VisibilityComponent.class).remove(middle);
+        world.process();
+        var plan = interruptBinding(Patch.visibility(true), false);
+        assertEquals(REJECTED, plan.execute());
+        assertRepaired(plan);
+        assertFalse(world.getMapper(VisibilityComponent.class).has(middle));
+        world.process();
+        assertFalse(world.getMapper(VisibilityComponent.class).has(middle));
+        position(0, 0);
+    }
+
+    @Test
+    public void lostGenerationDuringRepairProtectsBothDirections() {
+        service.apply(vegetation, Patch.lock(true));
+        service.apply(vegetation, Patch.visibility(true));
+        history.undo();
+        var plan = interruptBinding(Patch.lock(false), true);
+        var failure = assertThrows(AtomicCommand.Failure.class, plan::execute);
+        assertTrue(failure.recoveryFailed);
+        assertFalse(service.read(vegetation).locked());
+        assertFalse(history.canUndo());
+        assertFalse(history.canRedo());
+        history.undo();
+        history.redo();
+        position(3, 1);
+        assertEquals(1, history.getRecoveryFailures());
+    }
+
+    private LayerPropertyService.Preparation interruptBinding(Patch patch, boolean replaceScene) {
+        // Fail the real generation supplier during postcondition and inverse preflight.
+        int[] reads = {-1};
+        var subject = new LayerPropertyService(layers, history, () -> true, () -> {
+            int read = reads[0] < 0 ? 0 : ++reads[0];
+            if (read == 2 || read == 3) {
+                throw new IllegalStateException("Generation read " + read);
+            }
+            return replaceScene && read > 3 ? 2 : 1;
+        }, () -> 1);
+        var plan = subject.prepare(subject.target(middle), patch);
+        reads[0] = 0;
+        return plan;
+    }
+
+    private void assertRepaired(LayerPropertyService.Preparation plan) {
+        var failure = plan.command().failure();
+        assertFalse(failure.recoveryFailed);
+        assertEquals("Generation read 2", failure.getCause().getMessage());
+        assertEquals("Generation read 3", failure.getCause().getSuppressed()[0].getCause().getMessage());
+        assertEquals(0, history.getRecoveryFailures());
     }
 
     @Test

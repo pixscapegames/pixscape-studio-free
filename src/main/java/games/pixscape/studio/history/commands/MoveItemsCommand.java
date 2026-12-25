@@ -107,6 +107,39 @@ public final class MoveItemsCommand implements Command, OutcomeAwareCommand {
         return CommandOutcome.APPLIED;
     }
 
+    /** Only batch root transfers have this narrower recovery path. No reparenting or pose writes. */
+    public boolean restoreTransfer(boolean applied) {
+        if (move.validate(applied)) {
+            return true;
+        }
+        if (!move.validate(!applied)) {
+            return false;
+        }
+        for (var change : move.changes) {
+            var from = change.before();
+            var to = change.after();
+            if (from.parentStableId() != 0 || to.parentStableId() != 0
+                    || !from.pose().equals(to.pose()) || from.composition() != to.composition()) {
+                return false;
+            }
+        }
+        var registry = move.owner.context().identityRegistry();
+        var indexes = move.world.getMapper(EntityIndexComponent.class);
+        var dirty = move.world.getSystem(DirtyTrackerSystem.class);
+        for (var change : move.changes) {
+            var target = applied ? change.after() : change.before();
+            int id = registry.findByStableId(target.stableId());
+            var index = indexes.get(id);
+            index.layerIndex = target.storedLayer();
+            index.zIndex = target.z();
+            if (dirty != null) {
+                dirty.layer(id);
+                dirty.order(id);
+            }
+        }
+        return move.validate(applied);
+    }
+
     private void writeChanges(boolean undo) {
         var world = move.world;
         var ids = move.owner.context().identityRegistry();

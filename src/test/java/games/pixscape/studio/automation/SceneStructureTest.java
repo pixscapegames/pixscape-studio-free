@@ -1296,6 +1296,163 @@ public class SceneStructureTest {
     }
 
     @Test
+    public void failedDetachCompensationKeepsTheSelectedIncarnation() throws Exception {
+        studio.duplicate(scene, ref, 0, offset);
+        world.process();
+        int copy = at(0, 576);
+        context.selectionService().selectOnly(copy);
+        var ids = history.historyIds();
+        long binding = ids.historyIdOfEntity(copy);
+        int stable = context.identityRegistry().getStableId(copy);
+        interruptHead(0, true, false);
+        assertEquals(copy, ids.entityOfHistoryId(binding));
+        world.process();
+        assertEquals(copy, context.identityRegistry().findByStableId(stable));
+        assertEquals(copy, context.selectionService().getFirstSelectedEntityId());
+        history.undo();
+        world.process();
+        assertEquals(-1, context.identityRegistry().findByStableId(stable));
+        history.redo();
+        world.process();
+        assertEquals(at(0, 576), ids.entityOfHistoryId(binding));
+    }
+
+    @Test
+    public void interruptedCollectiveRedoRetiresOnlyItsOwnCreation() throws Exception {
+        studio.duplicateEntities(scene, List.of(ref), 0, offset);
+        world.process();
+        int stable = context.identityRegistry().getStableId(at(0, 576));
+        interruptHead(0, false, false);
+        assertEquals(-1, context.identityRegistry().findByStableId(stable));
+        world.process();
+        assertEquals(-1, context.identityRegistry().findByStableId(stable));
+        assertEquals(oak, at(0, 352));
+        assertTrue(history.canRedo());
+        history.redo();
+        world.process();
+        assertEquals(at(0, 576), context.identityRegistry().findByStableId(stable));
+    }
+
+    @Test
+    public void transferRepairPrecedesRelockingAndPreservesManagedOrder() throws Exception {
+        batch(false, grove());
+        world.process();
+        int copy = at(1, 576);
+        int z = world.getMapper(EntityIndexComponent.class).get(copy).zIndex;
+        interruptHead(3, true, false);
+        assertEquals(copy, at(1, 576));
+        world.process();
+        assertEquals(z, world.getMapper(EntityIndexComponent.class).get(copy).zIndex);
+        assertEquals(copy, at(1, 576));
+        assertTrue(context.layerProperties().read(context.layerProperties().target(context.layerService().getLayerEntity(1))).locked());
+        history.undo();
+        assertEquals(2, context.layerService().count());
+        world.process();
+        history.redo();
+        world.process();
+        assertEquals(1, history.getCursor());
+        at(1, 576);
+    }
+
+    @Test
+    public void alreadyReattachedGraphDoesNotRunAnotherInverse() throws Exception {
+        studio.duplicate(scene, ref, 0, offset);
+        world.process();
+        int copy = at(0, 576);
+        interruptHead(0, true, true);
+        world.process();
+        assertEquals(copy, at(0, 576));
+        history.undo();
+        assertEquals(0, history.getCursor());
+    }
+
+    @Test
+    public void lockUndoCanRepairBeforeReversingEarlierWrites() throws Exception {
+        batch(false, List.of(lock(decor, true)));
+        interruptHead(0, true, false);
+        world.process();
+        int layer = context.layerService().getLayerEntity(1);
+        assertTrue(context.layerProperties().read(context.layerProperties().target(layer)).locked());
+        history.undo();
+        assertFalse(context.layerProperties().read(context.layerProperties().target(layer)).locked());
+    }
+
+    // Decorate a real prepared operation in a private command. Leave the actual history head untouched.
+    @SuppressWarnings("unchecked")
+    private void interruptHead(int operation, boolean undo, boolean late) throws Exception {
+        var head = (AtomicCommand) history.undoHead();
+        var children = AtomicCommand.class.getDeclaredField("steps");
+        var completion = AtomicCommand.class.getDeclaredField("completion");
+        children.setAccessible(true);
+        completion.setAccessible(true);
+        var steps = new java.util.ArrayList<>((List<AtomicCommand.Step>) children.get(head));
+        var step = steps.stream().filter(s -> s.index() == operation).findFirst().orElseThrow();
+        if (!undo) {
+            history.undo();
+            world.process();
+        }
+        int[] calls = {0};
+        steps.set(steps.indexOf(step), new AtomicCommand.Step() {
+            public int index() {
+                return operation;
+            }
+
+            public boolean matches(boolean after) {
+                return step.matches(after);
+            }
+
+            public boolean repair(boolean applied) {
+                return step.repair(applied);
+            }
+
+            public Command command() {
+                return new Command() {
+                    public String label() {
+                        return "Interrupted";
+                    }
+
+                    public void redo() {
+                        interrupt(false);
+                    }
+
+                    public void undo() {
+                        interrupt(true);
+                    }
+
+                    private void interrupt(boolean reverse) {
+                        calls[0]++;
+                        if (reverse == undo || late) {
+                            if (reverse) {
+                                step.command().undo();
+                            } else {
+                                step.command().redo();
+                            }
+                        }
+                        throw new IllegalStateException(reverse == undo ? "write" : "inverse");
+                    }
+                };
+            }
+        });
+        var test = new AtomicCommand("Interrupted", steps, (AtomicCommand.Completion) completion.get(head));
+        long revision = history.getMutationRevision();
+        var failure = assertThrows(AtomicCommand.Failure.class, () -> {
+            if (undo) {
+                test.undo();
+            } else {
+                test.redo();
+            }
+        });
+        assertEquals(2, calls[0]);
+        assertEquals("write", failure.getCause().getMessage());
+        assertEquals("inverse", failure.getCause().getSuppressed()[0].getCause().getMessage());
+        assertFalse(failure.recoveryFailed);
+        assertEquals(revision, history.getMutationRevision());
+        if (undo) {
+            assertSame(head, history.undoHead());
+        }
+    }
+
+    @Test
     public void groveUsesOneTokenAndSurvivesOneHundredHistoryCycles() {
         int initial = context.sceneMeta().nextEntityStableId;
         var dry = batch(true, grove());
