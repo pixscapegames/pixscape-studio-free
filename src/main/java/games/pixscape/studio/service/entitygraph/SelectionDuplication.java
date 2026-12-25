@@ -185,8 +185,14 @@ public final class SelectionDuplication {
             }
         });
         var command = new AtomicCommand(roots.size == 1 ? "Duplicate entity" : "Duplicate selection",
-                creation.steps(), (committed, undo, first) -> creation.finish(committed, undo));
-        history.execute(command);
+                creation.steps(), creation);
+        try {
+            history.execute(command);
+        } finally {
+            if (history.undoHead() == command) {
+                history.onRedoDiscard(creation::expireCopies);
+            }
+        }
         if (command.failure() != null) {
             throw command.failure();
         }

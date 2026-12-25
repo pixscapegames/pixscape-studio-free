@@ -1,5 +1,7 @@
 package games.pixscape.studio.history.commands;
 
+import games.pixscape.studio.event.Notifications;
+
 import java.util.ArrayList;
 import java.util.List;
 
@@ -54,35 +56,50 @@ public final class CompositeCommand implements Command, PreExecutionNoopCommand 
 
     @Override
     public void redo() {
-        int completed = 0;
-        try {
-            for (; completed < commands.size(); completed++) {
-                commands.get(completed).redo();
-            }
-        } catch (Throwable executionFailure) {
-            IllegalStateException failure = new IllegalStateException(
-                    "Composite command '" + label()
-                            + "' failed while executing child " + completed
-                            + "; completed children were rolled back.",
-                    executionFailure);
-            for (int i = completed - 1; i >= 0; i--) {
-                try {
-                    commands.get(i).undo();
-                } catch (Throwable rollbackFailure) {
-                    failure.addSuppressed(new IllegalStateException(
-                            "Rollback failed for child " + i
-                                    + " ('" + safeLabel(commands.get(i)) + "').",
-                            rollbackFailure));
-                }
-            }
-            throw failure;
-        }
+        apply(commands, false);
     }
 
     @Override
     public void undo() {
-        for (int i = commands.size() - 1; i >= 0; i--) {
-            commands.get(i).undo();
+        apply(commands.reversed(), true);
+    }
+
+    private void apply(List<Command> order, boolean undo) {
+        var publications = new Notifications();
+        for (int i = 0; i < order.size(); i++) {
+            try {
+                invoke(order.get(i), undo);
+            } catch (Throwable problem) {
+                if (problem instanceof RecoveryStatus status && status.applied()) {
+                    publications.record(problem);
+                    continue;
+                }
+                var failure = new CompositeFailure("Composite command '" + label() + "' failed at child " + i, problem);
+                if (publications.failure() != null) {
+                    failure.addSuppressed(publications.failure());
+                }
+                for (int j = i - 1; j >= 0; j--) {
+                    try {
+                        invoke(order.get(j), !undo);
+                    } catch (Throwable rollback) {
+                        if (!(rollback instanceof RecoveryStatus status && status.applied())) {
+                            failure.incomplete = true;
+                        }
+                        failure.addSuppressed(new IllegalStateException("Rollback failed for child " + j
+                                + " ('" + safeLabel(order.get(j)) + "').", rollback));
+                    }
+                }
+                throw failure;
+            }
+        }
+        publications.check();
+    }
+
+    private static void invoke(Command command, boolean undo) {
+        if (undo) {
+            command.undo();
+        } else {
+            command.redo();
         }
     }
 
@@ -93,5 +110,24 @@ public final class CompositeCommand implements Command, PreExecutionNoopCommand 
         } catch (Throwable ignored) {
             return "unavailable";
         }
+    }
+}
+
+final class CompositeFailure extends IllegalStateException implements RecoveryStatus {
+    boolean incomplete;
+
+    CompositeFailure(String message, Throwable cause) {
+        super(message, cause);
+        incomplete = cause instanceof RecoveryStatus status && status.recoveryFailed();
+    }
+
+    @Override
+    public boolean applied() {
+        return false;
+    }
+
+    @Override
+    public boolean recoveryFailed() {
+        return incomplete;
     }
 }

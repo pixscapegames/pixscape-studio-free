@@ -272,17 +272,27 @@ public final class LayerRemoval {
 
         @Override
         public void finish(boolean committed, boolean undo, boolean first) {
+            if (committed) {
+                return;
+            }
             selectionRebound = false;
-            var selection = context.selectionService();
             restoring = false;
-            if (!committed) {
-                if (!undo && !selected.isEmpty()) {
-                    selectionRebound = selection.rebindRestoredSelection(selected, context.identityRegistry());
-                    if (wasActive && selection.getActivelayerId() != before.layer.resolve(context)) {
-                        selection.setActivelayerId(before.layer.resolve(context));
-                    }
+            var selection = context.selectionService();
+            if (!undo && !selected.isEmpty()) {
+                selectionRebound = selection.rebindRestoredSelection(selected, context.identityRegistry());
+                if (wasActive && selection.getActivelayerId() != before.layer.resolve(context)) {
+                    selection.setActivelayerId(before.layer.resolve(context));
                 }
-            } else if (undo) {
+            }
+            removed.clear();
+            selected.clear();
+        }
+
+        @Override
+        public void settle(boolean undo) {
+            restoring = false;
+            var selection = context.selectionService();
+            if (undo) {
                 if (wasActive && selection.activeLayerRevision() == fallbackRevision) {
                     selection.setActivelayerId(before.layer.resolve(context));
                 }

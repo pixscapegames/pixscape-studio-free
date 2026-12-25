@@ -205,6 +205,173 @@ public class AtomicCommandTest {
         state(1, 3);
     }
 
+    private AtomicCommand edit(String label, Cell cell) {
+        return new AtomicCommand(label, List.of(cell), (ok, undo, first) -> { });
+    }
+
+    @Test
+    public void completePublicationFailureReplacesRedoOnceAndPreservesSavedWitness() {
+        var witness = edit("Witness", a);
+        history.execute(witness);
+        history.markSaved();
+        history.execute(edit("Future", b));
+        var discarded = new ArrayList<String>();
+        history.onRedoDiscard(() -> discarded.add("future"));
+        history.undo();
+        var interrupted = new AtomicCommand("Change", List.of(c), (ok, undo, first) -> {
+            assertTrue(ok);
+            throw new IllegalStateException("presentation");
+        });
+        var failed = assertThrows(AtomicCommand.Failure.class, () -> history.execute(interrupted));
+        assertEquals("presentation", failed.getCause().getMessage());
+        assertEquals(List.of("future"), discarded);
+        for (int i = 0; i < 2; i++) {
+            assertSame(interrupted, history.undoHead());
+            assertEquals(2, history.getCursor());
+            assertEquals(4 + 2 * i, history.getMutationRevision());
+            assertTrue(history.isDirty());
+            assertFalse(history.canRedo());
+            assertThrows(AtomicCommand.Failure.class, history::undo);
+            assertSame(witness, history.undoHead());
+            assertEquals("Change", history.peekRedoLabel());
+            assertEquals(1, history.getCursor());
+            assertEquals(5 + 2 * i, history.getMutationRevision());
+            assertFalse(history.isDirty());
+            assertEquals(0, c.value);
+            assertThrows(AtomicCommand.Failure.class, history::redo);
+            assertEquals(1, c.value);
+            assertEquals(1, a.value);
+            assertEquals(0, b.value);
+        }
+        assertEquals(5, history.getRecoveryFailures());
+        assertEquals(List.of("future"), discarded);
+    }
+
+    @Test
+    public void failedReleaseAndListenerDoNotMaskPublicationOrSplitTheStacks() {
+        var releases = new ArrayList<Integer>();
+        history.execute(edit("First", a));
+        history.onRedoDiscard(() -> {
+            releases.add(1);
+            throw new IllegalStateException("release");
+        });
+        history.execute(edit("Second", b));
+        history.onRedoDiscard(() -> releases.add(2));
+        history.undo();
+        history.undo();
+        history.setListener((u, r, label, next, dirty) -> {
+            assertEquals(1, u);
+            assertEquals(0, r);
+            assertThrows(IllegalStateException.class, history::undo);
+            throw new IllegalStateException("listener");
+        });
+        var change = new AtomicCommand("Change", List.of(c), (ok, undo, first) -> {
+            if (first) {
+                throw new IllegalStateException("primary");
+            }
+        });
+        var failed = assertThrows(AtomicCommand.Failure.class, () -> history.execute(change));
+        assertEquals("primary", failed.getCause().getMessage());
+        assertEquals("release", failed.getSuppressed()[0].getMessage());
+        assertEquals("listener", failed.getSuppressed()[1].getMessage());
+        assertEquals(List.of(1, 2), releases);
+        assertSame(change, history.undoHead());
+        assertFalse(history.canRedo());
+        history.setListener(null);
+        history.undo();
+        assertEquals(0, a.value + b.value + c.value);
+        history.redo();
+        assertEquals(1, c.value);
+        assertEquals(7, history.getMutationRevision());
+        assertEquals(List.of(1, 2), releases);
+    }
+
+    @Test
+    public void partialTransitionIsolatesBothOldDirectionsButAllowsNewHistory() {
+        var witness = edit("Witness", a);
+        history.execute(witness);
+        history.markSaved();
+        history.execute(edit("Future", b));
+        var releases = new ArrayList<String>();
+        history.onRedoDiscard(() -> releases.add("future"));
+        history.undo();
+        c.fault = Fault.PARTIAL;
+        var broken = new AtomicCommand("Broken", List.of(c), (ok, undo, first) -> {
+            assertFalse(ok);
+            throw new IllegalStateException("uncertain cleanup");
+        });
+        assertThrows(AtomicCommand.Failure.class, () -> history.execute(broken));
+        assertTrue(releases.isEmpty());
+        assertTrue(history.isDirty());
+        assertFalse(history.canUndo());
+        assertFalse(history.canRedo());
+        history.undo();
+        history.redo();
+        assertEquals(1, a.value);
+        assertEquals(0, b.value);
+        assertEquals(1, history.getCursor());
+        assertEquals(3, history.getMutationRevision());
+        history.execute(edit("New", c));
+        assertEquals(List.of("future"), releases);
+        history.undo();
+        assertFalse(history.canUndo());
+        assertTrue(history.canRedo());
+        history.redo();
+        assertEquals(1, c.value);
+        history.undo();
+        history.undo();
+        assertEquals(1, history.getCursor());
+        assertEquals(7, history.getMutationRevision());
+        assertTrue(history.isDirty());
+        history.clear();
+        history.execute(edit("After reload", b));
+        history.undo();
+        assertFalse(history.isDirty());
+    }
+
+    @Test
+    public void groupedNavigationFinishesSiblingsWhenOnePublicationFails() {
+        var change = new AtomicCommand("Middle", List.of(b), (ok, undo, first) -> {
+            if (!first) {
+                throw new IllegalStateException("late");
+            }
+        });
+        history.withGroup("Group", () -> {
+            history.execute(edit("First", a));
+            history.execute(change);
+            history.execute(edit("Last", c));
+        });
+        assertThrows(AtomicCommand.Failure.class, history::undo);
+        assertEquals(0, a.value + b.value + c.value);
+        assertEquals(0, history.getCursor());
+        assertEquals("Group", history.peekRedoLabel());
+        assertThrows(AtomicCommand.Failure.class, history::redo);
+        assertEquals(3, a.value + b.value + c.value);
+        assertEquals(1, history.getCursor());
+        assertEquals(5, history.getMutationRevision());
+    }
+
+    @Test
+    public void failedPublicationStillHonoursCapacityAndTheOldestReachableSave() {
+        var limited = new HistoryManager(1);
+        limited.execute(edit("First", a));
+        limited.markSaved();
+        var change = new AtomicCommand("Next", List.of(b), (ok, undo, first) -> {
+            if (first) {
+                throw new IllegalStateException("late");
+            }
+        });
+        assertThrows(AtomicCommand.Failure.class, () -> limited.execute(change));
+        limited.undo();
+        assertFalse(limited.canUndo());
+        assertFalse(limited.isDirty());
+        limited.redo();
+        limited.execute(edit("Last", c));
+        limited.undo();
+        assertTrue(limited.isDirty());
+        assertFalse(limited.canUndo());
+    }
+
     @Test
     public void failedCompensationKeepsBothCausesAndAttemptsOtherInverses() {
         var breakUndo = new AtomicCommand.Step() {

@@ -514,6 +514,64 @@ public class SceneLayersTest {
     }
 
     @Test
+    public void observerFailureKeepsTheLayerPropertyAndItsInverseOnTheRightSide() {
+        var key = setupLayers().get(1);
+        var history = context.historyManager();
+        history.markSaved();
+        history.setListener((u, r, name, next, dirty) -> {
+            throw new IllegalStateException("private observer");
+        });
+        var error = assertThrows(Failure.class, () -> studio.setLayerProperties(scene, 0, key, Patch.lock(true)));
+        assertEquals("OUTCOME_UNKNOWN", error.getMessage());
+        assertEquals(1, history.getCursor());
+        assertTrue(context.layerProperties().read(context.layerProperties().target(layer(1))).locked());
+        assertThrows(IllegalStateException.class, history::undo);
+        assertFalse(history.isDirty());
+        assertTrue(history.canRedo());
+        assertFalse(context.layerProperties().read(context.layerProperties().target(layer(1))).locked());
+        history.setListener(null);
+        history.redo();
+        assertEquals(3, revision());
+        assertTrue(context.layerProperties().read(context.layerProperties().target(layer(1))).locked());
+    }
+
+    @Test
+    public void interruptedRemovalAndRestorationPreserveActivationAndIdentity() {
+        var key = setupLayers().get(1);
+        var ids = context.identityRegistry();
+        var history = context.historyManager();
+        int stable = ids.getStableId(layer(1));
+        long binding = history.historyIds().historyIdOfEntity(layer(1));
+        previewLayer(key);
+        history.setListener((u, r, name, next, dirty) -> {
+            throw new IllegalStateException("private observer");
+        });
+        var error = assertThrows(Failure.class, () -> studio.deleteLayer(scene, key, 0, false, List.of()));
+        assertEquals("OUTCOME_UNKNOWN", error.getMessage());
+        assertEquals(-1, ids.findByStableId(stable));
+        assertEquals(1, history.getCursor());
+        var command = history.undoHead();
+        world.process();
+        assertThrows(IllegalStateException.class, history::undo);
+        world.process();
+        assertTrue(history.canRedo());
+        assertEquals(0, history.getCursor());
+        assertEquals(layer(1), ids.findByStableId(stable));
+        assertEquals(layer(1), history.historyIds().entityOfHistoryId(binding));
+        assertEquals(layer(1), context.selectionService().getActivelayerId());
+        assertThrows(IllegalStateException.class, history::redo);
+        world.process();
+        assertSame(command, history.undoHead());
+        assertEquals(-1, ids.findByStableId(stable));
+        history.setListener(null);
+        history.undo();
+        world.process();
+        assertEquals(4, revision());
+        assertEquals(layer(1), ids.findByStableId(stable));
+        assertFalse(history.isDirty());
+    }
+
+    @Test
     public void manualInterventionsGuardBothPreviewAndUndo() {
         var refs = setupLayers();
         var ref = refs.get(2);

@@ -501,9 +501,6 @@ public final class StudioAutomation {
             String representative = proof.representsLayer()
                     ? layerRefs.issueLayer(context, proof.layers().representative()) : entityRefs.issue(result.representative());
             remember(context.historyManager(), representative, proof);
-            if (proof.layers() == null && !proof.copies().isEmpty()) {
-                trackCreations(context, proof.copies());
-            }
             response.put("undoToken", last.token);
         }
         response.put("studioNanos", System.nanoTime() - start);
@@ -577,9 +574,6 @@ public final class StudioAutomation {
         }
         if (result.proof() != null) {
             remember(history, result.ref(), result.proof());
-            if (!result.proof().copies().isEmpty()) {
-                trackCreations(context, result.proof().affected());
-            }
             response.put("undoToken", last.token);
         }
         return Map.copyOf(response);
@@ -814,6 +808,8 @@ public final class StudioAutomation {
             accepted = undoActive.getAsBoolean();
         } catch (AtomicCommand.Failure failed) {
             throw undoFailure(proof.edit, failed);
+        } catch (IllegalStateException observer) {
+            throw new Failure("OUTCOME_UNKNOWN");
         }
         if (head instanceof AtomicCommand command && command.failure() != null) {
             throw undoFailure(proof.edit, command.failure());

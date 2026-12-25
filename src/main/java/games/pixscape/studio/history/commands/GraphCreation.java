@@ -4,6 +4,7 @@ import com.badlogic.gdx.utils.IntSet;
 import games.pixscape.runtime.component.AnimationComponent;
 import games.pixscape.runtime.component.AssetRefComponent;
 import games.pixscape.runtime.service.IdentityRegistry;
+import games.pixscape.studio.event.Notifications;
 import games.pixscape.studio.scene.SceneEditorContext;
 import games.pixscape.studio.service.entitygraph.EntityGraphInstantiationResult;
 import games.pixscape.studio.service.entitygraph.EntityGraphInstantiationService.PreparedCreation;
@@ -14,7 +15,7 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /** Native graph creators as individual steps of the caller's transaction. */
-public final class GraphCreation {
+public final class GraphCreation implements AtomicCommand.Completion {
     private final SceneEditorContext context;
     private final int operation;
     private final List<Node> nodes;
@@ -47,7 +48,14 @@ public final class GraphCreation {
         return false;
     }
 
-    public void finish(boolean committed, boolean undo) {
+    @Override
+    public void settle(boolean undo) {
+        if (undo) {
+            context.selectionService().reconcileActiveSelection(retireDetached());
+        }
+    }
+
+    private IntSet retireDetached() {
         var removed = new IntSet();
         for (var node : nodes) {
             if (node.detached >= 0) {
@@ -56,23 +64,63 @@ public final class GraphCreation {
                 node.detached = -1;
             }
         }
+        return removed;
+    }
+
+    @Override
+    public void finish(boolean committed, boolean undo, boolean first) {
         if (!committed) {
+            var removed = retireDetached();
+            // An interrupted inverse can leave a creation live or a deletion detached.
+            // Reconcile only those survivors. Never replay a creation or its callback.
+            if (undo && removed.size > 0) {
+                context.selectionService().reconcileActiveSelection(removed);
+                context.queueGraphVisuals();
+            } else if (!undo) {
+                for (var node : nodes) {
+                    if (node.matches(true)) {
+                        context.queueGraphVisuals().add(node.creator.liveBinding());
+                    }
+                }
+            }
             return;
         }
         var visuals = context.queueGraphVisuals();
         if (undo) {
-            context.selectionService().reconcileActiveSelection(removed);
-        } else {
-            for (var node : nodes) {
-                int id = node.creator.liveBinding();
-                if (creation.afterCommit() != null) {
-                    creation.afterCommit().accept(id);
-                } else if (context.world().getMapper(AssetRefComponent.class).has(id)
-                        || context.world().getMapper(AnimationComponent.class).has(id)) {
-                    visuals.add(id);
-                }
+            return;
+        }
+        var notifications = new Notifications();
+        for (var node : nodes) {
+            int id = node.creator.liveBinding();
+            if (creation.afterCommit() != null) {
+                notifications.run(() -> {
+                    int start = visuals.size;
+                    try {
+                        creation.afterCommit().accept(id);
+                    } catch (Throwable failure) {
+                        // A callback can fail before or after enqueueing its own binding.
+                        if (visuals.size == start) {
+                            visuals.add(id);
+                        }
+                        throw failure;
+                    }
+                });
+            } else if (context.world().getMapper(AssetRefComponent.class).has(id)
+                    || context.world().getMapper(AnimationComponent.class).has(id)) {
+                visuals.add(id);
             }
         }
+        notifications.check();
+    }
+
+    public void expireCopies() {
+        var notifications = new Notifications();
+        for (var node : nodes) {
+            if (context.identityRegistry().findByStableId(node.stable) < 0) {
+                notifications.run(() -> context.expireReferences(node.stable));
+            }
+        }
+        notifications.check();
     }
 
     private final class Node implements AtomicCommand.Step, Command {

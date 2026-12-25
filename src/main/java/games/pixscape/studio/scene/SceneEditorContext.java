@@ -7,6 +7,7 @@ import games.pixscape.runtime.service.IdentityRegistry;
 import games.pixscape.studio.document.EditorDocumentType;
 import games.pixscape.studio.configuration.SceneMeta;
 import games.pixscape.studio.event.EventFlow;
+import games.pixscape.studio.event.Notifications;
 import games.pixscape.studio.history.HistoryManager;
 import games.pixscape.studio.service.LayerService;
 import games.pixscape.studio.service.SelectionService;
@@ -47,9 +48,11 @@ public final class SceneEditorContext implements Disposable {
 
     /** Retire a public handle across observers, without changing its native history identity. */
     public void expireReferences(int stable) {
+        var notifications = new Notifications();
         for (var listener : expiryListeners) {
-            listener.accept(stable);
+            notifications.run(() -> listener.accept(stable));
         }
+        notifications.check();
     }
 
     /** Graph creation and removal settle at the next ECS step of this document. */

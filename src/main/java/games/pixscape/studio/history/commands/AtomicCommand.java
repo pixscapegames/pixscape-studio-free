@@ -17,10 +17,15 @@ public final class AtomicCommand implements Command, OutcomeAwareCommand {
         Command command();
     }
 
-    /** Release staged resources and publish derived work only at the transition boundary. */
+    /** Settle native resources before running any fallible presentation callbacks. */
     @FunctionalInterface
     public interface Completion {
+        /** On success only publish derived work. On rejection release staged resources. */
         void finish(boolean committed, boolean undo, boolean first);
+
+        /** All steps have passed. Retire detached entities and settle selection and activation. */
+        default void settle(boolean undo) {
+        }
 
         /** Reproject restored handles only after the failed mutation's events have been discarded. */
         default void afterRejection() {
@@ -31,17 +36,24 @@ public final class AtomicCommand implements Command, OutcomeAwareCommand {
         public final int index;
         public final boolean refused;
         public final boolean recoveryFailed;
+        private final boolean applied;
+
+        @Override
+        public boolean applied() {
+            return applied;
+        }
 
         @Override
         public boolean recoveryFailed() {
             return recoveryFailed;
         }
 
-        private Failure(int index, boolean refused, boolean recoveryFailed, Throwable cause) {
+        private Failure(int index, boolean refused, boolean recoveryFailed, boolean applied, Throwable cause) {
             super("Transaction failed at operation " + index, cause);
             this.index = index;
             this.refused = refused;
             this.recoveryFailed = recoveryFailed;
+            this.applied = applied;
         }
     }
 
@@ -150,17 +162,25 @@ public final class AtomicCommand implements Command, OutcomeAwareCommand {
                     recoveryFailed = true;
                     problem.addSuppressed(new IllegalStateException("Transaction cleanup failed", cleanup));
                 }
-                failure = new Failure(step.index(), refused, recoveryFailed, problem);
+                failure = new Failure(step.index(), refused, recoveryFailed, false, problem);
                 if (failure.recoveryFailed || problem instanceof Error) {
                     throw failure;
                 }
                 return CommandOutcome.REJECTED;
             }
         }
+        // Detachment may now be irreversible. Never run rejection cleanup twice.
+        try {
+            completion.settle(undo);
+        } catch (Throwable incomplete) {
+            failure = new Failure(order.getLast().index(), false, true, false, incomplete);
+            throw failure;
+        }
+        // Every step and its inverse are ready. Later steps may supersede earlier postconditions.
         try {
             completion.finish(true, undo, first);
         } catch (Throwable publication) {
-            failure = new Failure(order.getLast().index(), false, true, publication);
+            failure = new Failure(order.getLast().index(), false, true, true, publication);
             throw failure;
         }
         return CommandOutcome.APPLIED;

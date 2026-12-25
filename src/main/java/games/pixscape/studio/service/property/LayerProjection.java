@@ -4,6 +4,7 @@ import games.pixscape.runtime.component.EntityIndexComponent;
 import games.pixscape.runtime.component.GameObjectMemberComponent;
 import games.pixscape.runtime.component.LayerComponent;
 import games.pixscape.studio.event.EventFlow;
+import games.pixscape.studio.event.Notifications;
 import games.pixscape.studio.history.commands.AtomicCommand;
 import games.pixscape.studio.history.commands.ChangeLayerOrderCommand;
 import games.pixscape.studio.history.commands.Command;
@@ -286,13 +287,6 @@ public final class LayerProjection {
         if (!committed || active == null || !(active.ref instanceof Created)) {
             return;
         }
-        if (undo) {
-            for (var entry : order) {
-                if (entry.ref instanceof Created) {
-                    context.expireReferences(entry.identity.stable);
-                }
-            }
-        }
         var selection = context.selectionService();
         int current = selection.getActivelayerId();
         if (!undo) {
@@ -300,6 +294,14 @@ public final class LayerProjection {
             selection.setActivelayerId(active.identity.resolve(context));
         } else if (layers.indexOfLayerEntity(current) < 0) {
             selection.setActivelayerId(priorActivation == null ? -1 : priorActivation.resolve(context));
+        }
+    }
+
+    void expireCreatedLayers(Notifications notifications) {
+        for (var entry : order) {
+            if (entry.ref instanceof Created) {
+                notifications.run(() -> context.expireReferences(entry.identity.stable));
+            }
         }
     }
 

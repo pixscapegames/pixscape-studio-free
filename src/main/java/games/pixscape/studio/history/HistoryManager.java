@@ -1,6 +1,7 @@
 package games.pixscape.studio.history;
 
 import com.badlogic.gdx.Gdx;
+import games.pixscape.studio.event.Notifications;
 import games.pixscape.studio.history.commands.Command;
 import games.pixscape.studio.history.commands.CommandOutcomeExecution;
 import games.pixscape.studio.history.commands.CompositeCommand;
@@ -114,6 +115,9 @@ public final class HistoryManager {
     private boolean groupHasChanges;
     private long mutationRevision;
     private long recoveryFailures;
+    // Preserve both stacks at an unverified boundary. Later edits can still be undone to it.
+    private int undoFloor;
+    private boolean redoBlocked;
     private final IdentityHashMap<Command, Runnable> redoDiscard = new IdentityHashMap<>();
 
     /** Keep creation handles restorable until this entry actually loses its Redo path. */
@@ -124,26 +128,19 @@ public final class HistoryManager {
         }
     }
 
-    private void discardRedo() {
-        for (Command command : redo) {
-            Runnable release = redoDiscard.remove(command);
+    private void discardRedo(Notifications notifications) {
+        redoBlocked = false;
+        while (!redo.isEmpty()) {
+            Runnable release = redoDiscard.remove(redo.pop());
             if (release != null) {
-                release.run();
+                notifications.run(release);
             }
         }
-        redo.clear();
     }
 
     /** A failed recovery may have changed the model without applying a history entry. */
     public long getRecoveryFailures() {
         return recoveryFailures;
-    }
-
-    private void checkRecovery(Throwable problem) {
-        if (problem instanceof RecoveryStatus failed && failed.recoveryFailed()) {
-            savedCursorValid = false;
-            recoveryFailures++;
-        }
     }
 
     /**
@@ -180,48 +177,43 @@ public final class HistoryManager {
     }
 
     public void clear() {
-        enterOp("clear");
-        try {
-            undo.clear();
-            discardRedo();
-            redoDiscard.clear();
-            capturing = null;
-            groupStack.clear();
-            groupHasChanges = false;
-            cursor = 0;
-            savedCursor = 0;
-            savedCursorValid = true;
-        } finally {
-            exitOp();
-            fireChanged();
-        }
+        reset(false);
     }
 
     public void resetAfterIrreversibleChange() {
-        enterOp("resetAfterIrreversibleChange");
+        reset(true);
+    }
+
+    private void reset(boolean irreversible) {
+        enterOp(irreversible ? "resetAfterIrreversibleChange" : "clear");
         try {
+            var notifications = new Notifications();
             undo.clear();
-            discardRedo();
-            redoDiscard.clear();
             capturing = null;
             groupStack.clear();
             groupHasChanges = false;
-            cursor = 1;
+            undoFloor = 0;
+            cursor = irreversible ? 1 : 0;
             savedCursor = 0;
-            savedCursorValid = false;
-            mutationRevision++;
+            savedCursorValid = !irreversible;
+            if (irreversible) {
+                mutationRevision++;
+            }
+            discardRedo(notifications);
+            redoDiscard.clear();
+            notifyChanged(notifications);
+            notifications.check();
         } finally {
             exitOp();
-            fireChanged();
         }
     }
 
     public boolean canUndo() {
-        return groupHasChanges || !undo.isEmpty();
+        return groupHasChanges || cursor > undoFloor && !undo.isEmpty();
     }
 
     public boolean canRedo() {
-        return !redo.isEmpty();
+        return !redoBlocked && !redo.isEmpty();
     }
 
     public boolean isDirty() {
@@ -238,7 +230,7 @@ public final class HistoryManager {
 
     /** Identity of the applied command, only observable at a stable command boundary. */
     public Command undoHead() {
-        return isIdle() ? undo.peek() : null;
+        return isIdle() && canUndo() ? undo.peek() : null;
     }
 
     /** Last saved position, even if discarded. Use isDirty() to check the current state. */
@@ -259,11 +251,11 @@ public final class HistoryManager {
         if (groupHasChanges) {
             return groupStack.getLast().label;
         }
-        return undo.isEmpty() ? null : safeLabel(undo.peek());
+        return canUndo() ? safeLabel(undo.peek()) : null;
     }
 
     public String peekRedoLabel() {
-        return redo.isEmpty() ? null : safeLabel(redo.peek());
+        return canRedo() ? safeLabel(redo.peek()) : null;
     }
 
     private static String safeLabel(Command c) {
@@ -299,42 +291,7 @@ public final class HistoryManager {
             });
             return;
         }
-        debug("execute(" + safeLabel(c) + ") before undo=" + undo.size() + " redo=" + redo.size() + " cursor=" + cursor);
-        enterOp("execute");
-        boolean fire = false;
-        try {
-            if (!CommandOutcomeExecution.executeApplied(c)) {
-                debug("execute not applied label=" + safeLabel(c));
-                return;
-            }
-            fire = true;
-            debug("redo executed label=" + safeLabel(c));
-            mutationRevision++;
-            if (!redo.isEmpty()) {
-                debug("redo.clear reason=execute label=" + safeLabel(c) + " redoBefore=" + redo.size());
-                if (savedCursor > cursor) {
-                    savedCursorValid = false;
-                }
-                discardRedo();
-            }
-            if (groupStack.isEmpty()) {
-                pushUndo(c);
-            } else {
-                groupStack.peek().commands.add(c);
-                groupHasChanges = true;
-            }
-        } catch (Throwable t) {
-            fire = true;
-            checkRecovery(t);
-            logError("History.execute failed on: " + safeLabel(c), t);
-            throw t;
-        } finally {
-            exitOp();
-            debug("execute(" + safeLabel(c) + ") after undo=" + undo.size() + " redo=" + redo.size() + " cursor=" + cursor);
-            if (fire) {
-                fireChanged();
-            }
-        }
+        transition(c, null);
     }
 
     // --- groupes de commandes ---
@@ -378,79 +335,86 @@ public final class HistoryManager {
 
     // --- Undo/Redo classiques ---
 
-    /**
-     * Undo = pop only if the command actually undid.
-     */
     public void undo() {
-        debug("undo request undo=" + undo.size() + " redo=" + redo.size() + " cursor=" + cursor);
-        enterOp("undo");
-        boolean fire = false;
-        Command c = null;
-        try {
-            // Never undo a preceding entry underneath already applied group edits.
-            flushPendingGroups();
-            if (undo.isEmpty()) {
-                debug("undo boundary no-op");
-                return;
-            }
-            c = undo.peek(); // do not pop immediately
-            if (!CommandOutcomeExecution.undoApplied(c)) {
-                debug("undo not applied label=" + safeLabel(c));
-                return;
-            }
-            fire = true;
-            debug("undo executed label=" + safeLabel(c));
-            mutationRevision++;
-            undo.pop();
-            redo.push(c);
-            cursor--;
-        } catch (Throwable t) {
-            fire = c != null;
-            checkRecovery(t);
-            logError("History.undo failed on: " + safeLabel(c), t);
-            throw t;
-        } finally {
-            exitOp();
-            if (fire) {
-                fireChanged();
-            }
-        }
+        transition(null, undo);
     }
 
-    /**
-     * Redo = pop only if the command actually redid.
-     */
     public void redo() {
-        debug("redo request undo=" + undo.size() + " redo=" + redo.size() + " cursor=" + cursor);
-        enterOp("redo");
-        boolean fire = false;
-        Command c = null;
+        transition(null, redo);
+    }
+
+    /** A new edit has no source stack. Only a proven transition may move the cursor. */
+    private void transition(Command command, Deque<Command> source) {
+        String operation = source == null ? "execute" : source == undo ? "undo" : "redo";
+        enterOp(operation);
         try {
-            if (redo.isEmpty()) {
-                debug("redo boundary no-op");
-                return;
+            if (source == undo) {
+                flushPendingGroups();
+                if (!canUndo()) {
+                    return;
+                }
+                command = undo.peek();
+            } else if (source == redo) {
+                if (!canRedo()) {
+                    return;
+                }
+                command = redo.peek();
             }
-            c = redo.peek(); // do not pop immediately
-            if (!CommandOutcomeExecution.redoApplied(c)) {
-                debug("redo not applied label=" + safeLabel(c));
-                return;
+
+            var notifications = new Notifications();
+            boolean applied;
+            try {
+                applied = source == null ? CommandOutcomeExecution.executeApplied(command)
+                        : source == undo ? CommandOutcomeExecution.undoApplied(command)
+                        : CommandOutcomeExecution.redoApplied(command);
+                if (!applied) {
+                    return;
+                }
+            } catch (Throwable problem) {
+                applied = problem instanceof RecoveryStatus status && status.applied();
+                if (problem instanceof RecoveryStatus status && status.recoveryFailed()) {
+                    recoveryFailures++;
+                    if (!applied) {
+                        flushPendingGroups();
+                        undoFloor = cursor;
+                        redoBlocked = true;
+                        savedCursorValid = false;
+                    }
+                }
+                notifications.record(problem);
             }
-            fire = true;
-            debug("redo executed label=" + safeLabel(c));
-            mutationRevision++;
-            redo.pop();
-            undo.push(c);
-            cursor++;
-        } catch (Throwable t) {
-            fire = c != null;
-            checkRecovery(t);
-            logError("History.redo failed on: " + safeLabel(c), t);
-            throw t;
+
+            if (applied) {
+                mutationRevision++;
+                if (source == null) {
+                    if (!redo.isEmpty() && savedCursor > cursor) {
+                        savedCursorValid = false;
+                    }
+                    if (groupStack.isEmpty()) {
+                        pushUndo(command);
+                    } else {
+                        groupStack.peek().commands.add(command);
+                        groupHasChanges = true;
+                    }
+                    discardRedo(notifications);
+                } else {
+                    source.pop();
+                    if (source == undo) {
+                        redo.push(command);
+                        cursor--;
+                    } else {
+                        undo.push(command);
+                        cursor++;
+                    }
+                }
+            }
+            notifyChanged(notifications);
+            notifications.check();
+        } catch (Throwable problem) {
+            logError("History." + operation + " failed on: " + safeLabel(command), problem);
+            throw problem;
         } finally {
             exitOp();
-            if (fire) {
-                fireChanged();
-            }
         }
     }
 
@@ -531,9 +495,16 @@ public final class HistoryManager {
     // --- internals ---
 
     private void fireChanged() {
-        refreshSceneLighting();
+        var notifications = new Notifications();
+        notifyChanged(notifications);
+        notifications.check();
+    }
+
+    private void notifyChanged(Notifications notifications) {
+        notifications.run(this::refreshSceneLighting);
         if (listener != null) {
-            listener.onChanged(undo.size(), redo.size(), peekUndoLabel(), peekRedoLabel(), isDirty());
+            notifications.run(() -> listener.onChanged(Math.min(undo.size(), cursor - undoFloor),
+                    canRedo() ? redo.size() : 0, peekUndoLabel(), peekRedoLabel(), isDirty()));
         }
     }
 

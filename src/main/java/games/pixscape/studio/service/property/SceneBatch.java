@@ -20,6 +20,7 @@ import games.pixscape.studio.component.EntityMetaComponent;
 import games.pixscape.studio.component.LayerMetaComponent;
 import games.pixscape.studio.document.EditorDocumentType;
 import games.pixscape.studio.document.SceneEditorDocument;
+import games.pixscape.studio.event.Notifications;
 import games.pixscape.studio.history.HistoryIdRegistry;
 import games.pixscape.studio.history.commands.AtomicCommand;
 import games.pixscape.studio.history.commands.Command;
@@ -315,16 +316,37 @@ public final class SceneBatch {
             int cursor = history.getCursor();
             var command = new AtomicCommand(label, steps, new AtomicCommand.Completion() {
                 @Override
-                public void finish(boolean committed, boolean undo, boolean first) {
-                    SceneBatch.this.finish(originals, creations, committed, undo, first);
+                public void settle(boolean undo) {
+                    for (var creation : creations) {
+                        creation.settle(undo);
+                    }
                     if (layers != null) {
-                        layers.finish(committed, undo);
-                        if (committed && undo) {
-                            for (var slot : copies.values()) {
-                                context.expireReferences(slot.stable);
+                        layers.finish(true, undo);
+                    }
+                }
+
+                @Override
+                public void finish(boolean committed, boolean undo, boolean first) {
+                    var notifications = new Notifications();
+                    if (!committed && first) {
+                        for (var slot : originals.values()) {
+                            if (slot.boundHere) {
+                                ids.unbindHistoryId(slot.history);
                             }
                         }
                     }
+                    for (var creation : creations) {
+                        notifications.run(() -> creation.finish(committed, undo, first));
+                    }
+                    if (layers != null) {
+                        if (!committed) {
+                            layers.finish(false, undo);
+                        } else if (undo) {
+                            layers.expireCreatedLayers(notifications);
+                            expireCopies(creations, notifications);
+                        }
+                    }
+                    notifications.check();
                 }
 
                 @Override
@@ -334,7 +356,23 @@ public final class SceneBatch {
                     }
                 }
             });
-            history.execute(command);
+            try {
+                history.execute(command);
+            } catch (AtomicCommand.Failure failed) {
+                throw failed;
+            } catch (IllegalStateException failed) {
+                var invalid = new Invalid(-1, "OUTCOME_UNKNOWN");
+                invalid.initCause(failed);
+                throw invalid;
+            } finally {
+                if (layers == null && !creations.isEmpty() && history.undoHead() == command) {
+                    history.onRedoDiscard(() -> {
+                        var notifications = new Notifications();
+                        expireCopies(creations, notifications);
+                        notifications.check();
+                    });
+                }
+            }
             if (command.failure() != null) {
                 throw command.failure();
             }
@@ -676,17 +714,9 @@ public final class SceneBatch {
         }
     }
 
-    private void finish(Map<Integer, Slot> originals, List<GraphCreation> creations,
-                        boolean committed, boolean undo, boolean first) {
-        if (!committed && first) {
-            for (var slot : originals.values()) {
-                if (slot.boundHere) {
-                    ids.unbindHistoryId(slot.history);
-                }
-            }
-        }
+    private static void expireCopies(List<GraphCreation> creations, Notifications notifications) {
         for (var creation : creations) {
-            creation.finish(committed, undo);
+            notifications.run(creation::expireCopies);
         }
     }
 }

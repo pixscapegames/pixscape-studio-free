@@ -21,12 +21,19 @@ import games.pixscape.studio.configuration.SceneMeta;
 import games.pixscape.studio.document.EditorDocumentManager;
 import games.pixscape.studio.event.EventFlow;
 import games.pixscape.studio.history.HistoryManager;
+import games.pixscape.studio.history.commands.AtomicCommand;
+import games.pixscape.studio.history.commands.Command;
+import games.pixscape.studio.history.commands.CompositeCommand;
+import games.pixscape.studio.history.commands.CreateEntityCommand;
 import games.pixscape.studio.history.commands.DeleteEntitiesCommandFactory;
+import games.pixscape.studio.history.commands.GraphCreation;
+import games.pixscape.studio.history.initializer.Initializer;
 import games.pixscape.studio.model.EntityKind;
 import games.pixscape.studio.ops.EditorOps;
 import games.pixscape.studio.scene.SceneEditorContext;
 import games.pixscape.studio.service.StudioEditingModeService;
 import games.pixscape.studio.service.entitygraph.EntityGraph;
+import games.pixscape.studio.service.entitygraph.EntityGraphInstantiationResult;
 import games.pixscape.studio.service.entitygraph.EntityGraphInstantiationService;
 import games.pixscape.studio.service.property.EntityPropertyService;
 import games.pixscape.studio.service.property.SceneBatch;
@@ -1041,19 +1048,42 @@ public class SceneStructureTest {
         var layer = (String) previous.get("layerRef");
         observer.deleteLayer(otherScene, layer, 1, true, null);
         history.markSaved();
+        var calls = new IntArray();
         afterCommit = id -> {
-            throw new IllegalStateException("Private renderer diagnostic");
+            calls.add(id);
+            if (calls.size == 1) {
+                throw new IllegalStateException("Private renderer diagnostic");
+            }
         };
         var error = assertThrows(Failure.class, () -> studio.duplicate(scene, ref, 1, offset));
         world.process();
         assertEquals(2, rows(studio.entities(read(), new Filter(null, null, "Oak"), page), "entities").size());
-        assertSame(head, history.undoHead());
-        assertEquals(1, history.getCursor());
-        refused("PREVIEW_REQUIRED", () -> observer.deleteLayer(otherScene, layer, 1, false, List.of()));
+        var duplicate = history.undoHead();
+        assertNotSame(head, duplicate);
+        assertEquals(2, history.getCursor());
+        assertEquals(2, history.getMutationRevision());
+        assertEquals(1, history.getRecoveryFailures());
+        refused("PREVIEW_REQUIRED", () -> observer.deleteLayer(otherScene, layer, 2, false, List.of()));
         assertEquals("OUTCOME_UNKNOWN", error.getMessage());
         assertTrue(history.isDirty());
-        assertEquals(1, history.getMutationRevision());
-        refused("UNDO_CONFLICT", () -> observer.undo(otherScene, 1, (String) previous.get("undoToken")));
+        refused("UNDO_CONFLICT", () -> observer.undo(otherScene, 2, (String) previous.get("undoToken")));
+        int stable = context.identityRegistry().getStableId(calls.first());
+        long identity = history.historyIds().historyIdOfEntity(calls.first());
+        history.undo();
+        assertSame(head, history.undoHead());
+        assertEquals(-1, context.identityRegistry().findByStableId(stable));
+        assertEquals(-1, history.historyIds().entityOfHistoryId(identity));
+        world.process();
+        assertFalse(history.isDirty());
+        assertEquals(3, history.getMutationRevision());
+        history.redo();
+        world.process();
+        assertSame(duplicate, history.undoHead());
+        assertEquals(4, history.getMutationRevision());
+        assertEquals(2, calls.size);
+        assertEquals(calls.peek(), context.identityRegistry().findByStableId(stable));
+        assertEquals(calls.peek(), history.historyIds().entityOfHistoryId(identity));
+        assertTrue(history.isDirty());
     }
 
     @Test
@@ -1067,7 +1097,10 @@ public class SceneStructureTest {
         flow.subscribe(EventFlow.LayerOrderChanged.class, order);
         flow.subscribe(EventFlow.CurrentLayerChanged.class, active);
         try {
+            var calls = new IntArray();
             afterCommit = id -> {
+                calls.add(id);
+                context.queueGraphVisuals().add(id);
                 context.activateLayer(context.layerService().getLayerEntity(1));
                 throw new IllegalStateException("Publication interrupted");
             };
@@ -1076,16 +1109,121 @@ public class SceneStructureTest {
             assertEquals(1, orders.size);
             assertEquals(1, layers.size);
             assertEquals(context.layerService().getLayerEntity(1), layers.first());
-            assertEquals(0, history.getCursor());
-            assertEquals(0, history.getMutationRevision());
+            assertEquals(1, history.getCursor());
+            assertEquals(1, history.getMutationRevision());
+            assertArrayEquals(calls.toArray(), context.takeGraphVisuals().toArray());
+            var command = history.undoHead();
             history.markSaved();
             flow.flush();
             assertEquals(1, orders.size);
             assertEquals(1, layers.size);
+            history.undo();
+            world.process();
+            assertTrue(history.canRedo());
+            assertEquals(0, history.getCursor());
+            assertTrue(history.isDirty());
+            assertThrows(IllegalStateException.class, history::redo);
+            world.process();
+            assertEquals(2, calls.size);
+            assertSame(command, history.undoHead());
+            assertEquals(3, history.getMutationRevision());
+            assertFalse(history.isDirty());
+            history.undo();
+            world.process();
+            assertEquals(1, rows(studio.entities(read(), new Filter(null, null, "Oak"), page), "entities").size());
         } finally {
             flow.unsubscribe(EventFlow.LayerOrderChanged.class, order);
             flow.unsubscribe(EventFlow.CurrentLayerChanged.class, active);
         }
+    }
+
+    @Test
+    public void failedInverseQueuesOnlyTheSurvivingBindingWithoutCallingAfterCommit() {
+        var ids = context.identityRegistry();
+        var creator = new CreateEntityCommand(world, history.historyIds(), new Initializer() {
+            @Override
+            public void syncFrom(int source) {
+                fail();
+            }
+
+            @Override
+            public void init(int id) {
+                ids.ensureStableId(id);
+            }
+        }, null);
+        var children = List.<Command>of(creator, new CompositeCommand("No joints", List.of()));
+        var prepared = new EntityGraphInstantiationService.PreparedCreation(
+                new CompositeCommand("Copy", children), children, EntityGraphInstantiationResult.empty(), id -> fail());
+        var graph = new GraphCreation(context, 0, 1, () -> prepared, result -> {
+            throw new IllegalStateException("Binding interrupted");
+        });
+        var node = graph.steps().getFirst();
+        var interrupted = new AtomicCommand.Step() {
+            @Override
+            public int index() {
+                return node.index();
+            }
+
+            @Override
+            public boolean matches(boolean after) {
+                return node.matches(after);
+            }
+
+            @Override
+            public Command command() {
+                if (node.matches(true)) {
+                    throw new IllegalStateException("Inverse interrupted");
+                }
+                return node.command();
+            }
+        };
+        var command = new AtomicCommand("Copy", List.of(interrupted), graph);
+        var failure = assertThrows(AtomicCommand.Failure.class, () -> history.execute(command));
+        assertEquals("Binding interrupted", failure.getCause().getMessage());
+        assertEquals("Inverse interrupted", failure.getCause().getSuppressed()[0].getCause().getMessage());
+        assertFalse(history.canUndo());
+        assertEquals(0, history.getMutationRevision());
+        int survivor = creator.getCreatedEntityId();
+        assertArrayEquals(new int[]{survivor}, context.takeGraphVisuals().toArray());
+        assertNull(context.takeGraphVisuals());
+        world.process();
+        assertEquals(survivor, ids.findByStableId(ids.getStableId(survivor)));
+    }
+
+    @Test
+    public void firstFailedVisualDoesNotStrandOtherCopiesOrTheirReferences() {
+        create("Bush", 0, 40);
+        var other = lookup("Bush");
+        var calls = new IntArray();
+        afterCommit = id -> {
+            calls.add(id);
+            if (calls.size == 1) {
+                throw new IllegalStateException("Before enqueue");
+            }
+            context.queueGraphVisuals().add(id);
+        };
+        var failure = assertThrows(Failure.class,
+                () -> studio.duplicateEntities(scene, List.of(ref, other), 0, offset));
+        assertEquals("OUTCOME_UNKNOWN", failure.getMessage());
+        assertEquals(2, calls.size);
+        assertNotEquals(calls.first(), calls.peek());
+        assertEquals(1, history.getCursor());
+        world.process();
+        int stable = context.identityRegistry().getStableId(calls.first());
+        String copy = rows(studio.entities(read(), new Filter(null, null, "Oak"), page), "entities").stream()
+                .map(item -> (String) item.get("entityRef")).filter(key -> !ref.equals(key)).findFirst().orElseThrow();
+        history.undo();
+        world.process();
+        assertEquals(-1, context.identityRegistry().findByStableId(stable));
+        history.redo();
+        world.process();
+        assertEquals(4, calls.size);
+        assertEquals(calls.get(2), context.identityRegistry().findByStableId(stable));
+        history.undo();
+        world.process();
+        studio.createLayer(scene, 4, "Other", null, null);
+        assertFalse(history.canRedo());
+        refused("INVALID_REFERENCE", () -> entity(copy));
     }
 
     @Test
@@ -1113,6 +1251,48 @@ public class SceneStructureTest {
         assertEquals(1, history.getCursor());
         assertEquals(1, history.getMutationRevision());
         ids.bind(copy, binding);
+    }
+
+    @Test
+    public void expirationFailureStillRetiresBothGenerationsAndReturnsToTheWitness() {
+        var result = batch(false, grove());
+        world.process();
+        var originalHead = history.undoHead();
+        var aliases = (Map<?, ?>) result.get("aliases");
+        int a = context.identityRegistry().getStableId(at(1, 576));
+        int b = context.identityRegistry().getStableId(at(1, 800));
+        var expired = new IntArray();
+        java.util.function.IntConsumer listener = key -> {
+            expired.add(key);
+            if (expired.size == 1) {
+                throw new IllegalStateException("First observer");
+            }
+        };
+        context.observeReferenceExpiry(listener);
+        var error = assertThrows(BatchFailure.class,
+                () -> studio.undo(scene, 1, (String) result.get("undoToken")));
+        assertEquals("RECOVERY_FAILED", error.getMessage());
+        assertEquals("unknown", error.phase);
+        assertEquals(0, error.index);
+        assertEquals(0, history.getCursor());
+        assertEquals(2, history.getMutationRevision());
+        assertEquals(3, expired.size);
+        assertTrue(expired.contains(a));
+        assertTrue(expired.contains(b));
+        assertEquals(-1, context.identityRegistry().findByStableId(a));
+        assertEquals(-1, context.identityRegistry().findByStableId(b));
+        assertEquals(context.layerService().getLayerEntity(0), context.selectionService().getActivelayerId());
+        world.process();
+        history.redo();
+        world.process();
+        assertSame(originalHead, history.undoHead());
+        assertEquals(at(1, 576), context.identityRegistry().findByStableId(a));
+        assertEquals(at(1, 800), context.identityRegistry().findByStableId(b));
+        refused("INVALID_REFERENCE", () -> entity((String) aliases.get("$oakA")));
+        refused("INVALID_REFERENCE", () -> entity((String) aliases.get("$oakB")));
+        history.undo();
+        assertEquals(6, expired.size);
+        java.lang.ref.Reference.reachabilityFence(listener);
     }
 
     @Test
