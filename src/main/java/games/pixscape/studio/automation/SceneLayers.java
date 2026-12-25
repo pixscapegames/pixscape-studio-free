@@ -80,11 +80,7 @@ final class SceneLayers {
         int anchor = resolve(above != null ? above : below);
         int index = context.world().getMapper(LayerComponent.class).get(anchor).layerIndex;
         require(index != sourceIndex, "INVALID_ANCHOR");
-        // Panel order is descending. Remove the moving layer before computing the insertion slot.
-        if (sourceIndex >= 0 && sourceIndex < index) {
-            index--;
-        }
-        return above != null ? index + 1 : index;
+        return LayerService.insertionIndex(sourceIndex, index, above != null);
     }
 
     Result create(String name, String above, String below) {
@@ -122,6 +118,29 @@ final class SceneLayers {
         history.execute(command);
         require(layers.getLayerEntity(index) == id, "OUTCOME_UNKNOWN");
         return applied(id, before, command, before.index);
+    }
+
+    static Patch decode(Map<?, ?> values) {
+        require(values != null && !values.isEmpty()
+                && java.util.Set.of("name", "description", "visible", "locked", "parallax").containsAll(values.keySet())
+                && values.values().stream().noneMatch(Objects::isNull), "INVALID_ARGUMENT");
+        if (values.containsKey("parallax")) {
+            require(values.get("parallax") instanceof Map<?, ?> axes && !axes.isEmpty()
+                    && java.util.Set.of("enabled", "factorX", "factorY").containsAll(axes.keySet())
+                    && axes.values().stream().noneMatch(Objects::isNull), "INVALID_ARGUMENT");
+        }
+        try {
+            var axes = values.get("parallax") instanceof Map<?, ?> fields ? fields : Map.of();
+            return new Patch((String) values.get("name"), (String) values.get("description"),
+                    (Boolean) values.get("visible"), (Boolean) values.get("locked"), (Boolean) axes.get("enabled"),
+                    factor(axes.get("factorX")), factor(axes.get("factorY")));
+        } catch (ClassCastException invalid) {
+            throw new StudioAutomation.Failure("INVALID_ARGUMENT");
+        }
+    }
+
+    private static Float factor(Object value) {
+        return value == null ? null : ((Number) value).floatValue();
     }
 
     Result edit(String ref, Patch patch) {

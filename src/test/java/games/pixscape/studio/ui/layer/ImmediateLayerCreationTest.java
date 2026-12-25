@@ -149,7 +149,7 @@ public class ImmediateLayerCreationTest {
                     .map(path -> path.getFileName().toString())
                     .sorted()
                     .toList();
-            assertEquals(java.util.List.of("LayersPanel.java", "SceneLayers.java"), commandCallers);
+            assertEquals(java.util.List.of("LayerProjection.java", "LayersPanel.java", "SceneLayers.java"), commandCallers);
         }
     }
 

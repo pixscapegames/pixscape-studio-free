@@ -38,6 +38,15 @@ public final class GraphCreation {
         return nodes;
     }
 
+    public boolean detached(int id) {
+        for (var node : nodes) {
+            if (node.detached == id) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public void finish(boolean committed, boolean undo) {
         var removed = new IntSet();
         for (var node : nodes) {

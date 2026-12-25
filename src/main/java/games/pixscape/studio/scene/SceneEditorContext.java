@@ -20,7 +20,11 @@ import games.pixscape.studio.service.spatial.SpatialBlockSelectionService;
 import games.pixscape.studio.service.spatial.SpatialTileSelectionService;
 import games.pixscape.studio.service.tiled.TiledAllocatorService;
 
+import java.util.Collections;
 import java.util.Objects;
+import java.util.Set;
+import java.util.WeakHashMap;
+import java.util.function.IntConsumer;
 
 /**
  * Owns the mutable editor state for one open Scene or Game Object document.
@@ -34,6 +38,19 @@ public final class SceneEditorContext implements Disposable {
     private final IntArray pendingGraphVisuals = new IntArray(false, 16);
     private final EntityPropertyService entityProperties = new EntityPropertyService(this);
     private boolean graphRefreshPending;
+    private final Set<IntConsumer> expiryListeners = Collections.newSetFromMap(new WeakHashMap<>());
+
+    /** Each observer owns its listener. Neither the document nor history retains a client. */
+    public void observeReferenceExpiry(IntConsumer listener) {
+        expiryListeners.add(listener);
+    }
+
+    /** Retire a public handle across observers, without changing its native history identity. */
+    public void expireReferences(int stable) {
+        for (var listener : expiryListeners) {
+            listener.accept(stable);
+        }
+    }
 
     /** Graph creation and removal settle at the next ECS step of this document. */
     public IntArray queueGraphVisuals() {
@@ -413,6 +430,7 @@ public final class SceneEditorContext implements Disposable {
         spatialBlockSelectionService.dispose();
         spatialTileSelectionService.dispose();
         activeEventScope.close();
+        expiryListeners.clear();
         if (identityRegistry != null) identityRegistry.bind(null, null);
         if (world != null) world.dispose();
         world = null;

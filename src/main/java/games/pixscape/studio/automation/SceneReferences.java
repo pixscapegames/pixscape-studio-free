@@ -4,6 +4,7 @@ import games.pixscape.studio.scene.SceneEditorContext;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.function.IntConsumer;
 
 /** One namespace per scene attachment and handle type. Never allocate a model identity. */
 final class SceneReferences {
@@ -11,6 +12,15 @@ final class SceneReferences {
     private final Map<String, Integer> byRef = new HashMap<>();
 
     private final Map<Integer, Long> layerHistory = new HashMap<>();
+
+    private final IntConsumer expiry = this::remove;
+
+    SceneReferences() {
+    }
+
+    SceneReferences(SceneEditorContext context) {
+        context.observeReferenceExpiry(expiry);
+    }
 
     void clear() {
         layerHistory.clear();

@@ -165,7 +165,8 @@ public final class EntityPlacementService {
             Projected input = inputs.get(i);
             int id = input.source;
             requireActive(id, 0);
-            admit(id);
+            // Projected callers check the current logical layer on each use.
+            admitKind(id);
             if (roots.has(id) || members.has(id)) {
                 throw new Invalid("UNSUPPORTED_TARGET");
             }
@@ -181,10 +182,14 @@ public final class EntityPlacementService {
         return new Placement(targets, targets.get(referenceIndex), geometry, true);
     }
 
-    private void admit(int entity) {
+    private void admitKind(int entity) {
         if (!roots.has(entity) && !isImageOrAnimation(entity)) {
             throw new Invalid("UNSUPPORTED_TARGET");
         }
+    }
+
+    private void admit(int entity) {
+        admitKind(entity);
         if (selectionService.isLayerLocked(entity)) {
             throw new Invalid("LAYER_LOCKED");
         }

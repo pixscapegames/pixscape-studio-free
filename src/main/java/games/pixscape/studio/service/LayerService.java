@@ -31,6 +31,7 @@ import games.pixscape.studio.service.tiled.TiledAllocatorService;
 import java.util.Comparator;
 import java.util.Objects;
 import java.util.function.IntConsumer;
+import java.util.function.IntPredicate;
 
 /**
  * Single source of truth for layers.
@@ -365,6 +366,15 @@ public final class LayerService {
         return -1;
     }
 
+    /** Bottom-up index, with the moving source removed before insertion. */
+    public static int insertionIndex(int source, int anchor, boolean above) {
+        if (anchor < 0 || anchor == source) {
+            throw new IllegalArgumentException("Invalid layer anchor");
+        }
+        int destination = source >= 0 && source < anchor ? anchor - 1 : anchor;
+        return above ? destination + 1 : destination;
+    }
+
     public int insertionIndexAbove(int activeLayerId) {
         int activeIndex = indexOfLayerEntity(activeLayerId);
         return activeIndex >= 0 ? activeIndex + 1 : count();
@@ -642,12 +652,16 @@ public final class LayerService {
     }
 
     public boolean hasRootContent(int layerIndex) {
+        return hasRootContent(layerIndex, id -> false);
+    }
+
+    public boolean hasRootContent(int layerIndex, IntPredicate excluded) {
         var items = currentItems();
         var members = world.getMapper(GameObjectMemberComponent.class);
         for (int i = 0; i < items.size; i++) {
             int id = items.get(i);
             var index = mEntityIndex.getSafe(id, null);
-            if (index != null && !members.has(id) && index.layerIndex == layerIndex) {
+            if (index != null && !members.has(id) && index.layerIndex == layerIndex && !excluded.test(id)) {
                 return true;
             }
         }

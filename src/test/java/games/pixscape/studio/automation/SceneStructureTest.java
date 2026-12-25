@@ -867,6 +867,380 @@ public class SceneStructureTest {
         return lookup(name);
     }
 
+    private Map<String, Object> transfer(String entity, String layer) {
+        return Map.of("operation", "move_to_layer", "entityRef", entity, "targetLayerRef", layer);
+    }
+
+    private Map<String, Object> lock(String layer, boolean value) {
+        return Map.of("operation", "set_layer_properties", "layerRef", layer, "properties", Map.of("locked", value));
+    }
+
+    private Map<String, Object> vegetation() {
+        return Map.of("operation", "create_layer", "name", "Vegetation", "below", source, "resultRef", "$veg");
+    }
+
+    private List<?> grove() {
+        return List.of(vegetation(), Map.of("operation", "set_layer_properties", "layerRef", "$veg",
+                        "properties", Map.of("parallax", Map.of("enabled", true, "factorX", .8, "factorY", .8))),
+                copy(ref, "$oakA"), transfer("$oakA", "$veg"),
+                Map.of("operation", "reorder_layer", "layerRef", "$veg", "above", source),
+                copy("$oakA", "$oakB"), lock("$veg", true));
+    }
+
+    @Test
+    public void groveUsesOneTokenAndSurvivesOneHundredHistoryCycles() {
+        int initial = context.sceneMeta().nextEntityStableId;
+        var dry = batch(true, grove());
+        assertFalse(dry.containsKey("undoToken"));
+        assertFalse(dry.containsKey("aliases"));
+        assertEquals("$oakA", rows(dry, "operations").get(2).get("resultRef"));
+        assertEquals(initial, context.sceneMeta().nextEntityStableId);
+        assertEquals(2, context.layerService().count());
+        var result = batch(false, grove());
+        assertEquals(dry.get("cost"), result.get("cost"));
+        assertEquals(2, ((Map<?, ?>) result.get("cost")).get("copies"));
+        var aliases = (Map<?, ?>) result.get("aliases");
+        String layer = (String) ((Map<?, ?>) result.get("layerAliases")).get("$veg");
+        assertEquals(layer, rows(result, "operations").get(3).get("layerRef"));
+        int a = context.identityRegistry().getStableId(at(1, 576));
+        int b = context.identityRegistry().getStableId(at(1, 800));
+        var logical = new games.pixscape.studio.service.zorder.LayerLogicalOrderService(world);
+        for (int i = 0; i < 100; i++) {
+            world.process();
+            assertEquals(1, history.getCursor());
+            assertEquals(2 * i + 1, history.getMutationRevision());
+            assertEquals(oak, at(0, 352));
+            assertEquals(at(1, 576), context.identityRegistry().findByStableId(a));
+            assertEquals(at(1, 800), context.identityRegistry().findByStableId(b));
+            assertEquals(List.of(b, a), logical.derive(1).items().stream()
+                    .map(item -> context.identityRegistry().getStableId(item.entityId())).toList());
+            assertEquals(context.layerService().getLayerEntity(1), context.selectionService().getActivelayerId());
+            if (i == 0) {
+                var response = (LayerUndone) studio.undo(scene, 1, (String) result.get("undoToken"));
+                assertFalse(response.exists());
+            } else {
+                history.undo();
+            }
+            world.process();
+            assertEquals(0, history.getCursor());
+            assertEquals(2 * i + 2, history.getMutationRevision());
+            assertEquals(2, context.layerService().count());
+            assertEquals(oak, at(0, 352));
+            assertEquals(-1, context.identityRegistry().findByStableId(a));
+            assertEquals(-1, context.identityRegistry().findByStableId(b));
+            assertEquals(context.layerService().getLayerEntity(0), context.selectionService().getActivelayerId());
+            history.redo();
+        }
+        world.process();
+        refused("INVALID_REFERENCE", () -> entity((String) aliases.get("$oakA")));
+        refused("INVALID_REFERENCE", () -> entity((String) aliases.get("$oakB")));
+        refused("INVALID_REFERENCE", () -> batch(true, List.of(lock(layer, false))));
+    }
+
+    @Test
+    public void transferUsesProjectedRightsAndRejectsLateErrorsWithoutConsumingUndo() {
+        var layers = context.layerService();
+        layers.setLayerLocked(layers.getLayerEntity(1), true);
+        var plan = List.of(lock(decor, false), transfer(ref, decor), lock(decor, true));
+        batch(true, plan);
+        var result = batch(false, plan);
+        assertEquals(oak, at(1, 352));
+        for (boolean dry : List.of(true, false)) {
+            refused("LAYER_LOCKED", () -> batch(dry, List.of(transfer(ref, source))));
+            var failure = assertThrows(BatchFailure.class, () -> batch(dry,
+                    List.of(lock(decor, false), transfer(ref, source), lock(source, true), copy(ref, "$x"))));
+            assertEquals("LAYER_LOCKED", failure.getMessage());
+            assertEquals(3, failure.index);
+            refused("LAYER_LOCKED", () -> batch(dry,
+                    List.of(lock(decor, false), lock(source, true), transfer(ref, source))));
+            refused("ALIAS_TYPE", () -> batch(dry, List.of(vegetation(), transfer("$veg", decor))));
+            refused("ALIAS_TYPE", () -> batch(dry, List.of(copy(ref, "$a"), transfer(ref, "$a"))));
+            refused("DUPLICATE_ALIAS", () -> batch(dry, List.of(vegetation(), copy(ref, "$veg"))));
+        }
+        studio.undo(scene, 1, (String) result.get("undoToken"));
+        assertEquals(oak, at(0, 352));
+        refused("LAYER_LOCKED", () -> batch(true, List.of(transfer(ref, decor))));
+    }
+
+    @Test
+    public void unrevisionedForeignRootPreventsRemovalAndManualActivationSurvivesUndo() {
+        var result = batch(false, List.of(vegetation(), transfer(ref, "$veg"), copy(ref, "$a")));
+        world.process();
+        int manual = context.layerService().getLayerEntity(2);
+        context.selectionService().setActivelayerId(manual);
+        int foreign = create("Foreign", 0, 100);
+        world.process();
+        var token = (String) result.get("undoToken");
+        refused("UNDO_CONFLICT", () -> studio.undo(scene, 1, token));
+        assertEquals(foreign, at(0, 0));
+        assertEquals(oak, at(0, 352));
+        world.getMapper(EntityIndexComponent.class).get(foreign).layerIndex = 2;
+        studio.undo(scene, 1, token);
+        world.process();
+        assertEquals(manual, context.selectionService().getActivelayerId());
+        assertEquals(foreign, at(1, 0));
+        assertEquals(oak, at(0, 352));
+    }
+
+    @Test
+    public void saturatedDestinationMatchesNativeMoveAndNoopRetainsUndo() {
+        int max = games.pixscape.runtime.render.SortKey64.MAX_Z;
+        int a = create("A", 1, max);
+        int b = create("B", 1, max);
+        int c = create("C", 1, 7);
+        create("D", 0, 50);
+        world.process();
+        var indices = world.getMapper(EntityIndexComponent.class);
+        var nativeMove = studio.moveToLayer(scene, ref, 0, decor);
+        var expected = List.of(indices.get(a).zIndex, indices.get(b).zIndex, indices.get(c).zIndex, indices.get(oak).zIndex);
+        history.undo();
+        var result = batch(false, List.of(transfer(ref, decor)));
+        var row = rows(result, "operations").getFirst();
+        for (var key : List.of("previousOrder", "order", "previousZ", "zIndex", "previousLayerRef", "layerRef")) {
+            assertEquals(key, nativeMove.get(key), row.get(key));
+        }
+        assertEquals(expected, List.of(indices.get(a).zIndex, indices.get(b).zIndex, indices.get(c).zIndex, indices.get(oak).zIndex));
+        assertEquals(false, batch(false, List.of(transfer(ref, decor))).get("changed"));
+        indices.get(a).zIndex++;
+        refused("UNDO_CONFLICT", () -> studio.undo(scene, 3, (String) result.get("undoToken")));
+        indices.get(a).zIndex--;
+        studio.undo(scene, 3, (String) result.get("undoToken"));
+        assertEquals(max, indices.get(a).zIndex);
+        assertEquals(max, indices.get(b).zIndex);
+        assertEquals(7, indices.get(c).zIndex);
+        assertEquals(30, indices.get(oak).zIndex);
+    }
+
+    @Test
+    public void projectionsFollowOriginalsAndCrossLinkedAliasesThroughSeveralReorders() {
+        int bush = create("Bush", 1, 30);
+        String other = lookup("Bush");
+        geometry(bush, 20, 20);
+        geometry(oak, 20, 20);
+        link(oak, bush);
+        link(bush, oak);
+        var move = Map.of("operation", "transform_entities", "mode", "TRANSLATE",
+                "entityRefs", List.of("$aa", "$bb"), "dx", 7, "dy", 8);
+        var actions = List.of(Map.of("operation", "create_layer", "below", source, "name", "Main", "resultRef", "$veg"),
+                Map.of("operation", "reorder_layer", "layerRef", decor, "below", "$veg"),
+                transfer(ref, "$veg"), pair(ref, other, "$a", "$b"), transfer("$b", "$veg"),
+                Map.of("operation", "reorder_layer", "layerRef", "$veg", "above", source),
+                pair("$a", "$b", "$aa", "$bb"), align("PACK_HORIZONTAL", "$aa", "$bb"), move);
+        var dry = batch(true, actions);
+        assertEquals(List.of("$a", "$b"), rows(dry, "operations").get(3).get("resultRefs"));
+        var result = batch(false, actions);
+        assertEquals(dry.get("cost"), result.get("cost"));
+        assertEquals(rows(dry, "operations").getLast(), rows(result, "operations").getLast());
+        var expected = cascadeModel();
+        for (int i = 0; i < 3; i++) {
+            world.process();
+            assertEquals(expected, cascadeModel());
+            if (i == 0) {
+                studio.undo(scene, 1, (String) result.get("undoToken"));
+            } else {
+                history.undo();
+            }
+            world.process();
+            assertEquals(oak, at(0, 352));
+            assertEquals(bush, at(1, 0));
+            assertEquals(oak, linked(bush));
+            assertEquals(bush, linked(oak));
+            if (i < 2) {
+                history.redo();
+            }
+        }
+
+        // Replay the same operations through the independent standalone tools on the restored fixture.
+        var layers = rows(studio.layers(read(), page), "layers");
+        String main = (String) layers.getLast().get("layerRef");
+        var added = studio.createLayer(scene, history.getMutationRevision(), "Main", null, main);
+        String veg = (String) added.get("layerRef");
+        world.process();
+        main = (String) rows(studio.layers(read(), page), "layers").get(1).get("layerRef");
+        studio.reorderLayer(scene, history.getMutationRevision(), decor, null, veg);
+        studio.moveToLayer(scene, ref, history.getMutationRevision(), veg);
+        var first = nativePair(ref, other);
+        studio.moveToLayer(scene, first.getLast(), history.getMutationRevision(), veg);
+        studio.reorderLayer(scene, history.getMutationRevision(), veg, main, null);
+        var second = nativePair(first.getFirst(), first.getLast());
+        studio.align(scene, history.getMutationRevision(), second, "PACK_HORIZONTAL", null);
+        studio.transform(scene, history.getMutationRevision(),
+                Map.of("mode", "TRANSLATE", "entityRefs", second, "dx", 7, "dy", 8));
+        assertEquals(expected, cascadeModel());
+    }
+
+    private List<String> nativePair(String first, String second) {
+        var result = studio.duplicateEntities(scene, List.of(first, second),
+                history.getMutationRevision(), new Position(100, 0));
+        world.process();
+        return rows(result, "copies").stream().map(row -> (String) row.get("entityRef")).toList();
+    }
+
+    private List<String> cascadeModel() {
+        var ids = new IntArray();
+        var result = new java.util.ArrayList<String>();
+        context.identityRegistry().collectIndexedEntityIds(ids);
+        var poses = world.getMapper(TransformComponent.class);
+        for (int id : ids.toArray()) {
+            var index = world.getMapper(EntityIndexComponent.class).getSafe(id, null);
+            if (index != null) {
+                int peer = linked(id);
+                assertEquals(id, linked(peer));
+                var pose = poses.get(id);
+                result.add(index.layerIndex + "/" + index.zIndex + "/" + pose.x + "/" + pose.y + "/" + poses.get(peer).x);
+            }
+        }
+        assertEquals(6, result.size());
+        return result.stream().sorted().toList();
+    }
+
+    @Test
+    public void mixedWorkLimitsIncludeNonTargetsAndRepeatedVisits() {
+        for (int i = 1; i < 16; i++) {
+            create("A" + i, 0, i);
+        }
+        world.process();
+        var steps = java.util.Collections.nCopies(128, transfer(ref, source));
+        assertEquals(false, batch(false, steps).get("changed"));
+        create("Extra", 0, 100);
+        world.process();
+        refused("CONTENT_LIMIT", () -> batch(true, steps));
+        for (int i = 17; i < SceneBatch.MAX_CONTENT; i++) {
+            create("B" + i, 1, i);
+        }
+        world.process();
+        assertEquals(true, batch(true, List.of(vegetation())).get("changed"));
+        refused("CONTENT_LIMIT", () -> batch(false, List.of(vegetation(), copy(ref, "$a"))));
+        create("One more", 1, 0);
+        world.process();
+        refused("CONTENT_LIMIT", () -> batch(true, List.of(vegetation())));
+    }
+
+    @Test
+    public void mixedRightsCoverReusedTargetsAndProjectedPlacementOnInitiallyLockedLayers() {
+        int b = create("Bush", 0, 60);
+        geometry(oak, 20, 20);
+        geometry(b, 20, 20);
+        String other = lookup("Bush");
+        var layers = context.layerService();
+        var align = align("LEFT", ref, other);
+        layers.setLayerLocked(layers.getLayerEntity(0), true);
+        var result = batch(false, List.of(lock(source, false), align, lock(source, true)));
+        assertEquals(true, result.get("changed"));
+        studio.undo(scene, 1, (String) result.get("undoToken"));
+        assertEquals(oak, at(0, 352));
+        for (var operation : List.of(align, edit(ref, Map.of("name", "New")), copy(ref, "$a"), transfer(ref, decor))) {
+            refused("LAYER_LOCKED", () -> batch(false,
+                    List.of(lock(source, false), transfer(ref, source), lock(source, true), operation)));
+        }
+        assertTrue(history.canRedo());
+        refused("INVALID_REFERENCE", () -> studio.batch("foreign", 2, "Test", true, grove()));
+        refused("INVALID_OPERATION", () -> batch(false, List.of(vegetation(),
+                Map.of("operation", "set_active_layer", "layerRef", "$veg"))));
+        refused("INVALID_OPERATION", () -> batch(true, List.of(vegetation(),
+                Map.of("operation", "delete_entity", "entityRef", ref, "previewOnly", false))));
+    }
+
+    @Test
+    public void copiedRepresentativeAndExternalReferenceAreGuarded() {
+        var result = batch(false, List.of(copy(ref, "$a"), transfer("$a", decor)));
+        world.process();
+        int copy = at(1, 576);
+        link(oak, copy);
+        String token = (String) result.get("undoToken");
+        refused("OBJECT_REFERENCE_IN_USE", () -> studio.undo(scene, 1, token));
+        world.getMapper(CustomPropertiesComponent.class).remove(oak);
+        var response = (Undone) studio.undo(scene, 1, token);
+        assertFalse(response.exists());
+        assertEquals(((Map<?, ?>) result.get("aliases")).get("$a"), response.entityRef());
+        assertEquals(oak, at(0, 352));
+    }
+
+    @Test
+    public void projectedSpatialDestinationUsesTheOriginalBindingAfterInsertion() {
+        var actors = context.layerService().getLayerEntity(0);
+        world.getMapper(LayerComponent.class).get(actors).spatialEnabled = true;
+        var footprints = world.getMapper(games.pixscape.runtime.component.spatial.SpatialFootprintComponent.class);
+        footprints.create(oak);
+        world.process();
+        for (boolean dry : List.of(true, false)) {
+            refused("MOVE_REJECTED", () -> batch(dry, List.of(vegetation(), transfer(ref, "$veg"))));
+        }
+        var plan = List.of(vegetation(), copy(ref, "$copy"));
+        assertEquals(true, batch(true, plan).get("changed"));
+        var result = batch(false, plan);
+        world.process();
+        assertTrue(footprints.has(at(1, 576)));
+        studio.undo(scene, 1, (String) result.get("undoToken"));
+        assertEquals(oak, at(0, 352));
+    }
+
+    @Test
+    public void deletedAnchorAndComplexRootsRejectBothModesBeforeMutation() {
+        studio.deleteLayer(scene, decor, 0, true, null);
+        var removed = studio.deleteLayer(scene, decor, 0, false, List.of());
+        for (boolean dry : List.of(true, false)) {
+            refused("INVALID_REFERENCE", () -> batch(dry, List.of(vegetation(),
+                    Map.of("operation", "reorder_layer", "layerRef", "$veg", "above", decor))));
+        }
+        var restored = (LayerUndone) studio.undo(scene, 1, (String) removed.get("undoToken"));
+        world.process();
+        var actions = List.of(vegetation(), transfer(ref, restored.layerRef()));
+        world.getMapper(PhysicsBodyComponent.class).create(oak);
+        refused("UNSUPPORTED_TARGET", () -> batch(true, actions));
+        world.getMapper(PhysicsBodyComponent.class).remove(oak);
+        world.getMapper(GameObjectComponent.class).create(oak);
+        refused("UNSUPPORTED_TARGET", () -> batch(false, actions));
+        world.getMapper(GameObjectComponent.class).remove(oak);
+        world.getMapper(TiledLayerComponent.class).create(oak);
+        refused("UNSUPPORTED_TARGET", () -> batch(true, actions));
+        assertTrue(history.canRedo());
+    }
+
+    @Test
+    public void selectedAnimationKeepsIdentityAcrossProjectedMovesAndLateRefusal() {
+        world.getMapper(EntityMetaComponent.class).get(oak).kind = EntityKind.ANIMATION;
+        world.getMapper(AnimationComponent.class).create(oak);
+        world.process();
+        studio.select(scene, 0, List.of(ref));
+        var selection = studio.selection(read(), page).get("primaryRef");
+        var plan = List.of(vegetation(), transfer(ref, "$veg"), transfer(ref, decor), lock(decor, true));
+        batch(true, plan);
+        var invalid = new java.util.ArrayList<>(plan);
+        invalid.add(transfer(ref, source));
+        refused("LAYER_LOCKED", () -> batch(false, invalid));
+        assertEquals(selection, studio.selection(read(), page).get("primaryRef"));
+        var result = batch(false, plan);
+        assertEquals(oak, at(2, 352));
+        assertEquals(selection, studio.selection(read(), page).get("primaryRef"));
+        studio.undo(scene, 1, (String) result.get("undoToken"));
+        assertEquals(selection, studio.selection(read(), page).get("primaryRef"));
+        assertEquals(oak, at(0, 352));
+    }
+
+    @Test
+    public void keyboardUndoRetiresMixedHandlesAcrossSessionsEvenWithoutAnInterveningRead() {
+        var observer = new StudioAutomation(documents, ctx -> true, () -> null, () -> false, null);
+        var secondary = observer.scene(page).sceneRef();
+        var result = batch(false, grove());
+        world.process();
+        var read = new Read(secondary, 1L);
+        var items = rows(observer.entities(read, new Filter(null, null, "Oak"), page), "entities");
+        var copy = items.stream().filter(row -> row.get("layerIndex").equals(1)).findFirst().orElseThrow();
+        var former = (String) copy.get("entityRef");
+        var layer = (String) copy.get("layerRef");
+        var original = items.stream().filter(row -> row.get("layerIndex").equals(0)).findFirst().orElseThrow();
+        history.undo();
+        world.process();
+        history.redo();
+        world.process();
+        var current = new Read(secondary, 3L);
+        refused("INVALID_REFERENCE", () -> observer.entity(current, former));
+        refused("INVALID_REFERENCE", () -> observer.setActiveLayer(secondary, 3, layer));
+        refused("INVALID_REFERENCE", () -> entity((String) ((Map<?, ?>) result.get("aliases")).get("$oakA")));
+        observer.entity(current, (String) original.get("entityRef"));
+    }
+
     @Test
     public void sameLayerPreservesTokenAndUndoRecoversSparseOrders() {
         int low = create("low", 1, 8);

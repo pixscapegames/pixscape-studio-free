@@ -38,6 +38,17 @@ public final class ItemMovePreparation {
     public record Destination(OpenEditorDocument document, int layerStableId, int parentStableId, int insertionIndex) {
     }
 
+    /** Project a single root inserted at rank zero on a different layer. */
+    public static int frontTransferZ(int front, int size, int rank, int previousZ) {
+        if (size - 1 > SortKey64.MAX_Z) {
+            throw new IllegalArgumentException("Too many siblings for Runtime Z range.");
+        }
+        if (front >= SortKey64.MAX_Z) {
+            return size - 1 - rank;
+        }
+        return rank == 0 ? Math.max(0, front + 1) : previousZ;
+    }
+
     public record Result(Prepared move, String refusal) {
         public boolean accepted() {
             return move != null;
@@ -382,12 +393,15 @@ public final class ItemMovePreparation {
                     continue;
                 }
                 int front = next.size() == 1 ? -1 : current.states.get(next.get(1)).z;
-                if (front < SortKey64.MAX_Z) {
-                    State state = updated.get(sources.getFirst());
-                    updated.put(state.stableId, new State(state.stableId, 0, state.storedLayer,
-                            Math.max(0, front + 1), state.pose, state.composition));
-                    continue;
+                for (int i = 0; i < next.size(); i++) {
+                    int id = next.get(i);
+                    State state = updated.getOrDefault(id, current.states.get(id));
+                    int z = frontTransferZ(front, next.size(), i, state.z);
+                    if (state.z != z) {
+                        updated.put(id, new State(id, 0, state.storedLayer, z, state.pose, state.composition));
+                    }
                 }
+                continue;
             }
             for (int i = 0; i < next.size(); i++) {
                 int id = next.get(i);

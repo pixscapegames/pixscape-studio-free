@@ -152,6 +152,12 @@ public final class EntityGraphInstantiationService {
 
     /** A cold duplication keeps every hierarchy on its own validated scene layer. */
     public void validateDuplicate(EntityGraph graph, Map<Integer, Destination> destinations) {
+        validateDuplicate(graph, destinations, layer -> layer);
+    }
+
+    /** Resolve projected indices to their original physical layer, or -1 for a new classic layer. */
+    public void validateDuplicate(EntityGraph graph, Map<Integer, Destination> destinations,
+                                  java.util.function.IntUnaryOperator physicalLayer) {
         if (graph.isEmpty() || !isInstantiationAllowed(graph)) {
             throw new IllegalArgumentException("The graph cannot be duplicated in this scene.");
         }
@@ -164,7 +170,7 @@ public final class EntityGraphInstantiationService {
             groups.computeIfAbsent(target.layer, ignored -> new ArrayList<>()).add(entry);
         }
         groups.forEach((layer, entries) ->
-                SpatialActorAdmission.requireGraphDestination(world, new EntityGraph(entries), layer, documentType));
+                SpatialActorAdmission.requireGraphDestination(world, new EntityGraph(entries), physicalLayer.applyAsInt(layer), documentType));
     }
 
     public PreparedCreation prepareDuplicate(EntityGraph graph, Map<Integer, Destination> destinations,

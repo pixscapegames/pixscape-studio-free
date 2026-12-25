@@ -171,30 +171,43 @@ public final class LayerPropertyService {
                 factors == null ? DEFAULT_FACTOR : factors.factorY);
     }
 
-    public Preparation prepare(Target target, Patch patch) {
-        State before = read(target);
+    public record Transition(State state, Result result) {
+    }
+
+    /** Project an edit without resolving a live target or allocating a command. */
+    public static Transition project(State before, Patch patch) {
         if (before == null) {
-            return new Preparation(Result.INVALID_TARGET);
+            return new Transition(null, Result.INVALID_TARGET);
         }
         String name = patch.name == null ? before.name : normalizedName(patch.name);
         if (patch.name != null && name == null) {
-            return new Preparation(Result.INVALID_NAME);
+            return new Transition(null, Result.INVALID_NAME);
         }
         boolean enabled = patch.parallax == null ? before.parallax : patch.parallax;
         if (!enabled && (patch.factorX != null || patch.factorY != null)) {
-            return new Preparation(Result.PARALLAX_DISABLED);
+            return new Transition(null, Result.PARALLAX_DISABLED);
         }
         if (!valid(patch.factorX) || !valid(patch.factorY)) {
-            return new Preparation(Result.INVALID_FACTOR);
+            return new Transition(null, Result.INVALID_FACTOR);
         }
         State after = new State(name, patch.description == null ? before.description : patch.description.trim(),
                 patch.visible == null ? before.visible : patch.visible,
                 patch.locked == null ? before.locked : patch.locked, enabled,
                 factor(enabled, patch.factorX, before.factorX), factor(enabled, patch.factorY, before.factorY));
-        if (before.equals(after)) {
-            return new Preparation(Result.UNCHANGED);
+        return new Transition(after, before.equals(after) ? Result.UNCHANGED : Result.READY);
+    }
+
+    public Preparation prepare(Target target, Patch patch) {
+        State before = read(target);
+        var transition = project(before, patch);
+        if (transition.result != Result.READY) {
+            return new Preparation(transition.result);
         }
-        return ready("Edit Layer Properties", List.of(new Edit(0, target, before, after)));
+        return ready("Edit Layer Properties", List.of(new Edit(0, target, before, transition.state)));
+    }
+
+    AtomicCommand.Step projectedEdit(int index, int entity, State before, State after) {
+        return new Edit(index, target(entity), before, after);
     }
 
     private static float factor(boolean enabled, Float requested, float previous) {

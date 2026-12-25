@@ -19,6 +19,7 @@ import games.pixscape.runtime.tiled.TiledEntityRole;
 import games.pixscape.studio.component.EntityMetaComponent;
 import games.pixscape.studio.component.LayerMetaComponent;
 import games.pixscape.studio.document.EditorDocumentType;
+import games.pixscape.studio.document.SceneEditorDocument;
 import games.pixscape.studio.history.HistoryIdRegistry;
 import games.pixscape.studio.history.commands.AtomicCommand;
 import games.pixscape.studio.history.commands.Command;
@@ -60,7 +61,9 @@ public final class SceneBatch {
     public sealed interface Reference permits Existing, Created {}
     public record Existing(int stable) implements Reference {}
     public record Created(int operationIndex, int outputIndex) implements Reference {}
-    public sealed interface Operation permits Duplicate, Edit, Group {}
+    public sealed interface Operation permits Duplicate, Edit, Group, LayerAction, Transfer {}
+    public record Transfer(Reference target, LayerProjection.Ref destination) implements Operation {}
+    public record LayerAction(LayerProjection.Action action) implements Operation {}
     public sealed interface Group extends Operation permits Align, Transform {
         List<Reference> entities();
 
@@ -108,7 +111,22 @@ public final class SceneBatch {
 
     public record Result(List<Boolean> changes, int affected, int copies, int dataUnits,
                          Map<Created, Integer> created, List<Integer> targets,
-                         Map<Integer, Plan> placements, int visits) {}
+                         Map<Integer, Plan> placements, int visits, Map<Integer, LayerProjection.Change> layers,
+                         Map<Integer, BatchOrder.Transfer> transfers, LayerProjection.Proof layerProof,
+                         Map<Integer, FinalState> finalStates, int representative) {}
+
+    public record FinalState(long history, int layerStable, int z, Projection state) {
+        public boolean matches(SceneEditorContext context, int stable) {
+            var registry = context.identityRegistry();
+            int id = registry.findByStableId(stable);
+            if (id < 0 || context.historyManager().historyIds().historyIdOfEntity(id) != history
+                    || registry.findByStableId(layerStable) != context.layerService().getEffectiveLayerEntity(id)) {
+                return false;
+            }
+            var index = context.world().getMapper(EntityIndexComponent.class).getSafe(id, null);
+            return index != null && index.zIndex == z && state.sameAs(context.entityProperties().target(id).snapshot());
+        }
+    }
 
     public static final class Invalid extends IllegalArgumentException {
         public final int index;
@@ -132,7 +150,14 @@ public final class SceneBatch {
     private final IdentityRegistry registry;
     private final EntityGraphInstantiationService graphs;
 
+    private final SceneEditorDocument document;
+
     public SceneBatch(SceneEditorContext context) {
+        this(context, null);
+    }
+
+    public SceneBatch(SceneEditorContext context, SceneEditorDocument document) {
+        this.document = document;
         this.context = context;
         world = context.world();
         ids = context.historyManager().historyIds();
@@ -179,6 +204,31 @@ public final class SceneBatch {
         var changes = new ArrayList<Boolean>();
         var budget = new SpriteTemplate.Budget();
         var placements = new HashMap<Integer, Plan>();
+        var layerChanges = new HashMap<Integer, LayerProjection.Change>();
+        var transfers = new HashMap<Integer, BatchOrder.Transfer>();
+        LayerProjection projection = null;
+        BatchOrder order = null;
+        for (int i = 0; i < operations.size(); i++) {
+            if (operations.get(i) instanceof LayerAction || operations.get(i) instanceof Transfer) {
+                if (document == null || document.context() != context) {
+                    throw new Invalid(i, "BUSY");
+                }
+                try {
+                    projection = new LayerProjection(context, steps, id -> {
+                        for (var graph : creations) {
+                            if (graph.detached(id)) {
+                                return true;
+                            }
+                        }
+                        return false;
+                    });
+                    order = new BatchOrder(document, projection);
+                } catch (LayerProjection.Invalid refused) {
+                    throw new Invalid(i, refused.getMessage());
+                }
+                break;
+            }
+        }
         int visits = 0;
         for (int i = 0; i < operations.size(); i++) {
             var operation = operations.get(i);
@@ -187,65 +237,138 @@ public final class SceneBatch {
             if (visits > MAX_TARGET_VISITS) {
                 throw new Invalid(i, "PLACEMENT_LIMIT");
             }
-            if (operation instanceof Group alignment) {
-                var plan = place(i, alignment, live, originals, copies, steps);
-                placements.put(i, plan);
-                changes.add(!plan.moves().isEmpty());
-                continue;
-            }
-            if (operation instanceof Duplicate duplicate) {
-                var creation = duplicate(i, duplicate, originals, copies, templates, budget, validateAssets);
-                steps.addAll(creation.steps());
-                creations.add(creation);
-                changes.add(true);
-            } else {
-                Slot source = resolve(i, ((Edit) operation).target(), originals, copies, false);
-                int base = registry.findByStableId(source.template);
-                var before = source.state;
-                var values = ((Edit) operation).values;
-                if (values.get(EntityPropertyService.NAME) instanceof String name) {
-                    if (name.length() > MAX_NAME) {
-                        throw new Invalid(i, "NAME_LIMIT");
+            try {
+                if (operation instanceof LayerAction op) {
+                    var action = op.action;
+                    if (action instanceof LayerProjection.Create create) {
+                        budget.charge(i, 256 + create.name().length());
+                    } else if (action instanceof LayerProjection.Edit edit) {
+                        var patch = edit.patch();
+                        budget.charge(i, (patch.name() == null ? 0 : patch.name().length())
+                                + (patch.description() == null ? 0 : patch.description().length()));
                     }
-                    budget.charge(i, name.length());
+                    var change = projection.plan(i, action);
+                    layerChanges.put(i, change);
+                    changes.add(change.changed());
+                    continue;
                 }
-                var edit = context.entityProperties().target(base).project(before, values);
-                if (edit.result().status() == Status.REFUSED) {
-                    throw new Invalid(i, edit.result().reason().name());
+                if (operation instanceof Transfer move) {
+                    var slot = resolve(i, move.target(), originals, copies, order, false);
+                    var transfer = order.plan(i, slot.item, move.destination(), slot.template, slot.state, steps);
+                    changes.add(transfer.changed());
+                    transfers.put(i, transfer);
+                    if (transfer.changed()) {
+                        slot.changed = true;
+                    }
+                    continue;
                 }
-                boolean changed = edit.result().status() == Status.APPLIED;
-                changes.add(changed);
-                if (changed) {
-                    source.state = edit.after();
-                    steps.add(new PropertyEdit(i, source, values.keySet().iterator().next(), before, source.state));
+                if (operation instanceof Group alignment) {
+                    var plan = place(i, alignment, live, originals, copies, order, steps);
+                    placements.put(i, plan);
+                    changes.add(!plan.moves().isEmpty());
+                    continue;
                 }
+                if (operation instanceof Duplicate duplicate) {
+                    var creation = duplicate(i, duplicate, originals, copies, order, projection, templates, budget, validateAssets);
+                    steps.addAll(creation.steps());
+                    creations.add(creation);
+                    changes.add(true);
+                } else {
+                    Slot source = resolve(i, ((Edit) operation).target(), originals, copies, order, false);
+                    int base = registry.findByStableId(source.template);
+                    var before = source.state;
+                    var values = ((Edit) operation).values;
+                    if (values.get(EntityPropertyService.NAME) instanceof String name) {
+                        if (name.length() > MAX_NAME) {
+                            throw new Invalid(i, "NAME_LIMIT");
+                        }
+                        budget.charge(i, name.length());
+                    }
+                    var edit = context.entityProperties().target(base).project(before, values);
+                    if (edit.result().status() == Status.REFUSED) {
+                        throw new Invalid(i, edit.result().reason().name());
+                    }
+                    boolean changed = edit.result().status() == Status.APPLIED;
+                    changes.add(changed);
+                    if (changed) {
+                        source.changed = true;
+                        source.state = edit.after();
+                        steps.add(new PropertyEdit(i, source, values.keySet().iterator().next(), before, source.state));
+                    }
+                }
+            } catch (LayerProjection.Invalid refused) {
+                throw new Invalid(i, refused.getMessage());
             }
         }
         var created = new LinkedHashMap<Created, Integer>();
         var targets = new ArrayList<Integer>();
+        LayerProjection.Proof layerProof = null;
+        var states = new HashMap<Integer, FinalState>();
+        int representative = -1;
         if (!dryRun && !steps.isEmpty()) {
             if (history.getMutationRevision() != revision || !history.isIdle() || !context.isActive()) {
                 throw new Invalid(-1, "STALE_REVISION");
             }
-            var command = new AtomicCommand(label, steps, (committed, undo, first) ->
-                    finish(originals, creations, committed, undo, first));
+            var layers = projection;
+            int cursor = history.getCursor();
+            var command = new AtomicCommand(label, steps, new AtomicCommand.Completion() {
+                @Override
+                public void finish(boolean committed, boolean undo, boolean first) {
+                    SceneBatch.this.finish(originals, creations, committed, undo, first);
+                    if (layers != null) {
+                        layers.finish(committed, undo);
+                        if (committed && undo) {
+                            for (var slot : copies.values()) {
+                                context.expireReferences(slot.stable);
+                            }
+                        }
+                    }
+                }
+
+                @Override
+                public void afterRejection() {
+                    if (layers != null) {
+                        layers.afterRejection();
+                    }
+                }
+            });
             history.execute(command);
             if (command.failure() != null) {
                 throw command.failure();
             }
-            if (history.undoHead() != command || history.getMutationRevision() != revision + 1) {
+            layerProof = layers == null ? null : layers.proof(order.neighbours());
+            if (history.undoHead() != command || history.getMutationRevision() != revision + 1
+                    || history.getCursor() != cursor + 1 || layerProof != null && !layerProof.matches(context, true)) {
                 throw new Invalid(-1, "OUTCOME_UNKNOWN");
             }
             targets.addAll(originals.keySet());
             copies.forEach((index, slot) -> created.put(index, slot.stable));
             targets.addAll(created.values());
+            if (layers != null) {
+                var slots = new ArrayList<>(originals.values());
+                slots.addAll(copies.values());
+                for (var slot : slots) {
+                    var value = new FinalState(slot.history, slot.item.layer.identity.stable(), slot.item.z, slot.state);
+                    if (!value.matches(context, slot.stable)) {
+                        throw new Invalid(-1, "OUTCOME_UNKNOWN");
+                    }
+                    states.put(slot.stable, value);
+                    if (representative < 0 && (slot.changed || slot.order >= 0)) {
+                        representative = slot.stable;
+                    }
+                }
+            } else {
+                representative = targets.getFirst();
+            }
         }
         return new Result(List.copyOf(changes), originals.size() + copies.size(), copies.size(), budget.used,
-                Map.copyOf(created), List.copyOf(targets), Map.copyOf(placements), visits);
+                Map.copyOf(created), List.copyOf(targets), Map.copyOf(placements), visits, Map.copyOf(layerChanges),
+                Map.copyOf(transfers), layerProof, Map.copyOf(states), representative);
     }
 
     private GraphCreation duplicate(int i, Duplicate duplicate, Map<Integer, Slot> originals,
-                                    Map<Created, Slot> copies, Map<Integer, SpriteTemplate> templates,
+                                    Map<Created, Slot> copies, BatchOrder roots, LayerProjection layers,
+                                    Map<Integer, SpriteTemplate> templates,
                                     SpriteTemplate.Budget budget, Consumer<EntityGraph> validateAssets) {
         var refs = duplicate.entities;
         if (refs.isEmpty() || refs.size() > MAX_COPIES - copies.size()) {
@@ -259,17 +382,17 @@ public final class SceneBatch {
             if (keys.put(ref, key) != null) {
                 throw new Invalid(i, "DUPLICATE_TARGET");
             }
-            var slot = resolve(i, ref, originals, copies, false);
+            var slot = resolve(i, ref, originals, copies, roots, false);
             int base = registry.findByStableId(slot.template);
             long tie = slot.order < 0 ? base : (long) Integer.MAX_VALUE + slot.order;
-            order.add(new SelectionDuplication.Order(key, slot.layer, -1, slot.z, tie));
+            order.add(new SelectionDuplication.Order(key, slot.layer(), -1, slot.z(), tie));
             sources.add(slot);
         }
         try {
             var destinations = SelectionDuplication.destinations(order);
             var entries = new ArrayList<EntityGraphEntry>();
             var outputs = new ArrayList<Slot>();
-            var initial = new ArrayList<Projection>();
+            var initial = new ArrayList<Expected>();
             for (var source : sources) {
                 int key = entries.size() + 1;
                 var before = source.state;
@@ -283,8 +406,11 @@ public final class SceneBatch {
                 var template = templates.computeIfAbsent(source.template, stable ->
                         SpriteTemplate.capture(world, registry.findByStableId(stable), i, validateAssets));
                 budget.charge(i, template.units() + after.name().length());
-                var copy = new Slot(source.template, source.layer, source.layerStable, destinations.get(key).z(), after);
+                var copy = new Slot(source.template, source.layer(), source.layerStable, destinations.get(key).z(), after);
                 copy.order = copies.size();
+                if (roots != null) {
+                    copy.item = roots.copy(source.item, () -> copy.stable, copy.order, copy.z);
+                }
                 var properties = PropertyReferenceMapper.remap(template.entry().customProperties(), stable -> {
                     if (stable == -1) {
                         return -1;
@@ -301,10 +427,14 @@ public final class SceneBatch {
                 entries.add(template.project(world, key, after, properties));
                 copies.put(new Created(i, key - 1), copy);
                 outputs.add(copy);
-                initial.add(after);
+                initial.add(copy.expected(after));
             }
             var graph = new EntityGraph(entries);
-            graphs.validateDuplicate(graph, destinations);
+            if (layers == null) {
+                graphs.validateDuplicate(graph, destinations);
+            } else {
+                graphs.validateDuplicate(graph, destinations, layers::originalIndex);
+            }
             return new GraphCreation(context, i, graph.size(),
                     () -> graphs.prepareDuplicate(graph, destinations, 0, 0), result -> {
                 for (int output = 0; output < outputs.size(); output++) {
@@ -319,7 +449,7 @@ public final class SceneBatch {
                     }
                 }
             });
-        } catch (Invalid invalid) {
+        } catch (Invalid | LayerProjection.Invalid invalid) {
             throw invalid;
         } catch (IllegalArgumentException | IllegalStateException rejected) {
             throw new Invalid(i, "DUPLICATE_REJECTED");
@@ -327,18 +457,23 @@ public final class SceneBatch {
     }
 
     private Slot resolve(int i, Reference ref, Map<Integer, Slot> originals, Map<Created, Slot> copies,
-                         boolean nativePlacement) {
+                         BatchOrder roots, boolean nativePlacement) {
+        Slot slot;
         if (ref instanceof Existing existing) {
-            return originals.computeIfAbsent(existing.stable, stable -> original(i, stable, nativePlacement));
+            slot = originals.computeIfAbsent(existing.stable, stable -> original(i, stable, roots, nativePlacement));
+        } else if (ref instanceof Created created && copies.containsKey(created)) {
+            slot = copies.get(created);
+        } else {
+            throw new Invalid(i, "INVALID_REFERENCE");
         }
-        if (ref instanceof Created created && copies.containsKey(created)) {
-            return copies.get(created);
+        if (roots != null) {
+            slot.item.layer.writable();
         }
-        throw new Invalid(i, "INVALID_REFERENCE");
+        return slot;
     }
 
     private Plan place(int i, Group group, EntityPlacementService live, Map<Integer, Slot> originals,
-                       Map<Created, Slot> copies, List<AtomicCommand.Step> steps) {
+                       Map<Created, Slot> copies, BatchOrder roots, List<AtomicCommand.Step> steps) {
         var refs = group.entities();
         if (refs.size() < 2 || refs.size() > MAX_PLACEMENT_TARGETS) {
             throw new Invalid(i, "PLACEMENT_LIMIT");
@@ -357,7 +492,7 @@ public final class SceneBatch {
         var entities = new IntArray(refs.size());
         var projected = new ArrayList<EntityPlacementService.Projected>();
         for (var ref : refs) {
-            Slot slot = resolve(i, ref, originals, copies, live != null);
+            Slot slot = resolve(i, ref, originals, copies, roots, live != null);
             slots.add(slot);
             int id = registry.findByStableId(slot.template);
             if (live != null) {
@@ -392,6 +527,7 @@ public final class SceneBatch {
         for (var move : plan.moves()) {
             var slot = slots.get(move.index());
             var before = slot.state;
+            slot.changed = true;
             slot.state = new Projection(move.after(), before.name(), before.visible());
             // The plan is already in local pivot coordinates. Do not apply Inspector origin offsets again.
             steps.add(new PropertyEdit(i, slot, field, before, slot.state));
@@ -399,7 +535,7 @@ public final class SceneBatch {
         return plan;
     }
 
-    private Slot original(int i, int stable, boolean nativePlacement) {
+    private Slot original(int i, int stable, BatchOrder roots, boolean nativePlacement) {
         int entity = registry.findByStableId(stable);
         if (stable <= 0 || entity < 0 || registry.getStableId(entity) != stable) {
             throw new Invalid(i, "INVALID_REFERENCE");
@@ -433,19 +569,24 @@ public final class SceneBatch {
             throw new Invalid(i, "INCOMPATIBLE_LAYER");
         }
         var flags = world.getMapper(LayerMetaComponent.class).getSafe(layer, null);
-        if (flags != null && flags.locked) {
+        if (roots == null && flags != null && flags.locked) {
             throw new Invalid(i, "LAYER_LOCKED");
         }
         if (!nativePlacement && state.name().length() > MAX_NAME) {
             throw new Invalid(i, "NAME_LIMIT");
         }
         var source = new Slot(stable, index.layerIndex, registry.getStableId(layer), index.zIndex, state);
+        source.item = roots == null ? null : roots.original(stable);
         source.stable = stable;
         source.history = ids.historyIdOfEntity(entity);
         return source;
     }
 
+    private record Expected(Projection state, int layer, int z, LayerProjection.Entry owner) {}
+
     private final class Slot {
+        BatchOrder.Item item;
+        boolean changed;
         final int template;
         final int layer;
         final int layerStable;
@@ -469,16 +610,29 @@ public final class SceneBatch {
             return stable > 0 ? registry.findByStableId(stable) : -1;
         }
 
-        boolean matches(Projection value) {
+        int layer() {
+            return item == null ? layer : item.layer.index;
+        }
+
+        int z() {
+            return item == null ? z : item.z;
+        }
+
+        Expected expected(Projection value) {
+            return new Expected(value, layer(), z(), item == null ? null : item.layer);
+        }
+
+        boolean matches(Expected value) {
             int id = resolve();
             if (id < 0 || registry.getStableId(id) != stable || ids.historyIdOfEntity(id) != history
                     || (history > 0 && ids.entityOfHistoryId(history) != id)) {
                 return false;
             }
             var index = world.getMapper(EntityIndexComponent.class).getSafe(id, null);
-            return index != null && index.layerIndex == layer && index.zIndex == z
-                    && registry.findByStableId(layerStable) == context.layerService().getEffectiveLayerEntity(id)
-                    && value.sameAs(context.entityProperties().target(id).snapshot());
+            int owner = value.owner == null ? layerStable : value.owner.identity.stable();
+            return index != null && index.layerIndex == value.layer && index.zIndex == value.z
+                    && registry.findByStableId(owner) == context.layerService().getEffectiveLayerEntity(id)
+                    && value.state.sameAs(context.entityProperties().target(id).snapshot());
         }
     }
 
@@ -486,16 +640,16 @@ public final class SceneBatch {
         private final int index;
         private final Slot slot;
         private final Key<?> key;
-        private final Projection before;
-        private final Projection after;
+        private final Expected before;
+        private final Expected after;
         private Command command;
 
         PropertyEdit(int index, Slot slot, Key<?> key, Projection before, Projection after) {
             this.index = index;
             this.slot = slot;
             this.key = key;
-            this.before = before;
-            this.after = after;
+            this.before = slot.expected(before);
+            this.after = slot.expected(after);
         }
 
         public int index() {
@@ -514,7 +668,7 @@ public final class SceneBatch {
                     slot.history = ids.ensureForEntity(id);
                     slot.boundHere = true;
                 }
-                command = context.entityProperties().target(id).projectedCommand(key, before, after);
+                command = context.entityProperties().target(id).projectedCommand(key, before.state, after.state);
             }
             return command;
         }

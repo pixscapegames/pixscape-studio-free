@@ -1,6 +1,7 @@
 package games.pixscape.studio.automation;
 
 import games.pixscape.studio.automation.StudioAutomation.Failure;
+import games.pixscape.studio.document.SceneEditorDocument;
 import games.pixscape.studio.helper.GeometryHelper;
 import games.pixscape.studio.history.commands.AtomicCommand;
 import games.pixscape.studio.history.commands.EditTransformCommand.Snapshot;
@@ -10,6 +11,7 @@ import games.pixscape.studio.service.AlignService;
 import games.pixscape.studio.service.ClipboardService;
 import games.pixscape.studio.service.EntityPlacementService;
 import games.pixscape.studio.service.entitygraph.EntityGraph;
+import games.pixscape.studio.service.property.LayerProjection;
 import games.pixscape.studio.service.property.SceneBatch;
 
 import java.util.ArrayList;
@@ -26,8 +28,15 @@ import static games.pixscape.studio.automation.StudioAutomation.require;
 final class BatchRequest {
     static final Pattern ALIAS = Pattern.compile("[$][A-Za-z][A-Za-z0-9_]{0,30}");
 
-    record Proof(List<Integer> targets, Set<Integer> copies, List<String> operations) implements StudioAutomation.EditProof {}
+    record Proof(List<Integer> targets, Set<Integer> copies, List<String> operations,
+                 LayerProjection.Proof layers, Map<Integer, SceneBatch.FinalState> states) implements StudioAutomation.EditProof {
+        boolean representsLayer() {
+            return layers != null && layers.representative() > 0;
+        }
+    }
 
+    private final Map<String, LayerProjection.Created> layerAliases = new HashMap<>();
+    private final SceneReferences layerRefs;
     private final Map<SceneBatch.Reference, String> names = new HashMap<>();
     private final Map<String, SceneBatch.Created> aliases = new HashMap<>();
     private final List<SceneBatch.Operation> operations = new ArrayList<>();
@@ -36,7 +45,8 @@ final class BatchRequest {
     private final SceneInspection inspection;
     private final SceneProperties codec;
 
-    BatchRequest(SceneEditorContext context, SceneInspection inspection, SceneProperties codec) {
+    BatchRequest(SceneEditorContext context, SceneInspection inspection, SceneProperties codec, SceneReferences layerRefs) {
+        this.layerRefs = layerRefs;
         this.context = context;
         this.inspection = inspection;
         this.codec = codec;
@@ -58,15 +68,11 @@ final class BatchRequest {
         }
         SceneBatch.Reference target;
         if (ref.startsWith("$")) {
+            require(!layerAliases.containsKey(ref), "ALIAS_TYPE");
             target = aliases.get(ref);
             require(target != null, "UNKNOWN_ALIAS");
         } else {
             int id = inspection.resolveEntity(ref);
-            try {
-                SceneProperties.writableLayer(context, id);
-            } catch (IllegalArgumentException invalid) {
-                throw new Failure("INVALID_HIERARCHY");
-            }
             target = new SceneBatch.Existing(SceneReferences.stable(context, id));
         }
         names.put(target, ref);
@@ -158,14 +164,57 @@ final class BatchRequest {
         }
     }
 
+    private LayerProjection.Ref layer(Object value) {
+        if (!(value instanceof String ref) || ref.isBlank() || ref.length() > 64) {
+            throw new Failure("INVALID_REFERENCE");
+        }
+        if (ref.startsWith("$")) {
+            require(!aliases.containsKey(ref), "ALIAS_TYPE");
+            var created = layerAliases.get(ref);
+            require(created != null, "UNKNOWN_ALIAS");
+            return created;
+        }
+        return LayerProjection.Key.of(context, layerRefs.resolveLayer(context, ref));
+    }
+
     private void alias(Object raw, int index, int output) {
         if (!(raw instanceof String alias) || !ALIAS.matcher(alias).matches()) {
             throw new Failure("INVALID_ALIAS");
         }
-        require(aliases.putIfAbsent(alias, new SceneBatch.Created(index, output)) == null, "DUPLICATE_ALIAS");
+        require(!aliases.containsKey(alias) && !layerAliases.containsKey(alias), "DUPLICATE_ALIAS");
+        if (output < 0) {
+            layerAliases.put(alias, new LayerProjection.Created(index));
+        } else {
+            aliases.put(alias, new SceneBatch.Created(index, output));
+        }
     }
 
     private SceneBatch.Operation parse(int index, String type, Map<?, ?> item) {
+        if ("move_to_layer".equals(type)) {
+            require(item.keySet().equals(Set.of("operation", "entityRef", "targetLayerRef")), "INVALID_OPERATION");
+            return new SceneBatch.Transfer(target(item.get("entityRef")), layer(item.get("targetLayerRef")));
+        }
+        if ("create_layer".equals(type) || "reorder_layer".equals(type)) {
+            boolean create = "create_layer".equals(type);
+            var allowed = create ? Set.of("operation", "name", "above", "below", "resultRef")
+                    : Set.of("operation", "layerRef", "above", "below");
+            require(allowed.containsAll(item.keySet()), "INVALID_OPERATION");
+            boolean above = item.containsKey("above");
+            boolean below = item.containsKey("below");
+            require(above != below || create && !above, "INVALID_ANCHOR");
+            var anchor = above || below ? layer(item.get(above ? "above" : "below")) : null;
+            if (create) {
+                require(item.get("name") instanceof String, "INVALID_NAME");
+                if (item.containsKey("resultRef")) {
+                    alias(item.get("resultRef"), index, -1);
+                }
+                return new SceneBatch.LayerAction(new LayerProjection.Create((String) item.get("name"), anchor, above));
+            }
+            return new SceneBatch.LayerAction(new LayerProjection.Reorder(layer(item.get("layerRef")), anchor, above));
+        }
+        if ("set_layer_properties".equals(type) && item.size() == 3 && item.get("properties") instanceof Map<?, ?> patch) {
+            return new SceneBatch.LayerAction(new LayerProjection.Edit(layer(item.get("layerRef")), SceneLayers.decode(patch)));
+        }
         if ("duplicate_entities".equals(type)) {
             require(Set.of("operation", "entityRefs", "offsetX", "offsetY", "resultRefs").containsAll(item.keySet()),
                     "INVALID_OPERATION");
@@ -195,6 +244,7 @@ final class BatchRequest {
                     "INVALID_OPERATION");
             return alignment(item.get("mode"), item.get("entityRefs"), item.get("referenceRef"), StudioAutomation.gap(item));
         }
+        require("duplicate_entity".equals(type) || "set_properties".equals(type), "INVALID_OPERATION");
         var target = target(item.get("entityRef"));
         if ("duplicate_entity".equals(type)) {
             require(Set.of("operation", "entityRef", "offsetX", "offsetY", "resultRef").containsAll(item.keySet()),
@@ -211,7 +261,7 @@ final class BatchRequest {
         throw new Failure("INVALID_OPERATION");
     }
 
-    SceneBatch.Result apply(List<?> items, String label, long revision, boolean dryRun,
+    SceneBatch.Result apply(SceneEditorDocument document, List<?> items, String label, long revision, boolean dryRun,
                             Consumer<EntityGraph> validateAssets) {
         if (items == null || items.isEmpty()) {
             throw new StudioAutomation.BatchFailure("EMPTY_BATCH", -1, "batch", "validation");
@@ -221,7 +271,9 @@ final class BatchRequest {
             var item = items.get(i) instanceof Map<?, ?> map ? map : Map.of();
             Object raw = item.get("operation");
             String type = switch (String.valueOf(raw)) {
-                case "duplicate_entity", "duplicate_entities", "set_properties", "align_entities", "transform_entities" -> (String) raw;
+                case "duplicate_entity", "duplicate_entities", "set_properties", "align_entities", "transform_entities",
+                        "create_layer", "set_layer_properties", "reorder_layer", "move_to_layer", "delete_entity", "delete_layer",
+                        "set_active_layer" -> (String) raw;
                 default -> "unknown";
             };
             types.add(type);
@@ -236,7 +288,7 @@ final class BatchRequest {
             }
         }
         try {
-            return new SceneBatch(context).apply(revision, label, operations, dryRun, validateAssets);
+            return new SceneBatch(context, document).apply(revision, label, operations, dryRun, validateAssets);
         } catch (SceneBatch.Invalid invalid) {
             int i = invalid.index;
             throw new StudioAutomation.BatchFailure(invalid.getMessage(), i, i < 0 ? "batch" : types.get(i),
@@ -253,7 +305,7 @@ final class BatchRequest {
     }
 
     Proof proof(SceneBatch.Result result) {
-        return new Proof(result.targets(), Set.copyOf(result.created().values()), List.copyOf(types));
+        return new Proof(result.targets(), Set.copyOf(result.created().values()), List.copyOf(types), result.layerProof(), result.finalStates());
     }
 
     private static Map<String, Object> pose(GroupTransform.Point pivot, Snapshot local) {
@@ -334,6 +386,29 @@ final class BatchRequest {
                     row.put("entityRef", refs.issue(result.created().get(new SceneBatch.Created(i, 0))));
                 }
             }
+            var transfer = result.transfers().get(i);
+            if (transfer != null) {
+                row.put("previousIndex", transfer.from());
+                row.put("layerIndex", transfer.to());
+                row.put("previousOrder", transfer.previousOrder());
+                row.put("order", transfer.order());
+                row.put("previousZ", transfer.previousZ());
+                row.put("zIndex", transfer.z());
+                if (!dryRun) {
+                    row.put("previousLayerRef", handle(result, transfer.source()));
+                    row.put("layerRef", handle(result, transfer.destination()));
+                }
+            }
+            var layer = result.layers().get(i);
+            if (layer != null) {
+                row.put("layerIndex", layer.index());
+                if (layer.previousIndex() >= 0) {
+                    row.put("previousIndex", layer.previousIndex());
+                }
+                if (!dryRun) {
+                    row.put("layerRef", handle(result, layer.target()));
+                }
+            }
             if (result.placements().containsKey(i)) {
                 row.putAll(placement(i, result));
             }
@@ -344,8 +419,47 @@ final class BatchRequest {
         response.put("revision", context.historyManager().getMutationRevision());
         response.put("changed", result.changes().contains(true));
         response.put("operations", rows);
-        response.put("cost", Map.of("operations", rows.size(), "entities", result.affected(),
+        var cost = new HashMap<>(Map.of("operations", rows.size(), "entities", result.affected(),
                 "copies", result.copies(), "dataUnits", result.dataUnits(), "targetVisits", result.visits()));
+        response.put("cost", cost);
+        if (!result.layers().isEmpty() || !result.transfers().isEmpty()) {
+            if (dryRun) {
+                for (int i = 0; i < operations.size(); i++) {
+                    if (operations.get(i) instanceof SceneBatch.Duplicate duplicate) {
+                        var symbolic = new ArrayList<String>();
+                        for (int j = 0; j < duplicate.entities().size(); j++) {
+                            var output = new SceneBatch.Created(i, j);
+                            aliases.forEach((name, key) -> {
+                                if (key.equals(output)) {
+                                    symbolic.add(name);
+                                }
+                            });
+                        }
+                        if (!symbolic.isEmpty()) {
+                            if ("duplicate_entity".equals(types.get(i))) {
+                                rows.get(i).put("resultRef", symbolic.getFirst());
+                            } else {
+                                rows.get(i).put("resultRefs", symbolic);
+                            }
+                        }
+                    }
+                }
+            }
+            cost.put("createdLayers", (int) result.layers().values().stream().filter(c -> c.previousIndex() < 0).count());
+            if (!layerAliases.isEmpty()) {
+                var resolved = new HashMap<String, String>();
+                layerAliases.forEach((name, ref) -> {
+                    if (dryRun) {
+                        rows.get(ref.operation()).put("resultRef", name);
+                    } else {
+                        resolved.put(name, layerRefs.issueLayer(context, result.layerProof().created().get(ref.operation())));
+                    }
+                });
+                if (!dryRun) {
+                    response.put("layerAliases", resolved);
+                }
+            }
+        }
         if (dryRun) {
             response.put("prediction", "Validation only. No IDs reserved. The real call checks the document again.");
         } else if (!aliases.isEmpty()) {
@@ -354,5 +468,11 @@ final class BatchRequest {
             response.put("aliases", resolved);
         }
         return response;
+    }
+
+    private String handle(SceneBatch.Result result, LayerProjection.Ref ref) {
+        int stable = ref instanceof LayerProjection.Key key ? key.stable()
+                : result.layerProof().created().get(((LayerProjection.Created) ref).operation());
+        return layerRefs.issueLayer(context, stable);
     }
 }

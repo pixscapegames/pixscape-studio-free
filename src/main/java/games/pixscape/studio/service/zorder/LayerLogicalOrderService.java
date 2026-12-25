@@ -58,8 +58,8 @@ public final class LayerLogicalOrderService {
         return new LayerOrder(layerIndex, items);
     }
 
-    public static int compareTopToBottom(int firstEntity, int firstZ, int secondEntity, int secondZ) {
-        return firstZ != secondZ ? Integer.compare(secondZ, firstZ) : Integer.compare(secondEntity, firstEntity);
+    public static int compareTopToBottom(long firstEntity, int firstZ, long secondEntity, int secondZ) {
+        return firstZ != secondZ ? Integer.compare(secondZ, firstZ) : Long.compare(secondEntity, firstEntity);
     }
 
     public static final class LayerOrder {

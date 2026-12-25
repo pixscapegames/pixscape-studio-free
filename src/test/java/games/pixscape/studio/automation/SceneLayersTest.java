@@ -531,6 +531,147 @@ public class SceneLayersTest {
         assertEquals(4, order().size());
     }
 
+    private Map<String, Object> layersBatch(boolean dry, List<?> operations) {
+        return studio.batch(scene, revision(), "Build layers", dry, operations);
+    }
+
+    private Map<String, Object> createLayer(String alias) {
+        return Map.of("operation", "create_layer", "name", "Same", "resultRef", alias);
+    }
+
+    private Map<String, Object> layerEdit(String layer, String property, Object value) {
+        return Map.of("operation", "set_layer_properties", "layerRef", layer, "properties", Map.of(property, value));
+    }
+
+    @Test
+    public void sequentialLayerProjectionUsesOneNativeHistoryEntryEvenInAnEmptyScene() {
+        var ops = List.of(createLayer("$a"), createLayer("$b"),
+                layerEdit("$a", "parallax", Map.of("enabled", true, "factorX", .25)),
+                layerEdit("$a", "parallax", Map.of("factorY", .75)),
+                Map.of("operation", "reorder_layer", "layerRef", "$b", "below", "$a"),
+                layerEdit("$b", "locked", true));
+        var dry = layersBatch(true, ops);
+        assertEquals(0, revision());
+        assertTrue(order().isEmpty());
+        assertFalse(dry.containsKey("undoToken"));
+        assertFalse(dry.containsKey("layerAliases"));
+        assertNull(studio.scene(page).activeLayer());
+        var applied = layersBatch(false, ops);
+        assertEquals(dry.get("cost"), applied.get("cost"));
+        assertEquals(2, ((Map<?, ?>) dry.get("cost")).get("createdLayers"));
+        assertEquals(0, ((Map<?, ?>) dry.get("cost")).get("copies"));
+        var aliases = (Map<?, ?>) applied.get("layerAliases");
+        assertEquals(List.of(aliases.get("$b"), aliases.get("$a")), order());
+        assertEquals(aliases.get("$b"), studio.scene(page).activeLayer().layerRef());
+        assertEquals(true, rows(true).getLast().get("locked"));
+        var properties = (Map<?, ?>) rows(true).getFirst().get("properties");
+        assertEquals(Map.of("enabled", true, "factorX", .25f, "factorY", .75f), properties.get("parallax"));
+        assertEquals(1, context.historyManager().getCursor());
+        assertEquals(new StudioAutomation.LayerUndone((String) aliases.get("$a"), false, 2),
+                studio.undo(scene, 1, (String) applied.get("undoToken")));
+        assertTrue(order().isEmpty());
+        assertNull(studio.scene(page).activeLayer());
+        context.historyManager().redo();
+        world.process();
+        assertEquals(2, order().size());
+        assertFalse(order().contains(aliases.get("$a")));
+        assertEquals(layer(0), context.selectionService().getActivelayerId());
+        context.historyManager().undo();
+        assertTrue(order().isEmpty());
+    }
+
+    @Test
+    public void projectedLocksTypedAliasesAndNoopsPreserveUndoAndLayerInspection() {
+        var refs = setupLayers();
+        var key = refs.getFirst();
+        var token = layersBatch(false, List.of(layerEdit(key, "locked", true)));
+        var unlock = layerEdit(key, "locked", false);
+        var edit = layerEdit(key, "description", "Forest");
+        for (boolean dry : List.of(true, false)) {
+            refused("LAYER_LOCKED", () -> layersBatch(dry, List.of(edit)));
+            refused("DUPLICATE_ALIAS", () -> layersBatch(dry, List.of(createLayer("$a"), createLayer("$a"))));
+            refused("ALIAS_TYPE", () -> layersBatch(dry, List.of(createLayer("$a"),
+                    Map.of("operation", "duplicate_entity", "entityRef", "$a"))));
+            refused("UNKNOWN_ALIAS", () -> layersBatch(dry, List.of(Map.of("operation", "create_layer",
+                    "above", "$x", "resultRef", "$x", "name", "Test"))));
+            refused("INVALID_ANCHOR", () -> layersBatch(dry, List.of(unlock,
+                    Map.of("operation", "reorder_layer", "layerRef", key, "above", key))));
+            refused("INVALID_OPERATION", () -> layersBatch(dry, List.of(Map.of("operation", "delete_layer",
+                    "layerRef", key, "previewOnly", false, "expectedAffectedRefs", List.of()))));
+        }
+        var noop = List.of(Map.of("operation", "reorder_layer", "layerRef", refs.get(1), "above", key));
+        assertEquals(false, layersBatch(false, noop).get("changed"));
+        assertEquals(new StudioAutomation.LayerUndone(key, true, 2),
+                studio.undo(scene, 1, (String) token.get("undoToken")));
+        assertTrue(context.historyManager().canRedo());
+        previewLayer(key);
+        layersBatch(true, List.of(createLayer("$future")));
+        layersBatch(false, noop);
+        assertTrue(context.historyManager().canRedo());
+        var deletion = studio.deleteLayer(scene, key, revision(), false, List.of());
+        studio.undo(scene, revision(), (String) deletion.get("undoToken"));
+        var other = refs.get(2);
+        previewLayer(other);
+        layersBatch(false, List.of(createLayer("$new")));
+        refused("PREVIEW_REQUIRED", () -> studio.deleteLayer(scene, other, revision(), false, List.of()));
+    }
+
+    @Test
+    public void activationAndUnexpectedContentProtectCreatedLayerOnUndo() {
+        var refs = setupLayers();
+        var prior = refs.get(1);
+        var applied = layersBatch(false, List.of(Map.of("operation", "create_layer", "name", "New"),
+                layerEdit(prior, "description", "Old active")));
+        var created = (String) ((Map<?, ?>) ((List<?>) applied.get("operations")).getFirst()).get("layerRef");
+        assertEquals(created, order().get(2));
+        refused("INVALID_REFERENCE", () -> studio.setActiveLayer(scene, revision(), prior));
+        studio.setActiveLayer(scene, revision(), refs.getLast());
+        int added = item(2);
+        refused("UNDO_CONFLICT", () -> studio.undo(scene, 1, (String) applied.get("undoToken")));
+        assertTrue(world.getEntityManager().isActive(added));
+        world.getMapper(EntityIndexComponent.class).get(added).layerIndex = 0;
+        studio.undo(scene, 1, (String) applied.get("undoToken"));
+        assertEquals(refs.getLast(), studio.scene(page).activeLayer().layerRef());
+    }
+
+    @Test
+    public void nativeLayerCommandsAndProjectedCommandsHaveTheSameResult() {
+        var refs = setupLayers();
+        studio.createLayer(scene, 0, "A", null, refs.getFirst());
+        var b = studio.createLayer(scene, 1, "B", null, null);
+        String second = (String) b.get("layerRef");
+        String first = order().getFirst();
+        studio.setLayerProperties(scene, 2, first, new Patch(null, null, null, null, true, .5f, null));
+        studio.setLayerProperties(scene, 3, first, new Patch(null, "Forest", null, null, null, null, .3f));
+        studio.reorderLayer(scene, 4, second, refs.getLast(), null);
+        studio.setLayerProperties(scene, 5, second, Patch.lock(true));
+        var nativeOrder = rows(true).stream().map(row -> row.get("properties")).toList();
+        for (int i = 0; i < 6; i++) {
+            context.historyManager().undo();
+            world.process();
+        }
+        var ops = List.of(Map.of("operation", "create_layer", "below", refs.getFirst(), "name", "A", "resultRef", "$a"),
+                Map.of("operation", "create_layer", "name", "B", "resultRef", "$b"),
+                layerEdit("$a", "parallax", Map.of("enabled", true, "factorX", .5)),
+                Map.of("operation", "set_layer_properties", "layerRef", "$a",
+                        "properties", Map.of("description", "Forest", "parallax", Map.of("factorY", .3))),
+                Map.of("operation", "reorder_layer", "layerRef", "$b", "above", refs.getLast()),
+                layerEdit("$b", "locked", true));
+        layersBatch(false, ops);
+        assertEquals(nativeOrder, rows(true).stream().map(row -> row.get("properties")).toList());
+        assertEquals(layer(5), context.selectionService().getActivelayerId());
+        assertEquals(1, context.historyManager().getCursor());
+    }
+
+    @Test
+    public void projectedLayerLimitCountsExistingAndFutureLayers() {
+        context.layerService().addLayerTop("Initial");
+        var operation = Map.of("operation", "create_layer", "name", "Test");
+        assertEquals(true, layersBatch(true, java.util.Collections.nCopies(127, operation)).get("changed"));
+        refused("LAYER_LIMIT", () -> layersBatch(false, java.util.Collections.nCopies(128, operation)));
+        assertEquals(1, order().size());
+    }
+
     @Test
     public void expandedReadIsOptInPaginatedAndNeverReturnsTruncatedText() {
         setupLayers();

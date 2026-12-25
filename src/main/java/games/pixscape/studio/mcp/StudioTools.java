@@ -170,7 +170,7 @@ final class StudioTools {
                         + "LAYER_LOCKED, INVALID_NAME, PARALLAX_DISABLED or INVALID_FACTOR reject the entire patch." + contract)
                 .outputSchema(object(mutation, "undoToken")).build(), (studio, args) -> studio.setLayerProperties(
                         (String) args.get("sceneRef"), revision(args), (String) args.get("layerRef"),
-                        layerPatch((Map<?, ?>) args.get("properties"))));
+                        StudioAutomation.layerPatch((Map<?, ?>) args.get("properties"))));
         register(server, Tool.builder("reorder_layer", merge(object(merge(target, anchors), "above", "below"),
                         Map.of("oneOf", List.of(Map.of("required", List.of("above")), Map.of("required", List.of("below"))))))
                 .description("Place an unlocked scene layer immediately above or below one other layerRef in panel order. "
@@ -179,17 +179,6 @@ final class StudioTools {
                 .outputSchema(object(merge(mutation, Map.of("previousIndex", INTEGER)), "undoToken")).build(),
                 (studio, args) -> studio.reorderLayer((String) args.get("sceneRef"), revision(args),
                         (String) args.get("layerRef"), (String) args.get("above"), (String) args.get("below")));
-    }
-
-    private static LayerPropertyService.Patch layerPatch(Map<?, ?> values) {
-        Map<?, ?> parallax = values.get("parallax") instanceof Map<?, ?> fields ? fields : Map.of();
-        return new LayerPropertyService.Patch((String) values.get("name"), (String) values.get("description"),
-                (Boolean) values.get("visible"), (Boolean) values.get("locked"), (Boolean) parallax.get("enabled"),
-                factor(parallax.get("factorX")), factor(parallax.get("factorY")));
-    }
-
-    private static Float factor(Object value) {
-        return value == null ? null : ((Number) value).floatValue();
     }
 
     private void registerBatch(McpServer.StreamableSyncSpecification server) {
@@ -263,26 +252,55 @@ final class StudioTools {
                 .description("Transform 2-64 sprites, animations, Game Objects or independent members in one undo. "
                         + transformHelp + "Selection stays intact. A rotation may disable Repeat.")
                 .build(), (studio, args) -> studio.transform((String) args.get("sceneRef"), revision(args), args));
+        var anchors = Map.of("above", REF, "below", REF);
+        var createLayer = merge(object(merge(anchors, Map.of("operation", Map.of("const", "create_layer", "type", "string"),
+                "name", LAYER_NAME, "resultRef", alias)), "above", "below", "resultRef"),
+                Map.of("not", Map.of("required", List.of("above", "below"))));
+        var editLayer = object(Map.of("operation", Map.of("const", "set_layer_properties", "type", "string"),
+                "layerRef", REF, "properties", layerProperties(true)));
+        var reorder = merge(object(merge(anchors, Map.of("operation", Map.of("const", "reorder_layer", "type", "string"),
+                "layerRef", REF)), "above", "below"), Map.of("oneOf", List.of(Map.of("required", List.of("above")),
+                Map.of("required", List.of("below")))));
+        var transfer = object(Map.of("operation", Map.of("type", "string", "const", "move_to_layer"),
+                "entityRef", REF, "targetLayerRef", REF));
         var operations = Map.of("type", "array", "minItems", 1, "maxItems", SceneBatch.MAX_OPERATIONS,
-                "items", Map.of("oneOf", List.of(duplicate, duplicateMany, edit, align, transform)));
+                "items", Map.of("oneOf", List.of(duplicate, duplicateMany, edit, align, transform, createLayer, editLayer, reorder, transfer)));
         var input = object(Map.of("sceneRef", REF, "expectedRevision", INTEGER, "operations", operations,
                 "label", Map.of("type", "string", "minLength", 1, "maxLength", SceneBatch.MAX_LABEL),
                 "dryRun", merge(BOOL, Map.of("default", false))), "label", "dryRun");
         var rowDetails = merge(details, transformed);
         rowDetails.put("entityRefs", merge(array(REF), copyList));
         rowDetails.put("rootCount", INTEGER);
+        rowDetails.putAll(Map.of("layerRef", REF, "layerIndex", INTEGER, "previousIndex", INTEGER, "resultRef", alias));
+        rowDetails.putAll(Map.of("previousLayerRef", REF, "previousOrder", INTEGER, "order", INTEGER,
+                "previousZ", Map.of("type", "integer"), "zIndex", Map.of("type", "integer"),
+                "resultRefs", merge(array(alias), copyList)));
         rowDetails.put("mode", Map.of("anyOf", List.of(mode, transformModes)));
         var row = object(merge(Map.of("index", INTEGER, "operation", STRING, "changed", BOOL, "entityRef", REF), rowDetails),
                 "entityRef", "entityRefs", "rootCount", "mode", "referenceRef", "independentCount", "movedCount", "movements",
-                "axis", "units", "spacingSource", "centerStep", "gap", "pivotKind", "worldPivot", "changedCount", "transforms");
+                "axis", "units", "spacingSource", "centerStep", "gap", "pivotKind", "worldPivot", "changedCount", "transforms",
+                "layerRef", "layerIndex", "previousIndex", "resultRef", "resultRefs", "previousLayerRef",
+                "previousOrder", "order", "previousZ", "zIndex");
         var cost = object(Map.of("operations", INTEGER, "copies", INTEGER, "entities", INTEGER, "dataUnits", INTEGER,
-                "targetVisits", INTEGER));
-        var output = object(Map.of("mode", STRING, "sceneRef", REF, "revision", INTEGER, "changed", BOOL,
+                "targetVisits", INTEGER, "createdLayers", INTEGER), "createdLayers");
+        var output = object(merge(Map.of("mode", STRING, "sceneRef", REF, "revision", INTEGER, "changed", BOOL,
                 "operations", merge(array(row), Map.of("maxItems", SceneBatch.MAX_OPERATIONS)),
                 "cost", cost, "studioNanos", INTEGER, "prediction", STRING, "undoToken", REF,
-                "aliases", Map.of("type", "object", "additionalProperties", REF)), "prediction", "aliases", "undoToken");
+                "aliases", Map.of("type", "object", "additionalProperties", REF)), Map.of(
+                "layerAliases", Map.of("type", "object", "additionalProperties", REF))),
+                "prediction", "aliases", "layerAliases", "undoToken");
         register(server, Tool.builder("apply_batch", input)
-                .description("Use duplicate_entities for standalone sprites and animations on their own layers. "
+                .description("Apply up to 128 operations in order. create_layer activates a classic layer above the "
+                        + "projected active one by default. Use above or below to anchor it, exactly one for reorder_layer. "
+                        + "set_layer_properties follows standalone rules. Unlock with locked=false alone. "
+                        + "Use a unique resultRef for a new layer, then its alias as layerRef or anchor. "
+                        + "Entity aliases and layerAliases share names but not types. Max 128 projected layers. "
+                        + "move_to_layer sends a standalone sprite or animation to the front of targetLayerRef, "
+                        + "preserving world pose and same-layer rank. Both layers must be writable. "
+                        + "Layer batches allow 2048 indexed non-layer objects and 2048 cumulative sibling visits. "
+                        + "Indices are step-local, layerIndex 0 is bottom. createdLayers excludes entity copies. "
+                        + "Undo reports the first changed layer for layer edits. Refresh layer handles after activation. "
+                        + "Use duplicate_entities for standalone sprites and animations on their own layers. "
                         + "Optional resultRefs must give one unique alias per input in order. Max 32 copies, offsets +16,-16. Edit "
                         + "standalone sprites or animations in Inspector units. One group per set_properties. "
                         + "Use align_entities on projected bounds. " + distribution
@@ -541,13 +559,14 @@ final class StudioTools {
                 case "unknown" -> "Recovery could not be verified. Inspect the scene before continuing.";
                 default -> switch (code) {
                     case "INCOMPATIBLE_GROUP" -> "Use a separate set_properties for each property group.";
+                    case "ALIAS_TYPE" -> "Use a layer alias for layers and an entity alias for entities.";
                     case "UNKNOWN_ALIAS" -> "Declare resultRef earlier in the same batch.";
                     case "DUPLICATE_ALIAS" -> "Each resultRef must be unique in the batch.";
                     case "UNSUPPORTED_TARGET" -> "Use a standalone sprite or edit a standalone animation.";
                     case "LAYER_LOCKED" -> "The target layer is locked.";
                     case "INVALID_REFERENCE" -> "Read the current scene and entity references again.";
                     case "DUPLICATE_REJECTED" -> "Check the sprite's assets, object references and layer.";
-                    case "DATA_LIMIT", "COPY_LIMIT", "OPERATION_LIMIT" -> "Reduce the size of the batch.";
+                    case "DATA_LIMIT", "COPY_LIMIT", "OPERATION_LIMIT", "CONTENT_LIMIT", "LAYER_LIMIT" -> "Reduce the size of the batch.";
                     default -> "Invalid batch operation: " + code;
                 };
             };

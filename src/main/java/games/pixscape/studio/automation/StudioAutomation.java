@@ -144,8 +144,8 @@ public final class StudioAutomation {
     private final BooleanSupplier viewport;
     private final BooleanSupplier interactionIdle;
     private final SceneProperties propertiesCodec = new SceneProperties();
-    private final SceneReferences entityRefs = new SceneReferences();
-    private final SceneReferences layerRefs = new SceneReferences();
+    private SceneReferences entityRefs;
+    private SceneReferences layerRefs;
     private final Map<String, Created> created = new HashMap<>();
     private WeakReference<SceneEditorDocument> owner = new WeakReference<>(null);
     private long generation;
@@ -192,8 +192,8 @@ public final class StudioAutomation {
             last = null;
             preview = null;
             layerPreview = null;
-            entityRefs.clear();
-            layerRefs.clear();
+            entityRefs = new SceneReferences(context);
+            layerRefs = new SceneReferences(context);
             created.clear();
             images.clear();
             propertiesCodec.clear();
@@ -293,6 +293,10 @@ public final class StudioAutomation {
 
     public Map<String, Object> setActiveLayer(String scene, long revision, String ref) {
         return layerEdit(scene, revision, layers -> layers.activate(ref));
+    }
+
+    public static Patch layerPatch(Map<?, ?> values) {
+        return SceneLayers.decode(values);
     }
 
     public Map<String, Object> setLayerProperties(String scene, long revision, String ref, Patch patch) {
@@ -437,7 +441,7 @@ public final class StudioAutomation {
     public Map<String, Object> align(String scene, long revision, List<?> refs, String mode, String reference, Double gap) {
         var context = active(scene);
         checkInteraction(context, revision);
-        var request = new BatchRequest(context, inspection(context), propertiesCodec);
+        var request = new BatchRequest(context, inspection(context), propertiesCodec, layerRefs);
         var result = request.align(revision, refs, mode, reference, gap, ops.get().placement());
         return groupResponse(context, scene, request, result);
     }
@@ -445,7 +449,7 @@ public final class StudioAutomation {
     public Map<String, Object> transform(String scene, long revision, Map<String, Object> input) {
         var context = active(scene);
         checkInteraction(context, revision);
-        var request = new BatchRequest(context, inspection(context), propertiesCodec);
+        var request = new BatchRequest(context, inspection(context), propertiesCodec, layerRefs);
         var result = request.transform(revision, input, ops.get().placement());
         return groupResponse(context, scene, request, result);
     }
@@ -467,12 +471,18 @@ public final class StudioAutomation {
         long start = System.nanoTime();
         var context = active(scene);
         checkInteraction(context, revision);
-        var request = new BatchRequest(context, inspection(context), propertiesCodec);
-        var result = request.apply(items, label, revision, dryRun, graph -> ops.get().validateDuplicateAssets(graph));
+        var request = new BatchRequest(context, inspection(context), propertiesCodec, layerRefs);
+        var result = request.apply(owner.get(), items, label, revision, dryRun, graph -> ops.get().validateDuplicateAssets(graph));
+        if (result.layerProof() != null) {
+            activeLayer(context);
+        }
         var response = request.response(result, entityRefs, dryRun);
         response.put("sceneRef", scene);
-        if (!result.targets().isEmpty()) {
-            remember(context.historyManager(), entityRefs.issue(result.targets().getFirst()), request.proof(result));
+        if (result.layerProof() != null || !result.targets().isEmpty()) {
+            var proof = request.proof(result);
+            String representative = proof.representsLayer()
+                    ? layerRefs.issueLayer(context, proof.layers().representative()) : entityRefs.issue(result.representative());
+            remember(context.historyManager(), representative, proof);
             response.put("undoToken", last.token);
         }
         response.put("studioNanos", System.nanoTime() - start);
@@ -658,16 +668,40 @@ public final class StudioAutomation {
         }
         if (proof.edit instanceof BatchRequest.Proof batch) {
             checkInteraction(context, revision);
+            var layers = batch.layers();
+            if (layers != null) {
+                require(layers.matches(context, true), "UNDO_CONFLICT");
+                for (var entry : batch.states().entrySet()) {
+                    require(entry.getValue().matches(context, entry.getKey()), "UNDO_CONFLICT");
+                }
+                for (int stable : layers.created().values()) {
+                    int id = context.identityRegistry().findByStableId(stable);
+                    int index = context.layerService().indexOfLayerEntity(id);
+                    require(!context.layerService().hasRootContent(index, entity -> {
+                        int key = context.identityRegistry().getStableId(entity);
+                        var expected = batch.states().get(key);
+                        return expected != null && expected.layerStable() == stable
+                                && context.identityRegistry().findByStableId(key) == entity;
+                    }), "UNDO_CONFLICT");
+                }
+            }
             for (int stable : batch.targets()) {
                 int id = context.identityRegistry().findByStableId(stable);
                 require(id >= 0 && SceneReferences.stable(context, id) == stable, "UNDO_CONFLICT");
-                SceneProperties.writableLayer(context, id);
+                if (layers == null || !layers.locks().contains(batch.states().get(stable).layerStable())) {
+                    SceneProperties.writableLayer(context, id);
+                }
             }
-            if (!batch.copies().isEmpty()) {
-                structure(context).requireNoSurvivingReferences(batch.copies());
+            var removed = new HashSet<>(batch.copies());
+            if (layers != null) {
+                removed.addAll(layers.created().values());
+            }
+            if (!removed.isEmpty()) {
+                structure(context).requireNoSurvivingReferences(removed);
             }
             var command = (AtomicCommand) history.undoHead();
-            int original = entityRefs.resolve(context, proof.ref);
+            int original = batch.representsLayer() ? -1 : entityRefs.resolve(context, proof.ref);
+            boolean removedRepresentative = original >= 0 && batch.copies().contains(SceneReferences.stable(context, original));
             boolean accepted;
             try {
                 accepted = undoActive.getAsBoolean();
@@ -680,6 +714,19 @@ public final class StudioAutomation {
             require(accepted && history.getCursor() == proof.cursor - 1
                     && history.getMutationRevision() == proof.revision + 1, "OUTCOME_UNKNOWN");
             last = null;
+            if (layers != null) {
+                require(layers.matches(context, false), "OUTCOME_UNKNOWN");
+                activeLayer(context);
+                if (batch.representsLayer()) {
+                    int stable = layers.representative();
+                    boolean exists = !layers.created().containsValue(stable);
+                    return new LayerUndone(exists ? layerRefs.issueLayer(context, stable) : proof.ref,
+                            exists, history.getMutationRevision());
+                }
+            }
+            if (removedRepresentative) {
+                return new Undone(proof.ref, false, null, history.getMutationRevision());
+            }
             Position restored = context.world().getMapper(GameObjectMemberComponent.class).has(original)
                     ? null : position(context, original);
             return new Undone(proof.ref, true, restored, history.getMutationRevision());
