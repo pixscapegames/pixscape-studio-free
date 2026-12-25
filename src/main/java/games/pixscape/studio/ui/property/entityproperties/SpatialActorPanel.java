@@ -1,5 +1,7 @@
 package games.pixscape.studio.ui.property.entityproperties;
 
+import games.pixscape.studio.service.property.EntityPropertyService;
+import games.pixscape.studio.service.property.SpatialActorProperties;
 import com.kotcrab.vis.ui.widget.CollapsibleWidget;
 import com.kotcrab.vis.ui.widget.VisLabel;
 import com.kotcrab.vis.ui.widget.VisTable;
@@ -9,7 +11,6 @@ import games.pixscape.runtime.component.TransformComponent;
 import games.pixscape.runtime.component.spatial.SpatialFootprintComponent;
 import games.pixscape.studio.history.HistoryManager;
 import games.pixscape.studio.history.commands.Command;
-import games.pixscape.studio.history.commands.EditSpatialFootprintCommand;
 import games.pixscape.studio.history.commands.SpatialLightingTransaction;
 import games.pixscape.studio.ui.modal.LightingConversionDialog;
 import games.pixscape.studio.service.SpatialActorShapeSupport;
@@ -26,8 +27,8 @@ public final class SpatialActorPanel extends CollapsibleWidget {
     private final VisLabel validationLabel = new VisLabel("");
     private final CollapsibleVisTable validationBlock = new CollapsibleVisTable(true, true);
     private final CollapsibleVisTable detailsBlock = new CollapsibleVisTable(true);
-    private final FloatField altitudeField;
-    private final FloatField radiusField, offsetXField, offsetYField;
+    private EntityPropertyService.Target target;
+    private boolean writable;
     private final ActorSpatialRectanglePanel rectanglePanel;
     private final FloatField[] footprintFields;
     private final float[] displayedFootprint = new float[4];
@@ -41,39 +42,10 @@ public final class SpatialActorPanel extends CollapsibleWidget {
         super();
         this.ctx = ctx;
 
-        altitudeField = new FloatField(
-                ctx.world,
-                eid -> ctx.world.getMapper(SpatialFootprintComponent.class).get(eid).altitude,
-                this::hasMarkedFootprint
-        ).setDisplayDecimals(2);
-
-        altitudeField.setApplier((eid, value) ->
-                submitSpatialEdit(eid, snapshot -> snapshot.withAltitude(value)));
-        radiusField = new FloatField(ctx.world, eid -> ctx.world.getMapper(SpatialFootprintComponent.class).get(eid).radiusPx,
-                this::hasMarkedFootprint).setDisplayDecimals(2);
-        offsetXField = new FloatField(ctx.world, eid -> ctx.world.getMapper(SpatialFootprintComponent.class).get(eid).localOffsetXPx,
-                this::hasMarkedFootprint).setDisplayDecimals(2);
-        offsetYField = new FloatField(ctx.world, eid -> ctx.world.getMapper(SpatialFootprintComponent.class).get(eid).localOffsetYPx,
-                this::hasMarkedFootprint).setDisplayDecimals(2);
-        radiusField.setApplier((eid, value) -> submitSpatialEdit(eid, s -> s.withRadius(value)));
-        offsetXField.setApplier((eid, value) -> submitSpatialEdit(eid, s -> s.withOffsetX(value)));
-        offsetYField.setApplier((eid, value) -> submitSpatialEdit(eid, s -> s.withOffsetY(value)));
-        footprintFields = new FloatField[]{altitudeField, radiusField, offsetXField, offsetYField};
+        footprintFields = new FloatField[EntityPropertyService.FOOTPRINT.size()];
         for (int i = 0; i < footprintFields.length; i++) {
-            final FloatField field = footprintFields[i];
-            field.setName("spatial-footprint-" + i);
-            field.setKeepInvalidInput(true);
-            field.setValidator(FloatField.finiteValidator(i == 1));
-            field.addListener(new com.badlogic.gdx.scenes.scene2d.InputListener() {
-                @Override public boolean keyDown(com.badlogic.gdx.scenes.scene2d.InputEvent event, int key) {
-                    if (key != com.badlogic.gdx.Input.Keys.ESCAPE) {
-                        return false;
-                    }
-                    field.refreshFromModel();
-                    event.stop();
-                    return true;
-                }
-            });
+            footprintFields[i] = EntityPropertyBinding.spatialField(ctx, () -> target, EntityPropertyService.FOOTPRINT.get(i));
+            footprintFields[i].setName("spatial-footprint-" + i);
         }
         setTable(root);
         root.left().top();
@@ -129,15 +101,16 @@ public final class SpatialActorPanel extends CollapsibleWidget {
     @Override
     public void act(float delta) {
         super.act(delta);
-        rectanglePanel.refreshCurrentRepresentation();
-        int owner = SpatialActorShapeSupport.owner(ctx.world, entityId);
-        if (owner != footprintOwner) {
+        int owner = SpatialActorProperties.owner(ctx.world, entityId);
+        if (owner != footprintOwner || target != null && target.spatialRepresentationChanged() || writable != (owner >= 0
+                && SpatialActorProperties.writable(ctx.world, ctx.layerService, entityId))) {
             refreshFromModel(entityId);
         }
+        rectanglePanel.refreshCurrentRepresentation();
         if (footprintOwner == entityId && hasMarkedFootprint(entityId)) {
             var footprint = ctx.world.getMapper(SpatialFootprintComponent.class).get(footprintOwner);
             for (int i = 0; i < footprintFields.length; i++) {
-                float value = footprintValue(footprint, i);
+                float value = SpatialActorProperties.footprint(footprint, EntityPropertyService.FOOTPRINT.get(i).id());
                 if (!footprintFields[i].hasKeyboardFocus() && displayedFootprint[i] != value) {
                     footprintFields[i].refreshFromModel();
                     displayedFootprint[i] = value;
@@ -147,13 +120,14 @@ public final class SpatialActorPanel extends CollapsibleWidget {
     }
 
     public void setEntityId(int entityId) {
-        this.entityId = entityId;
-        altitudeField.setEntityId(entityId);
         refreshFromModel(entityId);
     }
 
     public void refreshFromModel(int eid) {
-        footprintOwner = SpatialActorShapeSupport.owner(ctx.world, eid);
+        this.entityId = eid;
+        target = ctx.document.entityProperties().target(eid);
+        footprintOwner = SpatialActorProperties.owner(ctx.world, eid);
+        writable = footprintOwner >= 0 && SpatialActorProperties.writable(ctx.world, ctx.layerService, eid);
         boolean own = hasMarkedFootprint(eid);
         showValidation("");
         ownFields.show(own);
@@ -171,10 +145,13 @@ public final class SpatialActorPanel extends CollapsibleWidget {
         }
         detailsBlock.show(true);
         representationFields.show(eid >= 0 && ctx.mTexRegion.has(eid));
-        rectanglePanel.refresh(eid);
-        for (FloatField field : footprintFields) {
-            field.setEntityId(own ? eid : -1);
-            field.refreshFromModel();
+        rectanglePanel.refresh(eid, target);
+        for (int i = 0; i < footprintFields.length; i++) {
+            footprintFields[i].setEntityId(own ? eid : -1);
+            if (own) {
+                displayedFootprint[i] = SpatialActorProperties.footprint(ctx.world.getMapper(SpatialFootprintComponent.class).get(eid),
+                        EntityPropertyService.FOOTPRINT.get(i).id());
+            }
         }
         invalidateHierarchy();
     }
@@ -209,15 +186,6 @@ public final class SpatialActorPanel extends CollapsibleWidget {
         dialog.setModal(true);
         dialog.setResizable(false);
         dialog.show(getStage());
-    }
-
-    private static float footprintValue(SpatialFootprintComponent footprint, int property) {
-        return switch (property) {
-            case 0 -> footprint.altitude;
-            case 1 -> footprint.radiusPx;
-            case 2 -> footprint.localOffsetXPx;
-            default -> footprint.localOffsetYPx;
-        };
     }
 
     private void showValidation(String message) {
@@ -346,30 +314,6 @@ public final class SpatialActorPanel extends CollapsibleWidget {
 
     private static boolean finite(float value) {
         return !Float.isNaN(value) && !Float.isInfinite(value);
-    }
-
-    private void submitSpatialEdit(
-            int eid,
-            java.util.function.UnaryOperator<EditSpatialFootprintCommand.Snapshot> edit
-    ) {
-        if (eid < 0 || !hasMarkedFootprint(eid) || edit == null) {
-            return;
-        }
-
-        SpatialFootprintComponent component = ctx.world.getMapper(SpatialFootprintComponent.class).get(eid);
-        EditSpatialFootprintCommand.Snapshot before = EditSpatialFootprintCommand.Snapshot.capture(component);
-        EditSpatialFootprintCommand.Snapshot after = edit.apply(before);
-        if (!finite(after.altitude()) || !finite(after.offsetX()) || !finite(after.offsetY()) || !finitePositive(after.radius())) {
-            return;
-        }
-        executeCommand(new EditSpatialFootprintCommand(
-                ctx.world,
-                ctx.history.historyIds(),
-                eid,
-                before,
-                after
-        ));
-        refreshFromModel(entityId);
     }
 
     private void executeCommand(Command command) {

@@ -1,5 +1,7 @@
 package games.pixscape.studio.ui.widget;
 
+import games.pixscape.studio.service.property.SpatialActorProperties;
+import games.pixscape.studio.service.property.EntityPropertyService;
 import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.Input;
 import com.badlogic.gdx.graphics.Texture;
@@ -10,8 +12,6 @@ import com.badlogic.gdx.scenes.scene2d.Actor;
 import com.badlogic.gdx.scenes.scene2d.InputEvent;
 import com.badlogic.gdx.scenes.scene2d.InputListener;
 import com.badlogic.gdx.scenes.scene2d.Stage;
-import games.pixscape.runtime.component.AnimationComponent;
-import games.pixscape.runtime.component.AssetRefComponent;
 import games.pixscape.runtime.component.TransformComponent;
 import games.pixscape.runtime.component.spatial.SpatialRepresentationComponent;
 import games.pixscape.runtime.component.spatial.SpatialFootprintComponent;
@@ -19,11 +19,9 @@ import games.pixscape.runtime.spatial.ActorSpatialGeometry;
 import games.pixscape.runtime.spatial.SpatialActorGeometry;
 import games.pixscape.runtime.service.SpatialActorPose;
 import games.pixscape.runtime.spatial.ActorSpatialRectangles;
-import games.pixscape.studio.service.SpatialActorShapeSupport;
 import games.pixscape.runtime.service.TextureRegistry;
 import games.pixscape.runtime.spatial.ActorSpatialRectangleData;
 import games.pixscape.runtime.system.GameObjectHierarchySystem;
-import games.pixscape.studio.history.commands.EditActorSpatialRectangleCommand;
 import games.pixscape.studio.history.commands.EditSpatialFootprintCommand;
 import games.pixscape.studio.scene.SceneEditorContext;
 import games.pixscape.studio.ui.config.EditorOverlayPalette;
@@ -46,9 +44,11 @@ public final class ActorSpatialRectangleCanvasEditor extends Actor {
     private final ActorSpatialGeometry dragGeometry = new ActorSpatialGeometry();
     private final float[] localPoint = new float[2];
     private float displayX, displayY, localPressX, localPressY;
+    private EntityPropertyService.Target target;
+    private SpatialActorProperties source;
     private int owner = -1, gestureOwner = -1, dragTriangle;
     private long entityHistoryId, ownerHistoryId;
-    private boolean visual, hadRepresentation, gestureFootprintInspection;
+    private boolean visual, gestureFootprintInspection;
     private ActorSpatialRectangles rectanglesBefore;
     private SpatialRepresentationComponent gestureRepresentation;
     private ShapeDrawer drawer;
@@ -87,9 +87,15 @@ public final class ActorSpatialRectangleCanvasEditor extends Actor {
                 gestureContext = canvas.getAttachedSceneContext();
                 entity = selected(gestureContext);
                 gestureFootprintInspection = inspectingFootprint(gestureContext);
-                asset = asset(gestureContext, entity);
-                clip = clip(gestureContext, entity);
                 gestureOwner = owner;
+                target = gestureContext.entityProperties().target(picked < 4 ? entity : owner);
+                source = target.spatialIdentity();
+                if (source == null) {
+                    restoreFocus();
+                    return false;
+                }
+                asset = source.asset();
+                clip = source.clip();
                 entityHistoryId = gestureContext.historyManager().historyIds().ensureForEntity(entity);
                 ownerHistoryId = gestureContext.historyManager().historyIds().ensureForEntity(owner);
                 footprintBefore = currentFootprint.copy();
@@ -118,13 +124,10 @@ public final class ActorSpatialRectangleCanvasEditor extends Actor {
                     localPressY = localPoint[1];
                 }
                 if (handle < 4) {
-                    var h = spatial(gestureContext, entity);
-                    hadRepresentation = h != null;
-                    rectanglesBefore = h == null || h.rectangles == null ? null : h.rectangles.copy();
-                    gestureRepresentation = gestureContext.world().getMapper(SpatialRepresentationComponent.class).create(entity);
-                    if (gestureRepresentation.rectangles == null) {
-                        gestureRepresentation.rectangles = new ActorSpatialRectangles();
-                    }
+                    gestureRepresentation = spatial(gestureContext, entity);
+                    // Preview a private table, preserving the original entry identities on cancellation.
+                    rectanglesBefore = gestureRepresentation.rectangles;
+                    gestureRepresentation.rectangles = rectanglesBefore.copy();
                     gestureRepresentation.rectangles.put(asset, clip, candidate);
                 }
                 event.stop();
@@ -211,16 +214,6 @@ public final class ActorSpatialRectangleCanvasEditor extends Actor {
         return c != null && !c.isDisposed() && c.selectionService().getInspectedFootprintOwner() >= 0;
     }
 
-    private static int asset(SceneEditorContext c, int e) {
-        AssetRefComponent a = c.world().getMapper(AssetRefComponent.class).getSafe(e, null);
-        return a == null ? 0 : a.assetId;
-    }
-
-    private static String clip(SceneEditorContext c, int e) {
-        AnimationComponent a = c.world().getMapper(AnimationComponent.class).getSafe(e, null);
-        return a == null ? null : a.currentClip;
-    }
-
     private static SpatialRepresentationComponent spatial(SceneEditorContext c, int e) {
         return c == null || c.isDisposed() || e < 0 || !c.world().getEntityManager().isActive(e) ? null : c.world().getMapper(SpatialRepresentationComponent.class).getSafe(e, null);
     }
@@ -231,12 +224,11 @@ public final class ActorSpatialRectangleCanvasEditor extends Actor {
         }
         SceneEditorContext ctx = canvas.getAttachedSceneContext();
         int e = selected(ctx);
-        owner = SpatialActorShapeSupport.owner(ctx == null ? null : ctx.world(), e);
-        if (owner < 0) {
+        owner = ctx == null ? -1 : SpatialActorProperties.owner(ctx.world(), e);
+        if (owner < 0 || !SpatialActorProperties.writable(ctx.world(), ctx.layerService(), e)) {
             return false;
         }
-        var h = spatial(ctx, e);
-        current = h == null || h.rectangles == null ? null : h.rectangles.resolve(asset(ctx, e), clip(ctx, e));
+        current = SpatialActorProperties.visual(ctx.world(), e);
         var d = canvas.getDynamicEntityState();
         int slot = d == null ? -1 : d.renderSlotForEntity(e);
         visual = !inspectingFootprint(ctx) && current != null && slot >= 0 && d.visible[slot] && d.enabled[slot]
@@ -336,8 +328,10 @@ public final class ActorSpatialRectangleCanvasEditor extends Actor {
                 || inspectingFootprint(ctx) != gestureFootprintInspection
                 || ctx.historyManager().historyIds().entityOfHistoryId(entityHistoryId) != entity
                 || ctx.historyManager().historyIds().entityOfHistoryId(ownerHistoryId) != gestureOwner
-                || SpatialActorShapeSupport.owner(ctx.world(), entity) != gestureOwner
-                || handle < 4 && (asset(ctx, entity) != asset || !Objects.equals(clip, clip(ctx, entity)))) {
+                || SpatialActorProperties.owner(ctx.world(), entity) != gestureOwner
+                || !SpatialActorProperties.writable(ctx.world(), ctx.layerService(), entity)
+                || handle < 4 && (SpatialActorProperties.asset(ctx.world(), entity) != asset
+                || !Objects.equals(clip, SpatialActorProperties.clip(ctx.world(), entity)))) {
             return false;
         }
         return handle >= 4 ? ctx.world().getMapper(SpatialFootprintComponent.class).getSafe(gestureOwner, null) == gestureFootprint
@@ -366,45 +360,37 @@ public final class ActorSpatialRectangleCanvasEditor extends Actor {
     }
 
     private void finish(boolean cancelled) {
-        cancelled |= !sameTarget();
-        var h = spatial(gestureContext, entity);
-        if (handle >= 4 && gestureContext != null && !gestureContext.isDisposed()
-                && gestureContext.historyManager().historyIds().entityOfHistoryId(ownerHistoryId) == gestureOwner
-                && gestureContext.world().getMapper(SpatialFootprintComponent.class).getSafe(gestureOwner, null) == gestureFootprint) {
-            var after = EditSpatialFootprintCommand.Snapshot.capture(gestureFootprint);
-            gestureFootprint.set(footprintBefore);
-            if (!cancelled) {
-                var command = new EditSpatialFootprintCommand(gestureContext.world(), gestureContext.historyManager().historyIds(),
-                        gestureOwner, EditSpatialFootprintCommand.Snapshot.capture(footprintBefore), after);
-                if (!command.isNoop()) {
-                    gestureContext.historyManager().execute(command);
-                    gestureContext.markExplicitSaveRequired();
+        try {
+            cancelled |= !sameTarget();
+            var h = spatial(gestureContext, entity);
+            if (handle >= 4 && gestureContext != null && !gestureContext.isDisposed()
+                    && gestureContext.historyManager().historyIds().entityOfHistoryId(ownerHistoryId) == gestureOwner
+                    && gestureContext.world().getMapper(SpatialFootprintComponent.class).getSafe(gestureOwner, null) == gestureFootprint) {
+                var after = EditSpatialFootprintCommand.Snapshot.capture(gestureFootprint);
+                gestureFootprint.set(footprintBefore);
+                if (!cancelled) {
+                    target.commitSpatial(source, after, null);
                 }
-            }
-        } else if (gestureContext != null && !gestureContext.isDisposed()
-                && gestureContext.historyManager().historyIds().entityOfHistoryId(entityHistoryId) == entity
-                && h != null && h == gestureRepresentation && h.rectangles != null && h.rectangles.get(asset, clip) == candidate) {
-            if (hadRepresentation) {
+            } else if (gestureContext != null && !gestureContext.isDisposed()
+                    && gestureContext.historyManager().historyIds().entityOfHistoryId(entityHistoryId) == entity
+                    && h != null && h == gestureRepresentation && h.rectangles != null && h.rectangles.get(asset, clip) == candidate) {
                 h.rectangles = rectanglesBefore;
-            } else {
-                gestureContext.world().getMapper(SpatialRepresentationComponent.class).remove(entity);
-            }
-            if (!cancelled) {
-                var command = new EditActorSpatialRectangleCommand(gestureContext.world(),
-                        gestureContext.historyManager().historyIds(), entity, asset, clip, candidate, gestureContext::markExplicitSaveRequired);
-                if (!command.isNoop()) {
-                    gestureContext.historyManager().execute(command);
+                if (!cancelled) {
+                    target.commitSpatial(source, null, candidate);
                 }
             }
+        } finally {
+            handle = -1;
+            pointer = -1;
+            gestureContext = null;
+            target = null;
+            source = null;
+            before = candidate = null;
+            footprintBefore = gestureFootprint = null;
+            gestureRepresentation = null;
+            rectanglesBefore = null;
+            restoreFocus();
         }
-        handle = -1;
-        pointer = -1;
-        gestureContext = null;
-        before = candidate = null;
-        footprintBefore = gestureFootprint = null;
-        gestureRepresentation = null;
-        rectanglesBefore = null;
-        restoreFocus();
     }
 
     private void restoreFocus() {

@@ -41,6 +41,12 @@ public class SpatialActorPanelFootprintGeometryTest {
     }
 
     @Test
+    public void offCenterOriginWithBothAxesMirroredUsesTheLowerVisualEdge() {
+        assertFootprint(160, 96, 24, 20, -1.5f, -2f,
+                1.2f, .6f, -.84f, -.92f, -1.52f);
+    }
+
+    @Test
     public void physicsDisabledAllowsSpatialActivationAndRemoval() {
         SceneMeta scene = new SceneMeta();
         scene.physicsEnabled = false;

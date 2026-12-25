@@ -417,10 +417,7 @@ public class EntityProperties extends VisTable {
     }
 
     private boolean isSpatialApplicable() {
-        return currentEntityId >= 0 && ctx.mTransform.has(currentEntityId)
-                && TiledEntityRole.of(ctx.world, currentEntityId)
-                == TiledEntityRole.NONE
-                && games.pixscape.studio.service.SpatialActorShapeSupport.hasActorState(ctx.world, currentEntityId);
+        return games.pixscape.studio.service.property.SpatialActorProperties.owner(ctx.world, currentEntityId) >= 0;
     }
 
     private boolean isPhysicsApplicable() {

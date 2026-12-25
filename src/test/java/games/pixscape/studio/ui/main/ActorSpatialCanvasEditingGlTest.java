@@ -1,5 +1,7 @@
 package games.pixscape.studio.ui.main;
 
+import games.pixscape.studio.automation.StudioAutomation;
+import games.pixscape.studio.service.property.EntityPropertyService;
 import com.badlogic.gdx.Input;
 import com.badlogic.gdx.math.Vector2;
 import games.pixscape.runtime.component.LayerComponent;
@@ -28,6 +30,61 @@ import static org.junit.Assert.*;
 
 /** Exercises the real Stage gesture listeners, rather than only their history commands. */
 public class ActorSpatialCanvasEditingGlTest {
+    @Test
+    public void automationCannotReadOrWriteAnUncommittedSpatialGesture() throws Exception {
+        withStudio(850, (studio, root) -> {
+            var file = project(studio, root);
+            addImage(root, "anchors", 160, 240);
+            open(studio, file);
+            ((TopMenuBar) field(studio, "topMenuBar")).beginProject();
+            var canvas = studio.getCanvas();
+            var ctx = canvas.getAttachedSceneContext();
+            ctx.world().getMapper(LayerComponent.class).get(ctx.layerService().getLayerEntity(0)).spatialEnabled = true;
+            int id = canvas.getEditorOps().createStandaloneSprite("anchors.png", 0, 0);
+            ctx.world().process();
+            ctx.historyManager().execute(new ToggleSpatialActorCommand(ctx.world(), ctx.historyManager().historyIds(),
+                    id, true, true, new SpatialFootprintComponent()));
+            ctx.selectionService().selectOnly(id);
+            canvas.focusCameraAt(80, 120);
+            awaitAtlas(studio);
+            var overlay = (ActorSpatialRectangleCanvasEditor) studio.getUiStage().getRoot()
+                    .findActor("actor-spatial-rectangle-editor");
+            center(studio, overlay);
+            var remote = studio.automationSession();
+            var scene = remote.scene(new StudioAutomation.Page(0, 10));
+            var read = new StudioAutomation.Read(scene.sceneRef(), scene.revision());
+            var ref = scene.sprites().getFirst().entityRef();
+            var properties = remote.editableProperties(read, ref);
+            String token = (String) ((java.util.Map<?, ?>) properties.get("spatial")).get("binding");
+            var original = rectangle(ctx, id).copy();
+            var foot = ctx.world().getMapper(SpatialFootprintComponent.class).get(id);
+            var circle = EditSpatialFootprintCommand.Snapshot.capture(foot);
+            for (int index : new int[]{0, 5}) {
+                Vector2 start = handle(studio, overlay, index);
+                press(studio, overlay, start);
+                var end = start.cpy().add(16, -9);
+                studio.getUiStage().touchDragged(Math.round(end.x), Math.round(end.y), 0);
+                assertTrue(index == 0 ? !original.same(rectangle(ctx, id))
+                        : !circle.equals(EditSpatialFootprintCommand.Snapshot.capture(foot)));
+                assertEquals("BUSY", assertThrows(StudioAutomation.Failure.class,
+                        () -> remote.editableProperties(read, ref)).getMessage());
+                assertEquals("BUSY", assertThrows(StudioAutomation.Failure.class, () -> remote.setProperties(
+                        scene.sceneRef(), ref, scene.revision(), java.util.Map.of("spatial.visual.pivotX", 7), token)).getMessage());
+                if (index == 0) {
+                    studio.getUiStage().keyDown(Input.Keys.ESCAPE);
+                } else {
+                    ctx.selectionService().clearSelection();
+                    studio.render();
+                }
+                assertFalse(overlay.isDragging());
+                release(studio, end);
+                assertTrue(original.same(rectangle(ctx, id)));
+                assertEquals(circle, EditSpatialFootprintCommand.Snapshot.capture(foot));
+                assertEquals(properties, remote.editableProperties(read, ref));
+            }
+        });
+    }
+
     @Test
     public void coincidentHandlesAndInspectorEditsKeepIndependentAnchorsAfterReload() throws Exception {
         withStudio(850, (studio, root) -> {
@@ -121,6 +178,8 @@ public class ActorSpatialCanvasEditingGlTest {
             var expectedRectangle = rectangle(ctx, entity).copy();
             int stableId = ctx.world().getMapper(PixscapeIdentityComponent.class).get(entity).stableId;
             awaitAtlas(studio);
+            center(studio, overlay);
+            var expectedHandles = inspectOverlay(studio, ctx, overlay, entity);
             SceneService.saveScene(ctx.world(), root.child("scenes/scene1.json"), false);
             ProjectConfig.ProjectIO.saveProject(ProjectConfig.getInstance(), file);
             open(studio, file);
@@ -130,7 +189,70 @@ public class ActorSpatialCanvasEditingGlTest {
             assertEquals(beforePivot, EditSpatialFootprintCommand.Snapshot.capture(
                     ctx.world().getMapper(SpatialFootprintComponent.class).get(entity)));
             assertTrue(expectedRectangle.same(rectangle(ctx, entity)));
+            ctx.selectionService().selectOnly(entity);
+            studio.render();
+            center(studio, overlay);
+            var restored = inspectOverlay(studio, ctx, overlay, entity);
+            for (int i = 0; i < restored.length; i++) {
+                assertTrue(expectedHandles[i].epsilonEquals(restored[i], .01f));
+            }
         });
+    }
+
+    private static Vector2[] inspectOverlay(StudioApplicationAdapter studio, SceneEditorContext ctx,
+                                             ActorSpatialRectangleCanvasEditor overlay, int entity) throws Exception {
+        FloatField radius = studio.getUiStage().getRoot().findActor("spatial-footprint-1");
+        var inspector = radius.firstAscendant(games.pixscape.studio.ui.property.entityproperties.EntityProperties.class);
+        inspector.revealSpatial();
+        for (int i = 0; i < 5; i++) {
+            studio.getUiStage().act(.1f);
+            studio.render();
+        }
+        inspector.revealSpatial();
+        studio.render();
+        var target = ctx.entityProperties().target(entity);
+        for (var group : java.util.List.of(EntityPropertyService.FOOTPRINT, EntityPropertyService.VISUAL)) {
+            String prefix = group == EntityPropertyService.FOOTPRINT ? "spatial-footprint-" : "actor-spatial-rectangle-";
+            for (int i = 0; i < group.size(); i++) {
+                FloatField field = studio.getUiStage().getRoot().findActor(prefix + i);
+                assertFalse(field.isDisabled());
+                assertEquals(target.describe(group.get(i)).value(), Float.parseFloat(field.getText()), .0051f);
+            }
+        }
+        Vector2[] result = new Vector2[6];
+        for (int i = 0; i < result.length; i++) {
+            result[i] = handle(studio, overlay, i);
+        }
+        // Isolate the pixels contributed by the overlay, independent of the scene underneath.
+        var graphics = com.badlogic.gdx.Gdx.graphics;
+        float sx = (float) graphics.getBackBufferWidth() / graphics.getWidth();
+        float sy = (float) graphics.getBackBufferHeight() / graphics.getHeight();
+        for (int index : new int[]{0, 4}) {
+            int x = Math.round(result[index].x * sx);
+            int y = graphics.getBackBufferHeight() - Math.round(result[index].y * sy);
+            var drawn = com.badlogic.gdx.graphics.Pixmap.createFromFrameBuffer(x - 5, y - 5, 11, 11);
+            try {
+                overlay.setVisible(false);
+                studio.render();
+                var plain = com.badlogic.gdx.graphics.Pixmap.createFromFrameBuffer(x - 5, y - 5, 11, 11);
+                try {
+                    int changed = 0;
+                    for (int i = 0; i < 121; i++) {
+                        if (drawn.getPixel(i % 11, i / 11) != plain.getPixel(i % 11, i / 11)) {
+                            changed++;
+                        }
+                    }
+                    assertTrue("Missing rendered handle " + index, changed >= 10);
+                } finally {
+                    plain.dispose();
+                }
+            } finally {
+                drawn.dispose();
+                overlay.setVisible(true);
+                studio.render();
+            }
+        }
+        return result;
     }
 
     @Test

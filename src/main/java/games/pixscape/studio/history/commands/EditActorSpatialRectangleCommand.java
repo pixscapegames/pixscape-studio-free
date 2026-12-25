@@ -19,16 +19,13 @@ public final class EditActorSpatialRectangleCommand implements Command, HistoryM
     private final String clip;
     private final ActorSpatialRectangles before, after;
     private final boolean hadRepresentation, noop;
-    private final Runnable save;
 
     public EditActorSpatialRectangleCommand(World world, HistoryIdRegistry ids, int entity, int asset, String clip,
-                                            ActorSpatialRectangleData after, Runnable save) {
+                                            ActorSpatialRectangleData after) {
         this.world = world;
         this.ids = ids;
-        id = ids.ensureForEntity(entity);
         this.asset = asset;
         this.clip = clip;
-        this.save = save;
         after.validate();
         SpatialRepresentationComponent spatial = world.getMapper(SpatialRepresentationComponent.class).getSafe(entity, null);
         hadRepresentation = spatial != null;
@@ -40,6 +37,7 @@ public final class EditActorSpatialRectangleCommand implements Command, HistoryM
             this.after.put(asset, clip, after.copy());
             this.after.bindInitial(asset, clip);
         }
+        id = noop ? -1 : ids.ensureForEntity(entity);
     }
 
     public String label() {
@@ -58,9 +56,50 @@ public final class EditActorSpatialRectangleCommand implements Command, HistoryM
         apply(before, hadRepresentation);
     }
 
-    private void apply(ActorSpatialRectangles value, boolean present) {
+    /** Undo replaces the whole table, so even a change on an inactive clip matters. */
+    public boolean matchesState(boolean applied) {
         int entity = ids.entityOfHistoryId(id);
-        if (entity < 0 || !world.getEntityManager().isActive(entity)) return;
+        if (entity < 0 || !world.getEntityManager().isActive(entity)) {
+            return false;
+        }
+        var spatial = world.getMapper(SpatialRepresentationComponent.class).getSafe(entity, null);
+        if (spatial == null) {
+            return !applied && !hadRepresentation;
+        }
+        var expected = applied ? after : before;
+        var current = spatial.rectangles;
+        if (expected == null || current == null) {
+            return expected == current;
+        }
+        if (current.referenceAssetId != expected.referenceAssetId
+                || !java.util.Objects.equals(current.referenceClip, expected.referenceClip)
+                || current.clips.size != expected.clips.size
+                || (expected.staticRectangle == null ? current.staticRectangle != null
+                : !expected.staticRectangle.same(current.staticRectangle))) {
+            return false;
+        }
+        for (var asset : expected.clips) {
+            var clips = current.clips.get(asset.key);
+            if (clips == null || clips.size != asset.value.size) {
+                return false;
+            }
+            for (var clip : asset.value) {
+                if (!clip.value.same(clips.get(clip.key))) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    private void apply(ActorSpatialRectangles value, boolean present) {
+        if (noop) {
+            return;
+        }
+        int entity = ids.entityOfHistoryId(id);
+        if (entity < 0 || !world.getEntityManager().isActive(entity)) {
+            throw new IllegalStateException("Spatial visual no longer exists");
+        }
         if (present) {
             world.getMapper(SpatialRepresentationComponent.class).create(entity).rectangles = value == null ? null : value.copy();
         } else {
@@ -70,7 +109,6 @@ public final class EditActorSpatialRectangleCommand implements Command, HistoryM
         if (dirty != null) {
             dirty.order(entity);
         }
-        if (save != null) save.run();
         EventFlow.i().publish(new EventFlow.SpatialActorChanged(entity, EventFlow.tag(this)));
     }
 }

@@ -2972,7 +2972,11 @@ public class ResourceAssetInspectorGlTest {
                 @Override
                 public void dispose() {
                     try {
-                        if (studio != null) studio.dispose();
+                        if (studio != null) {
+                            studio.dispose();
+                        }
+                        // A new LWJGL test window cannot reuse the previous context's white overlay texture.
+                        games.pixscape.runtime.render.InternalTextures.dispose();
                     } catch (Throwable ex) {
                         if (failure[0] == null) failure[0] = ex;
                         else failure[0].addSuppressed(ex);

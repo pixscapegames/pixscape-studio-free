@@ -175,7 +175,7 @@ record SceneInspection(SceneEditorContext context, String sceneRef, StudioAutoma
         return rows.stream().skip(page.offset()).limit(page.limit()).map(this::summary).toList();
     }
 
-    private void reference(Map<String, Object> out, String key, int id) {
+    void reference(Map<String, Object> out, String key, int id) {
         if (editable(id)) {
             out.put(key, refs.issue(stable(context, id)));
         }

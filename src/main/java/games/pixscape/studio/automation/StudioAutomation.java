@@ -1,5 +1,9 @@
 package games.pixscape.studio.automation;
 
+import games.pixscape.studio.history.commands.EditSpatialFootprintCommand;
+import games.pixscape.studio.history.commands.EditActorSpatialRectangleCommand;
+import games.pixscape.studio.service.property.SpatialActorProperties;
+import games.pixscape.studio.service.property.EntityPropertyService;
 import com.artemis.Aspect;
 import com.badlogic.gdx.utils.IntArray;
 import games.pixscape.runtime.component.GameObjectComponent;
@@ -142,7 +146,17 @@ public final class StudioAutomation {
                                   PlacementState state) implements EditProof {}
     private record SpriteProof(String layerRef, Position before, Position after) implements EditProof {}
     private record PropertyProof(int layerStable, long historyId, List<Key<?>> keys,
-                                 Map<String, Object> before, Map<String, Object> after) implements EditProof {}
+                                 Map<String, Object> before, Map<String, Object> after,
+                                 SpatialActorProperties source, SpatialActorProperties applied) implements EditProof {
+        boolean matchesSpatial(Command command, EntityPropertyService.Target target, boolean edited) {
+            if (source == null) {
+                return true;
+            }
+            return (edited ? applied : source).equals(target.spatialIdentity())
+                    && (command instanceof EditSpatialFootprintCommand circle && circle.matchesState(edited)
+                    || command instanceof EditActorSpatialRectangleCommand visual && visual.matchesState(edited));
+        }
+    }
     private record Undo(String token, long revision, int cursor, WeakReference<Command> head,
                         String ref, EditProof edit) {}
 
@@ -222,7 +236,10 @@ public final class StudioAutomation {
             last = null;
             preview = null;
             layerPreview = null;
-            entityRefs = new SceneReferences(context, created::remove);
+            entityRefs = new SceneReferences(context, ref -> {
+                created.remove(ref);
+                propertiesCodec.forget(ref);
+            });
             layerRefs = new SceneReferences(context);
             created.clear();
             images.clear();
@@ -406,9 +423,18 @@ public final class StudioAutomation {
 
     public Map<String, Object> editableProperties(Read read, String ref) {
         var context = checked(read);
-        int id = inspection(context).resolveEntity(ref);
-        return Map.of("sceneRef", sceneRef, "entityRef", ref, "revision", context.historyManager().getMutationRevision(),
-                "properties", propertiesCodec.describe(context, id));
+        var inspection = inspection(context);
+        int id = inspection.resolveEntity(ref);
+        var response = new HashMap<String, Object>();
+        response.put("sceneRef", sceneRef);
+        response.put("entityRef", ref);
+        response.put("revision", context.historyManager().getMutationRevision());
+        response.put("properties", propertiesCodec.describe(context, id));
+        var spatial = propertiesCodec.spatial(context, inspection, id, ref);
+        if (spatial != null) {
+            response.put("spatial", spatial);
+        }
+        return Map.copyOf(response);
     }
 
     private void checkInteraction(SceneEditorContext context, long revision) {
@@ -441,20 +467,47 @@ public final class StudioAutomation {
     }
 
     public Map<String, Object> setProperties(String scene, String ref, long revision, Map<?, ?> properties) {
+        return setProperties(scene, ref, revision, properties, null);
+    }
+
+    public Map<String, Object> setProperties(String scene, String ref, long revision, Map<?, ?> properties,
+                                             String expectedSpatial) {
         var context = active(scene);
         checkInteraction(context, revision);
         int id = inspection(context).resolveEntity(ref);
         int layer = SceneProperties.writableLayer(context, id);
         var target = context.entityProperties().target(id);
-        var values = propertiesCodec.decode(properties);
+        var values = propertiesCodec.decode(properties, true);
+        boolean spatial = values.keySet().stream().anyMatch(EntityPropertyService::spatial);
+        var source = spatial ? propertiesCodec.checkBinding(ref, expectedSpatial, target,
+                SceneReferences.stable(context, layer)) : null;
         var before = propertiesCodec.values(target, values.keySet());
-        var result = target.writeGroup(values);
+        var history = context.historyManager();
+        EntityPropertyService.Result result;
+        try {
+            result = target.writeGroup(values);
+        } catch (RuntimeException failed) {
+            if (spatial) {
+                throw new Failure("OUTCOME_UNKNOWN");
+            }
+            throw failed;
+        }
         if (result.status() == Status.REFUSED) {
             var key = result.invalidKey();
+            if (key == null) {
+                throw new Failure(result.reason().name());
+            }
             throw new Failure(result.reason().name(), key.id(), target.describe(key).constraint().domain);
         }
-        var after = propertiesCodec.values(target, values.keySet());
-        var history = context.historyManager();
+        Map<String, Object> after;
+        try {
+            after = propertiesCodec.values(target, values.keySet());
+        } catch (Failure unavailable) {
+            if (spatial && result.status() == Status.APPLIED) {
+                throw new Failure("OUTCOME_UNKNOWN");
+            }
+            throw unavailable;
+        }
         boolean changed = result.status() == Status.APPLIED;
         var response = new HashMap<String, Object>();
         response.put("sceneRef", sceneRef);
@@ -465,7 +518,9 @@ public final class StudioAutomation {
         response.put("after", after);
         if (changed) {
             var proof = new PropertyProof(SceneReferences.stable(context, layer), history.historyIds().historyIdOfEntity(id),
-                    List.copyOf(values.keySet()), before, after);
+                    List.copyOf(values.keySet()), before, after, source, spatial ? target.spatialIdentity() : null);
+            require(!spatial || proof.applied != null && proof.matchesSpatial(history.undoHead(), target, true),
+                    "OUTCOME_UNKNOWN");
             remember(history, ref, proof);
             response.put("undoToken", last.token);
         }
@@ -1046,9 +1101,12 @@ public final class StudioAutomation {
             require(SceneReferences.stable(context, layer) == property.layerStable
                     && history.historyIds().historyIdOfEntity(id) == property.historyId
                     && history.historyIds().entityOfHistoryId(property.historyId) == id
+                    && property.matchesSpatial(history.undoHead(), target, true)
                     && property.after.equals(propertiesCodec.values(target, property.keys)), "UNDO_CONFLICT");
+            var command = history.undoHead();
             undoHead(history, proof);
-            require(property.before.equals(propertiesCodec.values(target, property.keys)), "OUTCOME_UNKNOWN");
+            require(property.matchesSpatial(command, target, false)
+                    && property.before.equals(propertiesCodec.values(target, property.keys)), "OUTCOME_UNKNOWN");
             Position restored = context.world().getMapper(TransformComponent.class).has(id)
                     && !context.world().getMapper(GameObjectMemberComponent.class).has(id) ? position(context, id) : null;
             return new Undone(proof.ref, true, restored, history.getMutationRevision());

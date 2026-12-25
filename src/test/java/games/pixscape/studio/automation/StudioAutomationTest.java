@@ -1,5 +1,10 @@
 package games.pixscape.studio.automation;
 
+import games.pixscape.studio.service.property.SpatialActorProperties;
+import games.pixscape.runtime.spatial.ActorSpatialRectangleData;
+import games.pixscape.runtime.spatial.ActorSpatialRectangles;
+import games.pixscape.runtime.component.spatial.SpatialRepresentationComponent;
+import games.pixscape.runtime.component.spatial.SpatialFootprintComponent;
 import com.artemis.World;
 import com.artemis.WorldConfigurationBuilder;
 import games.pixscape.runtime.system.DirtyTrackerSystem;
@@ -50,7 +55,9 @@ public class StudioAutomationTest {
     public void open() {
         context = new SceneEditorContext("scene", new StudioEditingModeService());
         context.initializeWorld(new World(new WorldConfigurationBuilder()
-                        .with(new DirtyTrackerSystem(32), new GameObjectHierarchySystem(32)).build()),
+                        .with(new DirtyTrackerSystem(32), new GameObjectHierarchySystem(32),
+                                new games.pixscape.runtime.system.GameObjectCompositionSystem(
+                                        new games.pixscape.runtime.render.DynamicEntityRenderState(32))).build()),
                 new TiledAllocatorService(),
                 new SceneMeta("Scene", "scene.json"));
         context.layerService().addLayerTop("Layer");
@@ -319,6 +326,162 @@ public class StudioAutomationTest {
         context.world().process();
         return (String) first(studio.entities(new Read(edit.sceneRef(), null),
                 new Filter(null, null, name), page), "entities").get("entityRef");
+    }
+
+    private Map<?, ?> spatial(String ref) {
+        return (Map<?, ?>) studio.editableProperties(new Read(edit.sceneRef(), null), ref).get("spatial");
+    }
+
+    private Map<String, Object> spatialEdit(String ref, Map<?, ?> source, Map<?, ?> values) {
+        return studio.setProperties(edit.sceneRef(), ref, context.historyManager().getMutationRevision(),
+                values, (String) source.get("binding"));
+    }
+
+    private int spatialActor(String name) {
+        int id = item(name, EntityKind.SPRITE, 0);
+        var world = context.world();
+        world.getMapper(LayerComponent.class).get(context.layerService().getFirstLayerEntity()).spatialEnabled = true;
+        world.getMapper(SpatialFootprintComponent.class).create(id).radiusPx = 40;
+        world.getMapper(TextureRegionComponent.class).create(id);
+        var size = world.getMapper(DimensionsComponent.class).create(id);
+        size.width = 160;
+        size.height = 96;
+        var rectangles = new ActorSpatialRectangles();
+        rectangles.staticRectangle = new ActorSpatialRectangleData();
+        world.getMapper(SpatialRepresentationComponent.class).create(id).rectangles = rectangles;
+        return id;
+    }
+
+    @Test
+    public void spatialOwnerIsExplicitAndAGroupUsesOneRevisionAndOneUndo() {
+        var world = context.world();
+        int mage = spatialActor("Mage");
+        int staff = spatialActor("Staff");
+        world.getMapper(GameObjectComponent.class).create(mage);
+        world.getMapper(SpatialFootprintComponent.class).remove(staff);
+        world.getMapper(GameObjectMemberComponent.class).create(staff).parentStableId = context.identityRegistry().getStableId(mage);
+        var circle = world.getMapper(SpatialFootprintComponent.class).get(mage);
+        var owner = reference("Mage");
+        var child = reference("Staff");
+        var inherited = spatial(child);
+        assertEquals(owner, inherited.get("ownerRef"));
+        assertEquals(true, inherited.get("inherited"));
+        assertEquals(false, spatial(owner).get("inherited"));
+        assertEquals("READ_ONLY", descriptor(child, SpatialActorProperties.RADIUS).get("reason"));
+        assertEquals("OWNER_PROJECTED_PIXELS", descriptor(child, SpatialActorProperties.PIVOT_X).get("unit"));
+        var radius = Map.of(SpatialActorProperties.RADIUS, 32);
+        var pivot = Map.of(SpatialActorProperties.PIVOT_X, 8);
+        assertEquals("READ_ONLY", assertThrows(Failure.class, () -> spatialEdit(child, inherited, radius)).getMessage());
+        assertEquals("STALE_SPATIAL", assertThrows(Failure.class, () -> spatialEdit(owner, inherited, radius)).getMessage());
+        assertEquals("SPATIAL_BINDING_REQUIRED", assertThrows(Failure.class, () -> write(child, pivot)).getMessage());
+        var first = spatialEdit(owner, spatial(owner), radius);
+        assertEquals(1L, first.get("revision"));
+        assertEquals(32, circle.radiusPx, 0);
+        var change = spatialEdit(child, inherited, Map.of(SpatialActorProperties.WIDTH, 80, SpatialActorProperties.HEIGHT, 72,
+                SpatialActorProperties.X, 16, SpatialActorProperties.Y, 12, SpatialActorProperties.PIVOT_X, 8,
+                SpatialActorProperties.PIVOT_Y, -6));
+        assertEquals(2L, change.get("revision"));
+        var representation = world.getMapper(SpatialRepresentationComponent.class).get(staff);
+        var visual = representation.rectangles.staticRectangle;
+        assertArrayEquals(new float[]{.5f, .75f, .1f, .125f, 8, -6},
+                new float[]{visual.width, visual.height, visual.x, visual.y, visual.pivotX, visual.pivotY}, 0);
+        var noChange = spatialEdit(child, inherited, pivot);
+        assertEquals(false, noChange.get("changed"));
+        assertFalse(noChange.containsKey("undoToken"));
+        String token = (String) change.get("undoToken");
+        int layer = context.layerService().getFirstLayerEntity();
+        context.layerService().setLayerLocked(layer, true);
+        assertEquals("LAYER_LOCKED", descriptor(child, SpatialActorProperties.PIVOT_X).get("reason"));
+        assertEquals("LAYER_LOCKED", assertThrows(Failure.class, () -> spatialEdit(child, inherited, pivot)).getMessage());
+        context.layerService().setLayerLocked(layer, false);
+        world.getMapper(SpatialFootprintComponent.class).create(staff).radiusPx = 32;
+        world.process();
+        assertEquals("UNDO_CONFLICT", assertThrows(Failure.class, () -> studio.undo(edit.sceneRef(), 2, token)).getMessage());
+        world.getMapper(SpatialFootprintComponent.class).remove(staff);
+        world.process();
+        studio.undo(edit.sceneRef(), 2, token);
+        assertEquals(0, representation.rectangles.staticRectangle.pivotX, 0);
+        assertEquals(32, circle.radiusPx, 0);
+        context.historyManager().undo();
+        assertEquals(40, circle.radiusPx, 0);
+        assertEquals(0, context.selectionService().getSelectionSnapshot().size);
+    }
+
+    @Test
+    public void spatialClipFallbackAndUndoRequireTheSameSourceIncludingOtherClips() {
+        int id = spatialActor("wizard");
+        var world = context.world();
+        var representation = world.getMapper(SpatialRepresentationComponent.class).get(id);
+        var animation = world.getMapper(AnimationComponent.class).create(id);
+        world.getMapper(AssetRefComponent.class).create(id).assetId = 7;
+        animation.currentClip = "walk";
+        representation.rectangles.put(7, "idle", new ActorSpatialRectangleData());
+        representation.rectangles.bindInitial(7, "idle");
+        var size = world.getMapper(DimensionsComponent.class).get(id);
+        var ref = reference("wizard");
+        var read = spatial(ref);
+        assertEquals("reference", read.get("provenance"));
+        assertEquals("walk", read.get("clip"));
+        var pivot = Map.of(SpatialActorProperties.PIVOT_X, 8);
+        animation.currentClip = "run";
+        assertEquals("STALE_SPATIAL", assertThrows(Failure.class, () -> spatialEdit(ref, read, pivot)).getMessage());
+        animation.currentClip = "walk";
+        size.width = 240;
+        assertEquals("STALE_SPATIAL", assertThrows(Failure.class, () -> spatialEdit(ref, read, pivot)).getMessage());
+        var resized = spatial(ref);
+        assertNotEquals(read.get("binding"), resized.get("binding"));
+        assertEquals(false, spatialEdit(ref, resized, Map.of(SpatialActorProperties.WIDTH, 240)).get("changed"));
+        assertNull(representation.rectangles.get(7, "walk"));
+        String token = (String) spatialEdit(ref, resized, pivot).get("undoToken");
+        assertEquals("exact", spatial(ref).get("provenance"));
+        assertEquals("STALE_SPATIAL", assertThrows(Failure.class, () -> spatialEdit(ref, resized, pivot)).getMessage());
+        var idle = representation.rectangles.get(7, "idle");
+        idle.pivotY = 2;
+        assertEquals("UNDO_CONFLICT", assertThrows(Failure.class, () -> studio.undo(edit.sceneRef(), 1, token)).getMessage());
+        idle.pivotY = 0;
+        animation.currentClip = "other";
+        assertEquals("UNDO_CONFLICT", assertThrows(Failure.class, () -> studio.undo(edit.sceneRef(), 1, token)).getMessage());
+        animation.currentClip = "walk";
+        studio.undo(edit.sceneRef(), 1, token);
+        assertNull(representation.rectangles.get(7, "walk"));
+        assertEquals("reference", spatial(ref).get("provenance"));
+        context.historyManager().redo();
+        assertEquals(8, representation.rectangles.get(7, "walk").pivotX, 0);
+    }
+
+    @Test
+    public void spatialRejectionsAreAtomicAndPostMutationFailureIsUncertain() {
+        int id = spatialActor("source");
+        var ref = reference("source");
+        var read = spatial(ref);
+        var visual = context.world().getMapper(SpatialRepresentationComponent.class).get(id).rectangles.staticRectangle;
+        context.markSaved();
+        for (double invalid : new double[]{0, -1, 1e-60, 1e80}) {
+            var values = new LinkedHashMap<String, Number>();
+            values.put(SpatialActorProperties.PIVOT_X, 8);
+            values.put(SpatialActorProperties.HEIGHT, invalid);
+            assertEquals("INVALID_VALUE", assertThrows(Failure.class, () -> spatialEdit(ref, read, values)).getMessage());
+        }
+        assertEquals("INCOMPATIBLE_GROUP", assertThrows(Failure.class, () -> spatialEdit(ref, read,
+                Map.of(SpatialActorProperties.PIVOT_X, 8, SpatialActorProperties.RADIUS, 16))).getMessage());
+        assertEquals("UNKNOWN_PROPERTY", assertThrows(Failure.class, () -> new SceneProperties().decode(
+                Map.of(SpatialActorProperties.WIDTH, 80))).getMessage());
+        assertEquals(read, spatial(ref));
+        assertEquals(0, visual.pivotX, 0);
+        assertEquals(0, context.historyManager().getMutationRevision());
+        assertFalse(context.isDirty());
+        context.setDirtyStateListener(() -> {
+            throw new IllegalStateException("Observer failed");
+        });
+        try {
+            assertEquals("OUTCOME_UNKNOWN", assertThrows(Failure.class, () -> spatialEdit(ref, read,
+                    Map.of(SpatialActorProperties.PIVOT_X, 8))).getMessage());
+            assertEquals(1, context.historyManager().getCursor());
+        } finally {
+            context.setDirtyStateListener(null);
+        }
+        context.historyManager().undo();
+        assertFalse(context.isDirty());
     }
 
     private Map<?, ?> descriptor(String ref, String key) {
@@ -872,7 +1035,10 @@ public class StudioAutomationTest {
                         "light.shadowResolution", "light.coneAngleDeg", "light.inclinationDeg", "light.softness",
                         "animation.asset", "animation.clip", "animation.playing", "animation.loop", "animation.fps",
                         "animation.supportX", "animation.supportY", "animation.nativeWidth", "animation.nativeHeight",
-                        "material.tint", "material.blendMode", "material.shader", "particle.ignoreAmbientLighting"),
+                        "material.tint", "material.blendMode", "material.shader", "particle.ignoreAmbientLighting",
+                        "spatial.footprint.altitude", "spatial.footprint.radius", "spatial.footprint.offsetX",
+                        "spatial.footprint.offsetY", "spatial.visual.width", "spatial.visual.height", "spatial.visual.x",
+                        "spatial.visual.y", "spatial.visual.pivotX", "spatial.visual.pivotY"),
                 SceneProperties.ALLOWED.stream().map(key -> key.id()).collect(java.util.stream.Collectors.toSet()));
     }
 

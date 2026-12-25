@@ -547,20 +547,29 @@ final class StudioTools {
                 "value", Map.of("anyOf", List.of(STRING, NUMBER, BOOL)), "unit", STRING, "constraint", STRING,
                 "editable", BOOL, "reason", STRING, "group", STRING, "domain", STRING),
                 Map.of("choices", array(choice))), "reason", "group", "domain", "choices");
+        var spatial = object(Map.of("ownerRef", REF, "inherited", BOOL, "binding", REF, "clip", STRING,
+                "provenance", Map.of("type", "string", "enum", List.of("exact", "reference", "unavailable"))),
+                "ownerRef", "clip");
         register(server, Tool.builder("get_editable_properties", object(input, "expectedRevision")).annotations(READ)
                 .description("Read applicable Inspector properties without selecting the object. Only editable keys "
                         + "with the same group may be written together. Visibility is the object's own flag. "
                         + "Use choices[].value for assets, clips, blend modes and shaders. Light colors use #RRGGBB, "
-                        + "material tint uses #RRGGBBAA. Check domain for numeric ranges and renderer limits.")
-                .outputSchema(object(merge(output, Map.of("properties", array(descriptor))))).build(),
+                        + "material tint uses #RRGGBBAA. Check domain for numeric ranges and renderer limits. "
+                        + "Spatial values use Inspector pixels. Read ownerRef separately to edit an inherited footprint. "
+                        + "A reference visual uses the fallback clip until the first real edit.")
+                .outputSchema(object(merge(output, Map.of("properties", array(descriptor), "spatial", spatial)),
+                        "spatial")).build(),
                 (studio, args) -> studio.editableProperties(read(args), (String) args.get("entityRef")));
-        register(server, Tool.builder("set_properties", object(merge(input, Map.of("properties", values))))
+        register(server, Tool.builder("set_properties", object(merge(input,
+                        Map.of("properties", values, "expectedSpatial", REF)), "expectedSpatial"))
                 .description("Edit one existing object in Inspector units. Use typed keys from get_editable_properties "
-                        + "in one group. One change yields one undo token. Never retry an uncertain edit.")
+                        + "in one group. Spatial edits require expectedSpatial from this entity's spatial.binding. "
+                        + "Read again after a clip or owner change. Pivots are projected from the footprint owner's origin. "
+                        + "One change yields one undo token. Never retry an uncertain edit.")
                 .outputSchema(object(merge(output, Map.of("before", values, "after", values, "changed", BOOL,
                         "undoToken", REF)), "undoToken")).build(),
                 (studio, args) -> studio.setProperties((String) args.get("sceneRef"), (String) args.get("entityRef"),
-                        revision(args), (Map<?, ?>) args.get("properties")));
+                        revision(args), (Map<?, ?>) args.get("properties"), (String) args.get("expectedSpatial")));
     }
 
     private static Map<String, Object> dimension(int value) {

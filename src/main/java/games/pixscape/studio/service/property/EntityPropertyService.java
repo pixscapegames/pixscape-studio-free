@@ -1,5 +1,8 @@
 package games.pixscape.studio.service.property;
 
+import games.pixscape.studio.history.commands.EditSpatialFootprintCommand;
+import games.pixscape.runtime.spatial.ActorSpatialRectangleData;
+import games.pixscape.runtime.component.spatial.SpatialFootprintComponent;
 import com.artemis.World;
 import games.pixscape.runtime.component.AssetRefComponent;
 import games.pixscape.runtime.component.DimensionsComponent;
@@ -110,18 +113,34 @@ public final class EntityPropertyService {
         }
     }
 
-    public static final List<Key<?>> KEYS = List.of(NAME, VISIBLE, Field.X, Field.Y, Field.ROTATION,
+    private static List<Key<Float>> spatialKeys(String group, String... ids) {
+        return java.util.Arrays.stream(ids).<Key<Float>>map(id -> new Scalar<>(id, Float.class, group)).toList();
+    }
+
+    public static final List<Key<Float>> FOOTPRINT = spatialKeys(SpatialActorProperties.FOOTPRINT,
+            SpatialActorProperties.ALTITUDE, SpatialActorProperties.RADIUS,
+            SpatialActorProperties.OFFSET_X, SpatialActorProperties.OFFSET_Y);
+    public static final List<Key<Float>> VISUAL = spatialKeys(SpatialActorProperties.VISUAL,
+            SpatialActorProperties.WIDTH, SpatialActorProperties.HEIGHT, SpatialActorProperties.X,
+            SpatialActorProperties.Y, SpatialActorProperties.PIVOT_X, SpatialActorProperties.PIVOT_Y);
+
+    public static boolean spatial(Key<?> key) {
+        return FOOTPRINT.contains(key) || VISUAL.contains(key);
+    }
+
+    public static final List<Key<?>> KEYS = java.util.stream.Stream.<Key<?>>concat(List.<Key<?>>of(NAME, VISIBLE, Field.X, Field.Y, Field.ROTATION,
             Field.SCALE_X, Field.SCALE_Y, Field.SCALE, Field.ORIGIN_X, Field.ORIGIN_Y, Field.WIDTH, Field.HEIGHT,
             ENABLED, COLOR, LightProperty.INTENSITY, LightProperty.RADIUS, LightProperty.FALLOFF,
             LightProperty.HEIGHT, LightProperty.QUALITY, LightProperty.RESOLUTION, LightProperty.OPENING,
             LightProperty.INCLINATION, LightProperty.SOFTNESS, AnimationProperties.ASSET, AnimationProperties.CLIP,
             AnimationProperties.FPS, AnimationProperties.PLAYING, AnimationProperties.LOOP,
             AnimationProperties.SUPPORT_X, AnimationProperties.SUPPORT_Y, AnimationProperties.WIDTH, AnimationProperties.HEIGHT,
-            MaterialProperties.TINT, MaterialProperties.BLEND, MaterialProperties.SHADER, MaterialProperties.IGNORE_AMBIENT);
+            MaterialProperties.TINT, MaterialProperties.BLEND, MaterialProperties.SHADER, MaterialProperties.IGNORE_AMBIENT).stream(),
+            java.util.stream.Stream.concat(FOOTPRINT.stream(), VISUAL.stream())).toList();
 
     public enum Unit {
         TEXT, OWN_VISIBILITY, WORLD_PIVOT, LOCAL_PIVOT, WORLD_MINUS_ORIGIN, LOCAL_MINUS_ORIGIN,
-        LOCAL_PIXELS, EDITOR_DEGREES, RATIO, SWITCH, LINEAR_RGB, MULTIPLIER, WORLD_PIXELS, EXPONENT,
+        LOCAL_PIXELS, OWNER_PROJECTED_PIXELS, OWNER_LOCAL_PIXELS, ABSOLUTE_ALTITUDE, EDITOR_DEGREES, RATIO, SWITCH, LINEAR_RGB, MULTIPLIER, WORLD_PIXELS, EXPONENT,
         ANIMATION_ASSET, CLIP_NAME, FRAMES_PER_SECOND, RGBA8888, BLEND_MODE, SHADER_NAME,
         SOURCE_Z, SHADOW_MODE, PIXELS, FULL_ANGLE_DEGREES, AZIMUTH_DEGREES, ELEVATION_DEGREES
     }
@@ -236,6 +255,8 @@ public final class EntityPropertyService {
         Object oldValue;
         boolean transform;
         boolean activation;
+        EditSpatialFootprintCommand.Snapshot footprint;
+        ActorSpatialRectangleData visual;
     }
 
     public static final List<Key<?>> PROJECTABLE = List.of(NAME, VISIBLE, Field.X, Field.Y,
@@ -243,6 +264,7 @@ public final class EntityPropertyService {
 
     public final class Target {
         private final int entity;
+        private SpatialActorProperties spatialSource;
         private final int stable;
         private final long generation = owner.generation();
         private final int attachment = owner.attachCount();
@@ -294,6 +316,9 @@ public final class EntityPropertyService {
                 return new Description<>(key, key.type().cast(projected != null ? projected.visible : visibility.visible), Unit.OWN_VISIBILITY,
                         light ? Constraint.LIGHT_ACTIVATION : Constraint.NONE, null);
             }
+            if (spatial(key)) {
+                return describeSpatial(key);
+            }
             if (light && key != Field.X && key != Field.Y) {
                 return LightProperty.describe(world, entity, key);
             }
@@ -304,6 +329,53 @@ public final class EntityPropertyService {
                 return MaterialProperties.describe(world, entity, key);
             }
             return describeField(world, key, field, light, projected);
+        }
+
+        public boolean spatialRepresentationChanged() {
+            return spatialSource != null && valid() && !spatialSource.sameRepresentation(owner.world(), entity);
+        }
+
+        public SpatialActorProperties spatialIdentity() {
+            return valid() ? SpatialActorProperties.capture(owner.world(), owner.identityRegistry(), entity) : null;
+        }
+
+        private <T> Description<T> describeSpatial(Key<T> key) {
+            var world = owner.world();
+            int parent = SpatialActorProperties.owner(world, entity);
+            if (parent < 0) {
+                return unavailable(key, Reason.NOT_APPLICABLE);
+            }
+            if (spatialSource == null) {
+                spatialSource = spatialIdentity();
+            }
+            boolean circle = FOOTPRINT.contains(key);
+            float value;
+            Unit unit;
+            if (circle) {
+                value = SpatialActorProperties.footprint(world.getMapper(SpatialFootprintComponent.class).get(parent), key.id());
+                unit = switch (key.id()) {
+                    case SpatialActorProperties.ALTITUDE -> Unit.ABSOLUTE_ALTITUDE;
+                    case SpatialActorProperties.RADIUS -> Unit.WORLD_PIXELS;
+                    default -> Unit.OWNER_LOCAL_PIXELS;
+                };
+            } else {
+                var current = SpatialActorProperties.visual(world, entity);
+                if (current == null) {
+                    return unavailable(key, Reason.NOT_APPLICABLE);
+                }
+                value = SpatialActorProperties.pixels(current, world.getMapper(DimensionsComponent.class).get(entity), key.id());
+                unit = switch (key.id()) {
+                    case SpatialActorProperties.PIVOT_X, SpatialActorProperties.PIVOT_Y -> Unit.OWNER_PROJECTED_PIXELS;
+                    default -> Unit.LOCAL_PIXELS;
+                };
+            }
+            var constraint = SpatialActorProperties.positive(key.id()) ? Constraint.POSITIVE : Constraint.FINITE;
+            if (!constraint.accepts(value)) {
+                return unavailable(key, Reason.NOT_APPLICABLE);
+            }
+            boolean writable = spatialSource != null && (!circle || parent == entity)
+                    && SpatialActorProperties.writable(world, owner.layerService(), entity);
+            return new Description<>(key, key.type().cast(value), unit, constraint, writable ? null : Reason.READ_ONLY);
         }
 
         /** Enumerate current choices only for explicit discovery or an Inspector list refresh. */
@@ -450,7 +522,28 @@ public final class EntityPropertyService {
                         && !animations.accepts(owner.world(), entity, key, value)) {
                     return Result.refused(Reason.INVALID_CHOICE, key);
                 }
-                if (key instanceof Field field && description.unit() != Unit.AZIMUTH_DEGREES) {
+                if (spatial(key)) {
+                    if (sameValue(key, value, description.value())) {
+                        continue;
+                    }
+                    var world = owner.world();
+                    if (FOOTPRINT.contains(key)) {
+                        if (plan.footprint == null) {
+                            plan.footprint = EditSpatialFootprintCommand.Snapshot.capture(
+                                    world.getMapper(SpatialFootprintComponent.class).get(entity));
+                        }
+                        plan.footprint = SpatialActorProperties.change(plan.footprint, key.id(), (Float) value);
+                    } else {
+                        if (plan.visual == null) {
+                            plan.visual = SpatialActorProperties.visual(world, entity).copy();
+                        }
+                        if (!SpatialActorProperties.change(plan.visual, world.getMapper(DimensionsComponent.class).get(entity),
+                                key.id(), (Float) value)) {
+                            return Result.refused(Reason.INVALID_VALUE, key);
+                        }
+                    }
+                    changed = true;
+                } else if (key instanceof Field field && description.unit() != Unit.AZIMUTH_DEGREES) {
                     plan.transform = true;
                     float number = (Float) value;
                     // Avoid round-tripping an unchanged axis through a lossy unit conversion.
@@ -472,6 +565,9 @@ public final class EntityPropertyService {
                     plan.activation = description.constraint() == Constraint.LIGHT_ACTIVATION;
                 }
             }
+            if (spatial(first) && !Objects.equals(spatialSource, spatialIdentity())) {
+                return Result.refused(Reason.INVALID_TARGET, first);
+            }
             if (plan.transform ? plan.before == null || plan.before.sameAs(plan.after) : !changed) {
                 return Result.UNCHANGED;
             }
@@ -485,6 +581,9 @@ public final class EntityPropertyService {
                 return result;
             }
             Key<?> first = values.keySet().iterator().next();
+            if (spatial(first)) {
+                return commitSpatial(spatialSource, plan.footprint, plan.visual);
+            }
             Object value = values.get(first);
             Snapshot before = plan.before;
             Snapshot after = plan.after;
@@ -539,11 +638,7 @@ public final class EntityPropertyService {
             if (command == null) {
                 return Result.refused(Reason.INVALID_CHOICE, first);
             }
-            long revision = history.getMutationRevision();
-            int cursor = history.getCursor();
-            history.execute(command);
-            if (history.getMutationRevision() != revision + 1 || history.getCursor() != cursor + 1
-                    || history.undoHead() != command) {
+            if (!execute(history, command)) {
                 return Result.refused(first == MaterialProperties.BLEND ? Reason.BLEND_NOT_ALLOWED : Reason.NOT_APPLIED, first);
             }
             // Compare in native units for lossy conversions (origin offsets and angles).
@@ -562,6 +657,54 @@ public final class EntityPropertyService {
                 }
             }
             return applied ? Result.APPLIED : Result.refused(Reason.NOT_APPLIED, first);
+        }
+
+        /** Native gesture candidates must not round-trip through display pixels. */
+        public Result commitSpatial(SpatialActorProperties expected, EditSpatialFootprintCommand.Snapshot footprint,
+                                    ActorSpatialRectangleData visual) {
+            if (expected == null || !expected.equals(spatialIdentity()) || (footprint == null) == (visual == null)) {
+                return Result.refused(Reason.INVALID_TARGET, null);
+            }
+            World world = owner.world();
+            if (!SpatialActorProperties.writable(world, owner.layerService(), entity)
+                    || footprint != null && SpatialActorProperties.owner(world, entity) != entity) {
+                return Result.refused(Reason.READ_ONLY, null);
+            }
+            var history = owner.historyManager();
+            if (!history.isIdle()) {
+                return Result.refused(Reason.HISTORY_BUSY, null);
+            }
+            Command command;
+            try {
+                command = footprint != null
+                        ? SpatialActorProperties.footprintCommand(world, history.historyIds(), entity, footprint)
+                        : SpatialActorProperties.visualCommand(world, history.historyIds(), entity, visual);
+            } catch (IllegalArgumentException invalid) {
+                return Result.refused(Reason.INVALID_VALUE, null);
+            }
+            if (command == null) {
+                return Result.UNCHANGED;
+            }
+            if (!execute(history, command)) {
+                return Result.refused(Reason.NOT_APPLIED, null);
+            }
+            spatialSource = spatialIdentity();
+            boolean applied = footprint != null
+                    ? footprint.equals(EditSpatialFootprintCommand.Snapshot.capture(
+                            world.getMapper(SpatialFootprintComponent.class).getSafe(entity, null)))
+                    : spatialSource != null && spatialSource.exact() && visual.same(SpatialActorProperties.visual(world, entity));
+            if (!applied) {
+                throw new IllegalStateException("Spatial edit could not be verified after publication");
+            }
+            return Result.APPLIED;
+        }
+
+        private static boolean execute(HistoryManager history, Command command) {
+            long revision = history.getMutationRevision();
+            int cursor = history.getCursor();
+            history.execute(command);
+            return history.getMutationRevision() == revision + 1 && history.getCursor() == cursor + 1
+                    && history.undoHead() == command;
         }
 
         private static boolean sameValue(Key<?> key, Object value, Object current) {

@@ -105,9 +105,9 @@ public class AnimationAssetEntityReconcilerTest {
             select.redo();
             assertNull(spatial.rectangles.get(heroId, "attack"));
             var variant = spatial.rectangles.resolve(heroId, "attack").copy();
-            assertTrue(new EditActorSpatialRectangleCommand(world, ids, id, heroId, "attack", variant, null).isNoop());
+            assertTrue(new EditActorSpatialRectangleCommand(world, ids, id, heroId, "attack", variant).isNoop());
             variant.pivotY = 33;
-            var edit = new EditActorSpatialRectangleCommand(world, ids, id, heroId, "attack", variant, null);
+            var edit = new EditActorSpatialRectangleCommand(world, ids, id, heroId, "attack", variant);
             edit.redo();
             assertEquals(.625f, spatial.rectangles.get(heroId, "attack").width, 0);
             assertEquals(-19, spatial.rectangles.get(heroId, "rest").pivotY, 0);

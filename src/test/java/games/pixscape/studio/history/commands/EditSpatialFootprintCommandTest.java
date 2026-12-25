@@ -76,7 +76,7 @@ public class EditSpatialFootprintCommandTest {
             var pivot = f.rectangles(owner).get(1, "idle").copy();
             pivot.pivotX += 20;
             f.history.execute(new EditActorSpatialRectangleCommand(f.world, f.history.historyIds(), owner,
-                    1, "idle", pivot, null));
+                    1, "idle", pivot));
             assertEquals(footprint, f.snapshot(owner));
         }
     }
@@ -99,6 +99,25 @@ public class EditSpatialFootprintCommandTest {
             assertEquals(-40, moved.footY - circle.footY, .0001f);
             assertEquals(x + 30, f.originX(owner) + rectangle.pivotX, .0001f);
             assertEquals(y - 40, f.originY(owner) + rectangle.pivotY, .0001f);
+        }
+    }
+
+    @Test
+    public void disappearingTargetCannotAdvanceHistory() {
+        try (Fixture f = new Fixture()) {
+            int id = f.entity(-1, true);
+            f.publish();
+            var edit = f.edit(id, f.snapshot(id).withRadius(30));
+            var rectangle = new ActorSpatialRectangleData();
+            rectangle.pivotY = -7;
+            var visual = new EditActorSpatialRectangleCommand(f.world, f.history.historyIds(), id, 0, null, rectangle);
+            long revision = f.history.getMutationRevision();
+            f.world.delete(id);
+            f.publish();
+            assertThrows(IllegalStateException.class, () -> f.history.execute(edit));
+            assertThrows(IllegalStateException.class, () -> f.history.execute(visual));
+            assertEquals(revision, f.history.getMutationRevision());
+            assertFalse(f.history.canUndo());
         }
     }
 

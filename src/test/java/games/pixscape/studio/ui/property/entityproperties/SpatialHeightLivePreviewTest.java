@@ -1,5 +1,6 @@
 package games.pixscape.studio.ui.property.entityproperties;
 
+import games.pixscape.studio.service.property.EntityPropertyService;
 import com.artemis.BaseSystem;
 import com.artemis.World;
 import com.artemis.WorldConfigurationBuilder;
@@ -15,14 +16,15 @@ import games.pixscape.runtime.render.DrawList;
 import games.pixscape.runtime.render.DynamicEntityRenderState;
 import games.pixscape.runtime.render.RenderKind;
 import games.pixscape.runtime.render.TiledRenderState;
-import games.pixscape.runtime.service.IdentityRegistry;
 import games.pixscape.runtime.service.PhysicsService;
 import games.pixscape.runtime.system.SpatialRenderOrderSystem;
 import games.pixscape.studio.asset.AssetMetaDatabase;
 import games.pixscape.studio.configuration.SceneMeta;
 import games.pixscape.studio.history.HistoryManager;
 import games.pixscape.studio.service.IconResolver;
-import games.pixscape.studio.service.LayerService;
+import games.pixscape.studio.scene.SceneEditorContext;
+import games.pixscape.studio.service.StudioEditingModeService;
+import games.pixscape.studio.service.tiled.TiledAllocatorService;
 import games.pixscape.studio.service.SelectionService;
 import games.pixscape.studio.service.atlas.AtlasStudioService;
 import games.pixscape.studio.service.physics.PhysicsSelectionService;
@@ -33,7 +35,6 @@ import org.junit.Assert;
 import org.junit.BeforeClass;
 import org.junit.Test;
 
-import java.lang.reflect.Field;
 
 public class SpatialHeightLivePreviewTest {
     @BeforeClass
@@ -49,9 +50,7 @@ public class SpatialHeightLivePreviewTest {
     @Test
     public void rectangleRowsUseAltitudeColumnsAtDifferentPanelWidths() throws Exception {
         try (Harness h = new Harness()) {
-            Field altitude = SpatialActorPanel.class.getDeclaredField("altitudeField");
-            altitude.setAccessible(true);
-            FloatField altitudeField = (FloatField) altitude.get(h.panel);
+            FloatField altitudeField = h.panel.findActor("spatial-footprint-0");
             for (float width : new float[]{220, 360, 600}) {
                 h.panel.setSize(width, h.panel.getPrefHeight());
                 layoutTree(h.panel);
@@ -154,13 +153,76 @@ public class SpatialHeightLivePreviewTest {
         }
     }
 
+    @Test
+    public void allTenFieldsMatchJavaWithoutRoundingUneditedValues() throws Exception {
+        try (Harness h = new Harness()) {
+            h.document.markSaved();
+            for (var group : java.util.List.of(EntityPropertyService.FOOTPRINT, EntityPropertyService.VISUAL)) {
+                String prefix = group == EntityPropertyService.FOOTPRINT ? "spatial-footprint-" : "actor-spatial-rectangle-";
+                for (int i = 0; i < group.size(); i++) {
+                    var key = group.get(i);
+                    FloatField input = h.panel.findActor(prefix + i);
+                    var target = h.document.entityProperties().target(h.actor);
+                    float value = 14.23456f + i;
+                    long revision = h.history.getMutationRevision();
+                    input.setText(Float.toString(value));
+                    input.commit();
+                    Assert.assertEquals(revision + 1, h.history.getMutationRevision());
+                    float actual = target.describe(key).value();
+                    Assert.assertEquals(value, actual, .00001f);
+                    String text = input.getText();
+                    input.commit();
+                    Assert.assertEquals(revision + 1, h.history.getMutationRevision());
+                    Assert.assertEquals(actual, target.describe(key).value(), 0);
+                    h.history.undo();
+                    Assert.assertFalse(h.document.isDirty());
+                    Assert.assertEquals(EntityPropertyService.Status.APPLIED, target.write(key, value).status());
+                    Assert.assertEquals(actual, target.describe(key).value(), 0);
+                    input.refreshFromModel();
+                    Assert.assertEquals(text, input.getText());
+                    h.history.undo();
+                    Assert.assertFalse(h.document.isDirty());
+                }
+            }
+        }
+    }
+
+    @Test
+    public void changingClipAndDimensionsRebindsBothGroupsWithoutReselection() throws Exception {
+        try (Harness h = new Harness()) {
+            var table = h.height.rectangles;
+            var animation = h.world.getMapper(games.pixscape.runtime.component.AnimationComponent.class).create(h.actor);
+            h.world.getMapper(games.pixscape.runtime.component.AssetRefComponent.class).create(h.actor).assetId = 7;
+            table.put(7, "idle", table.staticRectangle.copy());
+            table.bindInitial(7, "idle");
+            animation.currentClip = "walk";
+            h.world.getMapper(games.pixscape.runtime.component.DimensionsComponent.class).get(h.actor).height = 150;
+            h.panel.act(0);
+            Assert.assertEquals("40.00", h.field.getText());
+            FloatField radius = h.panel.findActor("spatial-footprint-1");
+            radius.setText("23");
+            radius.commit();
+            Assert.assertEquals(23, h.world.getMapper(SpatialFootprintComponent.class).get(h.actor).radiusPx, 0);
+            Assert.assertNull(table.get(7, "walk"));
+            h.field.setText("45");
+            h.field.commit();
+            Assert.assertEquals(.3f, h.height.rectangles.get(7, "walk").height, 0);
+            h.history.undo();
+            h.panel.act(0);
+            Assert.assertNull(h.height.rectangles.get(7, "walk"));
+            h.field.setText("60");
+            h.field.commit();
+            Assert.assertEquals(.4f, h.height.rectangles.get(7, "walk").height, 0);
+        }
+    }
+
     private static final class Harness implements AutoCloseable {
         final DynamicEntityRenderState ecs = new DynamicEntityRenderState(1);
         final DrawList draw = new DrawList(4);
         final SpatialRenderOrderSystem spatial = new SpatialRenderOrderSystem(ecs, new TiledRenderState(1), draw, null, null);
         final World world;
-        final HistoryManager history = new HistoryManager(8);
-        final IdentityRegistry identities = new IdentityRegistry();
+        final SceneEditorContext document = new SceneEditorContext("scene", new StudioEditingModeService());
+        final HistoryManager history = document.historyManager();
         final int actor, slot;
         final SpatialRepresentationComponent height;
         final SpatialActorPanel panel;
@@ -174,11 +236,18 @@ public class SpatialHeightLivePreviewTest {
                     draw.addEcsSlot(slot);
                 }
             }, spatial).build());
-            int layer = world.create();
+            SceneMeta meta = new SceneMeta();
+            document.initializeWorld(world, new TiledAllocatorService(), meta);
+            document.attached();
+            var layers = document.layerService();
+            var identities = document.identityRegistry();
+            layers.addLayerTop("Layer");
+            int layer = layers.getLayerEntity(0);
             LayerComponent layerComponent = world.getMapper(LayerComponent.class).create(layer);
             layerComponent.layerIndex = 0;
             layerComponent.spatialEnabled = true;
             actor = world.create();
+            identities.ensureStableId(actor);
             world.getMapper(EntityIndexComponent.class).create(actor).layerIndex = 0;
             TransformComponent transform = world.getMapper(TransformComponent.class).create(actor);
             transform.x = 10;
@@ -207,17 +276,16 @@ public class SpatialHeightLivePreviewTest {
             ecs.y1[slot] = ecs.y4[slot] = 200;
             ecs.y2[slot] = ecs.y3[slot] = 500;
             ecs.u2[slot] = ecs.v2[slot] = 1;
-            SceneMeta meta = new SceneMeta();
-            identities.bind(world, meta);
-            LayerService layers = new LayerService(world, null, history.historyIds(), identities);
             AssetMetaDatabase assets = new AssetMetaDatabase();
-            panel = new SpatialActorPanel(new EntityPropertiesContext(world, history,
+            var context = new EntityPropertiesContext(world, history,
                     new PhysicsSelectionService(), new PhysicsService(world, null, meta), layers,
                     new AtlasStudioService(null), new SelectionService(world, layers), identities,
                     new IconResolver(world), () -> {
             }, assets::findById, ignored -> {
             }, Array::new,
-                    0, meta));
+                    0, meta);
+            context.document = document;
+            panel = new SpatialActorPanel(context);
             world.process();
             panel.setEntityId(actor);
             field = panel.findActor("actor-spatial-rectangle-1");
@@ -243,8 +311,7 @@ public class SpatialHeightLivePreviewTest {
 
         @Override
         public void close() {
-            identities.bind(null, null);
-            world.dispose();
+            document.dispose();
         }
     }
 }

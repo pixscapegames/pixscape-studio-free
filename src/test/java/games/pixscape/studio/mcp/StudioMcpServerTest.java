@@ -330,6 +330,14 @@ public class StudioMcpServerTest {
                 Map<String, Object> target = Map.of("sceneRef", "s", "entityRef", "e");
                 assertEquals(Map.of("code", "NO_ACTIVE_SCENE"), client.callTool(
                         new CallToolRequest("get_editable_properties", target, null)).structuredContent());
+                for (var key : games.pixscape.studio.automation.SceneProperties.ALLOWED) {
+                    if (games.pixscape.studio.service.property.EntityPropertyService.spatial(key)) {
+                        var accepted = client.callTool(new CallToolRequest("set_properties", Map.of(
+                                "sceneRef", "s", "entityRef", "e", "expectedRevision", 0, "expectedSpatial", "binding",
+                                "properties", Map.of(key.id(), 8)), null));
+                        assertEquals(result.structuredContent(), accepted.structuredContent());
+                    }
+                }
                 for (String tool : java.util.List.of("duplicate_entity", "move_to_layer", "delete_entity")) {
                     for (var bad : java.util.List.<Map<String, Object>>of(target, Map.of("sceneRef", "s", "entityRef", "e",
                             "expectedRevision", 0, "selection", true))) {
@@ -343,6 +351,8 @@ public class StudioMcpServerTest {
                         java.util.List.of(Map.of("operation", "apply_batch", "entityRef", "e")),
                         java.util.List.of(Map.of("operation", "delete_entity", "entityRef", "e")),
                         java.util.List.of(Map.of("operation", "duplicate_entity", "entityRef", "e", "path", "file")),
+                        java.util.List.of(Map.of("operation", "set_properties", "entityRef", "e",
+                                "properties", Map.of("spatial.visual.width", 8))),
                         java.util.List.of(Map.of("operation", "set_properties", "entityRef", "e",
                                 "properties", Map.of("visible", "false"))))) {
                     var invalid = client.callTool(new CallToolRequest("apply_batch", Map.of(

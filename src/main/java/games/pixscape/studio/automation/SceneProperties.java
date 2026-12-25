@@ -1,5 +1,6 @@
 package games.pixscape.studio.automation;
 
+import games.pixscape.studio.service.property.SpatialActorProperties;
 import games.pixscape.studio.automation.StudioAutomation.Failure;
 import games.pixscape.studio.component.LayerMetaComponent;
 import games.pixscape.studio.scene.SceneEditorContext;
@@ -22,7 +23,8 @@ import static games.pixscape.studio.automation.StudioAutomation.require;
 
 /** Explicit remote permissions. A new Inspector key is private until admitted here. */
 public final class SceneProperties {
-    public static final List<Key<?>> ALLOWED = List.of(EntityPropertyService.NAME, EntityPropertyService.VISIBLE,
+    public static final List<Key<?>> ALLOWED = java.util.stream.Stream.<Key<?>>concat(
+            List.<Key<?>>of(EntityPropertyService.NAME, EntityPropertyService.VISIBLE,
             Field.X, Field.Y, Field.ROTATION, Field.SCALE_X, Field.SCALE_Y, Field.SCALE,
             Field.ORIGIN_X, Field.ORIGIN_Y, Field.WIDTH, Field.HEIGHT, EntityPropertyService.ENABLED,
             EntityPropertyService.COLOR, LightProperty.INTENSITY, LightProperty.RADIUS, LightProperty.FALLOFF,
@@ -31,14 +33,22 @@ public final class SceneProperties {
             AnimationProperties.ASSET, AnimationProperties.CLIP, AnimationProperties.FPS, AnimationProperties.LOOP,
             AnimationProperties.PLAYING, AnimationProperties.SUPPORT_X, AnimationProperties.SUPPORT_Y,
             AnimationProperties.WIDTH, AnimationProperties.HEIGHT, MaterialProperties.TINT, MaterialProperties.BLEND,
-            MaterialProperties.SHADER, MaterialProperties.IGNORE_AMBIENT);
+            MaterialProperties.SHADER, MaterialProperties.IGNORE_AMBIENT).stream(),
+            java.util.stream.Stream.concat(EntityPropertyService.FOOTPRINT.stream(), EntityPropertyService.VISUAL.stream())).toList();
     private static final Map<String, Key<?>> BY_ID = ALLOWED.stream()
             .collect(Collectors.toUnmodifiableMap(Key::id, Function.identity()));
 
     private final SceneReferences animations = new SceneReferences();
 
+    private final Map<String, SpatialBinding> bindings = new java.util.HashMap<>();
+
+    void forget(String ref) {
+        bindings.remove(ref);
+    }
+
     void clear() {
         animations.clear();
+        bindings.clear();
     }
 
     private Object external(Key<?> key, Object value) {
@@ -102,7 +112,8 @@ public final class SceneProperties {
             if (description.constraint().domain != null) {
                 row.put("domain", description.constraint().domain);
             }
-            String reason = description.editable() ? restriction : description.reason().name();
+            String reason = description.editable() || restriction != null && EntityPropertyService.spatial(key)
+                    ? restriction : description.reason().name();
             row.put("editable", reason == null);
             if (reason == null) {
                 row.put("group", key.group());
@@ -114,13 +125,50 @@ public final class SceneProperties {
         return List.copyOf(rows);
     }
 
+    Map<String, Object> spatial(SceneEditorContext context, SceneInspection inspection, int id, String ref) {
+        var source = context.entityProperties().target(id).spatialIdentity();
+        if (source == null) {
+            forget(ref);
+            return null;
+        }
+        int layer = SceneReferences.stable(context, context.layerService().getEffectiveLayerEntity(id));
+        var binding = bindings.get(ref);
+        if (binding == null || !binding.matches(source, layer)) {
+            binding = new SpatialBinding(StudioAutomation.reference(), source, layer);
+            bindings.put(ref, binding);
+        }
+        var result = new LinkedHashMap<String, Object>();
+        int owner = context.identityRegistry().findByStableId(source.ownerStable());
+        inspection.reference(result, "ownerRef", owner);
+        result.put("inherited", owner != id);
+        result.put("binding", binding.token());
+        result.put("provenance", SpatialActorProperties.visual(context.world(), id) == null
+                ? "unavailable" : source.exact() ? "exact" : "reference");
+        if (source.clip() != null) {
+            result.put("clip", DisplayLabel.label(source.clip()));
+        }
+        return Map.copyOf(result);
+    }
+
+    SpatialActorProperties checkBinding(String ref, String token, Target target, int layerStable) {
+        var bound = bindings.get(ref);
+        require(token != null, "SPATIAL_BINDING_REQUIRED");
+        require(bound != null && bound.token().equals(token)
+                && bound.matches(target.spatialIdentity(), layerStable), "STALE_SPATIAL");
+        return bound.source();
+    }
+
     Map<Key<?>, Object> decode(Map<?, ?> properties) {
+        return decode(properties, false);
+    }
+
+    Map<Key<?>, Object> decode(Map<?, ?> properties, boolean allowSpatial) {
         require(properties != null && !properties.isEmpty(), "EMPTY_PROPERTIES");
         var decoded = new LinkedHashMap<Key<?>, Object>();
         for (var entry : properties.entrySet()) {
             String name = String.valueOf(entry.getKey());
             Key<?> key = BY_ID.get(name);
-            if (key == null) {
+            if (key == null || !allowSpatial && EntityPropertyService.spatial(key)) {
                 throw new Failure("UNKNOWN_PROPERTY", name);
             }
             Object value = entry.getValue();
@@ -130,7 +178,12 @@ public final class SceneProperties {
                 }
                 value = animations.resolveKey(ref);
             } else if (key.type() == Float.class && value instanceof Number number) {
-                value = number.floatValue();
+                float converted = number.floatValue();
+                if (EntityPropertyService.spatial(key) && (!Float.isFinite(converted)
+                        || converted == 0 && number.doubleValue() != 0)) {
+                    throw new Failure("INVALID_VALUE", name);
+                }
+                value = converted;
             }
             if (!key.type().isInstance(value)) {
                 throw new Failure("INVALID_TYPE", name);

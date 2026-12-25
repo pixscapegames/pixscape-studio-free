@@ -528,7 +528,7 @@ public class EntityActionsInspectorTest {
             var representation = field(spatial, "representationFields", games.pixscape.studio.ui.widget.CollapsibleVisTable.class);
             Actor footprintTitle = details.getCells().first().getActor();
             Actor occlusionTitle = representation.content().getCells().first().getActor();
-            Actor altitude = field(spatial, "altitudeField", games.pixscape.studio.ui.widget.FloatField.class);
+            Actor altitude = spatial.findActor("spatial-footprint-0");
             Actor width = spatial.findActor("actor-spatial-rectangle-0");
             float footprintGap = footprintTitle.localToAscendantCoordinates(spatial, new com.badlogic.gdx.math.Vector2()).y
                     - altitude.localToAscendantCoordinates(spatial, new com.badlogic.gdx.math.Vector2(0, altitude.getHeight())).y;

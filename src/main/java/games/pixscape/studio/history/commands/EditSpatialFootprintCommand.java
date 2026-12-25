@@ -89,19 +89,25 @@ public final class EditSpatialFootprintCommand implements Command, HistoryManage
         apply(before);
     }
 
+    public boolean matchesState(boolean applied) {
+        int entity = resolveEntityId();
+        return entity >= 0 && (applied ? after : before).equals(Snapshot.capture(
+                world.getMapper(SpatialFootprintComponent.class).getSafe(entity, null)));
+    }
+
     private void apply(Snapshot snapshot) {
         if (noop || snapshot == null) {
             return;
         }
         int entityId = resolveEntityId();
         if (entityId < 0) {
-            return;
+            throw new IllegalStateException("Spatial owner no longer exists");
         }
 
         ComponentMapper<SpatialFootprintComponent> mapper = world.getMapper(SpatialFootprintComponent.class);
         SpatialFootprintComponent component = mapper.getSafe(entityId, null);
         if (component == null) {
-            return;
+            throw new IllegalStateException("Spatial footprint no longer exists");
         }
 
         SpatialFootprintComponent candidate = component.copy();

@@ -3286,6 +3286,7 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
 
     boolean editingTransform() {
         return inputState.isLeftDown() || inputState.isDragging()
+                || actorShadowRectangleEditor != null && actorShadowRectangleEditor.isDragging()
                 || keyboardNudgeService != null && keyboardNudgeService.isActive();
     }
 

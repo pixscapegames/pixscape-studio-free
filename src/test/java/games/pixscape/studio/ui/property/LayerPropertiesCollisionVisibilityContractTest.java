@@ -63,7 +63,9 @@ public class LayerPropertiesCollisionVisibilityContractTest {
         assertTrue(source.contains("SpatialActorPanel"));
         assertTrue(source.contains("new ToggleSection(\"Spatial\""));
         assertTrue(source.contains("spatialSection.setApplicable(isSpatialApplicable());"));
-        assertTrue(source.contains("currentEntityId >= 0 && ctx.mTransform.has(currentEntityId)"));
+        assertTrue(source.contains("SpatialActorProperties.owner(ctx.world, currentEntityId) >= 0"));
+        String spatial = read("src/main/java/games/pixscape/studio/service/property/SpatialActorProperties.java");
+        assertTrue(spatial.contains("world.getMapper(TransformComponent.class).has(id)"));
         assertFalse(source.contains("isEntityInSpatialEnabledLayer"));
         assertTrue(source.contains("EventFlow.LayerSpatialDepthChanged.class"));
         assertTrue(source.contains("EventFlow.SpatialActorChanged.class"));

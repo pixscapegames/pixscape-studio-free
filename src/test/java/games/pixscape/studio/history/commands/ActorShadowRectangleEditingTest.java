@@ -25,7 +25,7 @@ public class ActorShadowRectangleEditingTest {
             world.process();
             var history = new games.pixscape.studio.history.HistoryManager(8);
             var command = new EditActorSpatialRectangleCommand(world, history.historyIds(), entity,
-                    0, null, new ActorSpatialRectangleData(), null);
+                    0, null, new ActorSpatialRectangleData());
             assertFalse(command.isNoop());
             history.execute(command);
             for (int cycle = 0; cycle < 3; cycle++) {
@@ -54,12 +54,12 @@ public class ActorShadowRectangleEditingTest {
                     zone.height = 0;
                 }
                 assertThrows(IllegalArgumentException.class,
-                        () -> new EditActorSpatialRectangleCommand(world, ids, entity, 0, null, zone, null));
+                        () -> new EditActorSpatialRectangleCommand(world, ids, entity, 0, null, zone));
                 assertFalse(world.getMapper(SpatialRepresentationComponent.class).has(entity));
             }
             ActorSpatialRectangleData outside = new ActorSpatialRectangleData();
             outside.x = 2;
-            new EditActorSpatialRectangleCommand(world, ids, entity, 0, null, outside, null).redo();
+            new EditActorSpatialRectangleCommand(world, ids, entity, 0, null, outside).redo();
             assertTrue(outside.same(world.getMapper(SpatialRepresentationComponent.class)
                     .get(entity).rectangles.staticRectangle));
         } finally {
@@ -118,7 +118,7 @@ public class ActorShadowRectangleEditingTest {
             ActorSpatialRectangleData edited = h.rectangles.get(8, "east").copy();
             edited.pivotX = 45;
             edited.width = 75;
-            EditActorSpatialRectangleCommand command = new EditActorSpatialRectangleCommand(world, ids, e, 8, "east", edited, null);
+            EditActorSpatialRectangleCommand command = new EditActorSpatialRectangleCommand(world, ids, e, 8, "east", edited);
             for (int i = 0; i < 3; i++) {
                 command.redo();
                 assertEquals(45, h.rectangles.get(8, "east").pivotX, 0);

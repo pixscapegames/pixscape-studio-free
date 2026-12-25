@@ -1,5 +1,6 @@
 package games.pixscape.studio.ui.property.entityproperties;
 
+import games.pixscape.studio.service.property.SpatialActorProperties;
 import games.pixscape.studio.event.EventFlow;
 import games.pixscape.studio.service.property.EntityPropertyService;
 import games.pixscape.studio.service.property.EntityPropertyService.Target;
@@ -49,6 +50,23 @@ final class EntityPropertyBinding {
         field.setApplier((id, value) -> {
             var target = source.get();
             target.write(key, target.describe(key).constraint().bounded(value));
+        });
+        return field;
+    }
+
+    static FloatField spatialField(EntityPropertiesContext ctx, Supplier<Target> source, Key<Float> key) {
+        FloatField field = floatField(ctx, source, key, 2);
+        field.setKeepInvalidInput(true);
+        field.setValidator(FloatField.finiteValidator(SpatialActorProperties.positive(key.id())));
+        field.addListener(event -> {
+            if (event instanceof com.badlogic.gdx.scenes.scene2d.InputEvent input
+                    && input.getType() == com.badlogic.gdx.scenes.scene2d.InputEvent.Type.keyDown
+                    && input.getKeyCode() == com.badlogic.gdx.Input.Keys.ESCAPE) {
+                field.refreshFromModel();
+                event.stop();
+                return true;
+            }
+            return false;
         });
         return field;
     }
