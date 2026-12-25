@@ -18,7 +18,7 @@ import static games.pixscape.studio.service.asset.ImageImportSource.*;
 
 /** Detached validation and staging on the requesting worker, short publication on Studio. */
 public final class ImageImportService {
-    private static final int CATALOG_LIMIT = 32 * 1024 * 1024;
+    static final int CATALOG_LIMIT = 32 * 1024 * 1024;
 
     private ImageImportService() {
     }
@@ -47,15 +47,15 @@ public final class ImageImportService {
         }
     }
 
-    private static byte[] catalog(Path file) throws IOException {
+    static byte[] catalog(Path file) throws IOException {
         return Files.notExists(file, LinkOption.NOFOLLOW_LINKS) ? null : bounded(file, CATALOG_LIMIT);
     }
 
-    private static String hash(String snapshot) {
+    static String hash(String snapshot) {
         return digest(snapshot.getBytes(StandardCharsets.UTF_8));
     }
 
-    private static void validateDisk(byte[] disk, String snapshot) {
+    static void validateDisk(byte[] disk, String snapshot) {
         var live = AssetMetaDatabase.fromSnapshotJson(snapshot);
         if (disk == null) {
             if (!live.isEmpty()) {
@@ -130,7 +130,7 @@ public final class ImageImportService {
         if (replacement.length > CATALOG_LIMIT) {
             throw new Rejected("IMPORT_SIZE_LIMIT");
         }
-        var staged = new Staged(snapshot, approval, target, candidate, meta, disk, replacement);
+        var staged = new Staged(snapshot, approval.projectKey, image.hash(), target, candidate, meta, disk, replacement);
         try {
             Files.write(staged.image, input.bytes(), StandardOpenOption.CREATE_NEW);
             Files.write(staged.json, replacement, StandardOpenOption.CREATE_NEW);
@@ -142,20 +142,25 @@ public final class ImageImportService {
     }
 
     /** The worker can release an unclaimed request, but cannot tear down an in-flight Studio commit. */
-    public static final class Staged implements AutoCloseable {
+    public static class Staged implements AutoCloseable {
         private final Snapshot snapshot;
-        private final Approval approval;
+        private final Object projectKey;
+        private final String imageHash;
+        private boolean linkedImage;
+        boolean recovery;
         private final AssetMetaDatabase candidate;
         private final AssetMeta meta;
-        private final Path target, file, folder, image, json, previous;
+        final Path target, folder, json;
+        private final Path file, image, previous;
         private final byte[] disk, replacement;
         private final AtomicBoolean claimed = new AtomicBoolean();
         private final Object folderKey;
 
-        private Staged(Snapshot snapshot, Approval approval, Path target, AssetMetaDatabase candidate,
-                       AssetMeta meta, byte[] disk, byte[] replacement) throws IOException {
+        Staged(Snapshot snapshot, Object projectKey, String imageHash, Path target, AssetMetaDatabase candidate,
+               AssetMeta meta, byte[] disk, byte[] replacement) throws IOException {
             this.snapshot = snapshot;
-            this.approval = approval;
+            this.projectKey = projectKey;
+            this.imageHash = imageHash;
             this.target = target;
             this.candidate = candidate;
             this.meta = meta;
@@ -180,14 +185,14 @@ public final class ImageImportService {
             try {
                 checkFolder();
                 Files.deleteIfExists(json);
-                Files.deleteIfExists(image);
+                cleanupSource();
                 Files.delete(folder);
             } catch (IOException | RuntimeException uncertain) {
                 throw new Rejected("OUTCOME_UNKNOWN");
             }
         }
 
-        private void checkFolder() throws IOException {
+        final void checkFolder() throws IOException {
             if (!folderKey.equals(directoryKey(folder))) {
                 throw new IOException("Staging directory changed");
             }
@@ -199,21 +204,21 @@ public final class ImageImportService {
             }
             synchronized (AssetMetaDatabase.class) {
                 try {
-                    if (!snapshot.project.equals(project) || !directoryKey(project).equals(approval.projectKey)
+                    if (!snapshot.project.equals(project) || !directoryKey(project).equals(projectKey)
                             || !snapshot.catalog.equals(live.toSnapshotJson())
                             || !Arrays.equals(disk, catalog(file))) {
                         throw new Rejected("CATALOG_CHANGED");
                     }
                     checkFolder();
                     directoryKey(target.getParent());
-                    if (!matches(image, approval.image.hash())
-                            || !Arrays.equals(replacement, catalog(json))) {
+                    checkSource();
+                    if (!Arrays.equals(replacement, catalog(json))) {
                         throw new Rejected("STALE_IMPORT");
                     }
                     commit(live);
                     return meta.id();
                 } finally {
-                    if (Files.notExists(previous, LinkOption.NOFOLLOW_LINKS)) {
+                    if (!recovery && Files.notExists(previous, LinkOption.NOFOLLOW_LINKS)) {
                         cleanup();
                     }
                 }
@@ -222,13 +227,10 @@ public final class ImageImportService {
 
         private void commit(AssetMetaDatabase live) throws IOException {
             int count = live.size();
-            boolean linkedImage = false;
             boolean moved = false;
             boolean linkedCatalog = false;
             try {
-                // Both links acquire absent names exclusively and keep a private ownership witness.
-                Files.createLink(target, image);
-                linkedImage = true;
+                acquire();
                 if (disk != null) {
                     Files.move(file, previous);
                     moved = true;
@@ -240,8 +242,8 @@ public final class ImageImportService {
                 linkedCatalog = true;
                 live.appendImportedAssets(candidate);
                 if (live.findById(meta.id()) != meta || live.size() != count + 1
-                        || live.findUniqueBySourceRelPath(meta.sourceRelPath(), AssetType.IMAGE) != meta
-                        || !Files.isSameFile(file, json) || !Files.isSameFile(target, image)
+                        || live.findUniqueBySourceRelPath(meta.sourceRelPath(), meta.type()) != meta
+                        || !Files.isSameFile(file, json) || !owned()
                         || !Arrays.equals(replacement, catalog(file))) {
                     throw new IOException("Publication not verified");
                 }
@@ -260,14 +262,13 @@ public final class ImageImportService {
                             Files.delete(previous);
                         }
                     } finally {
-                        if (linkedImage) {
-                            removeOwned(target, image, approval.image.hash());
-                        }
+                        release();
                     }
                     if (live.size() != count || !Arrays.equals(disk, catalog(file))) {
                         throw new IOException("Rollback not verified");
                     }
                 } catch (IOException | RuntimeException uncertain) {
+                    recovery = imageHash == null;
                     throw new Rejected("OUTCOME_UNKNOWN");
                 }
                 throw failure;
@@ -281,7 +282,32 @@ public final class ImageImportService {
             }
         }
 
-        private static void removeOwned(Path destination, Path witness, String expected) throws IOException {
+        void cleanupSource() throws IOException {
+            Files.deleteIfExists(image);
+        }
+
+        void checkSource() throws IOException {
+            if (!matches(image, imageHash)) {
+                throw new Rejected("STALE_IMPORT");
+            }
+        }
+
+        void acquire() throws IOException {
+            Files.createLink(target, image);
+            linkedImage = true;
+        }
+
+        boolean owned() throws IOException {
+            return Files.isSameFile(target, image);
+        }
+
+        void release() throws IOException {
+            if (linkedImage) {
+                removeOwned(target, image, imageHash);
+            }
+        }
+
+        static void removeOwned(Path destination, Path witness, String expected) throws IOException {
             if (!Files.isSameFile(destination, witness) || !matches(destination, expected)) {
                 throw new IOException("Ownership changed");
             }

@@ -1,5 +1,6 @@
 package games.pixscape.studio.ui.property.entityproperties;
 
+import games.pixscape.studio.service.asset.StudioAnimationAssets;
 import com.badlogic.gdx.Gdx;
 import games.pixscape.studio.service.asset.StudioAssetVisualResolver;
 import com.badlogic.gdx.scenes.scene2d.Actor;
@@ -261,7 +262,7 @@ public final class AnimationClipsDialog extends StudioDialog {
             Row r = rows.get(i);
 
             String rawName = r.nameField.getText();
-            String name = normalizeName(rawName);
+            String name = StudioAnimationAssets.normalizeClipName(rawName);
             if (name == null) continue;
 
             // unique
@@ -303,15 +304,6 @@ public final class AnimationClipsDialog extends StudioDialog {
     private int clamp(int v) {
         if (v < 0) return 0;
         return Math.min(v, frameMax);
-    }
-
-    private static String normalizeName(String raw) {
-        if (raw == null) return null;
-        String s = raw.trim();
-        if (s.isEmpty()) return null;
-        // no internal spaces (optional but convenient)
-        s = s.replace(" ", "");
-        return s;
     }
 
     // ---- row struct ----

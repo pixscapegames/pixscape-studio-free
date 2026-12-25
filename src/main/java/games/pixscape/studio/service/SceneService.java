@@ -4354,7 +4354,7 @@ public final class SceneService {
         );
 
         int id = meta.id();
-        String physicalName = base + "__a" + id;
+        String physicalName = StudioFs.importedAssetName(base, id);
 
         FileHandle animDir = ctx.animRoot.child(physicalName);
         animDir.mkdirs();
@@ -4599,38 +4599,18 @@ public final class SceneService {
                 );
             }
 
-            int index = 0;
-
-            for (int y = 0; y < rows; y++) {
-                for (int x = 0; x < columns; x++) {
-                    Pixmap tile = new Pixmap(tileWidth, tileHeight, source.getFormat());
-                    try {
-                        tile.drawPixmap(
-                                source,
-                                0, 0,
-                                x * tileWidth, y * tileHeight,
-                                tileWidth, tileHeight
-                        );
-
-                        String fileName = buildSplitTileFileName(prefix, index);
-                        FileHandle out = outputDir.child(fileName);
-                        PixmapIO.writePNG(out, tile);
-                    } finally {
-                        tile.dispose();
-                    }
-                    index++;
+            for (int index = 0; index < rows * columns; index++) {
+                Pixmap tile = StudioAnimationAssets.gridFrame(source, tileWidth, tileHeight, index);
+                try {
+                    String fileName = StudioAnimationAssets.frameFileName(prefix, index);
+                    PixmapIO.writePNG(outputDir.child(fileName), tile);
+                } finally {
+                    tile.dispose();
                 }
             }
         } finally {
             source.dispose();
         }
-    }
-
-    private String buildSplitTileFileName(String prefix, int index) {
-        if (prefix == null || prefix.isBlank()) {
-            return index + StudioFs.EXT_PNG;
-        }
-        return prefix + "_" + String.format(Locale.ROOT, "%04d", index) + StudioFs.EXT_PNG;
     }
 
     private static boolean isImage(FileHandle f) {

@@ -20,7 +20,11 @@ public final class StudioFs {
     public static final int MAX_IMAGE_SIZE = 2048;
 
     public static String importedImageFileName(String base, int assetId, String extension) {
-        return base + "__a" + assetId + "." + extension;
+        return importedAssetName(base, assetId) + "." + extension;
+    }
+
+    public static String importedAssetName(String base, int assetId) {
+        return base + "__a" + assetId;
     }
 
     public static final String FILE_ASSETS_JSON = "assets.json";

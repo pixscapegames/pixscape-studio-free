@@ -26,6 +26,7 @@ import games.pixscape.studio.service.property.SceneBatch;
 import games.pixscape.studio.service.EntityEditMode;
 import games.pixscape.studio.service.LayerService;
 import games.pixscape.studio.service.SceneService;
+import games.pixscape.studio.service.asset.AnimationImportService;
 import games.pixscape.studio.service.asset.ImageImportService;
 import games.pixscape.studio.service.asset.ImageImportSource;
 import games.pixscape.studio.service.property.EntityPropertyService.Key;
@@ -150,6 +151,9 @@ public final class StudioAutomation {
     private final StudioImages images;
     private final SceneService scenes;
     private ImportRequest pendingImport;
+    private AnimationRequest pendingAnimation;
+    private String animationToken;
+    private static final long IMPORT_TTL = java.time.Duration.ofMinutes(2).toNanos();
     private final BooleanSupplier normal;
     private final BooleanSupplier viewport;
     private final BooleanSupplier interactionIdle;
@@ -209,6 +213,7 @@ public final class StudioAutomation {
             created.clear();
             images.clear();
             pendingImport = null;
+            pendingAnimation = null;
             propertiesCodec.clear();
         }
         // Native Undo and Redo can also fail while the head and applied revision stay unchanged.
@@ -603,6 +608,38 @@ public final class StudioAutomation {
         return images.list(page);
     }
 
+    public record AnimationRequest(ImageImportService.Snapshot snapshot, List<Integer> ids,
+                                   AnimationImportService.Approval approval, long expires) {}
+
+    public AnimationRequest beginAnimation(String scene, List<?> refs) {
+        var snapshot = importSnapshot(scene);
+        pendingAnimation = null;
+        List<Integer> ids = refs == null ? null : refs.stream()
+                .map(ref -> images.identify((String) ref, true).id()).toList();
+        return new AnimationRequest(snapshot, ids, null, 0);
+    }
+
+    public String approveAnimation(String scene, AnimationRequest request, AnimationImportService.Approval approval) {
+        require(request.snapshot.equals(importSnapshot(scene)), "STALE_IMPORT");
+        String token = reference();
+        pendingAnimation = new AnimationRequest(null, null, approval, System.nanoTime() + IMPORT_TTL);
+        animationToken = token;
+        return token;
+    }
+
+    public AnimationRequest consumeAnimation(String scene, String token) {
+        var snapshot = importSnapshot(scene);
+        var pending = pendingAnimation;
+        require(pending != null && animationToken.equals(token), "INVALID_REFERENCE");
+        pendingAnimation = null;
+        require(System.nanoTime() - pending.expires < 0, "IMPORT_EXPIRED");
+        return new AnimationRequest(snapshot, null, pending.approval, pending.expires);
+    }
+
+    public String publishAnimation(String scene, AnimationRequest request, ImageImportService.Staged staged) {
+        return publish(scene, request.expires, staged, AssetType.ANIMATION);
+    }
+
     public record ImportRequest(ImageImportService.Snapshot snapshot, ImageImportService.Approval approval,
                                 String token, long expires) {}
 
@@ -630,14 +667,21 @@ public final class StudioAutomation {
         String token = reference();
         // Retain digests only, never the source bytes or the catalog snapshot.
         pendingImport = new ImportRequest(null, approval, token,
-                System.nanoTime() + java.time.Duration.ofMinutes(2).toNanos());
+                System.nanoTime() + IMPORT_TTL);
         return Map.of("name", approval.name(), "assetType", "IMAGE", "format", approval.format(),
                 "width", approval.width(), "height", approval.height(), "bytes", approval.bytes(), "importToken", token);
     }
 
     public Map<String, Object> publishImport(String scene, ImportRequest request, ImageImportService.Staged staged) {
+        var ref = publish(scene, request.expires, staged, AssetType.IMAGE);
+        var image = request.approval;
+        return Map.of("assetRef", ref, "name", image.name(), "assetType", "IMAGE",
+                "width", image.width(), "height", image.height(), "imported", true);
+    }
+
+    private String publish(String scene, long expires, ImageImportService.Staged staged, AssetType type) {
         active(scene);
-        require(System.nanoTime() - request.expires < 0, "IMPORT_EXPIRED");
+        require(System.nanoTime() - expires < 0, "IMPORT_EXPIRED");
         var project = StudioFs.requireStudioProjectDir(ProjectConfig.getInstance()).file().toPath();
         int id;
         try {
@@ -649,9 +693,7 @@ public final class StudioAutomation {
         }
         try {
             scenes.refreshImportedAssets(true);
-            var image = request.approval;
-            return Map.of("assetRef", images.publishedImage(id), "name", image.name(), "assetType", "IMAGE",
-                    "width", image.width(), "height", image.height(), "imported", true);
+            return images.published(id, type);
         } catch (RuntimeException late) {
             throw new Failure("OUTCOME_UNKNOWN");
         }

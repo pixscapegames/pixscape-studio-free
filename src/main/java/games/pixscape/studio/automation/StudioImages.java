@@ -90,9 +90,9 @@ final class StudioImages {
         return ref;
     }
 
-    String publishedImage(int id) {
+    String published(int id, AssetType type) {
         var source = candidate(scenes.getAssetMeta(id));
-        StudioAutomation.require(source != null && source.type == AssetType.IMAGE, "OUTCOME_UNKNOWN");
+        StudioAutomation.require(source != null && source.type == type, "OUTCOME_UNKNOWN");
         return issue(source);
     }
 
@@ -110,7 +110,7 @@ final class StudioImages {
         }
     }
 
-    Source resolve(String ref, boolean imagesOnly, String sceneTag) {
+    Source identify(String ref, boolean imagesOnly) {
         var expected = issued.get(ref);
         StudioAutomation.require(expected != null && (!imagesOnly || expected.type == AssetType.IMAGE),
                 "INVALID_REFERENCE");
@@ -120,6 +120,12 @@ final class StudioImages {
             refs.remove(expected.id);
             throw new StudioAutomation.Failure("INVALID_REFERENCE");
         }
+        return expected;
+    }
+
+    Source resolve(String ref, boolean imagesOnly, String sceneTag) {
+        var expected = identify(ref, imagesOnly);
+        var meta = scenes.getAssetMeta(expected.id);
         try {
             var project = root();
             if (sceneTag == null || !safe(sceneTag) || sceneTag.contains("/")) {

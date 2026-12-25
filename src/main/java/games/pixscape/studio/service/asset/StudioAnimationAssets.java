@@ -1,6 +1,9 @@
 package games.pixscape.studio.service.asset;
 
+import com.badlogic.gdx.graphics.Pixmap;
 import com.badlogic.gdx.utils.Array;
+import games.pixscape.studio.io.StudioFs;
+import java.util.Locale;
 import com.badlogic.gdx.utils.IntSet;
 import com.badlogic.gdx.utils.ObjectMap;
 import com.badlogic.gdx.utils.ObjectSet;
@@ -16,6 +19,32 @@ import games.pixscape.studio.asset.AssetMetaDatabase;
 
 public final class StudioAnimationAssets {
     private StudioAnimationAssets() {
+    }
+
+    public static String frameFileName(String prefix, int index) {
+        if (prefix == null || prefix.isBlank()) {
+            return index + StudioFs.EXT_PNG;
+        }
+        return prefix + "_" + String.format(Locale.ROOT, "%04d", index) + StudioFs.EXT_PNG;
+    }
+
+    public static Pixmap gridFrame(Pixmap source, int width, int height, int index) {
+        int columns = source.getWidth() / width;
+        var tile = new Pixmap(width, height, source.getFormat());
+        try {
+            tile.drawPixmap(source, 0, 0, index % columns * width, index / columns * height, width, height);
+            return tile;
+        } catch (RuntimeException failure) {
+            tile.dispose();
+            throw failure;
+        }
+    }
+
+    public static String normalizeClipName(String raw) {
+        if (raw == null || raw.trim().isEmpty()) {
+            return null;
+        }
+        return raw.trim().replace(" ", "");
     }
 
     public static void initializeImportedFrames(AnimationAssetMeta animation, int frameCount) {

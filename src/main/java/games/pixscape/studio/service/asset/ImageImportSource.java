@@ -72,7 +72,7 @@ public final class ImageImportSource {
         return identity(stat);
     }
 
-    private static Object identity(BasicFileAttributes attributes) {
+    static Object identity(BasicFileAttributes attributes) {
         // Windows BasicFileAttributes has no file key. File contents are independently hashed.
         return Objects.requireNonNullElse(attributes.fileKey(), attributes.creationTime());
     }
@@ -85,6 +85,10 @@ public final class ImageImportSource {
         };
     }
 
+    Path inputFile(String file) {
+        return directory.resolve(file);
+    }
+
     public void checkProject(Path project) throws IOException {
         if (directory.startsWith(project) || project.startsWith(directory)
                 || !key.equals(directoryKey(directory)) || Files.isSameFile(directory, project)) {
@@ -92,7 +96,7 @@ public final class ImageImportSource {
         }
     }
 
-    private static void name(String value) {
+    static void name(String value) {
         if (value == null || !value.matches("[\\p{L}\\p{N}_-][\\p{L}\\p{N}_ -]{0,119}") || value.endsWith(" ")
                 || value.matches("(?i)CON|PRN|AUX|NUL|COM[0-9¹²³]|LPT[0-9¹²³]|.*__a[0-9]+.*")) {
             throw new Rejected("INVALID_IMAGE_NAME");
@@ -114,6 +118,11 @@ public final class ImageImportSource {
         String logical = requested == null ? base : requested;
         name(logical);
         Path path = directory.resolve(file);
+        return decode(path, file, logical);
+    }
+
+    static Input decode(Path path, String file, String logical) throws IOException {
+        int dot = file.lastIndexOf('.');
         var before = attributes(path);
         byte[] bytes = bounded(path, MAX_BYTES);
         if (!identity(before).equals(identity(attributes(path)))) {

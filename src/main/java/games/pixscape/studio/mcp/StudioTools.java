@@ -9,6 +9,10 @@ import games.pixscape.studio.automation.StudioAutomation.Position;
 import games.pixscape.studio.automation.StudioAutomation.Read;
 import games.pixscape.studio.automation.StudioAutomation.Filter;
 import games.pixscape.studio.service.AlignService;
+import games.pixscape.studio.service.asset.AnimationImportService;
+import games.pixscape.studio.service.asset.AnimationImportService.Clip;
+import games.pixscape.studio.service.asset.AnimationImportService.Sheet;
+import games.pixscape.studio.service.asset.AnimationImportService.Spec;
 import games.pixscape.studio.service.asset.ImageImportService;
 import games.pixscape.studio.service.asset.ImageImportSource;
 import games.pixscape.studio.service.ClipboardService;
@@ -55,6 +59,7 @@ final class StudioTools {
     void register(McpServer.StreamableSyncSpecification server, ImageImportSource input) {
         if (input != null) {
             registerImports(server, input);
+            registerAnimations(server, input);
         }
         var pagination = Map.of("offset", Map.of("type", "integer", "minimum", 0, "maximum", Integer.MAX_VALUE),
                 "limit", Map.of("type", "integer", "minimum", 1, "maximum", 100, "default", 50));
@@ -545,6 +550,98 @@ final class StudioTools {
         return studio;
     }
 
+    private void registerAnimations(McpServer.StreamableSyncSpecification server, ImageImportSource input) {
+        var name = Map.of("type", "string", "minLength", 1, "maxLength", 120);
+        var dimension = Map.of("type", "integer", "minimum", 1, "maximum", 2048);
+        var index = Map.of("type", "integer", "minimum", 0, "maximum", 255);
+        var sheet = object(Map.of("sourceFile", Map.of("type", "string", "minLength", 5, "maxLength", 124),
+                "frameWidth", dimension, "frameHeight", dimension));
+        var clip = object(Map.of("name", name, "start", index, "end", index, "anchorX", NUMBER, "anchorY", NUMBER,
+                "flipX", BOOL), "flipX", "anchorX", "anchorY");
+        var clips = merge(array(merge(clip, Map.of("dependentRequired",
+                Map.of("anchorX", List.of("anchorY"), "anchorY", List.of("anchorX"))))),
+                Map.of("minItems", 1, "maxItems", 64));
+        var refs = merge(array(REF), Map.of("minItems", 1, "maxItems", 256));
+        var request = object(Map.of("name", name, "sceneRef", REF, "sheet", sheet, "frameRefs", refs,
+                        "fps", Map.of("type", "number", "minimum", 0.1), "currentClip", name, "clips", clips),
+                "sheet", "frameRefs", "fps", "currentClip", "clips");
+        var exclusive = merge(request, Map.of("if", Map.of("required", List.of("sheet")),
+                "then", Map.of("not", Map.of("required", List.of("frameRefs"))),
+                "else", Map.of("required", List.of("frameRefs"))));
+        var summary = Map.of("name", name, "assetType", Map.of("type", "string", "enum", List.of("ANIMATION")),
+                "frameCount", INTEGER, "frames", array(object(Map.of("width", dimension, "height", dimension))),
+                "fps", NUMBER, "currentClip", name, "clips", clips, "estimatedFileWrites", INTEGER);
+        var preview = Tool.builder("preview_animation_asset", exclusive).annotations(READ)
+                .description("Preview a new animation without writing. Supply exactly one PNG sheet (simple input filename, exact grid, row major) or ordered IMAGE frameRefs (project PNGs, repeats allowed). Up to 256 frames, 64 clips. Inclusive zero-based ranges may run backwards. Anchors are paired source pixels from bottom left before flipX. Defaults: 12 fps, first clip or default. Token expires in two minutes.")
+                .outputSchema(object(merge(summary, Map.of("creationToken", REF)))).build();
+        var create = Tool.builder("create_animation_asset", object(Map.of("sceneRef", REF, "creationToken", REF)))
+                .annotations(ToolAnnotations.builder().readOnlyHint(false).destructiveHint(false)
+                        .idempotentHint(false).openWorldHint(false).build())
+                .description("Create the previewed ANIMATION permanently without placing it. Ctrl+Z only undoes later placement. The token is not user consent. Read the catalog again and never retry an uncertain result.")
+                .outputSchema(object(merge(summary, Map.of("assetRef", REF, "created", BOOL)))).build();
+        server.toolCall(preview, (exchange, requestArgs) ->
+                importAsset(input, exchange.sessionId(), requestArgs.arguments(), false, true));
+        server.toolCall(create, (exchange, requestArgs) ->
+                importAsset(input, exchange.sessionId(), requestArgs.arguments(), true, true));
+    }
+
+    private static int integer(Object value) {
+        return new java.math.BigDecimal(value.toString()).intValueExact();
+    }
+
+    private static Float anchor(Object value) {
+        return value == null ? null : ((Number) value).floatValue();
+    }
+
+    private static Spec spec(Map<String, Object> args, List<Integer> ids) {
+        var source = (Map<?, ?>) args.get("sheet");
+        var sheet = source == null ? null : new Sheet((String) source.get("sourceFile"),
+                integer(source.get("frameWidth")), integer(source.get("frameHeight")));
+        var entries = (List<?>) args.get("clips");
+        var clips = entries == null ? null : entries.stream().map(entry -> {
+            var c = (Map<?, ?>) entry;
+            return new Clip((String) c.get("name"), integer(c.get("start")), integer(c.get("end")),
+                    Boolean.TRUE.equals(c.get("flipX")), anchor(c.get("anchorX")), anchor(c.get("anchorY")));
+        }).toList();
+        return new Spec((String) args.get("name"), sheet, ids, ((Number) args.getOrDefault("fps", 12)).floatValue(),
+                (String) args.get("currentClip"), clips);
+    }
+
+    private static Map<String, Object> summary(AnimationImportService.Approval approval) {
+        Spec spec = approval.spec();
+        var clips = spec.clips().stream().map(c -> {
+            var row = new LinkedHashMap<String, Object>(Map.of("name", c.name(), "start", c.start(),
+                    "end", c.end(), "flipX", c.flipX()));
+            if (c.anchorX() != null) {
+                row.put("anchorX", c.anchorX());
+                row.put("anchorY", c.anchorY());
+            }
+            return row;
+        }).toList();
+        int count = approval.frames().size();
+        return Map.of("name", spec.name(), "assetType", "ANIMATION", "frameCount", count, "frames",
+                approval.frames().stream().map(f -> Map.of("width", f.width(), "height", f.height())).toList(),
+                "fps", spec.fps(), "currentClip", spec.currentClip(), "clips", clips, "estimatedFileWrites", count + 1);
+    }
+
+    private Object animation(ImageImportSource input, String id, Map<String, Object> args, boolean publish) throws java.io.IOException {
+        String scene = (String) args.get("sceneRef");
+        if (publish) {
+            var request = (StudioAutomation.AnimationRequest) queue.call(() ->
+                    session(id).consumeAnimation(scene, (String) args.get("creationToken")));
+            try (var staged = AnimationImportService.stage(input, request.snapshot(), request.approval())) {
+                Object ref = queue.call(() -> session(id).publishAnimation(scene, request, staged));
+                return merge(summary(request.approval()), Map.of("assetRef", ref, "created", true));
+            }
+        }
+        AnimationImportService.validateName((String) args.get("name"));
+        var request = (StudioAutomation.AnimationRequest) queue.call(() ->
+                session(id).beginAnimation(scene, (List<?>) args.get("frameRefs")));
+        var approval = AnimationImportService.preview(input, request.snapshot(), spec(args, request.ids()));
+        var token = queue.call(() -> session(id).approveAnimation(scene, request, approval));
+        return merge(summary(approval), Map.of("creationToken", token));
+    }
+
     private void registerImports(McpServer.StreamableSyncSpecification server, ImageImportSource input) {
         var name = Map.of("type", "string", "minLength", 1, "maxLength", 120);
         var image = Map.of("assetType", Map.of("type", "string", "enum", List.of("IMAGE")),
@@ -560,16 +657,20 @@ final class StudioTools {
                         .idempotentHint(false).openWorldHint(false).build())
                 .description("Add the previewed image permanently to the project. Ctrl+Z only undoes later placement. The token is not user consent. Never retry an uncertain result. Read the catalog again.")
                 .outputSchema(object(merge(image, Map.of("assetRef", REF, "imported", BOOL)))).build();
-        server.toolCall(preview, (exchange, request) -> importImage(input, exchange.sessionId(), request.arguments(), false));
-        server.toolCall(publish, (exchange, request) -> importImage(input, exchange.sessionId(), request.arguments(), true));
+        server.toolCall(preview, (exchange, request) -> importAsset(input, exchange.sessionId(), request.arguments(), false, false));
+        server.toolCall(publish, (exchange, request) -> importAsset(input, exchange.sessionId(), request.arguments(), true, false));
     }
 
-    private CallToolResult importImage(ImageImportSource input, String id, Map<String, Object> args, boolean publish) {
+    private CallToolResult importAsset(ImageImportSource input, String id, Map<String, Object> args,
+                                       boolean publish, boolean animated) {
         if (!importing.compareAndSet(false, true)) {
             return error(new Failure("BUSY"));
         }
         try {
             String scene = (String) args.get("sceneRef");
+            if (animated) {
+                return CallToolResult.builder().structuredContent(animation(input, id, args, publish)).build();
+            }
             String token = publish ? (String) args.get("importToken") : null;
             var request = (StudioAutomation.ImportRequest) queue.call(() -> session(id).beginImport(scene, token));
             Object result;

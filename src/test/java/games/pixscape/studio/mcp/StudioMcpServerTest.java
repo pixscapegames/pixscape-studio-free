@@ -47,12 +47,35 @@ public class StudioMcpServerTest {
                 try (var client = McpClient.sync(transport).build()) {
                     client.initialize();
                     var tools = client.listTools().tools();
-                    assertEquals(root.equals(valid) ? 29 : 27, tools.size());
+                    assertEquals(root.equals(valid) ? 31 : 27, tools.size());
                     if (!root.equals(valid)) {
                         continue;
                     }
                     var preview = tools.stream().filter(t -> t.name().equals("preview_image_import")).findFirst().orElseThrow();
                     var publish = tools.stream().filter(t -> t.name().equals("import_image_asset")).findFirst().orElseThrow();
+                    var animation = tools.stream().filter(t -> t.name().equals("preview_animation_asset")).findFirst().orElseThrow();
+                    var create = tools.stream().filter(t -> t.name().equals("create_animation_asset")).findFirst().orElseThrow();
+                    assertEquals(Boolean.TRUE, animation.annotations().readOnlyHint());
+                    assertEquals(Boolean.FALSE, create.annotations().idempotentHint());
+                    var spec = new java.util.HashMap<String, Object>();
+                    spec.put("sceneRef", "s");
+                    spec.put("name", "Mage");
+                    var absent = Map.of("code", "NO_ACTIVE_SCENE");
+                    assertNotEquals(absent, client.callTool(new CallToolRequest(animation.name(), spec, null)).structuredContent());
+                    spec.put("sheet", Map.of("sourceFile", "mage.png", "frameWidth", 64, "frameHeight", 96));
+                    assertEquals(absent, client.callTool(new CallToolRequest(animation.name(), spec, null)).structuredContent());
+                    spec.put("frameRefs", java.util.List.of("a", "a"));
+                    assertNotEquals(absent, client.callTool(new CallToolRequest(animation.name(), spec, null)).structuredContent());
+                    spec.remove("sheet");
+                    assertEquals(absent, client.callTool(new CallToolRequest(animation.name(), spec, null)).structuredContent());
+                    spec.put("clips", java.util.List.of(Map.of("name", "x", "start", 0, "end", 1, "other", true)));
+                    assertNotEquals(absent, client.callTool(new CallToolRequest(animation.name(), spec, null)).structuredContent());
+                    spec.clear();
+                    spec.put("sceneRef", "s");
+                    spec.put("creationToken", "t");
+                    assertEquals(absent, client.callTool(new CallToolRequest(create.name(), spec, null)).structuredContent());
+                    spec.put("name", "Other");
+                    assertNotEquals(absent, client.callTool(new CallToolRequest(create.name(), spec, null)).structuredContent());
                     assertEquals(Boolean.TRUE, preview.annotations().readOnlyHint());
                     assertEquals(Boolean.FALSE, publish.annotations().readOnlyHint());
                     assertEquals(Boolean.FALSE, publish.annotations().idempotentHint());
