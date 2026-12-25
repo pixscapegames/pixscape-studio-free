@@ -20,7 +20,6 @@ import games.pixscape.studio.history.commands.GraphCreation;
 import games.pixscape.studio.scene.SceneEditorContext;
 import games.pixscape.studio.service.entitygraph.EntityGraphInstantiationService.Destination;
 import games.pixscape.studio.service.entitygraph.EntityGraphInstantiationService.PreparedCreation;
-import games.pixscape.studio.service.property.SceneBatch;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -30,8 +29,6 @@ import java.util.Map;
 
 /** One detached capture, one identity namespace, one history entry. Never reads the user clipboard. */
 public final class SelectionDuplication {
-    static final int MAX_CONTENT = SceneBatch.MAX_CONTENT;
-
     private SelectionDuplication() {}
 
     public interface Prepare {
@@ -112,7 +109,7 @@ public final class SelectionDuplication {
                 || history.getMutationRevision() != revision) {
             throw new Invalid("BUSY");
         }
-        if (requested.size == 0 || requested.size > SceneBatch.MAX_TARGET_VISITS) {
+        if (requested.size == 0 || requested.size > DuplicationLimits.MAX_TARGET_VISITS) {
             throw new Invalid("COPY_LIMIT");
         }
         var seen = new IntSet();
@@ -125,7 +122,7 @@ public final class SelectionDuplication {
             }
         }
         var roots = new ClipboardSelectionNormalizer(world).normalize(requested);
-        if (roots.size == 0 || roots.size > SceneBatch.MAX_COPIES) {
+        if (roots.size == 0 || roots.size > DuplicationLimits.MAX_COPIES) {
             throw new Invalid("COPY_LIMIT");
         }
         var retained = new IntSet();
@@ -146,7 +143,7 @@ public final class SelectionDuplication {
         }
         var sourceKeys = new IntIntMap();
         var graph = new EntityGraphCaptureService(world).captureDuplicate(roots, sourceKeys);
-        if (graph.size() > MAX_CONTENT || graph.size() != sourceKeys.size) {
+        if (graph.size() > DuplicationLimits.MAX_CONTENT || graph.size() != sourceKeys.size) {
             throw new Invalid("COPY_LIMIT");
         }
         var order = new ArrayList<Order>();

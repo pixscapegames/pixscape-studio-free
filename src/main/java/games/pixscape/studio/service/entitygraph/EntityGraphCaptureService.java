@@ -133,7 +133,7 @@ public final class EntityGraphCaptureService {
                     childrenByParentStableId);
         }
         IntArray internalJoints = visualOnly ? new IntArray() : requireSupportedGameObjectHierarchyPhysics(entities);
-        if (sourceKeys != null && entities.size + internalJoints.size > SelectionDuplication.MAX_CONTENT) {
+        if (sourceKeys != null && entities.size + internalJoints.size > DuplicationLimits.MAX_CONTENT) {
             throw new IllegalArgumentException("The selected graph exceeds the duplication limit.");
         }
         IntMap<Integer> stableToSource = new IntMap<>();

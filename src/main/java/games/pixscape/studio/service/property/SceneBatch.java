@@ -30,6 +30,7 @@ import games.pixscape.studio.service.AlignService;
 import games.pixscape.studio.service.GroupTransform;
 import games.pixscape.studio.service.EntityPlacementService;
 import games.pixscape.studio.service.EntityPlacementService.Plan;
+import games.pixscape.studio.service.entitygraph.DuplicationLimits;
 import games.pixscape.studio.service.entitygraph.EntityGraph;
 import games.pixscape.studio.service.entitygraph.EntityGraphEntry;
 import games.pixscape.studio.service.entitygraph.SelectionDuplication;
@@ -49,10 +50,10 @@ import java.util.function.Consumer;
 /** Synchronous, document-local planning and execution on the editor thread. */
 public final class SceneBatch {
     public static final int MAX_OPERATIONS = 128;
-    public static final int MAX_COPIES = 32;
+    public static final int MAX_COPIES = DuplicationLimits.MAX_COPIES;
     public static final int MAX_PLACEMENT_TARGETS = 64;
-    public static final int MAX_TARGET_VISITS = 256;
-    public static final int MAX_CONTENT = 2048;
+    public static final int MAX_TARGET_VISITS = DuplicationLimits.MAX_TARGET_VISITS;
+    public static final int MAX_CONTENT = DuplicationLimits.MAX_CONTENT;
     public static final int MAX_NAME = 256;
     public static final int MAX_LABEL = 80;
 
