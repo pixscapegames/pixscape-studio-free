@@ -15,6 +15,7 @@ import games.pixscape.studio.service.asset.AnimationImportService.Sheet;
 import games.pixscape.studio.service.asset.AnimationImportService.Spec;
 import games.pixscape.studio.service.asset.ImageImportService;
 import games.pixscape.studio.service.asset.ImageImportSource;
+import games.pixscape.studio.service.asset.ParticleImportService;
 import games.pixscape.studio.service.ClipboardService;
 import games.pixscape.studio.service.property.EntityPropertyService;
 import games.pixscape.studio.service.property.LayerPropertyService;
@@ -60,6 +61,7 @@ final class StudioTools {
         if (input != null) {
             registerImports(server, input);
             registerAnimations(server, input);
+            registerParticles(server, input);
         }
         var pagination = Map.of("offset", Map.of("type", "integer", "minimum", 0, "maximum", Integer.MAX_VALUE),
                 "limit", Map.of("type", "integer", "minimum", 1, "maximum", 100, "default", 50));
@@ -550,6 +552,109 @@ final class StudioTools {
         return studio;
     }
 
+    private void registerParticles(McpServer.StreamableSyncSpecification server, ImageImportSource input) {
+        var name = Map.of("type", "string", "minLength", 1, "maxLength", 120);
+        var ms = Map.of("type", "integer", "minimum", 1, "maximum", 60000);
+        var units = Map.of("type", "number", "minimum", 0, "maximum", 4096);
+        var degrees = Map.of("type", "number", "minimum", -360, "maximum", 360);
+        var fraction = Map.of("type", "number", "minimum", 0, "maximum", 1);
+        var alpha = merge(array(object(Map.of("time", fraction, "value", fraction))),
+                Map.of("minItems", 2, "maxItems", 8));
+        var emitter = object(Map.ofEntries(
+                Map.entry("continuous", BOOL), Map.entry("durationMs", ms),
+                Map.entry("emissionPerSecond", Map.of("type", "integer", "minimum", 1, "maximum", 256)),
+                Map.entry("maxParticles", Map.of("type", "integer", "minimum", 1, "maximum", 512)),
+                Map.entry("lifeMs", object(Map.of("min", ms, "max", ms))),
+                Map.entry("spawnWidth", units), Map.entry("spawnHeight", units),
+                Map.entry("speed", object(Map.of("min", units, "max", units))),
+                Map.entry("angleDeg", object(Map.of("min", degrees, "max", degrees))),
+                Map.entry("size", Map.of("type", "number", "exclusiveMinimum", 0, "maximum", 4096)),
+                Map.entry("tint", Map.of("type", "string", "pattern", "^#[a-fA-F0-9]{6}$", "maxLength", 7)),
+                Map.entry("alpha", alpha), Map.entry("additive", BOOL)));
+        var spec = Map.of("name", name, "imageRef", REF, "emitter", emitter);
+        var summary = merge(spec, Map.of("assetType", Map.of("type", "string", "enum", List.of("PARTICLE")),
+                "saturationLikely", BOOL));
+        var preview = Tool.builder("preview_particle_asset", object(merge(spec, Map.of("sceneRef", REF))))
+                .annotations(READ)
+                .description("Preview one emitter using a shared project PNG IMAGE reference. No write. Centered rectangle (zero axes for a point), speed in world units/s, degrees from +X toward +Y, size in world width. Linear alpha from age 0 to 1. Emission is capped by maxParticles, not an exact count. Token expires in two minutes.")
+                .outputSchema(object(merge(summary, Map.of("creationToken", REF)))).build();
+        var create = Tool.builder("create_particle_asset", object(Map.of("sceneRef", REF, "creationToken", REF)))
+                .annotations(ToolAnnotations.builder().readOnlyHint(false).destructiveHint(false)
+                        .idempotentHint(false).openWorldHint(false).build())
+                .description("Create the previewed PARTICLE permanently without placing it. Ctrl+Z only undoes later placement. The token is not user consent. Read the catalog again and never retry an uncertain result.")
+                .outputSchema(object(merge(summary, Map.of("assetRef", REF, "created", BOOL)))).build();
+        server.toolCall(preview, (exchange, request) ->
+                importAsset(input, exchange.sessionId(), request.arguments(), false, ImportKind.PARTICLE));
+        server.toolCall(create, (exchange, request) ->
+                importAsset(input, exchange.sessionId(), request.arguments(), true, ImportKind.PARTICLE));
+    }
+
+    private static float scalar(Object value) {
+        double number = ((Number) value).doubleValue();
+        float result = (float) number;
+        if (!Float.isFinite(result) || result == 0 && number != 0) {
+            throw new ImageImportSource.Rejected("INVALID_PARTICLE");
+        }
+        return result;
+    }
+
+    private static ParticleImportService.Range range(Object value) {
+        var bounds = (Map<?, ?>) value;
+        var min = (Number) bounds.get("min");
+        var max = (Number) bounds.get("max");
+        if (min.doubleValue() > max.doubleValue()) {
+            throw new ImageImportSource.Rejected("INVALID_PARTICLE");
+        }
+        return new ParticleImportService.Range(scalar(min), scalar(max));
+    }
+
+    private static ParticleImportService.Emitter emitter(Map<?, ?> params) {
+        var life = (Map<?, ?>) params.get("lifeMs");
+        var alpha = ((List<?>) params.get("alpha")).stream().map(entry -> {
+            var point = (Map<?, ?>) entry;
+            double time = ((Number) point.get("time")).doubleValue();
+            float converted = scalar(time);
+            if (converted == 1 && time != 1) {
+                throw new ImageImportSource.Rejected("INVALID_PARTICLE");
+            }
+            return new ParticleImportService.Point(converted, scalar(point.get("value")));
+        }).toList();
+        return new ParticleImportService.Emitter((Boolean) params.get("continuous"), integer(params.get("durationMs")),
+                integer(params.get("emissionPerSecond")), integer(params.get("maxParticles")),
+                new ParticleImportService.Life(integer(life.get("min")), integer(life.get("max"))),
+                scalar(params.get("spawnWidth")), scalar(params.get("spawnHeight")), range(params.get("speed")),
+                range(params.get("angleDeg")), scalar(params.get("size")), (String) params.get("tint"),
+                alpha, (Boolean) params.get("additive"));
+    }
+
+    private static Map<String, Object> particleSummary(ParticleImportService.Approval approval, String imageRef) {
+        return Map.of("name", approval.name(), "assetType", "PARTICLE", "imageRef", imageRef,
+                "emitter", approval.emitter(), "saturationLikely", approval.emitter().saturationLikely());
+    }
+
+    private Object particle(ImageImportSource input, String id, Map<String, Object> args, boolean publish)
+            throws java.io.IOException {
+        String scene = (String) args.get("sceneRef");
+        if (publish) {
+            var request = (StudioAutomation.ParticleRequest) queue.call(() ->
+                    session(id).consumeParticle(scene, (String) args.get("creationToken")));
+            try (var staged = ParticleImportService.stage(input, request.snapshot(), request.approval())) {
+                Object ref = queue.call(() -> session(id).publishParticle(scene, request, staged));
+                return merge(particleSummary(request.approval(), request.imageRef()), Map.of("assetRef", ref, "created", true));
+            }
+        }
+        String name = (String) args.get("name");
+        ParticleImportService.validateName(name);
+        var spec = emitter((Map<?, ?>) args.get("emitter"));
+        var request = (StudioAutomation.ParticleRequest) queue.call(() ->
+                session(id).beginParticle(scene, (String) args.get("imageRef")));
+        var approval = ParticleImportService.preview(input, request.snapshot(), name, request.imageId(), spec);
+        Object token = queue.call(() -> session(id).approveParticle(scene, request, approval));
+        return merge(particleSummary(approval, request.imageRef()), Map.of("creationToken", token));
+    }
+
+    private enum ImportKind { IMAGE, ANIMATION, PARTICLE }
+
     private void registerAnimations(McpServer.StreamableSyncSpecification server, ImageImportSource input) {
         var name = Map.of("type", "string", "minLength", 1, "maxLength", 120);
         var dimension = Map.of("type", "integer", "minimum", 1, "maximum", 2048);
@@ -580,9 +685,9 @@ final class StudioTools {
                 .description("Create the previewed ANIMATION permanently without placing it. Ctrl+Z only undoes later placement. The token is not user consent. Read the catalog again and never retry an uncertain result.")
                 .outputSchema(object(merge(summary, Map.of("assetRef", REF, "created", BOOL)))).build();
         server.toolCall(preview, (exchange, requestArgs) ->
-                importAsset(input, exchange.sessionId(), requestArgs.arguments(), false, true));
+                importAsset(input, exchange.sessionId(), requestArgs.arguments(), false, ImportKind.ANIMATION));
         server.toolCall(create, (exchange, requestArgs) ->
-                importAsset(input, exchange.sessionId(), requestArgs.arguments(), true, true));
+                importAsset(input, exchange.sessionId(), requestArgs.arguments(), true, ImportKind.ANIMATION));
     }
 
     private static int integer(Object value) {
@@ -657,18 +762,21 @@ final class StudioTools {
                         .idempotentHint(false).openWorldHint(false).build())
                 .description("Add the previewed image permanently to the project. Ctrl+Z only undoes later placement. The token is not user consent. Never retry an uncertain result. Read the catalog again.")
                 .outputSchema(object(merge(image, Map.of("assetRef", REF, "imported", BOOL)))).build();
-        server.toolCall(preview, (exchange, request) -> importAsset(input, exchange.sessionId(), request.arguments(), false, false));
-        server.toolCall(publish, (exchange, request) -> importAsset(input, exchange.sessionId(), request.arguments(), true, false));
+        server.toolCall(preview, (exchange, request) -> importAsset(input, exchange.sessionId(), request.arguments(), false, ImportKind.IMAGE));
+        server.toolCall(publish, (exchange, request) -> importAsset(input, exchange.sessionId(), request.arguments(), true, ImportKind.IMAGE));
     }
 
     private CallToolResult importAsset(ImageImportSource input, String id, Map<String, Object> args,
-                                       boolean publish, boolean animated) {
+                                       boolean publish, ImportKind kind) {
         if (!importing.compareAndSet(false, true)) {
             return error(new Failure("BUSY"));
         }
         try {
             String scene = (String) args.get("sceneRef");
-            if (animated) {
+            if (kind == ImportKind.PARTICLE) {
+                return CallToolResult.builder().structuredContent(particle(input, id, args, publish)).build();
+            }
+            if (kind == ImportKind.ANIMATION) {
                 return CallToolResult.builder().structuredContent(animation(input, id, args, publish)).build();
             }
             String token = publish ? (String) args.get("importToken") : null;

@@ -18,7 +18,7 @@ import static games.pixscape.studio.service.asset.ImageImportSource.*;
 
 /** Detached validation and staging on the requesting worker, short publication on Studio. */
 public final class ImageImportService {
-    static final int CATALOG_LIMIT = 32 * 1024 * 1024;
+    private static final int CATALOG_LIMIT = 32 * 1024 * 1024;
 
     private ImageImportService() {
     }
@@ -126,14 +126,22 @@ public final class ImageImportService {
         var target = imagePath(project, candidate, image);
         var meta = candidate.registerIfAbsent(AssetType.IMAGE, StudioFs.PREFIX_IMAGES + image.name(),
                 StudioFs.DIR_ORIG_IMAGES + "/" + target.getFileName(), AssetMeta.AssetScope.USER);
+        return stageFile(new Staged(snapshot, approval.projectKey, image.hash(), target, candidate, meta, disk,
+                catalogBytes(candidate)), input.bytes());
+    }
+
+    static byte[] catalogBytes(AssetMetaDatabase candidate) {
         byte[] replacement = candidate.storageBytes();
         if (replacement.length > CATALOG_LIMIT) {
             throw new Rejected("IMPORT_SIZE_LIMIT");
         }
-        var staged = new Staged(snapshot, approval.projectKey, image.hash(), target, candidate, meta, disk, replacement);
+        return replacement;
+    }
+
+    static Staged stageFile(Staged staged, byte[] bytes) throws IOException {
         try {
-            Files.write(staged.image, input.bytes(), StandardOpenOption.CREATE_NEW);
-            Files.write(staged.json, replacement, StandardOpenOption.CREATE_NEW);
+            Files.write(staged.payload, bytes, StandardOpenOption.CREATE_NEW);
+            Files.write(staged.json, staged.replacement, StandardOpenOption.CREATE_NEW);
             return staged;
         } catch (IOException | RuntimeException failure) {
             staged.close();
@@ -145,22 +153,22 @@ public final class ImageImportService {
     public static class Staged implements AutoCloseable {
         private final Snapshot snapshot;
         private final Object projectKey;
-        private final String imageHash;
-        private boolean linkedImage;
+        private final String payloadHash;
+        private boolean linkedPayload;
         boolean recovery;
         private final AssetMetaDatabase candidate;
         private final AssetMeta meta;
         final Path target, folder, json;
-        private final Path file, image, previous;
+        private final Path file, payload, previous;
         private final byte[] disk, replacement;
         private final AtomicBoolean claimed = new AtomicBoolean();
         private final Object folderKey;
 
-        Staged(Snapshot snapshot, Object projectKey, String imageHash, Path target, AssetMetaDatabase candidate,
+        Staged(Snapshot snapshot, Object projectKey, String payloadHash, Path target, AssetMetaDatabase candidate,
                AssetMeta meta, byte[] disk, byte[] replacement) throws IOException {
             this.snapshot = snapshot;
             this.projectKey = projectKey;
-            this.imageHash = imageHash;
+            this.payloadHash = payloadHash;
             this.target = target;
             this.candidate = candidate;
             this.meta = meta;
@@ -169,7 +177,7 @@ public final class ImageImportService {
             file = snapshot.project.resolve(StudioFs.FILE_ASSETS_JSON);
             folder = Files.createTempDirectory(snapshot.project, ".image-import-");
             folderKey = directoryKey(folder);
-            image = folder.resolve("image");
+            payload = folder.resolve("payload");
             json = folder.resolve("candidate");
             previous = folder.resolve("previous");
         }
@@ -268,7 +276,7 @@ public final class ImageImportService {
                         throw new IOException("Rollback not verified");
                     }
                 } catch (IOException | RuntimeException uncertain) {
-                    recovery = imageHash == null;
+                    recovery = payloadHash == null;
                     throw new Rejected("OUTCOME_UNKNOWN");
                 }
                 throw failure;
@@ -283,27 +291,27 @@ public final class ImageImportService {
         }
 
         void cleanupSource() throws IOException {
-            Files.deleteIfExists(image);
+            Files.deleteIfExists(payload);
         }
 
         void checkSource() throws IOException {
-            if (!matches(image, imageHash)) {
+            if (!matches(payload, payloadHash)) {
                 throw new Rejected("STALE_IMPORT");
             }
         }
 
         void acquire() throws IOException {
-            Files.createLink(target, image);
-            linkedImage = true;
+            Files.createLink(target, payload);
+            linkedPayload = true;
         }
 
         boolean owned() throws IOException {
-            return Files.isSameFile(target, image);
+            return Files.isSameFile(target, payload);
         }
 
         void release() throws IOException {
-            if (linkedImage) {
-                removeOwned(target, image, imageHash);
+            if (linkedPayload) {
+                removeOwned(target, payload, payloadHash);
             }
         }
 

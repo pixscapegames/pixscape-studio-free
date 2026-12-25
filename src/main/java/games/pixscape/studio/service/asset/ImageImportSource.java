@@ -1,6 +1,8 @@
 package games.pixscape.studio.service.asset;
 
 import com.badlogic.gdx.graphics.Pixmap;
+import games.pixscape.studio.asset.AssetMetaDatabase;
+import games.pixscape.studio.asset.AssetType;
 import games.pixscape.studio.io.AtomicDirectoryPublication;
 import games.pixscape.studio.io.StudioFs;
 
@@ -119,6 +121,25 @@ public final class ImageImportSource {
         name(logical);
         Path path = directory.resolve(file);
         return decode(path, file, logical);
+    }
+
+    static Path catalogPng(Path project, AssetMetaDatabase db, int id, String error) {
+        var asset = db.findById(id);
+        if (asset == null || !asset.isUserVisible() || asset.type() != AssetType.IMAGE) {
+            throw new Rejected(error);
+        }
+        String relative = asset.sourceRelPath();
+        if (relative == null || !relative.startsWith(StudioFs.DIR_ORIG_IMAGES + "/")
+                || !relative.toLowerCase(Locale.ROOT).endsWith(".png") || relative.contains("\\")
+                || relative.contains(":") || db.sourceOwnerCount(relative) != 1
+                || db.findUniqueBySourceRelPath(relative, AssetType.IMAGE) != asset) {
+            throw new Rejected(error);
+        }
+        Path path = project.resolve(relative);
+        if (!path.equals(path.normalize()) || !path.startsWith(project.resolve(StudioFs.DIR_ORIG_IMAGES))) {
+            throw new Rejected(error);
+        }
+        return path;
     }
 
     static Input decode(Path path, String file, String logical) throws IOException {

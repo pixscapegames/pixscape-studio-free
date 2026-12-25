@@ -29,6 +29,7 @@ import games.pixscape.studio.service.SceneService;
 import games.pixscape.studio.service.asset.AnimationImportService;
 import games.pixscape.studio.service.asset.ImageImportService;
 import games.pixscape.studio.service.asset.ImageImportSource;
+import games.pixscape.studio.service.asset.ParticleImportService;
 import games.pixscape.studio.service.property.EntityPropertyService.Key;
 import games.pixscape.studio.service.property.EntityPropertyService.Status;
 
@@ -153,6 +154,7 @@ public final class StudioAutomation {
     private ImportRequest pendingImport;
     private AnimationRequest pendingAnimation;
     private String animationToken;
+    private ParticleRequest pendingParticle;
     private static final long IMPORT_TTL = java.time.Duration.ofMinutes(2).toNanos();
     private final BooleanSupplier normal;
     private final BooleanSupplier viewport;
@@ -214,6 +216,7 @@ public final class StudioAutomation {
             images.clear();
             pendingImport = null;
             pendingAnimation = null;
+            pendingParticle = null;
             propertiesCodec.clear();
         }
         // Native Undo and Redo can also fail while the head and applied revision stay unchanged.
@@ -638,6 +641,37 @@ public final class StudioAutomation {
 
     public String publishAnimation(String scene, AnimationRequest request, ImageImportService.Staged staged) {
         return publish(scene, request.expires, staged, AssetType.ANIMATION);
+    }
+
+    public record ParticleRequest(ImageImportService.Snapshot snapshot, String imageRef, int imageId,
+                                  ParticleImportService.Approval approval, String token, long expires) {}
+
+    public ParticleRequest beginParticle(String scene, String imageRef) {
+        var snapshot = importSnapshot(scene);
+        pendingParticle = null;
+        return new ParticleRequest(snapshot, imageRef, images.identify(imageRef, true).id(), null, null, 0);
+    }
+
+    public String approveParticle(String scene, ParticleRequest request, ParticleImportService.Approval approval) {
+        require(request.snapshot.equals(importSnapshot(scene)), "STALE_IMPORT");
+        String token = reference();
+        pendingParticle = new ParticleRequest(null, request.imageRef, request.imageId, approval, token,
+                System.nanoTime() + IMPORT_TTL);
+        return token;
+    }
+
+    public ParticleRequest consumeParticle(String scene, String token) {
+        var snapshot = importSnapshot(scene);
+        var pending = pendingParticle;
+        require(pending != null && pending.token.equals(token), "INVALID_REFERENCE");
+        pendingParticle = null;
+        require(System.nanoTime() - pending.expires < 0, "IMPORT_EXPIRED");
+        require(images.identify(pending.imageRef, true).id() == pending.imageId, "STALE_IMPORT");
+        return new ParticleRequest(snapshot, pending.imageRef, pending.imageId, pending.approval, token, pending.expires);
+    }
+
+    public String publishParticle(String scene, ParticleRequest request, ImageImportService.Staged staged) {
+        return publish(scene, request.expires, staged, AssetType.PARTICLE);
     }
 
     public record ImportRequest(ImageImportService.Snapshot snapshot, ImageImportService.Approval approval,

@@ -47,7 +47,7 @@ public class StudioMcpServerTest {
                 try (var client = McpClient.sync(transport).build()) {
                     client.initialize();
                     var tools = client.listTools().tools();
-                    assertEquals(root.equals(valid) ? 31 : 27, tools.size());
+                    assertEquals(root.equals(valid) ? 33 : 27, tools.size());
                     if (!root.equals(valid)) {
                         continue;
                     }
@@ -76,6 +76,40 @@ public class StudioMcpServerTest {
                     assertEquals(absent, client.callTool(new CallToolRequest(create.name(), spec, null)).structuredContent());
                     spec.put("name", "Other");
                     assertNotEquals(absent, client.callTool(new CallToolRequest(create.name(), spec, null)).structuredContent());
+                    var particle = tools.stream().filter(t -> t.name().equals("preview_particle_asset")).findFirst().orElseThrow();
+                    var effect = tools.stream().filter(t -> t.name().equals("create_particle_asset")).findFirst().orElseThrow();
+                    assertEquals(Boolean.TRUE, particle.annotations().readOnlyHint());
+                    assertEquals(Boolean.FALSE, effect.annotations().idempotentHint());
+                    var emitter = new java.util.HashMap<String, Object>();
+                    emitter.put("continuous", true);
+                    emitter.put("durationMs", 3000);
+                    emitter.put("emissionPerSecond", 8);
+                    emitter.put("maxParticles", 32);
+                    emitter.put("lifeMs", Map.of("min", 1500, "max", 2500));
+                    emitter.put("spawnWidth", 120);
+                    emitter.put("spawnHeight", 36);
+                    emitter.put("speed", Map.of("min", 8, "max", 20));
+                    emitter.put("angleDeg", Map.of("min", 65, "max", 115));
+                    emitter.put("size", 6);
+                    emitter.put("tint", "#FFDB73");
+                    emitter.put("alpha", java.util.List.of(Map.of("time", 0, "value", 0), Map.of("time", 1, "value", 1)));
+                    emitter.put("additive", true);
+                    var plan = Map.<String, Object>of("sceneRef", "s", "name", "Fireflies", "imageRef", "i", "emitter", emitter);
+                    assertEquals(absent, client.callTool(new CallToolRequest(particle.name(), plan, null)).structuredContent());
+                    for (var entry : Map.of("text", "file.p", "maxParticles", 513, "durationMs", .5, "size", 0,
+                            "speed", Map.of("min", 1, "max", 2, "path", "a"), "alpha", java.util.List.of(),
+                            "tint", "#12345678", "lifeMs", Map.of("min", 1)).entrySet()) {
+                        var previous = emitter.put(entry.getKey(), entry.getValue());
+                        var invalid = client.callTool(new CallToolRequest(particle.name(), plan, null));
+                        assertTrue(invalid.isError());
+                        assertNotEquals(absent, invalid.structuredContent());
+                        if (previous == null) {
+                            emitter.remove(entry.getKey());
+                        } else {
+                            emitter.put(entry.getKey(), previous);
+                        }
+                    }
+                    assertNotEquals(absent, client.callTool(new CallToolRequest(effect.name(), spec, null)).structuredContent());
                     assertEquals(Boolean.TRUE, preview.annotations().readOnlyHint());
                     assertEquals(Boolean.FALSE, publish.annotations().readOnlyHint());
                     assertEquals(Boolean.FALSE, publish.annotations().idempotentHint());

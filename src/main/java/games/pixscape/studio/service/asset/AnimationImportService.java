@@ -95,15 +95,8 @@ public final class AnimationImportService {
     }
 
     private static Source catalogFrame(Path project, AssetMetaDatabase db, int id, long bytes) throws IOException {
-        var asset = db.findById(id);
-        require(asset != null && asset.isUserVisible() && asset.type() == AssetType.IMAGE);
-        String relative = asset.sourceRelPath();
-        require(relative != null && relative.startsWith(StudioFs.DIR_ORIG_IMAGES + "/")
-                && relative.toLowerCase(Locale.ROOT).endsWith(".png") && !relative.contains("\\")
-                && !relative.contains(":") && db.sourceOwnerCount(relative) == 1
-                && db.findUniqueBySourceRelPath(relative, AssetType.IMAGE) == asset);
-        Path path = project.resolve(relative);
-        require(path.equals(path.normalize()) && path.startsWith(project.resolve(StudioFs.DIR_ORIG_IMAGES)));
+        Path path = catalogPng(project, db, id, "INVALID_ANIMATION");
+        String relative = db.findById(id).sourceRelPath();
         Object key = directoryKey(path.getParent());
         budget(bytes + attributes(path).size(), 0);
         var image = decode(path, path.getFileName().toString(), relative).image();
@@ -227,10 +220,7 @@ public final class AnimationImportService {
         }
         var db = AssetMetaDatabase.fromSnapshotJson(snapshot.catalog());
         var asset = candidate(db, approval);
-        var replacement = db.storageBytes();
-        if (replacement.length > ImageImportService.CATALOG_LIMIT) {
-            throw new Rejected("IMPORT_SIZE_LIMIT");
-        }
+        var replacement = ImageImportService.catalogBytes(db);
         var staged = new Frames(input, snapshot, approval, db, asset, disk, replacement);
         try {
             staged.prepare();
