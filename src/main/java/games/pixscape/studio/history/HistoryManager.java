@@ -4,10 +4,12 @@ import com.badlogic.gdx.Gdx;
 import games.pixscape.studio.history.commands.Command;
 import games.pixscape.studio.history.commands.CommandOutcomeExecution;
 import games.pixscape.studio.history.commands.CompositeCommand;
+import games.pixscape.studio.history.commands.RecoveryStatus;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.function.Consumer;
 
@@ -111,6 +113,38 @@ public final class HistoryManager {
     private boolean savedCursorValid = true;
     private boolean groupHasChanges;
     private long mutationRevision;
+    private long recoveryFailures;
+    private final IdentityHashMap<Command, Runnable> redoDiscard = new IdentityHashMap<>();
+
+    /** Keep creation handles restorable until this entry actually loses its Redo path. */
+    public void onRedoDiscard(Runnable release) {
+        Command head = undoHead();
+        if (head != null) {
+            redoDiscard.put(head, release);
+        }
+    }
+
+    private void discardRedo() {
+        for (Command command : redo) {
+            Runnable release = redoDiscard.remove(command);
+            if (release != null) {
+                release.run();
+            }
+        }
+        redo.clear();
+    }
+
+    /** A failed recovery may have changed the model without applying a history entry. */
+    public long getRecoveryFailures() {
+        return recoveryFailures;
+    }
+
+    private void checkRecovery(Throwable problem) {
+        if (problem instanceof RecoveryStatus failed && failed.recoveryFailed()) {
+            savedCursorValid = false;
+            recoveryFailures++;
+        }
+    }
 
     /**
      * Applied mutations only; independent of stack position, grouping and saved state.
@@ -149,7 +183,8 @@ public final class HistoryManager {
         enterOp("clear");
         try {
             undo.clear();
-            redo.clear();
+            discardRedo();
+            redoDiscard.clear();
             capturing = null;
             groupStack.clear();
             groupHasChanges = false;
@@ -166,7 +201,8 @@ public final class HistoryManager {
         enterOp("resetAfterIrreversibleChange");
         try {
             undo.clear();
-            redo.clear();
+            discardRedo();
+            redoDiscard.clear();
             capturing = null;
             groupStack.clear();
             groupHasChanges = false;
@@ -279,7 +315,7 @@ public final class HistoryManager {
                 if (savedCursor > cursor) {
                     savedCursorValid = false;
                 }
-                redo.clear();
+                discardRedo();
             }
             if (groupStack.isEmpty()) {
                 pushUndo(c);
@@ -289,6 +325,7 @@ public final class HistoryManager {
             }
         } catch (Throwable t) {
             fire = true;
+            checkRecovery(t);
             logError("History.execute failed on: " + safeLabel(c), t);
             throw t;
         } finally {
@@ -369,6 +406,7 @@ public final class HistoryManager {
             cursor--;
         } catch (Throwable t) {
             fire = c != null;
+            checkRecovery(t);
             logError("History.undo failed on: " + safeLabel(c), t);
             throw t;
         } finally {
@@ -405,6 +443,7 @@ public final class HistoryManager {
             cursor++;
         } catch (Throwable t) {
             fire = c != null;
+            checkRecovery(t);
             logError("History.redo failed on: " + safeLabel(c), t);
             throw t;
         } finally {
@@ -420,7 +459,7 @@ public final class HistoryManager {
         cursor++;
         groupHasChanges = false;
         if (undo.size() > maxSize) {
-            undo.removeLast();
+            redoDiscard.remove(undo.removeLast());
             // The state before the oldest retained command is still reachable.
             if (savedCursor < cursor - undo.size()) {
                 savedCursorValid = false;

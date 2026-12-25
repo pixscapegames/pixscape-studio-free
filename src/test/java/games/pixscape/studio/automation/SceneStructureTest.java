@@ -19,6 +19,7 @@ import games.pixscape.studio.automation.StudioAutomation.*;
 import games.pixscape.studio.component.EntityMetaComponent;
 import games.pixscape.studio.configuration.SceneMeta;
 import games.pixscape.studio.document.EditorDocumentManager;
+import games.pixscape.studio.event.EventFlow;
 import games.pixscape.studio.history.HistoryManager;
 import games.pixscape.studio.history.commands.DeleteEntitiesCommandFactory;
 import games.pixscape.studio.model.EntityKind;
@@ -53,6 +54,8 @@ public class SceneStructureTest {
     private String source;
     private String decor;
     private int oak;
+    private java.util.function.IntConsumer afterCommit;
+    private Runnable beforeUndo = () -> { };
     private String ref;
 
     @Before
@@ -77,9 +80,13 @@ public class SceneStructureTest {
                     case "placement" -> new games.pixscape.studio.service.EntityPlacementService(
                             world, context.selectionService(), () -> null);
                     case "validateDuplicateAssets", "rebindHistoryEntityRenderAssets" -> null;
-                    case "prepareDuplicate" -> graph.prepareDuplicate((EntityGraph) args[0],
-                            (Map<Integer, EntityGraphInstantiationService.Destination>) args[1],
-                            (float) args[2], (float) args[3]);
+                    case "prepareDuplicate" -> {
+                        var prepared = graph.prepareDuplicate((EntityGraph) args[0],
+                                (Map<Integer, EntityGraphInstantiationService.Destination>) args[1],
+                                (float) args[2], (float) args[3]);
+                        yield afterCommit == null ? prepared : new EntityGraphInstantiationService.PreparedCreation(
+                                prepared.command(), prepared.children(), prepared.result(), afterCommit);
+                    }
                     case "deleteEntities" -> {
                         history.execute(DeleteEntitiesCommandFactory.create(world, history.historyIds(), (IntArray) args[0], null));
                         yield null;
@@ -87,6 +94,7 @@ public class SceneStructureTest {
                     default -> throw new AssertionError(method);
                 });
         studio = new StudioAutomation(documents, ctx -> true, () -> ops, () -> {
+            beforeUndo.run();
             history.undo();
             return true;
         }, null);
@@ -885,6 +893,226 @@ public class SceneStructureTest {
                 copy(ref, "$oakA"), transfer("$oakA", "$veg"),
                 Map.of("operation", "reorder_layer", "layerRef", "$veg", "above", source),
                 copy("$oakA", "$oakB"), lock("$veg", true));
+    }
+
+    @Test
+    public void publicLabelsExposeOnlyTheBoundedLastComponent() {
+        assertEquals("Oak", DisplayLabel.label("C:\\Project\\Oak"));
+        assertEquals("Oak", DisplayLabel.label("/images/Oak"));
+        assertEquals("Oak", DisplayLabel.label("Oak"));
+        assertEquals("", DisplayLabel.label(""));
+        var full = "x".repeat(256);
+        assertEquals(full, DisplayLabel.label("a/" + full));
+        assertEquals(full, DisplayLabel.label("b\\" + full + "x"));
+    }
+
+    @Test
+    public void onlyDiscardedRedoRetiresStandaloneCopyReferencesAcrossSessions() {
+        var observer = new StudioAutomation(documents, ctx -> true, () -> null, () -> false, null);
+        var other = observer.scene(page).sceneRef();
+        var result = studio.duplicate(scene, ref, 0, offset);
+        world.process();
+        var copy = (String) result.get("entityRef");
+        var read = new Read(other, null);
+        var rows = rows(observer.entities(read, new Filter(null, null, null), page), "entities");
+        var handles = new SceneReferences(context);
+        int stable = context.identityRegistry().getStableId(at(0, 576));
+        String secondary = handles.issue(stable);
+        history.undo();
+        world.process();
+        assertEquals(stable, handles.resolveKey(secondary));
+        history.redo();
+        world.process();
+        entity(copy);
+        for (var row : rows) {
+            observer.entity(read, (String) row.get("entityRef"));
+        }
+        history.undo();
+        world.process();
+        studio.createLayer(scene, 4, "Discard redo", null, null);
+        assertFalse(history.canRedo());
+        refused("INVALID_REFERENCE", () -> handles.resolveKey(secondary));
+        refused("INVALID_REFERENCE", () -> entity(copy));
+        assertEquals("Oak", entity(ref).get("name"));
+    }
+
+    @Test
+    public void rejectedPlanPreservesUndoAndBothDeletionPreviews() {
+        var result = studio.setProperties(scene, ref, 0, Map.of("name", "Tree"));
+        studio.deleteLayer(scene, decor, 1, true, null);
+        studio.delete(scene, ref, 1, true, null);
+        var invalid = List.of(vegetation(), transfer("$veg", decor));
+        refused("ALIAS_TYPE", () -> batch(false, invalid));
+        assertEquals(1, history.getCursor());
+        studio.undo(scene, 1, (String) result.get("undoToken"));
+        assertEquals("Oak", entity(ref).get("name"));
+
+        studio.deleteLayer(scene, decor, 2, true, null);
+        refused("ALIAS_TYPE", () -> batch(false, invalid));
+        studio.deleteLayer(scene, decor, 2, false, List.of());
+        studio.delete(scene, ref, 3, true, null);
+        refused("INVALID_REFERENCE", () -> studio.moveToLayer(scene, ref, 3, decor));
+        studio.delete(scene, ref, 3, false, List.of(ref));
+    }
+
+    private void replaceDecorBinding() {
+        int layer = context.layerService().getLayerEntity(1);
+        assertNotEquals(layer, context.identityRegistry().getStableId(layer));
+        var ids = history.historyIds();
+        ids.bind(layer, ids.allocateHistoryId());
+    }
+
+    private String currentDecor() {
+        return (String) rows(studio.layers(read(), page), "layers").stream()
+                .filter(row -> row.get("name").equals("Decor")).findFirst().orElseThrow().get("layerRef");
+    }
+
+    @Test
+    public void filteredReadChecksHistoryBeforeIssuingAnyRows() {
+        replaceDecorBinding();
+        refused("INVALID_REFERENCE", () -> studio.entities(read(), new Filter(decor, null, null), page));
+        var fresh = currentDecor();
+        assertNotEquals(decor, fresh);
+        assertTrue(rows(studio.entities(read(), new Filter(fresh, null, null), page), "entities").isEmpty());
+    }
+
+    @Test
+    public void transferChecksHistoryBeforeUsingTheStableDestination() {
+        replaceDecorBinding();
+        refused("INVALID_REFERENCE", () -> studio.moveToLayer(scene, ref, 0, decor));
+        assertEquals(0, world.getMapper(EntityIndexComponent.class).get(oak).layerIndex);
+        studio.moveToLayer(scene, ref, 0, currentDecor());
+        assertEquals(1, world.getMapper(EntityIndexComponent.class).get(oak).layerIndex);
+    }
+
+    @Test
+    public void projectedTransfersCheckDestinationHistoryInBothModes() {
+        replaceDecorBinding();
+        for (boolean dry : List.of(true, false)) {
+            refused("INVALID_REFERENCE", () -> batch(dry, List.of(transfer(ref, decor))));
+        }
+        var plan = List.of(transfer(ref, currentDecor()));
+        batch(true, plan);
+        batch(false, plan);
+        assertEquals(1, world.getMapper(EntityIndexComponent.class).get(oak).layerIndex);
+    }
+
+    @Test
+    public void layerCommandsAndConfirmationRejectReplacedHistoryBinding() {
+        studio.deleteLayer(scene, decor, 0, true, null);
+        replaceDecorBinding();
+        refused("INVALID_REFERENCE", () -> studio.deleteLayer(scene, decor, 0, false, List.of()));
+        refused("INVALID_REFERENCE", () -> studio.deleteLayer(scene, decor, 0, true, null));
+        refused("INVALID_REFERENCE", () -> studio.setActiveLayer(scene, 0, decor));
+        refused("INVALID_REFERENCE", () -> studio.createLayer(scene, 0, "Test", decor, null));
+        refused("INVALID_REFERENCE", () -> studio.reorderLayer(scene, 0, source, decor, null));
+        refused("INVALID_REFERENCE", () -> studio.setLayerProperties(scene, 0, decor,
+                StudioAutomation.layerPatch(Map.of("visible", false))));
+        var fresh = currentDecor();
+        refused("PREVIEW_REQUIRED", () -> studio.deleteLayer(scene, fresh, 0, false, List.of()));
+        studio.deleteLayer(scene, fresh, 0, true, null);
+        studio.deleteLayer(scene, fresh, 0, false, List.of());
+    }
+
+    @Test
+    public void postExecutionMismatchIsNotAValidationFailure() {
+        history.setListener((undo, redo, label, next, dirty) -> {
+            int id = context.layerService().getLayerEntity(1);
+            context.layerService().setLayerLocked(id, false);
+        });
+        var error = assertThrows(BatchFailure.class, () -> batch(false, grove()));
+        assertEquals(1, history.getMutationRevision());
+        assertEquals(1, history.getCursor());
+        assertEquals("OUTCOME_UNKNOWN", error.getMessage());
+        assertEquals(-1, error.index);
+        assertEquals("batch", error.operation);
+        assertEquals("unknown", error.phase);
+    }
+
+    @Test
+    public void publicationFailureDirtiesTheDocumentAndInvalidatesEarlierProofsAcrossSessions() {
+        var observer = new StudioAutomation(documents, ctx -> true, () -> null, () -> {
+            history.undo();
+            return true;
+        }, null);
+        var otherScene = observer.scene(page).sceneRef();
+        var previous = observer.createLayer(otherScene, 0, "Previous", null, null);
+        var head = history.undoHead();
+        var layer = (String) previous.get("layerRef");
+        observer.deleteLayer(otherScene, layer, 1, true, null);
+        history.markSaved();
+        afterCommit = id -> {
+            throw new IllegalStateException("Private renderer diagnostic");
+        };
+        var error = assertThrows(Failure.class, () -> studio.duplicate(scene, ref, 1, offset));
+        world.process();
+        assertEquals(2, rows(studio.entities(read(), new Filter(null, null, "Oak"), page), "entities").size());
+        assertSame(head, history.undoHead());
+        assertEquals(1, history.getCursor());
+        refused("PREVIEW_REQUIRED", () -> observer.deleteLayer(otherScene, layer, 1, false, List.of()));
+        assertEquals("OUTCOME_UNKNOWN", error.getMessage());
+        assertTrue(history.isDirty());
+        assertEquals(1, history.getMutationRevision());
+        refused("UNDO_CONFLICT", () -> observer.undo(otherScene, 1, (String) previous.get("undoToken")));
+    }
+
+    @Test
+    public void uncertainPublicationRefreshesTheActualLayerWithoutReplayingTheEdit() {
+        var flow = EventFlow.i();
+        flow.flush();
+        var orders = new IntArray();
+        var layers = new IntArray();
+        EventFlow.Listener<EventFlow.LayerOrderChanged> order = event -> orders.add(event.sourceTag());
+        EventFlow.Listener<EventFlow.CurrentLayerChanged> active = event -> layers.add(event.layerEntityId());
+        flow.subscribe(EventFlow.LayerOrderChanged.class, order);
+        flow.subscribe(EventFlow.CurrentLayerChanged.class, active);
+        try {
+            afterCommit = id -> {
+                context.activateLayer(context.layerService().getLayerEntity(1));
+                throw new IllegalStateException("Publication interrupted");
+            };
+            assertThrows(Failure.class, () -> studio.duplicate(scene, ref, 0, offset));
+            flow.flush();
+            assertEquals(1, orders.size);
+            assertEquals(1, layers.size);
+            assertEquals(context.layerService().getLayerEntity(1), layers.first());
+            assertEquals(0, history.getCursor());
+            assertEquals(0, history.getMutationRevision());
+            history.markSaved();
+            flow.flush();
+            assertEquals(1, orders.size);
+            assertEquals(1, layers.size);
+        } finally {
+            flow.unsubscribe(EventFlow.LayerOrderChanged.class, order);
+            flow.unsubscribe(EventFlow.CurrentLayerChanged.class, active);
+        }
+    }
+
+    @Test
+    public void singleDuplicationUndoRetainsTheInvokedOperation() {
+        checkDuplicationUndo(false);
+    }
+
+    @Test
+    public void collectiveDuplicationUndoRetainsTheInvokedOperationForOneRoot() {
+        checkDuplicationUndo(true);
+    }
+
+    private void checkDuplicationUndo(boolean collective) {
+        var result = collective ? studio.duplicateEntities(scene, List.of(ref), 0, offset)
+                : studio.duplicate(scene, ref, 0, offset);
+        world.process();
+        int copy = at(0, 576);
+        var ids = history.historyIds();
+        long binding = ids.historyIdOfEntity(copy);
+        beforeUndo = () -> ids.bind(copy, ids.allocateHistoryId());
+        var error = assertThrows(BatchFailure.class, () -> studio.undo(scene, 1, (String) result.get("undoToken")));
+        assertEquals(collective ? "duplicate_entities" : "duplicate_entity", error.operation);
+        assertEquals(0, error.index);
+        assertEquals("CHILD_REJECTED", error.getMessage());
+        assertEquals(1, history.getCursor());
+        assertEquals(1, history.getMutationRevision());
+        ids.bind(copy, binding);
     }
 
     @Test

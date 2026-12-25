@@ -92,7 +92,7 @@ public final class SceneProperties {
                     || key == MaterialProperties.SHADER || key == MaterialProperties.BLEND) {
                 var choices = new ArrayList<Map<String, Object>>();
                 for (var choice : target.choices(key)) {
-                    choices.add(Map.of("value", external(key, choice.value()), "label", key == AnimationProperties.ASSET ? SceneInspection.label(choice.label()) : choice.label(),
+                    choices.add(Map.of("value", external(key, choice.value()), "label", key == AnimationProperties.ASSET ? DisplayLabel.label(choice.label()) : choice.label(),
                             "example", choice.example()));
                 }
                 row.put("choices", List.copyOf(choices));

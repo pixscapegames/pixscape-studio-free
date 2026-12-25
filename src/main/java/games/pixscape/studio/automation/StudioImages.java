@@ -63,7 +63,7 @@ final class StudioImages {
             out.put("assetType", meta.type().name());
             String name = AssetDisplayInfo.from(meta).displayName();
             if (name != null) {
-                out.put("assetName", SceneInspection.label(name));
+                out.put("assetName", DisplayLabel.label(name));
             }
             var source = image(meta);
             if (source != null) {

@@ -44,6 +44,49 @@ public class StudioQueueTest {
         assertEquals(0, writes.get());
     }
 
+    @Test(timeout = 10000)
+    public void interruptionBeforeClaimCancelsPostedWork() throws Exception {
+        var posted = new CompletableFuture<Runnable>();
+        var writes = new AtomicInteger();
+        var result = new CompletableFuture<Failure>();
+        try (var queue = new StudioQueue(posted::complete, Duration.ofSeconds(5))) {
+            var caller = Thread.startVirtualThread(() ->
+                    result.complete(assertThrows(Failure.class, () -> queue.call(writes::incrementAndGet))));
+            var pending = posted.get();
+            caller.interrupt();
+            assertEquals("BUSY", result.get().getMessage());
+            pending.run();
+            caller.join();
+            assertEquals(0, writes.get());
+        }
+    }
+
+    @Test(timeout = 10000)
+    public void deadlineAfterClaimDoesNotReplayOrCancelTheWrite() throws Exception {
+        var started = new CompletableFuture<Void>();
+        var release = new CompletableFuture<Void>();
+        var finished = new CompletableFuture<Void>();
+        var writes = new AtomicInteger();
+        try (var queue = new StudioQueue(Thread::startVirtualThread, Duration.ofMillis(500))) {
+            var result = CompletableFuture.supplyAsync(() -> assertThrows(Failure.class, () -> queue.call(() -> {
+                started.complete(null);
+                release.join();
+                writes.incrementAndGet();
+                finished.complete(null);
+                return true;
+            })));
+            try {
+                started.get();
+                assertEquals("OUTCOME_UNKNOWN", result.get().getMessage());
+                assertEquals(0, writes.get());
+            } finally {
+                release.complete(null);
+            }
+            finished.get();
+            assertEquals(1, writes.get());
+        }
+    }
+
     @Test
     public void interruptionAfterClaimIsNotReportedAsCancellation() {
         var writes = new AtomicInteger();

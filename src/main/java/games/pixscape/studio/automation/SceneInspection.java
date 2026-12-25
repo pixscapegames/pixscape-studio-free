@@ -23,6 +23,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.function.IntConsumer;
 
+import static games.pixscape.studio.automation.DisplayLabel.label;
 import static games.pixscape.studio.automation.SceneReferences.stable;
 import static games.pixscape.studio.automation.StudioAutomation.require;
 
@@ -49,11 +50,6 @@ record SceneInspection(SceneEditorContext context, String sceneRef, StudioAutoma
             out.put("nextOffset", page.offset() + page.limit());
         }
         return out;
-    }
-
-    static String label(String value) {
-        int start = Math.max(value.lastIndexOf('/'), value.lastIndexOf('\\')) + 1;
-        return value.substring(start, Math.min(value.length(), start + 256));
     }
 
     private World world() {
@@ -154,7 +150,7 @@ record SceneInspection(SceneEditorContext context, String sceneRef, StudioAutoma
     }
 
     Map<String, Object> entities(Filter filter, Page page) {
-        int layer = filter.layerRef() == null ? -1 : layers.resolve(context, filter.layerRef());
+        int layer = filter.layerRef() == null ? -1 : layers.resolveLayer(context, filter.layerRef());
         require(layer < 0 || context.layerService().isLayerEntity(layer), "INVALID_REFERENCE");
         String text = filter.nameContains() == null ? null : filter.nameContains().toLowerCase(Locale.ROOT);
         var matches = new ArrayList<Row>();

@@ -26,15 +26,15 @@ record SpriteTemplate(EntityGraphEntry entry, int units) {
     static final class Budget {
         int used;
 
-        void charge(int index, int amount) {
+        void charge(int amount) {
             if (amount < 0 || amount > 65536 - used) {
-                throw new SceneBatch.Invalid(index, "DATA_LIMIT");
+                throw new SpriteTemplateFailure("DATA_LIMIT");
             }
             used += amount;
         }
     }
 
-    static SpriteTemplate capture(World world, int id, int index, Consumer<EntityGraph> validateAssets) {
+    static SpriteTemplate capture(World world, int id, Consumer<EntityGraph> validateAssets) {
         var meta = world.getMapper(EntityMetaComponent.class).get(id);
         var animation = world.getMapper(AnimationComponent.class).getSafe(id, null);
         if ((meta.kind == EntityKind.ANIMATION) != (animation != null)
@@ -42,47 +42,47 @@ record SpriteTemplate(EntityGraphEntry entry, int units) {
                 || world.getMapper(ParticleEmitterComponent.class).has(id)
                 || world.getMapper(TiledAnimationComponent.class).has(id)
                 || world.getMapper(PolygonComponent.class).has(id) || world.getMapper(PolylineComponent.class).has(id)) {
-            throw new SceneBatch.Invalid(index, "UNSUPPORTED_TARGET");
+            throw new SpriteTemplateFailure("UNSUPPORTED_TARGET");
         }
         var budget = new Budget();
-        budget.charge(index, 256);
+        budget.charge(256);
         if (animation != null) {
-            budget.charge(index, 4 * animation.animationAssetIds.size);
+            budget.charge(4 * animation.animationAssetIds.size);
             if (animation.currentClip != null) {
-                budget.charge(index, animation.currentClip.length());
+                budget.charge(animation.currentClip.length());
             }
         }
         if (meta.note != null) {
-            budget.charge(index, meta.note.length());
+            budget.charge(meta.note.length());
         }
         var tags = world.getMapper(PixscapeTagComponent.class).getSafe(id, null);
         if (tags != null && tags.tags != null) {
             for (var tag : tags.tags) {
-                budget.charge(index, 8 + tag.length());
+                budget.charge(8 + tag.length());
             }
         }
         var shader = world.getMapper(ShaderParamsComponent.class).getSafe(id, null);
         if (shader != null && shader.floats != null) {
             for (var param : shader.floats) {
-                budget.charge(index, 16 + param.name.length());
+                budget.charge(16 + param.name.length());
             }
         }
         var custom = world.getMapper(CustomPropertiesComponent.class).getSafe(id, null);
         if (custom != null) {
             var set = custom.properties;
             if (set == null || set.size() > 64) {
-                throw new SceneBatch.Invalid(index, "DATA_LIMIT");
+                throw new SpriteTemplateFailure("DATA_LIMIT");
             }
             var names = new Array<String>();
             set.copyNamesTo(names);
             for (String name : names) {
-                budget.charge(index, 16 + name.length());
+                budget.charge(16 + name.length());
                 switch (set.typeOf(name)) {
-                    case STRING -> budget.charge(index, set.getString(name, "").length());
+                    case STRING -> budget.charge(set.getString(name, "").length());
                     case BOOLEAN, INTEGER, FLOAT, COLOR, OBJECT -> {
                         // OBJECT values are resolved against the complete projected selection.
                     }
-                    default -> throw new SceneBatch.Invalid(index, "UNSUPPORTED_PROPERTY_DATA");
+                    default -> throw new SpriteTemplateFailure("UNSUPPORTED_PROPERTY_DATA");
                 }
             }
         }
@@ -95,16 +95,14 @@ record SpriteTemplate(EntityGraphEntry entry, int units) {
             validateAssets.accept(new EntityGraph(List.of(entry)));
             var data = entry.initializer().toSnapshotData(entry.sourceEntityId());
             if (data.assetRefAtlasTag != null) {
-                budget.charge(index, data.assetRefAtlasTag.length());
+                budget.charge(data.assetRefAtlasTag.length());
             }
             if (data.materialDebugAtlasTag != null) {
-                budget.charge(index, data.materialDebugAtlasTag.length());
+                budget.charge(data.materialDebugAtlasTag.length());
             }
             return new SpriteTemplate(entry, budget.used);
-        } catch (SceneBatch.Invalid limit) {
-            throw limit;
         } catch (IllegalArgumentException | IllegalStateException rejected) {
-            throw new SceneBatch.Invalid(index, "DUPLICATE_REJECTED");
+            throw new SpriteTemplateFailure("DUPLICATE_REJECTED");
         }
     }
 

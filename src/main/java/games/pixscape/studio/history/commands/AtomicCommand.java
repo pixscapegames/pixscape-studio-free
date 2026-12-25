@@ -27,10 +27,15 @@ public final class AtomicCommand implements Command, OutcomeAwareCommand {
         }
     }
 
-    public static final class Failure extends IllegalStateException {
+    public static final class Failure extends IllegalStateException implements RecoveryStatus {
         public final int index;
         public final boolean refused;
         public final boolean recoveryFailed;
+
+        @Override
+        public boolean recoveryFailed() {
+            return recoveryFailed;
+        }
 
         private Failure(int index, boolean refused, boolean recoveryFailed, Throwable cause) {
             super("Transaction failed at operation " + index, cause);

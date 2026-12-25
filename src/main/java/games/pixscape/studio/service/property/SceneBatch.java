@@ -241,10 +241,10 @@ public final class SceneBatch {
                 if (operation instanceof LayerAction op) {
                     var action = op.action;
                     if (action instanceof LayerProjection.Create create) {
-                        budget.charge(i, 256 + create.name().length());
+                        budget.charge(256 + create.name().length());
                     } else if (action instanceof LayerProjection.Edit edit) {
                         var patch = edit.patch();
-                        budget.charge(i, (patch.name() == null ? 0 : patch.name().length())
+                        budget.charge((patch.name() == null ? 0 : patch.name().length())
                                 + (patch.description() == null ? 0 : patch.description().length()));
                     }
                     var change = projection.plan(i, action);
@@ -282,7 +282,7 @@ public final class SceneBatch {
                         if (name.length() > MAX_NAME) {
                             throw new Invalid(i, "NAME_LIMIT");
                         }
-                        budget.charge(i, name.length());
+                        budget.charge(name.length());
                     }
                     var edit = context.entityProperties().target(base).project(before, values);
                     if (edit.result().status() == Status.REFUSED) {
@@ -296,6 +296,8 @@ public final class SceneBatch {
                         steps.add(new PropertyEdit(i, source, values.keySet().iterator().next(), before, source.state));
                     }
                 }
+            } catch (SpriteTemplateFailure refused) {
+                throw new Invalid(i, refused.getMessage());
             } catch (LayerProjection.Invalid refused) {
                 throw new Invalid(i, refused.getMessage());
             }
@@ -404,8 +406,8 @@ public final class SceneBatch {
                 }
                 var after = new Projection(pose.withX(x).withY(y), before.name(), before.visible());
                 var template = templates.computeIfAbsent(source.template, stable ->
-                        SpriteTemplate.capture(world, registry.findByStableId(stable), i, validateAssets));
-                budget.charge(i, template.units() + after.name().length());
+                        SpriteTemplate.capture(world, registry.findByStableId(stable), validateAssets));
+                budget.charge(template.units() + after.name().length());
                 var copy = new Slot(source.template, source.layer(), source.layerStable, destinations.get(key).z(), after);
                 copy.order = copies.size();
                 if (roots != null) {

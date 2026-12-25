@@ -96,6 +96,7 @@ public final class SceneEditorContext implements Disposable {
     private int detachCount;
     private long processedFrameCount;
     private Runnable dirtyStateListener;
+    private long observedRecoveryFailures;
     private long generation;
     private int resetCount;
     private int disposeCount;
@@ -376,8 +377,29 @@ public final class SceneEditorContext implements Disposable {
 
     public void setDirtyStateListener(Runnable listener) {
         dirtyStateListener = listener;
-        historyManager.setListener((undoSize, redoSize, undoLabel, redoLabel, dirty) ->
-                notifyDirtyStateChanged());
+        historyManager.setListener((undoSize, redoSize, undoLabel, redoLabel, dirty) -> {
+            if (observedRecoveryFailures != historyManager.getRecoveryFailures()) {
+                observedRecoveryFailures = historyManager.getRecoveryFailures();
+                refreshAfterFailedRecovery();
+            }
+            notifyDirtyStateChanged();
+        });
+    }
+
+    private void refreshAfterFailedRecovery() {
+        if (!isActive() || !isInitialized()) {
+            return;
+        }
+        // AtomicCommand discarded the staged events. Show the surviving model without reapplying a step.
+        var events = EventFlow.i();
+        int tag = EventFlow.tag(this);
+        events.publish(new EventFlow.LayerOrderChanged(tag));
+        if (selectionService.getSelectionSnapshot().size > 0) {
+            selectionService.publishCurrentSelection();
+        } else if (selectionService.peekTiledMapEditingTarget() < 0) {
+            events.publish(new EventFlow.CurrentLayerChanged(selectionService.getActivelayerId(),
+                    SelectionService.SelectionSource.PROGRAMMATIC, tag));
+        }
     }
 
     private void notifyDirtyStateChanged() {

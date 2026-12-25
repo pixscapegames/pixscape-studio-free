@@ -153,6 +153,7 @@ public final class StudioAutomation {
     private String sceneRef;
     private int layerStable;
     private long layerRevision;
+    private long recoveryFailures;
     private Undo last;
     private SceneStructure.Preview preview;
     private SceneLayerDeletion.Preview layerPreview;
@@ -192,11 +193,19 @@ public final class StudioAutomation {
             last = null;
             preview = null;
             layerPreview = null;
-            entityRefs = new SceneReferences(context);
+            entityRefs = new SceneReferences(context, created::remove);
             layerRefs = new SceneReferences(context);
             created.clear();
             images.clear();
             propertiesCodec.clear();
+        }
+        // Native Undo and Redo can also fail while the head and applied revision stay unchanged.
+        long failures = context.historyManager().getRecoveryFailures();
+        if (recoveryFailures != failures) {
+            recoveryFailures = failures;
+            last = null;
+            preview = null;
+            layerPreview = null;
         }
         return document;
     }
@@ -307,6 +316,12 @@ public final class StudioAutomation {
         return layerEdit(scene, revision, layers -> layers.reorder(ref, above, below));
     }
 
+    private static Failure rejectedEdit(HistoryManager history, long revision, RuntimeException rejected, String code) {
+        boolean unknown = history.getMutationRevision() != revision
+                || rejected instanceof AtomicCommand.Failure failed && failed.recoveryFailed;
+        return new Failure(unknown ? "OUTCOME_UNKNOWN" : code);
+    }
+
     private Map<String, Object> layerEdit(String scene, long revision, Function<SceneLayers, SceneLayers.Result> edit) {
         var context = active(scene);
         checkInteraction(context, revision);
@@ -316,7 +331,7 @@ public final class StudioAutomation {
         try {
             result = edit.apply(new SceneLayers(context, layerRefs));
         } catch (IllegalArgumentException | IllegalStateException rejected) {
-            throw new Failure(history.getMutationRevision() == revision ? "LAYER_REJECTED" : "OUTCOME_UNKNOWN");
+            throw rejectedEdit(history, revision, rejected, "LAYER_REJECTED");
         }
         var active = activeLayer(context);
         int id = result.entity();
@@ -337,6 +352,9 @@ public final class StudioAutomation {
         }
         if (result.proof() != null) {
             remember(history, ref, result.proof());
+            if (result.proof().before() == null) {
+                trackCreations(context, List.of(result.proof().stableId()));
+            }
             response.put("undoToken", last.token);
         }
         return Map.copyOf(response);
@@ -483,6 +501,9 @@ public final class StudioAutomation {
             String representative = proof.representsLayer()
                     ? layerRefs.issueLayer(context, proof.layers().representative()) : entityRefs.issue(result.representative());
             remember(context.historyManager(), representative, proof);
+            if (proof.layers() == null && !proof.copies().isEmpty()) {
+                trackCreations(context, proof.copies());
+            }
             response.put("undoToken", last.token);
         }
         response.put("studioNanos", System.nanoTime() - start);
@@ -504,9 +525,9 @@ public final class StudioAutomation {
 
     public Map<String, Object> deleteLayer(String scene, String ref, long revision,
                                            boolean previewOnly, List<?> confirmed) {
+        var context = active(scene);
         var previous = layerPreview;
         layerPreview = null;
-        var context = active(scene);
         checkInteraction(context, revision);
         require(previewOnly ? confirmed == null : confirmed != null, "INVALID_CONFIRMATION");
         var deletion = new SceneLayerDeletion(context, layerRefs, entityRefs);
@@ -544,7 +565,7 @@ public final class StudioAutomation {
             result = edit.apply(structure(context));
         } catch (IllegalArgumentException | IllegalStateException rejected) {
             // Native diagnostics can contain paths and raw IDs. Keep those inside Studio.
-            throw new Failure(history.getMutationRevision() == revision ? "STRUCTURE_REJECTED" : "OUTCOME_UNKNOWN");
+            throw rejectedEdit(history, revision, rejected, "STRUCTURE_REJECTED");
         }
         var response = new HashMap<>(result.fields());
         response.put("sceneRef", scene);
@@ -556,6 +577,9 @@ public final class StudioAutomation {
         }
         if (result.proof() != null) {
             remember(history, result.ref(), result.proof());
+            if (!result.proof().copies().isEmpty()) {
+                trackCreations(context, result.proof().affected());
+            }
             response.put("undoToken", last.token);
         }
         return Map.copyOf(response);
@@ -592,6 +616,7 @@ public final class StudioAutomation {
         String ref = entityRefs.issue(stable);
         var change = commit(history, cursor, edit, ref, null, position(context, id));
         created.put(ref, new Created(stable, historyId));
+        trackCreations(context, List.of(stable));
         return change;
     }
 
@@ -634,6 +659,18 @@ public final class StudioAutomation {
                 && history.getCursor() == cursor + 1 && history.undoHead() != null, "OUTCOME_UNKNOWN");
         remember(history, ref, new SpriteProof(edit.layerRef, before, after));
         return new Change(ref, before, after, true, last.revision, last.token);
+    }
+
+    /** Capture only immutable identities and the owning context, never a client or its proofs. */
+    private static void trackCreations(SceneEditorContext context, java.util.Collection<Integer> keys) {
+        var stableIds = List.copyOf(keys);
+        context.historyManager().onRedoDiscard(() -> {
+            for (int stable : stableIds) {
+                if (context.identityRegistry().findByStableId(stable) < 0) {
+                    context.expireReferences(stable);
+                }
+            }
+        });
     }
 
     private void remember(HistoryManager history, String ref, EditProof edit) {
@@ -699,21 +736,9 @@ public final class StudioAutomation {
             if (!removed.isEmpty()) {
                 structure(context).requireNoSurvivingReferences(removed);
             }
-            var command = (AtomicCommand) history.undoHead();
             int original = batch.representsLayer() ? -1 : entityRefs.resolve(context, proof.ref);
             boolean removedRepresentative = original >= 0 && batch.copies().contains(SceneReferences.stable(context, original));
-            boolean accepted;
-            try {
-                accepted = undoActive.getAsBoolean();
-            } catch (AtomicCommand.Failure failed) {
-                throw BatchRequest.failure(failed, batch.operations());
-            }
-            if (command.failure() != null) {
-                throw BatchRequest.failure(command.failure(), batch.operations());
-            }
-            require(accepted && history.getCursor() == proof.cursor - 1
-                    && history.getMutationRevision() == proof.revision + 1, "OUTCOME_UNKNOWN");
-            last = null;
+            undoHead(history, proof);
             if (layers != null) {
                 require(layers.matches(context, false), "OUTCOME_UNKNOWN");
                 activeLayer(context);
@@ -769,14 +794,29 @@ public final class StudioAutomation {
         return new Undone(proof.ref, restored != null, restored, history.getMutationRevision());
     }
 
+    private static Failure undoFailure(EditProof edit, AtomicCommand.Failure failed) {
+        if (edit instanceof BatchRequest.Proof batch) {
+            return BatchRequest.failure(failed, batch.operations());
+        }
+        if (edit instanceof SceneStructure.Proof structure) {
+            if (failed.recoveryFailed) {
+                return new BatchFailure("OUTCOME_UNKNOWN", failed.index, structure.operation(), "unknown");
+            }
+            return BatchRequest.failure(failed, List.of(structure.operation()));
+        }
+        return new Failure(failed.recoveryFailed ? "OUTCOME_UNKNOWN" : "UNDO_CONFLICT");
+    }
+
     private void undoHead(HistoryManager history, Undo proof) {
         var head = history.undoHead();
-        boolean accepted = undoActive.getAsBoolean();
+        boolean accepted;
+        try {
+            accepted = undoActive.getAsBoolean();
+        } catch (AtomicCommand.Failure failed) {
+            throw undoFailure(proof.edit, failed);
+        }
         if (head instanceof AtomicCommand command && command.failure() != null) {
-            if (proof.edit instanceof SceneLayers.Proof || proof.edit instanceof SceneLayerDeletion.Proof) {
-                throw new Failure(command.failure().recoveryFailed ? "OUTCOME_UNKNOWN" : "UNDO_CONFLICT");
-            }
-            throw BatchRequest.failure(command.failure(), List.of("duplicate_entities"));
+            throw undoFailure(proof.edit, command.failure());
         }
         require(accepted && history.getCursor() == proof.cursor - 1
                 && history.getMutationRevision() == proof.revision + 1, "OUTCOME_UNKNOWN");

@@ -4,6 +4,7 @@ import games.pixscape.studio.scene.SceneEditorContext;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 
 /** One namespace per scene attachment and handle type. Never allocate a model identity. */
@@ -14,12 +15,21 @@ final class SceneReferences {
     private final Map<Integer, Long> layerHistory = new HashMap<>();
 
     private final IntConsumer expiry = this::remove;
+    private final Consumer<String> onRemove;
 
     SceneReferences() {
+        this(null);
     }
 
     SceneReferences(SceneEditorContext context) {
-        context.observeReferenceExpiry(expiry);
+        this(context, null);
+    }
+
+    SceneReferences(SceneEditorContext context, Consumer<String> onRemove) {
+        this.onRemove = onRemove;
+        if (context != null) {
+            context.observeReferenceExpiry(expiry);
+        }
     }
 
     void clear() {
@@ -30,7 +40,13 @@ final class SceneReferences {
 
     void remove(int stable) {
         layerHistory.remove(stable);
-        byRef.remove(byStable.remove(stable));
+        String ref = byStable.remove(stable);
+        if (ref != null) {
+            byRef.remove(ref);
+            if (onRemove != null) {
+                onRemove.accept(ref);
+            }
+        }
     }
 
     String issue(int stable) {

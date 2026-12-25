@@ -292,7 +292,7 @@ final class BatchRequest {
         } catch (SceneBatch.Invalid invalid) {
             int i = invalid.index;
             throw new StudioAutomation.BatchFailure(invalid.getMessage(), i, i < 0 ? "batch" : types.get(i),
-                    "validation", invalid.missingSpace);
+                    "OUTCOME_UNKNOWN".equals(invalid.getMessage()) ? "unknown" : "validation", invalid.missingSpace);
         } catch (AtomicCommand.Failure failed) {
             throw failure(failed, types);
         }

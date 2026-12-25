@@ -39,7 +39,7 @@ final class SceneStructure {
 
     record State(int layer, Position position, int z) {}
     record Proof(int root, State before, State after, List<Integer> affected,
-                 Map<Integer, State> copies) implements StudioAutomation.EditProof {}
+                 Map<Integer, State> copies, String operation) implements StudioAutomation.EditProof {}
     record Preview(long revision, int root, State state, Map<String, String> roles) {}
     record Result(String ref, Map<String, Object> fields, Proof proof, Preview preview) {}
 
@@ -144,7 +144,8 @@ final class SceneStructure {
                 ? Map.of("copies", rows, "rootCount", rows.size(), "createdCount", created.size())
                 : Map.of("originalRef", refs.getFirst(), "createdCount", created.size(),
                         "layerRef", layers.issueLayer(context, after.layer), "position", after.position);
-        return new Result(entities.issue(first), fields, new Proof(first, null, after, created, Map.copyOf(copies)), null);
+        return new Result(entities.issue(first), fields, new Proof(first, null, after, created, Map.copyOf(copies),
+                collective ? "duplicate_entities" : "duplicate_entity"), null);
     }
 
     private List<Integer> identities(IntArray ids) {
@@ -173,7 +174,7 @@ final class SceneStructure {
         int id = root(ref);
         int key = stable(context, id);
         var before = state(id);
-        int destination = layers.resolveKey(target);
+        int destination = stable(context, layers.resolveLayer(context, target));
         layerIndex(destination);
         int from = slot(id, before.layer);
         boolean changed = destination != before.layer;
@@ -192,7 +193,7 @@ final class SceneStructure {
         return new Result(ref, Map.of("previousLayerRef", layers.issueLayer(context, before.layer), "layerRef", target,
                 "previousPosition", before.position, "position", after.position, "previousOrder", from,
                 "order", to, "previousZ", before.z, "zIndex", after.z),
-                changed ? new Proof(key, before, after, List.of(key), Map.of()) : null, null);
+                changed ? new Proof(key, before, after, List.of(key), Map.of(), "move_to_layer") : null, null);
     }
 
     Result delete(String ref, boolean previewOnly, List<?> confirmed, Preview previous) {
@@ -242,7 +243,7 @@ final class SceneStructure {
                 "OUTCOME_UNKNOWN");
         requireAbsent(keys, "OUTCOME_UNKNOWN");
         context.selectionService().reconcileActiveSelection(removed);
-        return new Result(ref, fields, new Proof(key, before, null, keys, Map.of()), null);
+        return new Result(ref, fields, new Proof(key, before, null, keys, Map.of(), "delete_entity"), null);
     }
 
     /** Cold deletion preflight. Walk nested OBJECT values, including nonselected owners and pending creations. */
