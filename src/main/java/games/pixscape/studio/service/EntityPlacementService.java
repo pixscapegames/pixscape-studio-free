@@ -628,8 +628,7 @@ public final class EntityPlacementService {
                 if (dimensions(entity) == null) {
                     return null;
                 }
-                AABBComponent a = world.getMapper(AABBComponent.class).getSafe(entity, null);
-                return a == null ? null : new Bounds(a.minX, a.maxX, a.minY, a.maxY);
+                return EntityPlacementService.publishedBounds(world, entity);
             }
             if (hierarchy == null || composition == null) {
                 return null;
@@ -640,8 +639,7 @@ public final class EntityPlacementService {
             }
             int parent = parent(entity);
             validatePublishedContent(entity, depth, parent < 0 || frame(parent, depth + 1).unitScaleAncestry);
-            return state.hierarchyVisible[entity] && state.boundsResolved[entity]
-                    ? new Bounds(state.minX[entity], state.maxX[entity], state.minY[entity], state.maxY[entity]) : null;
+            return EntityPlacementService.publishedBounds(world, entity);
         }
 
         /**
@@ -688,7 +686,22 @@ public final class EntityPlacementService {
     private record Frame(TransformComponent transform, Affine2 matrix, boolean unitScaleAncestry, boolean visible) {
     }
 
-    record Bounds(float left, float right, float bottom, float top) {
+    /** O(1) publication only. Callers check freshness and their own visibility or editing rules. */
+    public static Bounds publishedBounds(World world, int entity) {
+        if (!world.getMapper(GameObjectComponent.class).has(entity)) {
+            var a = world.getMapper(AABBComponent.class).getSafe(entity, null);
+            return a == null ? null : new Bounds(a.minX, a.maxX, a.minY, a.maxY);
+        }
+        var composition = world.getSystem(GameObjectCompositionSystem.class);
+        if (composition == null) {
+            return null;
+        }
+        var state = composition.state();
+        return entity < state.boundsResolved.length && state.hierarchyVisible[entity] && state.boundsResolved[entity]
+                ? new Bounds(state.minX[entity], state.maxX[entity], state.minY[entity], state.maxY[entity]) : null;
+    }
+
+    public record Bounds(float left, float right, float bottom, float top) {
         double low(boolean horizontal) {
             return horizontal ? left : bottom;
         }

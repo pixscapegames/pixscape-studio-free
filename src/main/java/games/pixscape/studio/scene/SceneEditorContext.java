@@ -98,6 +98,7 @@ public final class SceneEditorContext implements Disposable {
     private int attachCount;
     private int detachCount;
     private long processedFrameCount;
+    private long geometryRevision = -1;
     private Runnable dirtyStateListener;
     private long observedRecoveryFailures;
     private long generation;
@@ -174,6 +175,7 @@ public final class SceneEditorContext implements Disposable {
         sceneSubmode = StudioEditingMode.NORMAL;
         pendingGraphVisuals.clear();
         graphRefreshPending = false;
+        geometryRevision = -1;
         historyManager.clear();
         historyManager.historyIds().clear();
         sceneIdentity = null;
@@ -416,6 +418,7 @@ public final class SceneEditorContext implements Disposable {
         ensureInitialized();
         if (active) return;
         active = true;
+        geometryRevision = -1;
         attachCount++;
         physicsSelectionService.setContextActive(true);
         spatialBlockSelectionService.setContextActive(true);
@@ -438,6 +441,12 @@ public final class SceneEditorContext implements Disposable {
         ensureInitialized();
         if (!active) throw new IllegalStateException("Inactive Scene context cannot process.");
         processedFrameCount++;
+        geometryRevision = historyManager.getMutationRevision();
+    }
+
+    /** Reject reads between an authored edit and the next completed world step. */
+    public boolean hasCurrentGeometry() {
+        return active && geometryRevision == historyManager.getMutationRevision();
     }
 
     public void collectActiveUiSubscriptions(Runnable registration) {

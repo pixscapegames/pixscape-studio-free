@@ -635,19 +635,56 @@ public final class StudioAutomation {
 
     public ViewChange setViewport(String scene, String expectedView, double x, double y, Double zoom) {
         var context = active(scene);
-        checkInteraction(context, context.historyManager().getMutationRevision());
-        var before = currentView(context);
-        require(before.viewId.equals(expectedView), "STALE_VIEW");
+        var before = checkedView(context, context.historyManager().getMutationRevision(), expectedView);
         require(zoom == null || zoom >= 0.1 && zoom <= CanvasView.MAX_ZOOM, "INVALID_ZOOM");
         var target = new CanvasView.Pose((float) x, (float) y, zoom == null ? before.zoom : zoom.floatValue());
-        require((x == 0 || target.x() != 0) && (y == 0 || target.y() != 0)
-                && canvas.valid(target.x(), target.y(), target.zoom()), "INVALID_COORDINATES");
+        require((x == 0 || target.x() != 0) && (y == 0 || target.y() != 0), "INVALID_COORDINATES");
+        return applyView(before, target);
+    }
+
+    private Viewport checkedView(SceneEditorContext context, long revision, String expectedView) {
+        checkInteraction(context, revision);
+        var before = currentView(context);
+        require(before.viewId.equals(expectedView), "STALE_VIEW");
+        return before;
+    }
+
+    public Map<String, Object> frameEntities(String scene, long revision, String expectedView,
+                                             List<?> refs, Number paddingPx) {
+        var context = active(scene);
+        var before = checkedView(context, revision, expectedView);
+        require(refs != null && !refs.isEmpty() && refs.size() <= 100, "INVALID_SELECTION");
+        double margin = paddingPx == null ? 32 : paddingPx.doubleValue();
+        require(margin >= 0 && margin <= Integer.MAX_VALUE && margin == Math.rint(margin), "INVALID_PADDING");
+        int padding = (int) margin;
+        require(before.clearArea != null, "VIEWPORT_UNAVAILABLE");
+        var inspection = inspection(context);
+        var unique = new HashSet<String>();
+        var emitters = new ArrayList<String>();
+        CanvasView.Bounds bounds = null;
+        for (Object value : refs) {
+            require(value instanceof String, "INVALID_REFERENCE");
+            var ref = (String) value;
+            require(unique.add(ref), "DUPLICATE_REFERENCE");
+            var next = inspection.framingBounds(ref, emitters);
+            bounds = bounds == null ? next : bounds.union(next);
+        }
+        var target = canvas.frame(bounds, padding);
+        require(target != null, "FRAME_IMPOSSIBLE");
+        var change = applyView(checkedView(active(scene), revision, expectedView), target);
+        return Map.of("before", change.before, "after", change.after, "changed", change.changed,
+                "bounds", bounds, "paddingPx", padding, "targetCount", refs.size(),
+                "emitterPointRefs", List.copyOf(emitters));
+    }
+
+    private ViewChange applyView(Viewport before, CanvasView.Pose target) {
+        require(canvas.valid(target.x(), target.y(), target.zoom()), "INVALID_COORDINATES");
         if (target.x() == before.x && target.y() == before.y && target.zoom() == before.zoom) {
             return new ViewChange(before, before, false);
         }
         try {
             var after = canvas.move(target);
-            return new ViewChange(before, new Viewport(scene, before.revision, after), true);
+            return new ViewChange(before, new Viewport(before.sceneRef, before.revision, after), true);
         } catch (RuntimeException failure) {
             throw new Failure("OUTCOME_UNKNOWN");
         }

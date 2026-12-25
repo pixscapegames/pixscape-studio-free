@@ -15,7 +15,13 @@ public final class CanvasView {
     public static final float MAX_ZOOM = 20f;
 
     public record Pose(float x, float y, float zoom) {}
-    public record Bounds(double minX, double minY, double maxX, double maxY) {}
+    public record Bounds(double minX, double minY, double maxX, double maxY) {
+        public Bounds union(Bounds other) {
+            return new Bounds(Math.min(minX, other.minX), Math.min(minY, other.minY),
+                    Math.max(maxX, other.maxX), Math.max(maxY, other.maxY));
+        }
+    }
+
     public record Area(int x, int y, int width, int height, Bounds world) {}
     public record Snapshot(String viewId, Pose camera, Area canvas, Area clearArea) {}
 
@@ -118,6 +124,66 @@ public final class CanvasView {
     private static boolean resolvable(float position, float extent, int pixels) {
         float edge = Math.abs(position) + extent * 0.5f;
         return pixels > 0 && Float.isFinite(edge) && Math.ulp(edge) <= extent / pixels;
+    }
+
+    /**
+     * Fit into the current dock-free area. Keep the nominal camera extent to avoid feeding
+     * the previous float matrix's rounding error back into the next fit.
+     */
+    public Pose frame(Bounds bounds, int padding) {
+        if (observed == null || observed.clearArea == null || padding < 0) {
+            return null;
+        }
+        Area full = observed.canvas;
+        Area clear = observed.clearArea;
+        double width = clear.width - 2.0 * padding;
+        double height = clear.height - 2.0 * padding;
+        double ux = (double) camera.viewportWidth / full.width;
+        double uy = (double) camera.viewportHeight / full.height;
+        if (!(width > 0 && height > 0 && ux > 0 && uy > 0)) {
+            return null;
+        }
+        double dx = bounds.maxX - bounds.minX;
+        double dy = bounds.maxY - bounds.minY;
+        boolean point = dx == 0 && dy == 0;
+        double needed = point ? camera.zoom : Math.max(MIN_ZOOM, Math.max(dx / (width * ux), dy / (height * uy)));
+        if (!(dx >= 0 && dy >= 0 && needed <= MAX_ZOOM)) {
+            return null;
+        }
+        float zoom = (float) needed;
+        if (zoom < needed) {
+            zoom = Math.nextUp(zoom);
+        }
+        double offsetX = full.x + full.width * .5 - (clear.x + clear.width * .5);
+        double offsetY = full.y + full.height * .5 - (clear.y + clear.height * .5);
+        // Allow a few further ULPs for rounding the translated center at a limiting edge.
+        for (int i = 0; i < 8 && zoom <= MAX_ZOOM; i++, zoom = Math.nextUp(zoom)) {
+            float x = (float) (bounds.minX + dx * .5 + offsetX * ux * zoom);
+            float y = (float) (bounds.minY + dy * .5 + offsetY * uy * zoom);
+            if (valid(x, y, zoom)
+                    && fitsAxis(bounds.minX, bounds.maxX, x, camera.viewportWidth * zoom,
+                    full.x, full.width, clear.x, clear.width, padding)
+                    && fitsAxis(bounds.minY, bounds.maxY, y, camera.viewportHeight * zoom,
+                    full.y, full.height, clear.y, clear.height, padding)) {
+                return new Pose(x, y, zoom);
+            }
+            if (point) {
+                break;
+            }
+        }
+        return null;
+    }
+
+    // OrthographicCamera's axis-aligned float scale and translation. Both endpoints on
+    // both axes suffice for all four corners. Reject loss of centering above 1/1000 pixel.
+    private static boolean fitsAxis(double low, double high, float position, float extent,
+                                    int origin, int size, int start, int span, int padding) {
+        float scale = 2f / extent;
+        float translation = -position * scale;
+        double left = origin + (1.0 + translation + scale * low) * size * .5;
+        double right = origin + (1.0 + translation + scale * high) * size * .5;
+        return left >= start + (double) padding - .0001 && right <= (double) start + span - padding + .0001
+                && Math.abs((left + right) * .5 - (start + span * .5)) <= .001;
     }
 
     public Snapshot move(Pose target) {

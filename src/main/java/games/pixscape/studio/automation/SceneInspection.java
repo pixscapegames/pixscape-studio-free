@@ -7,6 +7,8 @@ import games.pixscape.runtime.component.light.ConeLightComponent;
 import games.pixscape.studio.service.property.LightProperty;
 import games.pixscape.runtime.component.light.PointLightComponent;
 import games.pixscape.runtime.component.physics.PhysicsJointComponent;
+import games.pixscape.runtime.system.DirtyTrackerSystem;
+import games.pixscape.runtime.system.GameObjectCompositionSystem;
 import games.pixscape.runtime.system.GameObjectHierarchySystem;
 import games.pixscape.studio.automation.StudioAutomation.Filter;
 import games.pixscape.studio.automation.StudioAutomation.Page;
@@ -14,6 +16,8 @@ import games.pixscape.studio.automation.StudioAutomation.Position;
 import games.pixscape.studio.component.EntityMetaComponent;
 import games.pixscape.studio.helper.AuthoredGeometryTransform;
 import games.pixscape.studio.scene.SceneEditorContext;
+import games.pixscape.studio.service.CanvasView.Bounds;
+import games.pixscape.studio.service.EntityPlacementService;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -265,6 +269,41 @@ record SceneInspection(SceneEditorContext context, String sceneRef, StudioAutoma
         int id = refs.resolve(context, ref);
         require(editable(id), "INVALID_REFERENCE");
         return id;
+    }
+
+    Bounds framingBounds(String ref, List<String> emitterPoints) {
+        int id = resolveEntity(ref);
+        var type = kind(id);
+        boolean emitter = type.equals("PARTICLE");
+        boolean group = type.equals("GAME_OBJECT");
+        require(emitter || group || type.equals("SPRITE") || type.equals("ANIMATION"), "UNSUPPORTED_TARGET");
+        var world = world();
+        var hierarchy = world.getSystem(GameObjectHierarchySystem.class);
+        var composition = world.getSystem(GameObjectCompositionSystem.class);
+        var dirty = world.getSystem(DirtyTrackerSystem.class);
+        require(context.hasCurrentGeometry() && hierarchy != null && hierarchy.worldTransforms().isResolved(id)
+                && composition != null && id < composition.state().hierarchyVisible.length
+                && (dirty == null || dirty.geomSub(id) == 0), "BOUNDS_UNAVAILABLE");
+        var layers = context.layerService();
+        int layer = layers.getLayerEntity(layers.getPublishedEffectiveLayerIndex(id));
+        require(layer >= 0 && world.getEntityManager().isActive(layer), "BOUNDS_UNAVAILABLE");
+        require(layers.isPublishedContentVisible(id) && layers.isTiledEditorVisible(id), "TARGET_HIDDEN");
+        if (emitter) {
+            var transforms = hierarchy.worldTransforms();
+            float x = transforms.x[id];
+            float y = transforms.y[id];
+            require(world.getMapper(ParticleEmitterComponent.class).has(id)
+                    && Float.isFinite(x) && Float.isFinite(y), "BOUNDS_UNAVAILABLE");
+            emitterPoints.add(ref);
+            return new Bounds(x, y, x, y);
+        }
+        require(group == world.getMapper(GameObjectComponent.class).has(id)
+                && (group || composition.contributesDrawableBounds(id)), "BOUNDS_UNAVAILABLE");
+        var b = EntityPlacementService.publishedBounds(world, id);
+        require(b != null && Float.isFinite(b.left()) && Float.isFinite(b.right())
+                && Float.isFinite(b.bottom()) && Float.isFinite(b.top())
+                && b.left() <= b.right() && b.bottom() <= b.top(), "BOUNDS_UNAVAILABLE");
+        return new Bounds(b.left(), b.bottom(), b.right(), b.top());
     }
 
     Map<String, Object> entity(String ref) {

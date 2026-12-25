@@ -3041,8 +3041,8 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
     @Override
     public void processFrame() {
         SceneEditorContext activeContext = requireAttachedContext();
-        activeContext.recordProcessedFrame();
         world().process();
+        activeContext.recordProcessedFrame();
         if (selectionReconciliationPending) {
             selectionReconciliationPending = false;
             selectionService().reconcileActiveSelection();

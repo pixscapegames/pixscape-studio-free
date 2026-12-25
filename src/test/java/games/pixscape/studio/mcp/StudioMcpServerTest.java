@@ -91,7 +91,7 @@ public class StudioMcpServerTest {
                 try (var client = McpClient.sync(transport).build()) {
                     client.initialize();
                     var tools = client.listTools().tools();
-                    assertEquals(root.equals(valid) ? 35 : 29, tools.size());
+                    assertEquals(root.equals(valid) ? 36 : 30, tools.size());
                     if (!root.equals(valid)) {
                         continue;
                     }
@@ -235,12 +235,12 @@ public class StudioMcpServerTest {
                     }
                     if (!java.util.Set.of("align_entities", "apply_batch", "move_entity", "create_sprite", "create_entity_from_asset", "undo", "set_properties",
                             "select_entities", "duplicate_entities", "duplicate_entity", "move_to_layer", "delete_entity", "transform_entities",
-                            "create_layer", "set_active_layer", "set_layer_properties", "reorder_layer", "delete_layer", "set_viewport").contains(tool.name())) {
+                            "create_layer", "set_active_layer", "set_layer_properties", "reorder_layer", "delete_layer", "set_viewport", "frame_entities").contains(tool.name())) {
                         assertEquals(Boolean.TRUE, tool.annotations().readOnlyHint());
                     }
                 }
                 assertEquals(java.util.List.of("align_entities", "apply_batch", "capture_viewport", "create_entity_from_asset", "create_layer", "create_sprite", "delete_entity", "delete_layer",
-                                "duplicate_entities", "duplicate_entity",
+                                "duplicate_entities", "duplicate_entity", "frame_entities",
                                 "get_editable_properties",
                                 "get_entity", "get_scene", "get_selection", "get_viewport", "list_assets", "list_entities",
                                 "list_layers", "list_placeable_assets", "move_entity", "move_to_layer", "reorder_layer", "select_entities", "set_active_layer",
@@ -249,6 +249,31 @@ public class StudioMcpServerTest {
                 var write = client.listTools().tools().stream().filter(t -> t.name().equals("set_viewport"))
                         .findFirst().orElseThrow();
                 assertEquals(Boolean.FALSE, write.annotations().readOnlyHint());
+                var frame = client.listTools().tools().stream().filter(t -> t.name().equals("frame_entities"))
+                        .findFirst().orElseThrow();
+                assertEquals(write.annotations(), frame.annotations());
+                var input = new java.util.HashMap<String, Object>();
+                input.put("sceneRef", "s");
+                input.put("expectedRevision", 0);
+                input.put("expectedView", "v");
+                input.put("entityRefs", java.util.List.of("one"));
+                assertEquals(Map.of("code", "NO_ACTIVE_SCENE"),
+                        client.callTool(new CallToolRequest(frame.name(), input, null)).structuredContent());
+                for (String key : input.keySet()) {
+                    var partial = new java.util.HashMap<>(input);
+                    partial.remove(key);
+                    var invalid = client.callTool(new CallToolRequest(frame.name(), partial, null));
+                    assertTrue(invalid.isError());
+                    assertNotEquals(Map.of("code", "NO_ACTIVE_SCENE"), invalid.structuredContent());
+                }
+                for (Object invalid : java.util.List.of(-1, .5, Long.MAX_VALUE, java.util.List.of(),
+                        java.util.List.of("a", "a"), IntStream.range(0, 101).mapToObj(Integer::toString).toList())) {
+                    var bad = new java.util.HashMap<>(input);
+                    bad.put(invalid instanceof Number ? "paddingPx" : "entityRefs", invalid);
+                    var rejected = client.callTool(new CallToolRequest(frame.name(), bad, null));
+                    assertTrue(rejected.isError());
+                    assertNotEquals(Map.of("code", "NO_ACTIVE_SCENE"), rejected.structuredContent());
+                }
                 Map<String, Object> position = Map.of("sceneRef", "s", "expectedView", "v", "x", -2, "y", 1);
                 for (String key : position.keySet()) {
                     var partial = new java.util.HashMap<>(position);

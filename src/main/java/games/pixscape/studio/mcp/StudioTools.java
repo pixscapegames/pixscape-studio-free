@@ -496,18 +496,42 @@ final class StudioTools {
                         + "from bottom left, right/up. capture_viewport uses framebuffer pixels and a top-left PNG. "
                         + "VIEWPORT_UNAVAILABLE if geometry is unavailable.")
                 .outputSchema(state).build(), (studio, args) -> studio.viewport((String) args.get("sceneRef")));
+        var expectedView = merge(REF, Map.of("description", "Required viewId from your last observation or move."));
+        var effects = ToolAnnotations.builder().readOnlyHint(false).destructiveHint(false)
+                .idempotentHint(false).openWorldHint(false).build();
+        var change = Map.of("before", state, "after", state, "changed", BOOL);
         register(server, Tool.builder("set_viewport", object(Map.of("sceneRef", REF, "x", x, "y", y, "zoom", zoom,
-                        "expectedView", merge(REF, Map.of("description", "Required viewId from your last observation or move."))), "zoom"))
-                .annotations(ToolAnnotations.builder().readOnlyHint(false).destructiveHint(false)
-                        .idempotentHint(false).openWorldHint(false).build())
+                        "expectedView", expectedView), "zoom"))
+                .annotations(effects)
                 .description("Set the absolute editor view. No scene edit or Undo. Returns current state before and after, "
                         + "not a rendered frame. Explicitly capture_viewport and verify camera, geometry and viewId. "
                         + "Restore before coordinates and zoom only with your last move's after.viewId. "
                         + "STALE_VIEW means stop. After a lost reply or OUTCOME_UNKNOWN inspect without retrying.")
-                .outputSchema(object(Map.of("before", state, "after", state, "changed", BOOL))).build(),
+                .outputSchema(object(change)).build(),
                 (studio, args) -> studio.setViewport((String) args.get("sceneRef"), (String) args.get("expectedView"),
                         ((Number) args.get("x")).doubleValue(), ((Number) args.get("y")).doubleValue(),
                         args.get("zoom") instanceof Number value ? value.doubleValue() : null));
+
+        var targets = merge(array(REF), Map.of("minItems", 1, "uniqueItems", true,
+                "description", "Explicit targets. For a selection, read get_selection and verify completeness first."));
+        var padding = Map.of("type", "integer", "minimum", 0, "maximum", Integer.MAX_VALUE, "default", 32,
+                "description", "Minimum logical pixels on each side inside clearArea, excluding docks and rulers.");
+        var input = object(Map.of("sceneRef", REF, "expectedRevision", INTEGER, "expectedView", expectedView,
+                "entityRefs", targets, "paddingPx", padding), "paddingPx");
+        var output = object(merge(change, Map.of("bounds", bounds, "paddingPx", padding,
+                "targetCount", Map.of("type", "integer", "minimum", 1, "maximum", 100),
+                "emitterPointRefs", merge(array(REF), Map.of("description", "Emitters included by world point only.")))));
+        register(server, Tool.builder("frame_entities", input).annotations(effects)
+                .description("Fit visible sprites, current animation poses, composed Game Objects and emitter points "
+                        + "in the clear editor area. Off-screen and locked targets are allowed. Magnification = 1 / zoom "
+                        + "(raw 0.1 to 20). A point keeps zoom. No selection, scene or Undo change. Returns an applied pose. "
+                        + "Explicitly capture_viewport and verify scene, revision, camera, geometry and viewId. "
+                        + "Restore before coordinates and zoom only via set_viewport with after.viewId. "
+                        + "Stop on STALE_VIEW. Inspect after OUTCOME_UNKNOWN without retrying. "
+                        + "BOUNDS_UNAVAILABLE may require a normal frame. Hidden, unsupported or impossible targets fail together.")
+                .outputSchema(output).build(), (studio, args) -> studio.frameEntities((String) args.get("sceneRef"),
+                        revision(args), (String) args.get("expectedView"), (List<?>) args.get("entityRefs"),
+                        (Number) args.get("paddingPx")));
     }
 
     private void registerProperties(McpServer.StreamableSyncSpecification server, Map<String, Object> input,
