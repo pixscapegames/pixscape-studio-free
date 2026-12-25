@@ -1123,7 +1123,8 @@ public class EditorOpsImpl implements EditorOps {
         }
     }
 
-    private void rebindHistoryEntityRenderAssets(int entityId) {
+    @Override
+    public void rebindHistoryEntityRenderAssets(int entityId) {
         canvas.requestParticleRuntimeAvailabilityRefreshIfParticleEntity(editingContext, entityId);
         String sceneTag = getCurrentSceneTag();
         RenderRebindHelper.rebindHistoryEntityRenderAssets(

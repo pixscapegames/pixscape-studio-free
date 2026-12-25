@@ -32,6 +32,15 @@ public final class DeleteLayerCommand implements Command {
         return "Delete Layer";
     }
 
+    /** Complete the inverse even if deletion stopped between two members of the hierarchy. */
+    public void restoreMissing() {
+        if (historyIds.entityOfHistoryId(layerHistoryId) < 0) {
+            undo();
+        } else if (snapshot.contents() != null) {
+            snapshot.contents().restoreMissing();
+        }
+    }
+
     @Override
     public void redo() {
         int entityId = historyIds.entityOfHistoryId(layerHistoryId);

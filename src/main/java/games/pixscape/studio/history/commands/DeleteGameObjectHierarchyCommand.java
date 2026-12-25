@@ -150,9 +150,15 @@ public final class DeleteGameObjectHierarchyCommand implements Command {
 
     @Override
     public void undo() {
+        restoreMissing();
+    }
+
+    void restoreMissing() {
         for (Snapshot snapshot : snapshots) {
-            int entityId = world.create();
-            snapshot.initializer.init(entityId);
+            if (historyIds.entityOfHistoryId(snapshot.historyId) >= 0) {
+                continue;
+            }
+            int entityId = restore(snapshot.initializer, snapshot.historyId);
             if (snapshot.gameObject) {
                 world.getMapper(GameObjectComponent.class).create(entityId)
                         .sourceAssetId = snapshot.sourceAssetId;
@@ -161,16 +167,16 @@ public final class DeleteGameObjectHierarchyCommand implements Command {
                 world.getMapper(GameObjectMemberComponent.class)
                         .create(entityId).parentStableId = snapshot.parentStableId;
             }
-            identities.indexEntityImmediately(entityId);
-            historyIds.bind(entityId, snapshot.historyId);
             if (onRestoredEntity != null) onRestoredEntity.accept(entityId);
         }
         IntArray restoredJointIds = new IntArray(false, jointSnapshots.size());
         for (JointEntry joint : jointSnapshots) {
-            int entityId = world.create();
-            joint.initializer.init(entityId);
-            identities.indexEntityImmediately(entityId);
-            historyIds.bind(entityId, joint.historyId);
+            int existing = historyIds.entityOfHistoryId(joint.historyId);
+            if (existing >= 0) {
+                restoredJointIds.add(existing);
+                continue;
+            }
+            int entityId = restore(joint.initializer, joint.historyId);
             restoredJointIds.add(entityId);
             if (onRestoredEntity != null) onRestoredEntity.accept(entityId);
         }
@@ -181,6 +187,25 @@ public final class DeleteGameObjectHierarchyCommand implements Command {
         Box2dSyncSystem physics = world.getSystem(Box2dSyncSystem.class);
         if (physics != null) for (int i = 0; i < restoredJointIds.size; i++) {
             physics.publishJointRelations(restoredJointIds.get(i));
+        }
+    }
+
+    private int restore(Initializer initializer, long historyId) {
+        int entity = world.create();
+        try {
+            initializer.init(entity);
+            identities.indexEntityImmediately(entity);
+            historyIds.bind(entity, historyId);
+            return entity;
+        } catch (RuntimeException failure) {
+            var tiled = world.getMapper(TiledLayerComponent.class).getSafe(entity, null);
+            if (tiled != null && tiledAllocator != null) {
+                tiledAllocator.freeLayer(tiled);
+            }
+            IdentityRegistry.unindexEntityImmediately(world, entity);
+            historyIds.unbindEntity(entity);
+            world.delete(entity);
+            throw failure;
         }
     }
 

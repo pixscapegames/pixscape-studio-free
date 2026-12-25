@@ -82,13 +82,17 @@ public class StudioMcpServerTest {
             try (var client = McpClient.sync(transport).build()) {
                 assertNotNull(client.initialize().capabilities().tools());
                 for (Tool tool : client.listTools().tools()) {
+                    if ("delete_layer".equals(tool.name())) {
+                        assertEquals(Boolean.TRUE, tool.annotations().destructiveHint());
+                        assertEquals(Boolean.FALSE, tool.annotations().readOnlyHint());
+                    }
                     if (!java.util.Set.of("align_entities", "apply_batch", "move_entity", "create_sprite", "undo", "set_properties",
                             "select_entities", "duplicate_entities", "duplicate_entity", "move_to_layer", "delete_entity", "transform_entities",
-                            "create_layer", "set_active_layer", "set_layer_properties", "reorder_layer").contains(tool.name())) {
+                            "create_layer", "set_active_layer", "set_layer_properties", "reorder_layer", "delete_layer").contains(tool.name())) {
                         assertEquals(Boolean.TRUE, tool.annotations().readOnlyHint());
                     }
                 }
-                assertEquals(java.util.List.of("align_entities", "apply_batch", "capture_viewport", "create_layer", "create_sprite", "delete_entity",
+                assertEquals(java.util.List.of("align_entities", "apply_batch", "capture_viewport", "create_layer", "create_sprite", "delete_entity", "delete_layer",
                                 "duplicate_entities", "duplicate_entity",
                                 "get_editable_properties",
                                 "get_entity", "get_scene", "get_selection", "list_assets", "list_entities",

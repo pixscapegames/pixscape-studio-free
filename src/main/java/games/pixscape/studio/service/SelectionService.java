@@ -8,6 +8,7 @@ import games.pixscape.runtime.component.*;
 import games.pixscape.runtime.component.light.ConeLightComponent;
 import games.pixscape.runtime.component.light.PointLightComponent;
 import games.pixscape.runtime.component.physics.PhysicsJointComponent;
+import games.pixscape.runtime.service.IdentityRegistry;
 import games.pixscape.studio.component.LayerMetaComponent;
 import games.pixscape.studio.event.EventFlow;
 
@@ -369,6 +370,29 @@ public final class SelectionService {
             exitQuadEdit();
             publish(SelectionSource.VIEWPORT);
         }
+    }
+
+    /** Repair transient handles after compensating a partially applied removal. */
+    boolean rebindRestoredSelection(java.util.Map<Integer, Integer> removed, IdentityRegistry identities) {
+        boolean rebound = false;
+        for (var entry : removed.entrySet()) {
+            int old = entry.getKey();
+            int restored = identities.findByStableId(entry.getValue());
+            if (restored < 0 || old == restored) {
+                continue;
+            }
+            if (selection.remove(old)) {
+                selection.add(restored);
+                rebound = true;
+            }
+            if (firstSelectedEntityId == old) {
+                firstSelectedEntityId = restored;
+            }
+            if (hoveredEntityId == old) {
+                hoveredEntityId = restored;
+            }
+        }
+        return rebound;
     }
 
     public void selectAdd(int e) {

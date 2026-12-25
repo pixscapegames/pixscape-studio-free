@@ -15,6 +15,8 @@ import games.pixscape.runtime.component.GameObjectMemberComponent;
 import games.pixscape.runtime.component.LayerComponent;
 import games.pixscape.runtime.component.TiledLayerComponent;
 import games.pixscape.runtime.component.VisibilityComponent;
+import games.pixscape.runtime.component.physics.PhysicsJointComponent;
+import games.pixscape.runtime.component.physics.PhysicsGearJointComponent;
 import games.pixscape.runtime.service.IdentityRegistry;
 import games.pixscape.runtime.system.DirtyTrackerSystem;
 import games.pixscape.studio.service.entitygraph.CurrentGameObjectRelations;
@@ -431,6 +433,16 @@ public final class LayerService {
     public LayerSnapshot snapshotLayer(int index, IntConsumer onRestoredEntity) {
         int layerEntity = getLayerEntity(index);
         if (layerEntity < 0) throw new IllegalArgumentException("Layer deletion requires an existing scene layer.");
+        IntArray roots = removalRoots(index);
+        LayerInitializer initializer = new LayerInitializer(world);
+        initializer.syncFrom(layerEntity);
+        var contents = roots.isEmpty() ? null : new DeleteGameObjectHierarchyCommand(
+                world, historyIds, roots, onRestoredEntity, tiledAllocatorService);
+        return new LayerSnapshot(index, historyIds.ensureForEntity(layerEntity), initializer, contents);
+    }
+
+    /** Cold read used by both inspection and snapshot capture. Includes unpublished authored roots. */
+    public IntArray removalRoots(int index) {
         IntArray entities = new IntArray();
         identityRegistry.collectIndexedEntityIds(entities);
         IntBag validationEntities = new IntBag(entities.size);
@@ -445,11 +457,29 @@ public final class LayerService {
             // Roots determine membership; the hierarchy command captures their descendants once.
             if (CurrentGameObjectRelations.layerIndex(world, entity) == index) roots.add(entity);
         }
-        LayerInitializer initializer = new LayerInitializer(world);
-        initializer.syncFrom(layerEntity);
-        var contents = roots.isEmpty() ? null : new DeleteGameObjectHierarchyCommand(
-                world, historyIds, roots, onRestoredEntity, tiledAllocatorService);
-        return new LayerSnapshot(index, historyIds.ensureForEntity(layerEntity), initializer, contents);
+        // Include pending body links even before publication to the physics dependency index.
+        var joints = world.getMapper(PhysicsJointComponent.class);
+        var gears = world.getMapper(PhysicsGearJointComponent.class);
+        var selected = new IntSet();
+        selected.addAll(roots.items, 0, roots.size);
+        for (int i = 0; i < entities.size; i++) {
+            int id = entities.get(i);
+            var joint = joints.getSafe(id, null);
+            if (joint != null && !selected.contains(id)
+                    && (getEffectiveLayerIndex(joint.aEid) == index || getEffectiveLayerIndex(joint.bEid) == index)) {
+                roots.add(id);
+                selected.add(id);
+            }
+        }
+        for (int i = 0; i < entities.size; i++) {
+            int id = entities.get(i);
+            var gear = gears.getSafe(id, null);
+            if (gear != null && !selected.contains(id)
+                    && (selected.contains(gear.joint1Eid) || selected.contains(gear.joint2Eid))) {
+                roots.add(id);
+            }
+        }
+        return roots;
     }
 
     public void removeLayerCascade(int index) {

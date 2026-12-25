@@ -21,6 +21,10 @@ public final class AtomicCommand implements Command, OutcomeAwareCommand {
     @FunctionalInterface
     public interface Completion {
         void finish(boolean committed, boolean undo, boolean first);
+
+        /** Reproject restored handles only after the failed mutation's events have been discarded. */
+        default void afterRejection() {
+        }
     }
 
     public static final class Failure extends IllegalStateException {
@@ -94,8 +98,12 @@ public final class AtomicCommand implements Command, OutcomeAwareCommand {
         if (steps.isEmpty()) {
             return CommandOutcome.NO_CHANGE;
         }
-        return EventFlow.i().publishApplied(() -> apply(undo ? steps.reversed() : steps, undo, first),
+        var result = EventFlow.i().publishApplied(() -> apply(undo ? steps.reversed() : steps, undo, first),
                 CommandOutcome.APPLIED);
+        if (result == CommandOutcome.REJECTED) {
+            completion.afterRejection();
+        }
+        return result;
     }
 
     private CommandOutcome apply(List<Step> order, boolean undo, boolean first) {

@@ -21,12 +21,15 @@ public final class DeleteEntitiesCommandFactory {
 
     /** Read-only command scope, including dependent gears. Never capture snapshots or assign history IDs here. */
     public static IntArray impact(World world, int root) {
+        return impact(world, IntArray.with(root));
+    }
+
+    public static IntArray impact(World world, IntArray roots) {
+        var children = CurrentGameObjectRelations.collectCurrentChildrenByParentStableId(world, IdentityRegistry.boundTo(world));
         IntArray targets = new IntArray();
-        if (world.getMapper(GameObjectComponent.class).has(root)) {
-            var children = CurrentGameObjectRelations.collectCurrentChildrenByParentStableId(world, IdentityRegistry.boundTo(world));
-            DeleteGameObjectHierarchyCommand.collectPreOrder(world, children, root, new IntSet(), targets, 0);
-        } else {
-            targets.add(root);
+        IntSet included = new IntSet();
+        for (int i = 0; i < roots.size; i++) {
+            DeleteGameObjectHierarchyCommand.collectPreOrder(world, children, roots.get(i), included, targets, 0);
         }
         return DeleteEntitiesCommand.expandWithDependentJoints(world, targets);
     }

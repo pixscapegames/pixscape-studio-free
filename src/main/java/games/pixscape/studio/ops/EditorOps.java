@@ -91,6 +91,8 @@ public interface EditorOps {
 
     void deleteEntities(IntArray entities);
 
+    void rebindHistoryEntityRenderAssets(int entityId);
+
     int addTiledMap(int layerEntityId, int mapWidth, int mapHeight,
                     TiledProjection projection, int tileWidth, int tileHeight, int chunkSize);
 

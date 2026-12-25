@@ -127,7 +127,8 @@ public final class StudioAutomation {
     }
 
     private record Created(int stable, long historyId) {}
-    sealed interface EditProof permits SpriteProof, PropertyProof, SceneStructure.Proof, BatchRequest.Proof, SceneLayers.Proof {}
+    sealed interface EditProof permits SpriteProof, PropertyProof, SceneStructure.Proof, BatchRequest.Proof,
+            SceneLayers.Proof, SceneLayerDeletion.Proof {}
     private record SpriteProof(String layerRef, Position before, Position after) implements EditProof {}
     private record PropertyProof(int layerStable, long historyId, List<Key<?>> keys,
                                  Map<String, Object> before, Map<String, Object> after) implements EditProof {}
@@ -154,6 +155,7 @@ public final class StudioAutomation {
     private long layerRevision;
     private Undo last;
     private SceneStructure.Preview preview;
+    private SceneLayerDeletion.Preview layerPreview;
 
     public StudioAutomation(EditorDocumentManager documents, Predicate<SceneEditorContext> ready,
                             Supplier<EditorOps> ops, BooleanSupplier undoActive, SceneService scenes) {
@@ -189,6 +191,7 @@ public final class StudioAutomation {
             layerStable = -1;
             last = null;
             preview = null;
+            layerPreview = null;
             entityRefs.clear();
             layerRefs.clear();
             created.clear();
@@ -489,6 +492,30 @@ public final class StudioAutomation {
         return structure(scene, revision, edit -> edit.move(ref, layer));
     }
 
+    public Map<String, Object> deleteLayer(String scene, String ref, long revision,
+                                           boolean previewOnly, List<?> confirmed) {
+        var previous = layerPreview;
+        layerPreview = null;
+        var context = active(scene);
+        checkInteraction(context, revision);
+        require(previewOnly ? confirmed == null : confirmed != null, "INVALID_CONFIRMATION");
+        var deletion = new SceneLayerDeletion(context, layerRefs, entityRefs);
+        var current = deletion.inspect(ref, revision, structure(context));
+        var response = deletion.response(scene, current, previewOnly);
+        if (previewOnly) {
+            layerPreview = current;
+        } else {
+            var proof = deletion.execute(current, previous, confirmed, ops);
+            var active = activeLayer(context);
+            require(java.util.Objects.equals(current.resultingActive(), active == null ? null : active.layerRef()),
+                    "OUTCOME_UNKNOWN");
+            created.values().removeIf(value -> proof.before().parts().containsKey(value.stable));
+            remember(context.historyManager(), ref, proof);
+            response.put("undoToken", last.token);
+        }
+        return Map.copyOf(response);
+    }
+
     public Map<String, Object> delete(String scene, String ref, long revision, boolean previewOnly, List<?> confirmed) {
         return structure(scene, revision, edit -> edit.delete(ref, previewOnly, confirmed, preview));
     }
@@ -601,6 +628,7 @@ public final class StudioAutomation {
 
     private void remember(HistoryManager history, String ref, EditProof edit) {
         preview = null;
+        layerPreview = null;
         last = new Undo(reference(), history.getMutationRevision(), history.getCursor(),
                 new WeakReference<>(history.undoHead()), ref, edit);
     }
@@ -612,6 +640,13 @@ public final class StudioAutomation {
         require(proof != null && proof.token.equals(token) && proof.revision == history.getMutationRevision()
                 && proof.cursor == history.getCursor() && history.undoHead() != null
                 && proof.head.get() == history.undoHead(), "UNDO_CONFLICT");
+        if (proof.edit instanceof SceneLayerDeletion.Proof deleted) {
+            checkInteraction(context, revision);
+            var deletion = new SceneLayerDeletion(context, layerRefs, entityRefs);
+            String ref = deletion.undo(deleted, () -> undoHead(history, proof));
+            activeLayer(context);
+            return new LayerUndone(ref, true, history.getMutationRevision());
+        }
         if (proof.edit instanceof SceneLayers.Proof layer) {
             checkInteraction(context, revision);
             var layers = new SceneLayers(context, layerRefs);
@@ -691,7 +726,7 @@ public final class StudioAutomation {
         var head = history.undoHead();
         boolean accepted = undoActive.getAsBoolean();
         if (head instanceof AtomicCommand command && command.failure() != null) {
-            if (proof.edit instanceof SceneLayers.Proof) {
+            if (proof.edit instanceof SceneLayers.Proof || proof.edit instanceof SceneLayerDeletion.Proof) {
                 throw new Failure(command.failure().recoveryFailed ? "OUTCOME_UNKNOWN" : "UNDO_CONFLICT");
             }
             throw BatchRequest.failure(command.failure(), List.of("duplicate_entities"));

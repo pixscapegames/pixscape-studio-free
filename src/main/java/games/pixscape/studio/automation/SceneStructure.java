@@ -35,6 +35,8 @@ import static games.pixscape.studio.automation.StudioAutomation.require;
 
 /** One Studio-thread call. Only stable identities and immutable values survive the call. */
 final class SceneStructure {
+    static final int IMPACT_LIMIT = 100;
+
     record State(int layer, Position position, int z) {}
     record Proof(int root, State before, State after, List<Integer> affected,
                  Map<Integer, State> copies) implements StudioAutomation.EditProof {}
@@ -198,7 +200,7 @@ final class SceneStructure {
         var before = state(id);
         int key = stable(context, id);
         IntArray scope = DeleteEntitiesCommandFactory.impact(world, id);
-        require(scope.size > 0 && scope.first() == id && scope.size <= 100, "IMPACT_LIMIT");
+        require(scope.size > 0 && scope.first() == id && scope.size <= IMPACT_LIMIT, "IMPACT_LIMIT");
         var keys = identities(scope);
         var roles = new LinkedHashMap<String, String>();
         var removed = new IntSet();

@@ -60,6 +60,7 @@ final class StudioTools {
                         "editingMode", STRING, "viewportAvailable", BOOL)), "activeLayer");
         registerInspection(server, pagination, layer);
         registerLayers(server);
+        registerLayerDeletion(server);
         registerStructure(server);
         registerBatch(server);
         register(server, Tool.builder("get_scene", object(pagination, "offset", "limit"))
@@ -103,6 +104,39 @@ final class StudioTools {
 
     private static Map<String, Object> patch(Map<String, ?> fields) {
         return merge(object(fields, fields.keySet().toArray(String[]::new)), Map.of("minProperties", 1));
+    }
+
+    private void registerLayerDeletion(McpServer.StreamableSyncSpecification server) {
+        var confirmation = merge(array(REF), Map.of("uniqueItems", true));
+        var input = object(Map.of("sceneRef", REF, "layerRef", REF, "expectedRevision", INTEGER,
+                "previewOnly", merge(BOOL, Map.of("default", true)), "expectedAffectedRefs", confirmation),
+                "previewOnly", "expectedAffectedRefs");
+        var affected = object(Map.of("entityRef", REF, "name", LAYER_NAME, "role", Map.of(
+                        "type", "string", "enum", List.of("root", "descendant", "dependency")),
+                "layerRef", REF, "parentRef", REF, "selected", BOOL,
+                "linkedRefs", Map.of("type", "array", "items", REF, "maxItems", 4)),
+                "layerRef", "parentRef", "linkedRefs");
+        var result = merge(Map.of("sceneRef", REF, "layerRef", REF, "revision", INTEGER,
+                        "previewOnly", BOOL, "changed", BOOL, "exists", BOOL, "index", INTEGER,
+                        "name", LAYER_NAME, "active", BOOL, "visible", BOOL),
+                Map.of("affectedCount", INTEGER, "affected", array(affected), "spatialEnabled", BOOL,
+                        "hasActiveLayerAfter", BOOL, "activeLayerRefAfter", REF, "undoToken", REF));
+        register(server, Tool.builder("delete_layer", input)
+                .annotations(ToolAnnotations.builder().readOnlyHint(false).destructiveHint(true)
+                        .idempotentHint(false).openWorldHint(false).build())
+                .description("Inspect one scene layer by default. Omit expectedAffectedRefs for inspection. "
+                        + "Only after reviewing the preview, set previewOnly=false and confirm ALL distinct affected "
+                        + "entityRef values from that session (explicit [] for empty). Never include the layerRef. "
+                        + "Maximum 100 objects including dependent joints. linkedRefs gives endpoints then gear sources. "
+                        + "active and index describe the target before removal. Selected affected items leave selection. "
+                        + "activeLayerRefAfter is the predicted or resulting active layer, omitted if none. "
+                        + "PREVIEW_REQUIRED, IMPACT_MISMATCH, IMPACT_LIMIT, UNREPRESENTABLE_IMPACT, LAYER_LOCKED, "
+                        + "OBJECT_REFERENCE_IN_USE or STALE_REVISION refuse deletion. A successful deletion returns "
+                        + "one undoToken. Discard removed handles and relist after undo. Never retry an uncertain edit.")
+                .outputSchema(object(result, "activeLayerRefAfter", "undoToken")).build(),
+                (studio, args) -> studio.deleteLayer((String) args.get("sceneRef"), (String) args.get("layerRef"),
+                        revision(args), !Boolean.FALSE.equals(args.get("previewOnly")),
+                        (List<?>) args.get("expectedAffectedRefs")));
     }
 
     private void registerLayers(McpServer.StreamableSyncSpecification server) {

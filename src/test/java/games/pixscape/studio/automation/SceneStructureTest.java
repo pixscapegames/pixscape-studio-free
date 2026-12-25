@@ -76,7 +76,7 @@ public class SceneStructureTest {
                 (proxy, method, args) -> switch (method.getName()) {
                     case "placement" -> new games.pixscape.studio.service.EntityPlacementService(
                             world, context.selectionService(), () -> null);
-                    case "validateDuplicateAssets" -> null;
+                    case "validateDuplicateAssets", "rebindHistoryEntityRenderAssets" -> null;
                     case "prepareDuplicate" -> graph.prepareDuplicate((EntityGraph) args[0],
                             (Map<Integer, EntityGraphInstantiationService.Destination>) args[1],
                             (float) args[2], (float) args[3]);
@@ -948,6 +948,102 @@ public class SceneStructureTest {
         world.process();
         assertEquals("Oak", entity(ref).get("name"));
         assertEquals("replacement", entity(lookup("replacement")).get("name"));
+    }
+
+    @Test
+    public void layerDeletionTracksNestedObjectsAndCrossLayerJointThroughRecycledSlots() {
+        var ids = context.identityRegistry();
+        var group = world.getMapper(GameObjectComponent.class);
+        var members = world.getMapper(GameObjectMemberComponent.class);
+        int root = create("Grove", 1, 21);
+        int branch = create("Branch", 0, 3);
+        int leaf = create("Leaf", 0, 4);
+        int peer = create("Peer", 1, 5);
+        group.create(root);
+        group.create(branch);
+        members.create(branch).parentStableId = ids.getStableId(root);
+        members.create(leaf).parentStableId = ids.getStableId(branch);
+        link(root, peer);
+        link(peer, leaf);
+        context.sceneMeta().physicsEnabled = true;
+        for (int body : List.of(leaf, oak)) {
+            world.getMapper(PhysicsBodyComponent.class).create(body).type = PhysicsBodyComponent.DYNAMIC;
+            var shape = new PhysicsShapeData();
+            shape.physicsShapeId = physics.allocateNewPhysicsShapeId();
+            shape.geometry = new PhysicsGeometryData();
+            shape.geometry.halfWidth = shape.geometry.halfHeight = 3;
+            world.getMapper(PhysicsShapesComponent.class).create(body).shapes.add(shape);
+        }
+        int joint = world.create();
+        var joints = world.getMapper(PhysicsJointComponent.class);
+        var distance = joints.create(joint);
+        distance.aEid = leaf;
+        distance.bEid = oak;
+        distance.type = PhysicsJointComponent.TYPE_DISTANCE;
+        world.getMapper(PhysicsDistanceJointComponent.class).create(joint).lengthM = 2;
+        ids.ensureStableId(joint);
+        int rootKey = ids.getStableId(root);
+        int jointKey = ids.getStableId(joint);
+        int leafKey = ids.getStableId(leaf);
+        world.process();
+        var custom = world.getMapper(CustomPropertiesComponent.class);
+        custom.create(oak).properties = new PropertySet().putClass("outer", "Box",
+                new PropertySet().putObjectStableId("inner", leafKey));
+        refused("OBJECT_REFERENCE_IN_USE", () -> studio.deleteLayer(scene, decor, 0, true, null));
+        custom.remove(oak);
+        context.layerService().setLayerLocked(context.layerService().getLayerEntity(0), true);
+        refused("LAYER_LOCKED", () -> studio.deleteLayer(scene, decor, 0, true, null));
+        context.layerService().setLayerLocked(context.layerService().getLayerEntity(0), false);
+        var sel = context.selectionService();
+        sel.replaceSelection(IntArray.with(oak, peer), games.pixscape.studio.service.SelectionService.SelectionSource.TREE);
+        var before = studio.deleteLayer(scene, decor, 0, true, null);
+        var rows = rows(before, "affected");
+        assertEquals(5, rows.size());
+        assertEquals(2, rows.stream().filter(r -> "descendant".equals(r.get("role"))).count());
+        assertEquals(1, rows.stream().filter(r -> "dependency".equals(r.get("role"))).count());
+        var removed = rows.stream().map(r -> r.get("entityRef")).toList();
+        var result = studio.deleteLayer(scene, decor, 0, false, removed);
+        assertTrue(sel.isOnlySelected(oak));
+        world.process();
+        int unrelated = create("Other", 0, 10);
+        world.process();
+        for (var old : removed) {
+            assertThrows(Failure.class, () -> entity((String) old));
+        }
+        for (int i = 0; i < 3; i++) {
+            assertEquals(-1, ids.findByStableId(jointKey));
+            if (i == 0) {
+                var layers = context.layerService();
+                layers.setLayerLocked(layers.getLayerEntity(0), true);
+                refused("UNDO_CONFLICT", () -> studio.undo(scene, 1, (String) result.get("undoToken")));
+                layers.setLayerLocked(layers.getLayerEntity(0), false);
+                studio.undo(scene, 1, (String) result.get("undoToken"));
+            } else {
+                history.undo();
+            }
+            world.process();
+            int restored = ids.findByStableId(rootKey);
+            int restoredLeaf = ids.findByStableId(leafKey);
+            assertEquals(restoredLeaf, linked(linked(restored)));
+            assertEquals(restoredLeaf, joints.get(ids.findByStableId(jointKey)).aEid);
+            assertEquals(oak, joints.get(ids.findByStableId(jointKey)).bEid);
+            assertEquals(1, context.layerService().getEffectiveLayerIndex(restoredLeaf));
+            assertTrue(ids.getStableId(unrelated) > 0);
+            history.redo();
+            world.process();
+        }
+    }
+
+    @Test
+    public void entityAndLayerPreviewsAreIndependent() {
+        int child = create("Branch", 0, 1);
+        world.getMapper(GameObjectComponent.class).create(oak);
+        world.getMapper(GameObjectMemberComponent.class).create(child).parentStableId = context.identityRegistry().getStableId(oak);
+        world.process();
+        var preview = studio.delete(scene, ref, 0, true, null);
+        studio.deleteLayer(scene, decor, 0, true, null);
+        var refs = rows(preview, "affected").stream().map(r -> r.get("entityRef")).toList();
+        assertEquals(true, studio.delete(scene, ref, 0, false, refs).get("changed"));
     }
 
     @Test

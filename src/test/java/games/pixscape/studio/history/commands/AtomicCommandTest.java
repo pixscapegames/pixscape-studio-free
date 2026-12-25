@@ -129,6 +129,40 @@ public class AtomicCommandTest {
     }
 
     @Test
+    public void restoredHandlesArePublishedOutsideTheDiscardedMutation() {
+        var flow = EventFlow.i();
+        flow.flush();
+        var events = new ArrayList<String>();
+        EventFlow.Listener<EventFlow.LogMessage> recorder = event -> events.add(event.text());
+        flow.subscribe(EventFlow.LogMessage.class, recorder);
+        try {
+            var command = new AtomicCommand("Repair", List.of(a), new AtomicCommand.Completion() {
+                @Override
+                public void finish(boolean committed, boolean undo, boolean first) {
+                    flow.publish(new EventFlow.LogMessage("transition"));
+                }
+
+                @Override
+                public void afterRejection() {
+                    assertEquals(0, a.value);
+                    flow.publish(new EventFlow.LogMessage("rebound"));
+                }
+            });
+            a.fault = Fault.PARTIAL;
+            history.execute(command);
+            flow.flush();
+            assertEquals(List.of("rebound"), events);
+            assertFalse(history.canUndo());
+            events.clear();
+            history.execute(command);
+            flow.flush();
+            assertEquals(List.of("child", "transition"), events);
+        } finally {
+            flow.unsubscribe(EventFlow.LogMessage.class, recorder);
+        }
+    }
+
+    @Test
     public void partialWritesAndSilentNonApplicationDoNotCreateHistory() {
         for (var fault : List.of(Fault.PARTIAL, Fault.NO_CHANGE, Fault.SILENT)) {
             c.fault = fault;

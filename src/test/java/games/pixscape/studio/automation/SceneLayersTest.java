@@ -7,20 +7,26 @@ import games.pixscape.runtime.component.GameObjectComponent;
 import games.pixscape.runtime.component.GameObjectMemberComponent;
 import games.pixscape.runtime.component.LayerComponent;
 import games.pixscape.runtime.component.TiledLayerComponent;
+import games.pixscape.runtime.component.TiledMapLayerComponent;
 import games.pixscape.runtime.component.TransformComponent;
 import games.pixscape.runtime.system.DirtyTrackerSystem;
 import games.pixscape.runtime.system.GameObjectHierarchySystem;
+import games.pixscape.runtime.tiled.TiledMapHierarchy;
+import games.pixscape.runtime.tiled.TiledProjection;
 import games.pixscape.studio.automation.StudioAutomation.Failure;
 import games.pixscape.studio.automation.StudioAutomation.Page;
 import games.pixscape.studio.automation.StudioAutomation.Read;
+import games.pixscape.studio.configuration.ProjectConfig;
 import games.pixscape.studio.configuration.SceneMeta;
 import games.pixscape.studio.document.EditorDocumentManager;
 import games.pixscape.studio.event.EventFlow;
+import games.pixscape.studio.history.initializer.TiledMapInitializer;
 import games.pixscape.studio.scene.SceneEditorContext;
 import games.pixscape.studio.service.SelectionService.SelectionSource;
 import games.pixscape.studio.service.StudioEditingModeService;
 import games.pixscape.studio.service.property.LayerPropertyService.Patch;
 import games.pixscape.studio.service.tiled.TiledAllocatorService;
+import games.pixscape.studio.service.tiled.TiledPaintService;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -313,6 +319,216 @@ public class SceneLayersTest {
         var edit = studio.setLayerProperties(scene, 1, (String) created.get("layerRef"), Patch.visibility(false));
         context.layerService().meta(2).description = "External";
         refused("UNDO_CONFLICT", () -> studio.undo(scene, 2, (String) edit.get("undoToken")));
+    }
+
+    private Map<String, Object> previewLayer(String layer) {
+        return studio.deleteLayer(scene, layer, revision(), true, null);
+    }
+
+    private List<?> affected(Map<String, Object> result) {
+        return ((List<?>) result.get("affected")).stream().map(row -> ((Map<?, ?>) row).get("entityRef")).toList();
+    }
+
+    @Test
+    public void evenEmptyLayersRequireTheirOwnPreviewAndExactConfirmation() {
+        var refs = setupLayers();
+        var layer = refs.get(2);
+        refused("PREVIEW_REQUIRED", () -> studio.deleteLayer(scene, layer, 0, false, List.of()));
+        var preview = previewLayer(layer);
+        assertEquals(0, preview.get("affectedCount"));
+        assertEquals(false, preview.get("changed"));
+        assertFalse(preview.containsKey("undoToken"));
+        assertEquals(refs.get(1), preview.get("activeLayerRefAfter"));
+        refused("INVALID_CONFIRMATION", () -> studio.deleteLayer(scene, layer, 0, true, List.of()));
+        refused("INVALID_CONFIRMATION", () -> studio.deleteLayer(scene, layer, 0, false, null));
+        previewLayer(refs.get(0));
+        refused("PREVIEW_REQUIRED", () -> studio.deleteLayer(scene, layer, 0, false, List.of()));
+        previewLayer(layer);
+        var other = new StudioAutomation(documents, ctx -> true, () -> null, () -> false, null);
+        var foreign = other.scene(page);
+        refused("INVALID_REFERENCE", () -> other.deleteLayer(scene, layer, 0, false, List.of()));
+        refused("PREVIEW_REQUIRED", () -> other.deleteLayer(foreign.sceneRef(), foreign.activeLayer().layerRef(),
+                0, false, List.of()));
+        var deleted = studio.deleteLayer(scene, layer, 0, false, List.of());
+        assertEquals(false, deleted.get("exists"));
+        assertEquals(refs.get(1), studio.scene(page).activeLayer().layerRef());
+        refused("STALE_REVISION", () -> studio.deleteLayer(scene, layer, 0, false, List.of()));
+        refused("INVALID_REFERENCE", () -> previewLayer(layer));
+        var undone = (StudioAutomation.LayerUndone) studio.undo(scene, 1, (String) deleted.get("undoToken"));
+        assertTrue(undone.exists());
+        assertNotEquals(layer, undone.layerRef());
+        assertEquals(undone.layerRef(), order().get(2));
+        refused("PREVIEW_REQUIRED", () -> studio.deleteLayer(scene, undone.layerRef(), 2, false, List.of()));
+    }
+
+    @Test
+    public void previewIsColdAndDetectsUnpublishedChangesWithoutRevision() {
+        var ref = setupLayers().getFirst();
+        int a = item(0);
+        var ids = context.historyManager().historyIds();
+        assertEquals(-1L, ids.historyIdOfEntity(a));
+        var first = affected(previewLayer(ref));
+        assertEquals(-1L, ids.historyIdOfEntity(a));
+        assertEquals(1, first.size());
+        int b = item(0);
+        refused("PREVIEW_REQUIRED", () -> studio.deleteLayer(scene, ref, 0, false, first));
+        assertEquals(-1L, ids.historyIdOfEntity(b));
+        var two = affected(previewLayer(ref));
+        assertEquals(2, two.size());
+        for (var wrong : List.of(first, List.of(two.get(0), two.get(0)), List.of(two.get(0), "alien"),
+                List.of(two.get(0), two.get(1), "extra"))) {
+            previewLayer(ref);
+            refused("IMPACT_MISMATCH", () -> studio.deleteLayer(scene, ref, 0, false, wrong));
+        }
+        previewLayer(ref);
+        context.layerService().meta(0).description = "Out of band";
+        refused("PREVIEW_REQUIRED", () -> studio.deleteLayer(scene, ref, 0, false, two));
+        previewLayer(ref);
+        context.selectionService().setActivelayerId(layer(3));
+        refused("PREVIEW_REQUIRED", () -> studio.deleteLayer(scene, ref, 0, false, two));
+        assertEquals(-1L, ids.historyIdOfEntity(a));
+        previewLayer(ref);
+        var deleted = studio.deleteLayer(scene, ref, 0, false, two.reversed());
+        assertEquals(3, order().size());
+        studio.undo(scene, 1, (String) deleted.get("undoToken"));
+        assertEquals(2, affected(previewLayer(order().getFirst())).size());
+    }
+
+    @Test
+    public void activeHiddenSpatialAndLastLayerFollowNativeFallbackAndVoluntaryActivation() {
+        var refs = setupLayers();
+        var target = refs.get(1);
+        world.getMapper(LayerComponent.class).get(layer(1)).spatialEnabled = true;
+        studio.setLayerProperties(scene, 0, target, new Patch("Trees", "Notes", false, null, true, .3f, .75f));
+        assertEquals(refs.get(2), previewLayer(target).get("activeLayerRefAfter"));
+        var deleted = studio.deleteLayer(scene, target, 1, false, List.of());
+        assertEquals(refs.get(2), studio.scene(page).activeLayer().layerRef());
+        studio.setActiveLayer(scene, 2, refs.get(3));
+        var undo = (StudioAutomation.LayerUndone) studio.undo(scene, 2, (String) deleted.get("undoToken"));
+        assertEquals(refs.get(3), studio.scene(page).activeLayer().layerRef());
+        var row = rows(true).get(2);
+        assertEquals(undo.layerRef(), row.get("layerRef"));
+        assertEquals(true, row.get("spatialEnabled"));
+        assertEquals("Trees", row.get("name"));
+        assertEquals(false, row.get("visible"));
+        var props = (Map<?, ?>) row.get("properties");
+        assertEquals("Notes", props.get("description"));
+        assertEquals(Map.of("enabled", true, "factorX", .3f, "factorY", .75f), props.get("parallax"));
+        context.historyManager().redo();
+        assertEquals(refs.get(3), studio.scene(page).activeLayer().layerRef());
+        while (!order().isEmpty()) {
+            String ref = order().getLast();
+            previewLayer(ref);
+            var result = studio.deleteLayer(scene, ref, revision(), false, List.of());
+            if (order().isEmpty()) {
+                assertEquals(false, result.get("hasActiveLayerAfter"));
+                assertNull(studio.scene(page).activeLayer());
+                studio.undo(scene, revision(), (String) result.get("undoToken"));
+                assertNotNull(studio.scene(page).activeLayer());
+                return;
+            }
+        }
+        fail();
+    }
+
+    @Test
+    public void exactImpactLimitBusyTiledAndForeignContextPreserveHistory() {
+        var refs = setupLayers();
+        String ref = refs.getFirst();
+        for (int i = 0; i < 100; i++) {
+            item(0);
+        }
+        world.process();
+        var token = studio.setLayerProperties(scene, 0, refs.getLast(), Patch.lock(true));
+        refused("LAYER_LOCKED", () -> previewLayer(refs.getLast()));
+        refused("INVALID_REFERENCE", () -> previewLayer("HUD"));
+        var list = affected(previewLayer(ref));
+        assertEquals(100, list.size());
+        idle = false;
+        refused("BUSY", () -> studio.deleteLayer(scene, ref, 1, false, list));
+        idle = true;
+        int tile = item(1);
+        world.getMapper(TiledLayerComponent.class).create(tile);
+        world.process();
+        context.selectionService().setTiledMapEditingTarget(tile, SelectionSource.TREE);
+        refused("BUSY", () -> previewLayer(ref));
+        context.selectionService().clearTiledMapEditingTarget();
+        item(0);
+        refused("IMPACT_LIMIT", () -> previewLayer(ref));
+        studio.undo(scene, 1, (String) token.get("undoToken"));
+        assertTrue(context.historyManager().canRedo());
+        refused("IMPACT_LIMIT", () -> previewLayer(ref));
+        assertTrue(context.historyManager().canRedo());
+        previewLayer(refs.getLast());
+        context.detached();
+        context.attached();
+        String old = scene;
+        scene = studio.scene(page).sceneRef();
+        refused("INVALID_REFERENCE", () -> studio.deleteLayer(old, refs.getLast(), 2, false, List.of()));
+    }
+
+    @Test
+    public void completeTiledMapRestoresTileDataAndSpatialOverridesWithoutIndividualTileTargets() {
+        var refs = setupLayers();
+        var ids = context.identityRegistry();
+        var layers = context.layerService();
+        int map = TiledMapHierarchy.createMap(world, ids, "Map", 2, 0, TiledProjection.ISO, 48, 24, 17, 19);
+        var initializer = new TiledMapInitializer(world, layers.getTiledAllocatorService())
+                .configureNew(2, 17, 19, "scene1", TiledProjection.ISO, 48, 24, 16);
+        var previous = ProjectConfig.getInstance();
+        int tile;
+        try {
+            var project = new ProjectConfig();
+            project.createSceneMeta("Scene");
+            ProjectConfig.setInstance(project);
+            tile = layers.insertTiledMap(initializer, -1);
+        } finally {
+            ProjectConfig.setInstance(previous);
+        }
+        TiledMapHierarchy.attachLayer(world, ids, map, tile, TiledMapLayerComponent.Kind.TILE, 0);
+        var tiled = world.getMapper(TiledLayerComponent.class).get(tile);
+        tiled.data.spatialEnabled = tiled.spatialEnabled = true;
+        var paint = new TiledPaintService();
+        paint.setActiveTileAssetId(404);
+        paint.paintTile(tiled, 2, 1);
+        tiled.setSparseSpatialOverride(0, 6f, 11f, 3);
+        world.process();
+        int key = ids.getStableId(tile);
+        var target = refs.get(2);
+        var list = affected(previewLayer(target));
+        assertEquals(2, list.size());
+        for (Object part : list) {
+            refused("INVALID_REFERENCE", () -> previewLayer((String) part));
+        }
+        previewLayer(target);
+        var result = studio.deleteLayer(scene, target, 0, false, list);
+        world.process();
+        assertEquals(-1, ids.findByStableId(key));
+        studio.undo(scene, 1, (String) result.get("undoToken"));
+        world.process();
+        var restored = world.getMapper(TiledLayerComponent.class).get(ids.findByStableId(key));
+        assertEquals(404, restored.data.getTile(2, 1));
+        assertTrue(restored.spatialEnabled);
+        assertEquals(11f, restored.sparseTileHeight(0), 0);
+        assertEquals(2, layers.getEffectiveLayerIndex(ids.findByStableId(key)));
+    }
+
+    @Test
+    public void manualInterventionsGuardBothPreviewAndUndo() {
+        var refs = setupLayers();
+        var ref = refs.get(2);
+        previewLayer(ref);
+        var edit = context.layerProperties();
+        edit.apply(edit.target(layer(0)), Patch.visibility(false));
+        refused("STALE_REVISION", () -> studio.deleteLayer(scene, ref, 0, false, List.of()));
+        previewLayer(ref);
+        var change = studio.deleteLayer(scene, ref, 1, false, List.of());
+        edit.apply(edit.target(layer(0)), Patch.visibility(true));
+        refused("UNDO_CONFLICT", () -> studio.undo(scene, 3, (String) change.get("undoToken")));
+        context.historyManager().undo();
+        assertEquals(3, order().size());
+        context.historyManager().undo();
+        assertEquals(4, order().size());
     }
 
     @Test
