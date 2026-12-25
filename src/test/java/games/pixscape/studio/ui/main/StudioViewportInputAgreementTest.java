@@ -17,6 +17,7 @@ import games.pixscape.studio.input.InputState;
 import games.pixscape.studio.service.CoordSpaces;
 import org.junit.After;
 import org.junit.Before;
+import games.pixscape.studio.service.CanvasView;
 import org.junit.Test;
 
 import java.lang.reflect.Proxy;
@@ -132,6 +133,38 @@ public class StudioViewportInputAgreementTest {
         } finally {
             stage.dispose();
         }
+    }
+
+    @Test
+    public void canvasAndClippedCenterAgreeWithAllFourProjectedCorners() {
+        var viewport = viewport(280, 180, 1298, 780, -101, 33, .5f);
+        var center = StudioApplicationAdapter.hudCanvasBounds(
+                new Rectangle(280, 180, 900, 780), true, new Rectangle());
+        var view = new CanvasView(viewport, () -> center, pose -> fail());
+        var initial = view.read();
+        assertSame(initial, view.read());
+        assertEquals(1298, initial.canvas().width());
+        assertEquals(center.width, initial.clearArea().width(), 0);
+        for (var area : new CanvasView.Area[]{initial.canvas(), initial.clearArea()}) {
+            var bounds = area.world();
+            for (int i = 0; i < 4; i++) {
+                boolean right = (i & 1) != 0;
+                boolean top = (i & 2) != 0;
+                var point = viewport.project(new Vector2((float) (right ? bounds.maxX() : bounds.minX()),
+                        (float) (top ? bounds.maxY() : bounds.minY())));
+                assertEquals(area.x() + (right ? area.width() : 0), point.x, .001);
+                assertEquals(area.y() + (top ? area.height() : 0), point.y, .001);
+            }
+        }
+        var original = new Rectangle(center);
+        center.set(0, 0, 20, 20);
+        view.layoutChanged(center);
+        center.set(original);
+        assertNotEquals(initial.viewId(), view.read().viewId());
+        center.set(0, 0, 280, 180);
+        assertNull(view.read().clearArea());
+        viewport.setScreenBounds(0, 0, 0, 0);
+        assertNull(view.read());
     }
 
     @Test

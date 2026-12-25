@@ -62,7 +62,6 @@ public class BottomMenuBar extends VisTable {
     public BottomMenuBar(StudioApplicationAdapter application) {
 
         this.app = application;
-        OrthographicCamera camera = (OrthographicCamera) app.getCanvas().getGridStage().getViewport().getCamera();
         MenuBar.MenuBarStyle mbStyle = VisUI.getSkin().get(MenuBar.MenuBarStyle.class);
         setBackground(mbStyle.background);
         padTop(3);
@@ -441,11 +440,10 @@ public class BottomMenuBar extends VisTable {
     }
 
 
-    public void setZoom(float zoom) {
-        zoomValue.setText(String.format("%.2f", zoom));
-    }
-
-    public void setPan(float x, float y) {
+    void showView(OrthographicCamera camera) {
+        float x = camera.position.x;
+        float y = camera.position.y;
+        zoomValue.setText(String.format("%.2f", 1f / camera.zoom));
         panFieldX.setText(String.format("(%.0f,", x));
         panFieldY.setText(String.format("%.0f)", y));
     }

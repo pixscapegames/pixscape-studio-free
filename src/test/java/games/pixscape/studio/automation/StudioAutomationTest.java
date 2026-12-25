@@ -30,6 +30,7 @@ import games.pixscape.studio.service.StudioEditingModeService;
 import games.pixscape.studio.service.tiled.TiledAllocatorService;
 import org.junit.After;
 import org.junit.Before;
+import games.pixscape.studio.service.CanvasView;
 import org.junit.Test;
 
 import static org.junit.Assert.*;
@@ -59,6 +60,116 @@ public class StudioAutomationTest {
         context.attached();
         var scene = studio.scene(page);
         edit = new Edit(scene.sceneRef(), scene.activeLayer().layerRef(), scene.revision(), new Position(1, 2));
+    }
+
+    private final com.badlogic.gdx.math.Rectangle center = new com.badlogic.gdx.math.Rectangle(20, 10, 620, 480);
+    private final com.badlogic.gdx.graphics.OrthographicCamera camera = new com.badlogic.gdx.graphics.OrthographicCamera();
+    private boolean ready = true;
+    private boolean idle = true;
+    private boolean normal = true;
+    private boolean panning;
+    private boolean failOnce;
+    private int moves;
+
+    private CanvasView canvas() {
+        com.badlogic.gdx.utils.GdxNativesLoader.load();
+        camera.viewportWidth = 800;
+        camera.viewportHeight = 600;
+        camera.update();
+        var viewport = new com.badlogic.gdx.utils.viewport.ScreenViewport(camera);
+        viewport.setScreenBounds(20, 10, 800, 600);
+        return new CanvasView(viewport, () -> center, pose -> {
+            moves++;
+            camera.position.set(pose.x(), pose.y(), 0);
+            camera.zoom = pose.zoom();
+            camera.update();
+            if (failOnce) {
+                failOnce = false;
+                throw new IllegalStateException("Refresh failed");
+            }
+        });
+    }
+
+    private StudioAutomation client(CanvasView view) {
+        return new StudioAutomation(documents, ctx -> ready, () -> null, () -> false, null,
+                () -> normal, () -> true, () -> idle, view, () -> panning);
+    }
+
+    @Test
+    public void viewIdentityIsSharedAcrossSessionsAndIndependentOfSceneUndo() {
+        var view = canvas();
+        var first = client(view);
+        var second = client(view);
+        var original = first.scene(page);
+        var scene = original.sceneRef();
+        var other = second.scene(page).sceneRef();
+        var initial = first.viewport(scene);
+        assertEquals(initial.viewId(), second.viewport(other).viewId());
+        var noop = first.setViewport(scene, initial.viewId(), 0, 0, null);
+        assertFalse(noop.changed());
+        assertEquals(initial, noop.after());
+        assertEquals(0, moves);
+        var current = initial;
+        for (int i = 0; i < 100; i++) {
+            var change = first.setViewport(scene, current.viewId(), -128, -1.5, .5);
+            assertTrue(change.changed());
+            assertEquals(current, change.before());
+            assertEquals(change.after().viewId(), second.viewport(other).viewId());
+            current = first.setViewport(scene, change.after().viewId(), 0, 0, 1d).after();
+            assertEquals(initial.canvas(), current.canvas());
+        }
+        assertEquals("STALE_VIEW", assertThrows(Failure.class,
+                () -> second.setViewport(other, initial.viewId(), 1, 1, null)).getMessage());
+        assertEquals(200, moves);
+        assertEquals(original, first.scene(page));
+        assertEquals(0, context.historyManager().getCursor());
+    }
+
+    @Test
+    public void invalidTargetsAndLateGestureOrLayoutChangesCannotReachCamera() {
+        var view = canvas();
+        var client = client(view);
+        var scene = client.scene(page).sceneRef();
+        String id = client.viewport(scene).viewId();
+        for (double invalid : new double[]{Double.NaN, Double.POSITIVE_INFINITY, Double.MAX_VALUE,
+                Double.MIN_VALUE, -Float.MAX_VALUE, 1e15}) {
+            assertEquals("INVALID_COORDINATES", assertThrows(Failure.class,
+                    () -> client.setViewport(scene, id, 23, invalid, .5)).getMessage());
+        }
+        for (double invalid : new double[]{.09999999999, 20.00000001, 0, Double.NaN, Double.POSITIVE_INFINITY}) {
+            assertEquals("INVALID_ZOOM", assertThrows(Failure.class,
+                    () -> client.setViewport(scene, id, 0, 0, invalid)).getMessage());
+        }
+        for (int i = 0; i < 4; i++) {
+            ready = i != 0;
+            normal = i != 1;
+            idle = i != 2;
+            panning = i == 3;
+            assertEquals("BUSY", assertThrows(Failure.class,
+                    () -> client.setViewport(scene, id, 1, 2, null)).getMessage());
+        }
+        panning = false;
+        assertEquals(id, client.viewport(scene).viewId());
+        center.width--;
+        assertEquals("STALE_VIEW", assertThrows(Failure.class,
+                () -> client.setViewport(scene, id, 1, 2, null)).getMessage());
+        assertEquals(0, moves);
+        var next = client.setViewport(scene, client.viewport(scene).viewId(), -128, -1, .1);
+        assertEquals(.1f, next.after().zoom(), 0);
+        assertEquals(20, client.setViewport(scene, next.after().viewId(), 1, 2, 20d).after().zoom(), 0);
+    }
+
+    @Test
+    public void failedCameraRefreshRestoresThePoseAndRequiresReinspection() {
+        var client = client(canvas());
+        var scene = client.scene(page).sceneRef();
+        var original = client.viewport(scene);
+        failOnce = true;
+        assertEquals("OUTCOME_UNKNOWN", assertThrows(Failure.class,
+                () -> client.setViewport(scene, original.viewId(), 17, -19, 2d)).getMessage());
+        assertEquals(2, moves);
+        assertEquals(original.canvas(), client.viewport(scene).canvas());
+        assertNotEquals(original.viewId(), client.viewport(scene).viewId());
     }
 
     private int item(String name, EntityKind kind, int layer) {

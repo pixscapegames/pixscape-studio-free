@@ -387,8 +387,7 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
         toolBar = new ToolBar(this);
 
         bottomMenuBar = new BottomMenuBar(this);
-        bottomMenuBar.setPan(canvas.getGridStage().getCamera().position.x, canvas.getGridStage().getCamera().position.y);
-        bottomMenuBar.setZoom(((OrthographicCamera) canvas.getGridStage().getCamera()).zoom);
+        bottomMenuBar.showView((OrthographicCamera) canvas.getGridStage().getCamera());
 
         root.setFillParent(true);
         root.top().left();
@@ -1062,6 +1061,7 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
                         Math.round(centerBoundsLogical.y),
                         Math.round(centerBoundsLogical.width),
                         Math.round(centerBoundsLogical.height));
+                canvas.view.layoutChanged(sceneCenter());
                 canvas.getGridStage().getViewport().apply(false);
                 canvas.act(dt);
                 long drawStarted = sceneService.isOpeningProject()
@@ -1088,8 +1088,7 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
                     try {
                         sceneHudCompositionRenderer.render(
                                 activeDocument.key().domainId(),
-                                hudCanvasBounds(centerStackBoundsLogical,
-                                        dockManager.isRulersVisible(), sceneHudBoundsLogical),
+                                sceneCenter(),
                                 dt);
                     } finally {
                         canvas.getGridStage().getViewport().apply(false);
@@ -1196,6 +1195,25 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
             return false;
         }
         return true;
+    }
+
+    private Rectangle sceneCenter() {
+        return hudCanvasBounds(centerStackBoundsLogical, dockManager.isRulersVisible(), sceneHudBoundsLogical);
+    }
+
+    Rectangle currentCanvasCenter() {
+        var viewport = canvas.getGridStage().getViewport();
+        if (Gdx.graphics.getWidth() != displayMetrics.logicalWidth()
+                || Gdx.graphics.getHeight() != displayMetrics.logicalHeight()
+                || Gdx.graphics.getBackBufferWidth() != displayMetrics.framebufferWidth()
+                || Gdx.graphics.getBackBufferHeight() != displayMetrics.framebufferHeight()
+                || !resolveCenterBoundsLogical(true)
+                || viewport.getScreenX() != centerBoundsLogical.x || viewport.getScreenY() != centerBoundsLogical.y
+                || viewport.getScreenWidth() != centerBoundsLogical.width
+                || viewport.getScreenHeight() != centerBoundsLogical.height) {
+            return null;
+        }
+        return sceneCenter();
     }
 
     static Rectangle hudCanvasBounds(Rectangle centerBounds, boolean rulersVisible, Rectangle out) {
@@ -1653,7 +1671,8 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
                 () -> sceneService.isProjectSceneReadyForRendering() && canvas.canCaptureScene()
                         && (!(Gdx.graphics instanceof Lwjgl3Graphics graphics) || !graphics.getWindow().isIconified())
                         && Gdx.graphics.getBackBufferWidth() > 0 && Gdx.graphics.getBackBufferHeight() > 0,
-                () -> !WorldCanvas.isTextEditingFocus(uiStage.getKeyboardFocus()) && !Gdx.input.isTouched());
+                () -> !WorldCanvas.isTextEditingFocus(uiStage.getKeyboardFocus()) && !Gdx.input.isTouched(),
+                canvas.view, canvas::isPanning);
     }
 
     private boolean automationReady(SceneEditorContext context) {
@@ -1685,6 +1704,7 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
 
     public void setActiveCanvasRulersVisible(boolean visible) {
         dockManager.setRulersVisible(visible);
+        canvas.view.layoutChanged(sceneCenter());
         restoreCanvasModeControls(canvasModeControls);
     }
 

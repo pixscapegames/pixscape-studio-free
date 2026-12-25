@@ -9,6 +9,7 @@ import com.badlogic.gdx.utils.GdxNativesLoader;
 import com.badlogic.gdx.utils.viewport.ScreenViewport;
 import org.junit.After;
 import org.junit.Before;
+import games.pixscape.studio.service.CanvasView;
 import org.junit.Test;
 
 import java.lang.reflect.Proxy;
@@ -92,6 +93,24 @@ public class WorldCanvasPanTest {
         drag(fixture, 500, 400, 600, 400);
 
         assertEquals(-100f, fixture.camera.position.x, 0.001f);
+    }
+
+    @Test
+    public void wheelKeepsItsWorldAnchorAndPanRoundTripRevokesOldIdentity() {
+        var f = fixture(1000, 600, .5f);
+        var center = new com.badlogic.gdx.math.Rectangle(250, 150, 500, 575);
+        var view = new CanvasView(f.viewport, () -> center, pose -> fail());
+        var first = view.read();
+        drag(f, 505, 430, 605, 430);
+        view.cameraChanged();
+        drag(f, 605, 430, 505, 430);
+        assertEquals(first.camera().x(), f.camera.position.x, .001f);
+        assertNotEquals(first.viewId(), view.read().viewId());
+        var anchor = f.viewport.unproject(new Vector2(420, 312));
+        assertTrue(WorldCanvas.scrollSceneViewport(f.viewport, f.camera, 900, 420, 312,
+                -1f, new Vector2(), new Vector2()));
+        assertTrue(anchor.epsilonEquals(f.viewport.unproject(new Vector2(420, 312)), .001f));
+        assertEquals(.45f, view.read().camera().zoom(), .0001f);
     }
 
     @Test

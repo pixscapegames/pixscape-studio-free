@@ -2,6 +2,7 @@ package games.pixscape.studio.mcp;
 
 import games.pixscape.studio.automation.SceneProperties;
 import games.pixscape.studio.automation.StudioAutomation;
+import games.pixscape.studio.service.CanvasView;
 import games.pixscape.studio.automation.StudioAutomation.Edit;
 import games.pixscape.studio.automation.StudioAutomation.Failure;
 import games.pixscape.studio.automation.StudioAutomation.Page;
@@ -74,6 +75,7 @@ final class StudioTools {
                 "cursor", INTEGER, "dirty", BOOL), Map.of("entityTotal", INTEGER, "layerTotal", INTEGER,
                         "editingMode", STRING, "viewportAvailable", BOOL)), "activeLayer");
         registerInspection(server, pagination, layer);
+        registerViewport(server);
         registerLayers(server);
         registerLayerDeletion(server);
         registerStructure(server);
@@ -472,6 +474,40 @@ final class StudioTools {
                 return error(failure);
             }
         });
+    }
+
+    private void registerViewport(McpServer.StreamableSyncSpecification server) {
+        var bounds = merge(object(Map.of("minX", NUMBER, "minY", NUMBER, "maxX", NUMBER, "maxY", NUMBER)),
+                Map.of("description", "World edges in scene units, +x right and +y up."));
+        var area = object(Map.of("x", INTEGER, "y", INTEGER, "width", INTEGER, "height", INTEGER, "world", bounds));
+        var x = merge(NUMBER, Map.of("description", "Full canvas center in world units, positive right."));
+        var y = merge(NUMBER, Map.of("description", "Full canvas center in world units, positive up."));
+        var zoom = Map.of("type", "number", "minimum", CanvasView.MIN_ZOOM, "maximum", CanvasView.MAX_ZOOM,
+                "description", "Raw camera zoom. Magnification = 1 / zoom. Omit on write to keep current zoom.");
+        var state = object(Map.of("sceneRef", REF, "revision", INTEGER,
+                "viewId", merge(REF, Map.of("description", "Opaque current view identity, independent of content revision and frames.")),
+                "x", x, "y", y, "zoom", zoom, "minZoom", NUMBER, "maxZoom", NUMBER,
+                "canvas", merge(area, Map.of("description", "Full capture canvas including parts under panels.")),
+                "clearArea", merge(nullable(area), Map.of("description",
+                        "Central intersection excluding docks and visible rulers. Null if empty. Floating windows may overlap."))),
+                "clearArea");
+        register(server, Tool.builder("get_viewport", object(Map.of("sceneRef", REF))).annotations(READ)
+                .description("Read the current editor view without rendering. Rectangles use logical window pixels "
+                        + "from bottom left, right/up. capture_viewport uses framebuffer pixels and a top-left PNG. "
+                        + "VIEWPORT_UNAVAILABLE if geometry is unavailable.")
+                .outputSchema(state).build(), (studio, args) -> studio.viewport((String) args.get("sceneRef")));
+        register(server, Tool.builder("set_viewport", object(Map.of("sceneRef", REF, "x", x, "y", y, "zoom", zoom,
+                        "expectedView", merge(REF, Map.of("description", "Required viewId from your last observation or move."))), "zoom"))
+                .annotations(ToolAnnotations.builder().readOnlyHint(false).destructiveHint(false)
+                        .idempotentHint(false).openWorldHint(false).build())
+                .description("Set the absolute editor view. No scene edit or Undo. Returns current state before and after, "
+                        + "not a rendered frame. Explicitly capture_viewport and verify camera, geometry and viewId. "
+                        + "Restore before coordinates and zoom only with your last move's after.viewId. "
+                        + "STALE_VIEW means stop. After a lost reply or OUTCOME_UNKNOWN inspect without retrying.")
+                .outputSchema(object(Map.of("before", state, "after", state, "changed", BOOL))).build(),
+                (studio, args) -> studio.setViewport((String) args.get("sceneRef"), (String) args.get("expectedView"),
+                        ((Number) args.get("x")).doubleValue(), ((Number) args.get("y")).doubleValue(),
+                        args.get("zoom") instanceof Number value ? value.doubleValue() : null));
     }
 
     private void registerProperties(McpServer.StreamableSyncSpecification server, Map<String, Object> input,

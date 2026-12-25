@@ -23,6 +23,7 @@ import games.pixscape.studio.ops.EditorOps;
 import games.pixscape.studio.scene.SceneEditorContext;
 import games.pixscape.studio.service.property.LayerPropertyService.Patch;
 import games.pixscape.studio.service.property.SceneBatch;
+import games.pixscape.studio.service.CanvasView;
 import games.pixscape.studio.service.EntityEditMode;
 import games.pixscape.studio.service.LayerService;
 import games.pixscape.studio.service.SceneService;
@@ -159,6 +160,8 @@ public final class StudioAutomation {
     private final BooleanSupplier normal;
     private final BooleanSupplier viewport;
     private final BooleanSupplier interactionIdle;
+    private final CanvasView canvas;
+    private final BooleanSupplier panning;
     private final SceneProperties propertiesCodec = new SceneProperties();
     private SceneReferences entityRefs;
     private SceneReferences layerRefs;
@@ -182,6 +185,15 @@ public final class StudioAutomation {
     public StudioAutomation(EditorDocumentManager documents, Predicate<SceneEditorContext> ready,
                             Supplier<EditorOps> ops, BooleanSupplier undoActive, SceneService scenes,
                             BooleanSupplier normal, BooleanSupplier viewport, BooleanSupplier interactionIdle) {
+        this(documents, ready, ops, undoActive, scenes, normal, viewport, interactionIdle, null, () -> false);
+    }
+
+    public StudioAutomation(EditorDocumentManager documents, Predicate<SceneEditorContext> ready,
+                            Supplier<EditorOps> ops, BooleanSupplier undoActive, SceneService scenes,
+                            BooleanSupplier normal, BooleanSupplier viewport, BooleanSupplier interactionIdle,
+                            CanvasView canvas, BooleanSupplier panning) {
+        this.canvas = canvas;
+        this.panning = panning;
         this.interactionIdle = interactionIdle;
         this.normal = normal;
         this.viewport = viewport;
@@ -597,6 +609,48 @@ public final class StudioAutomation {
             response.put("undoToken", last.token);
         }
         return Map.copyOf(response);
+    }
+
+    public record Viewport(String sceneRef, long revision, String viewId, float x, float y, float zoom,
+                           float minZoom, float maxZoom, CanvasView.Area canvas, CanvasView.Area clearArea) {
+        private Viewport(String scene, long revision, CanvasView.Snapshot view) {
+            this(scene, revision, view.viewId(), view.camera().x(), view.camera().y(), view.camera().zoom(),
+                    CanvasView.MIN_ZOOM, CanvasView.MAX_ZOOM, view.canvas(), view.clearArea());
+        }
+    }
+
+    public record ViewChange(Viewport before, Viewport after, boolean changed) {}
+
+    private Viewport currentView(SceneEditorContext context) {
+        require(canvas != null && viewport.getAsBoolean(), "VIEWPORT_UNAVAILABLE");
+        require(!panning.getAsBoolean(), "BUSY");
+        var snapshot = canvas.read();
+        require(snapshot != null, "VIEWPORT_UNAVAILABLE");
+        return new Viewport(sceneRef, context.historyManager().getMutationRevision(), snapshot);
+    }
+
+    public Viewport viewport(String scene) {
+        return currentView(active(scene));
+    }
+
+    public ViewChange setViewport(String scene, String expectedView, double x, double y, Double zoom) {
+        var context = active(scene);
+        checkInteraction(context, context.historyManager().getMutationRevision());
+        var before = currentView(context);
+        require(before.viewId.equals(expectedView), "STALE_VIEW");
+        require(zoom == null || zoom >= 0.1 && zoom <= CanvasView.MAX_ZOOM, "INVALID_ZOOM");
+        var target = new CanvasView.Pose((float) x, (float) y, zoom == null ? before.zoom : zoom.floatValue());
+        require((x == 0 || target.x() != 0) && (y == 0 || target.y() != 0)
+                && canvas.valid(target.x(), target.y(), target.zoom()), "INVALID_COORDINATES");
+        if (target.x() == before.x && target.y() == before.y && target.zoom() == before.zoom) {
+            return new ViewChange(before, before, false);
+        }
+        try {
+            var after = canvas.move(target);
+            return new ViewChange(before, new Viewport(scene, before.revision, after), true);
+        } catch (RuntimeException failure) {
+            throw new Failure("OUTCOME_UNKNOWN");
+        }
     }
 
     public long captureRevision(Read read, SceneEditorContext rendered) {

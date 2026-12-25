@@ -6,6 +6,7 @@ import com.badlogic.gdx.utils.viewport.Viewport;
 import games.pixscape.studio.automation.StudioAutomation.Failure;
 import games.pixscape.studio.mcp.CanvasFrame.Rect;
 import io.modelcontextprotocol.spec.McpSchema.ImageContent;
+import games.pixscape.studio.service.CanvasView;
 import org.junit.Test;
 
 import javax.imageio.ImageIO;
@@ -66,6 +67,32 @@ public class ViewportCaptureTest {
             assertEquals(400, affine.e() * 100 + affine.f(), .001);
             assertThrows(Failure.class, () -> CanvasFrame.verify(rect, png, 4096, 4096));
             assertThrows(Failure.class, () -> CanvasFrame.verify(rect, rect, w, h));
+        }
+    }
+
+    @Test
+    public void reducedPngEdgesMatchLiveWorldBoundsAcrossDensities() {
+        com.badlogic.gdx.utils.GdxNativesLoader.load();
+        var camera = new com.badlogic.gdx.graphics.OrthographicCamera(800, 600);
+        var viewport = new com.badlogic.gdx.utils.viewport.ScreenViewport(camera);
+        viewport.setScreenBounds(101, 53, 800, 600);
+        camera.zoom = .5f;
+        camera.position.set(-170, 212, 0);
+        camera.update();
+        var view = new CanvasView(viewport, () -> new com.badlogic.gdx.math.Rectangle(130, 53, 450, 580),
+                pose -> fail());
+        var bounds = view.read().canvas().world();
+        for (double density : new double[]{1, 1.5, 2}) {
+            var png = CanvasFrame.fit(simulatedViewport(density), 411, 320);
+            var matrix = CanvasFrame.projection(camera.combined.val, png);
+            for (int i = 0; i < 4; i++) {
+                boolean right = (i & 1) != 0;
+                boolean top = (i & 2) != 0;
+                double x = right ? bounds.maxX() : bounds.minX();
+                double y = top ? bounds.maxY() : bounds.minY();
+                assertEquals(right ? png.width() : 0, matrix.a() * x + matrix.b() * y + matrix.c(), .0001);
+                assertEquals(top ? 0 : png.height(), matrix.d() * x + matrix.e() * y + matrix.f(), .0001);
+            }
         }
     }
 

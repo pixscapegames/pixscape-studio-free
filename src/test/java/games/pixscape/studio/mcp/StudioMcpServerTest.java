@@ -91,7 +91,7 @@ public class StudioMcpServerTest {
                 try (var client = McpClient.sync(transport).build()) {
                     client.initialize();
                     var tools = client.listTools().tools();
-                    assertEquals(root.equals(valid) ? 33 : 27, tools.size());
+                    assertEquals(root.equals(valid) ? 35 : 29, tools.size());
                     if (!root.equals(valid)) {
                         continue;
                     }
@@ -235,17 +235,34 @@ public class StudioMcpServerTest {
                     }
                     if (!java.util.Set.of("align_entities", "apply_batch", "move_entity", "create_sprite", "create_entity_from_asset", "undo", "set_properties",
                             "select_entities", "duplicate_entities", "duplicate_entity", "move_to_layer", "delete_entity", "transform_entities",
-                            "create_layer", "set_active_layer", "set_layer_properties", "reorder_layer", "delete_layer").contains(tool.name())) {
+                            "create_layer", "set_active_layer", "set_layer_properties", "reorder_layer", "delete_layer", "set_viewport").contains(tool.name())) {
                         assertEquals(Boolean.TRUE, tool.annotations().readOnlyHint());
                     }
                 }
                 assertEquals(java.util.List.of("align_entities", "apply_batch", "capture_viewport", "create_entity_from_asset", "create_layer", "create_sprite", "delete_entity", "delete_layer",
                                 "duplicate_entities", "duplicate_entity",
                                 "get_editable_properties",
-                                "get_entity", "get_scene", "get_selection", "list_assets", "list_entities",
+                                "get_entity", "get_scene", "get_selection", "get_viewport", "list_assets", "list_entities",
                                 "list_layers", "list_placeable_assets", "move_entity", "move_to_layer", "reorder_layer", "select_entities", "set_active_layer",
-                                "set_layer_properties", "set_properties", "transform_entities", "undo"),
+                                "set_layer_properties", "set_properties", "set_viewport", "transform_entities", "undo"),
                         client.listTools().tools().stream().map(Tool::name).sorted().toList());
+                var write = client.listTools().tools().stream().filter(t -> t.name().equals("set_viewport"))
+                        .findFirst().orElseThrow();
+                assertEquals(Boolean.FALSE, write.annotations().readOnlyHint());
+                Map<String, Object> position = Map.of("sceneRef", "s", "expectedView", "v", "x", -2, "y", 1);
+                for (String key : position.keySet()) {
+                    var partial = new java.util.HashMap<>(position);
+                    partial.remove(key);
+                    var invalid = client.callTool(new CallToolRequest(write.name(), partial, null));
+                    assertTrue(invalid.isError());
+                    assertNotEquals(Map.of("code", "NO_ACTIVE_SCENE"), invalid.structuredContent());
+                }
+                for (double zoom : new double[]{.1, 20}) {
+                    var valid = new java.util.HashMap<>(position);
+                    valid.put("zoom", zoom);
+                    var refused = client.callTool(new CallToolRequest(write.name(), valid, null));
+                    assertEquals(Map.of("code", "NO_ACTIVE_SCENE"), refused.structuredContent());
+                }
                 var result = client.callTool(new CallToolRequest("get_scene", Map.of(), null));
                 assertTrue(result.isError());
                 assertEquals(Map.of("code", "NO_ACTIVE_SCENE"), result.structuredContent());

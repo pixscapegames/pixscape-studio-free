@@ -118,8 +118,7 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
     private final Stage gridStage;
     private final games.pixscape.studio.ui.widget.ActorSpatialRectangleCanvasEditor actorShadowRectangleEditor;
     private final OrthographicCamera camera;
-    private static final float MIN_CAMERA_ZOOM = 0.1f;
-    private static final float MAX_CAMERA_ZOOM = 20f;
+    final CanvasView view;
     private final OrthographicCamera box2dCamera;
     // Render state
     private DynamicEntityRenderState dynamicEntityState;
@@ -240,6 +239,8 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
         camera = new OrthographicCamera();
         box2dCamera = new OrthographicCamera();
         gridStage = new Stage(new ScreenViewport(camera), app.getUiStage().getBatch());
+        view = new CanvasView(gridStage.getViewport(), app::currentCanvasCenter,
+                pose -> applyView(pose.x(), pose.y(), pose.zoom()));
         worldDrawCtx = new StudioDrawContext(
                 (SpriteBatch) app.getUiStage().getBatch(),
                 drawer,
@@ -412,6 +413,7 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
      * Suspends the active Scene without clearing, serializing, or disposing it.
      */
     public SceneEditorContext detach() {
+        view.invalidate();
         SceneEditorContext detached = sceneEditorContext;
         if (detached == null) return null;
         if (detached.isActive()) {
@@ -506,13 +508,9 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
 
     private void restoreView(SceneEditorContext context) {
         if (context.hasViewState()) {
-            camera.position.set(context.cameraX(), context.cameraY(), camera.position.z);
-            camera.zoom = context.cameraZoom();
-            camera.update();
-        }
-        if (app.getBottomBar() != null) {
-            app.getBottomBar().setPan(camera.position.x, camera.position.y);
-            app.getBottomBar().setZoom(camera.zoom);
+            applyView(context.cameraX(), context.cameraY(), context.cameraZoom());
+        } else {
+            syncView();
         }
     }
 
@@ -1714,11 +1712,7 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
                             previousPanWorld,
                             currentPanWorld);
                     previousPanScreen.set(currentPanScreen);
-                    box2DcameraUpdate();
-                    app.getBottomBar().setPan(
-                            camera.position.x,
-                            camera.position.y
-                    );
+                    syncView();
                     return;
                 }
 
@@ -1809,9 +1803,7 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
                         amountY,
                         tmpBeforeScroll,
                         tmpAfterScroll)) return false;
-                box2DcameraUpdate();
-
-                app.getBottomBar().setZoom(1 / camera.zoom);
+                syncView();
 
                 return true;
             }
@@ -1832,8 +1824,8 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
         beforeScroll.set(screenX, screenY);
         viewport.unproject(beforeScroll);
         float factor = amountY > 0f ? 1.1f : 0.9f;
-        camera.zoom = Math.max(MIN_CAMERA_ZOOM,
-                Math.min(MAX_CAMERA_ZOOM, camera.zoom * factor));
+        camera.zoom = Math.max(CanvasView.MIN_ZOOM,
+                Math.min(CanvasView.MAX_ZOOM, camera.zoom * factor));
         camera.update();
         afterScroll.set(screenX, screenY);
         viewport.unproject(afterScroll);
@@ -2327,16 +2319,29 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
      * Focuses the active canvas without changing any authored entity transform.
      */
     public void focusCameraAt(float worldX, float worldY) {
-        camera.position.set(worldX, worldY, 0);
+        applyView(worldX, worldY, camera.zoom);
+    }
+
+    private void applyView(float x, float y, float zoom) {
+        camera.position.set(x, y, 0);
+        camera.zoom = zoom;
         camera.update();
+        syncView();
+    }
+
+    private void syncView() {
+        view.cameraChanged();
         box2DcameraUpdate();
         if (sceneEditorContext != null && sceneEditorContext.isActive()) {
             captureView(sceneEditorContext);
         }
         if (app.getBottomBar() != null) {
-            app.getBottomBar().setPan(camera.position.x, camera.position.y);
-            app.getBottomBar().setZoom(camera.zoom);
+            app.getBottomBar().showView(camera);
         }
+    }
+
+    boolean isPanning() {
+        return panning;
     }
 
 
