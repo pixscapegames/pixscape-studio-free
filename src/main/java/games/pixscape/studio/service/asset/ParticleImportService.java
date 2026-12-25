@@ -159,12 +159,15 @@ public final class ParticleImportService {
         return bytes;
     }
 
-    private static void checkNames(Path project, Path target, String image) throws IOException {
+    private static void checkResolution(Path project, Path target, String image) {
         // Placement looks beside the effect first. Atlas collection tries the project root first.
         if (!Files.notExists(project.resolve(image), LinkOption.NOFOLLOW_LINKS)
                 || !Files.notExists(target.resolveSibling(image), LinkOption.NOFOLLOW_LINKS)) {
             throw new Rejected("INVALID_IMAGE");
         }
+    }
+
+    private static void checkVacant(Path target) throws IOException {
         try (var entries = Files.newDirectoryStream(target.getParent())) {
             for (var entry : entries) {
                 if (entry.getFileName().toString().equalsIgnoreCase(target.getFileName().toString())) {
@@ -208,7 +211,8 @@ public final class ParticleImportService {
                 throw new Rejected("INVALID_IMAGE");
             }
         }
-        checkNames(project, target, texture);
+        checkResolution(project, target, texture);
+        checkVacant(target);
         var image = decode(png, texture, source).image();
         require(emitter.size / image.width() > 0);
         byte[] bytes = encode(name, texture, emitter);
@@ -238,6 +242,11 @@ public final class ParticleImportService {
             void checkSource() throws IOException {
                 super.checkSource();
                 input.checkProject(approval.project);
+                checkDependency();
+                checkVacant(target);
+            }
+
+            private void checkDependency() throws IOException {
                 Path png = approval.project.resolve(approval.image.name());
                 if (!approval.effectsKey.equals(directoryKey(target.getParent()))
                         || !approval.imagesKey.equals(directoryKey(png.getParent()))
@@ -245,12 +254,13 @@ public final class ParticleImportService {
                         || !matches(png, approval.image.hash())) {
                     throw new Rejected("STALE_IMPORT");
                 }
-                checkNames(approval.project, target, approval.image.file());
+                checkResolution(approval.project, target, approval.image.file());
             }
 
             @Override
             boolean owned() throws IOException {
-                return super.owned() && matches(target, approval.effectHash);
+                checkDependency();
+                return super.owned();
             }
         };
         return ImageImportService.stageFile(staged, candidate.bytes);

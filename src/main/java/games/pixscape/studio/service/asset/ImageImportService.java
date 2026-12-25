@@ -11,6 +11,7 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -140,8 +141,8 @@ public final class ImageImportService {
 
     static Staged stageFile(Staged staged, byte[] bytes) throws IOException {
         try {
-            Files.write(staged.payload, bytes, StandardOpenOption.CREATE_NEW);
-            Files.write(staged.json, staged.replacement, StandardOpenOption.CREATE_NEW);
+            staged.prepareFile(staged.payload, bytes, staged.payloadHash);
+            staged.prepareFile(staged.json, staged.replacement, digest(staged.replacement));
             return staged;
         } catch (IOException | RuntimeException failure) {
             staged.close();
@@ -163,6 +164,23 @@ public final class ImageImportService {
         private final byte[] disk, replacement;
         private final AtomicBoolean claimed = new AtomicBoolean();
         private final Object folderKey;
+        private final ArrayList<Prepared> prepared = new ArrayList<>();
+
+        private record Prepared(Path path, Object key, String hash) {
+            void verify() throws IOException {
+                if (!key.equals(identity(attributes(path))) || !matches(path, hash)) {
+                    throw new IOException("Import file ownership changed");
+                }
+            }
+        }
+
+        final void prepareFile(Path path, byte[] bytes, String hash) throws IOException {
+            try (var stream = Files.newOutputStream(path, StandardOpenOption.CREATE_NEW)) {
+                Object key = identity(attributes(path));
+                stream.write(bytes);
+                prepared.add(new Prepared(path, key, hash));
+            }
+        }
 
         Staged(Snapshot snapshot, Object projectKey, String payloadHash, Path target, AssetMetaDatabase candidate,
                AssetMeta meta, byte[] disk, byte[] replacement) throws IOException {
@@ -192,8 +210,11 @@ public final class ImageImportService {
         private void cleanup() {
             try {
                 checkFolder();
-                Files.deleteIfExists(json);
-                cleanupSource();
+                // A private filename alone does not prove that the file still belongs to this attempt.
+                for (var entry : prepared) {
+                    entry.verify();
+                    Files.delete(entry.path);
+                }
                 Files.delete(folder);
             } catch (IOException | RuntimeException uncertain) {
                 throw new Rejected("OUTCOME_UNKNOWN");
@@ -235,16 +256,15 @@ public final class ImageImportService {
 
         private void commit(AssetMetaDatabase live) throws IOException {
             int count = live.size();
-            boolean moved = false;
+            Prepared backup = null;
             boolean linkedCatalog = false;
             try {
                 acquire();
                 if (disk != null) {
+                    var expected = new Prepared(previous, identity(attributes(file)), digest(disk));
                     Files.move(file, previous);
-                    moved = true;
-                    if (!Arrays.equals(disk, catalog(previous))) {
-                        throw new Rejected("CATALOG_CHANGED");
-                    }
+                    backup = expected;
+                    backup.verify();
                 }
                 Files.createLink(file, json);
                 linkedCatalog = true;
@@ -265,9 +285,10 @@ public final class ImageImportService {
                         if (linkedCatalog) {
                             removeOwned(file, json, digest(replacement));
                         }
-                        if (moved) {
+                        if (backup != null) {
+                            backup.verify();
                             Files.createLink(file, previous);
-                            Files.delete(previous);
+                            removeOwned(previous, file, backup.hash);
                         }
                     } finally {
                         release();
@@ -281,17 +302,15 @@ public final class ImageImportService {
                 }
                 throw failure;
             }
-            if (moved) {
+            if (backup != null) {
                 try {
+                    checkFolder();
+                    backup.verify();
                     Files.delete(previous);
                 } catch (IOException | RuntimeException failure) {
                     throw new Rejected("OUTCOME_UNKNOWN");
                 }
             }
-        }
-
-        void cleanupSource() throws IOException {
-            Files.deleteIfExists(payload);
         }
 
         void checkSource() throws IOException {
@@ -306,7 +325,7 @@ public final class ImageImportService {
         }
 
         boolean owned() throws IOException {
-            return Files.isSameFile(target, payload);
+            return Files.isSameFile(target, payload) && matches(target, payloadHash);
         }
 
         void release() throws IOException {

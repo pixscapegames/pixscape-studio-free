@@ -227,4 +227,19 @@ public class AnimationImportServiceTest {
         Files.createFile(project.resolve("orig/images/Hero__a2_0000.png"));
         assertThrows(Rejected.class, () -> preview(new Spec("Hero", GRID, null, 12, null, null)));
     }
+
+    @Test
+    public void changedPreparedFrameSurvivesAbandonment() throws Exception {
+        var approval = preview(spec(null));
+        try (var stage = AnimationImportService.stage(input, snapshot(), approval)) {
+            Path frame;
+            try (var entries = Files.list(stage.folder)) {
+                frame = entries.filter(path -> path.toString().endsWith(".png")).findFirst().orElseThrow();
+            }
+            Files.writeString(frame, "external");
+            assertEquals("OUTCOME_UNKNOWN", assertThrows(Rejected.class, stage::close).getMessage());
+            assertEquals("external", Files.readString(frame));
+            assertFalse(Files.exists(stage.target));
+        }
+    }
 }

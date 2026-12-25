@@ -2,7 +2,9 @@ package games.pixscape.studio.mcp;
 
 import games.pixscape.studio.automation.StudioAutomation;
 import games.pixscape.studio.document.EditorDocumentManager;
+import games.pixscape.studio.service.asset.AnimationImportService;
 import io.modelcontextprotocol.client.McpClient;
+import io.modelcontextprotocol.json.schema.jackson3.JacksonJsonSchemaValidatorSupplier;
 import io.modelcontextprotocol.client.transport.HttpClientStreamableHttpTransport;
 import io.modelcontextprotocol.spec.McpError;
 import io.modelcontextprotocol.spec.McpSchema.CallToolRequest;
@@ -16,8 +18,11 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.IntStream;
 
 import static org.junit.Assert.*;
 
@@ -33,6 +38,45 @@ public class StudioMcpServerTest {
 
     @Rule
     public final org.junit.rules.TemporaryFolder directory = new org.junit.rules.TemporaryFolder();
+
+    @Test
+    public void longAnimationsKeepTheirFullCountWithinBothResponseSchemas() throws Exception {
+        var clip = new AnimationImportService.Clip("default", 0, 255, false, null, null);
+        var spec = new AnimationImportService.Spec("Long", null, null, 12, "default", List.of(clip));
+        var sizes = IntStream.rangeClosed(1, 256).mapToObj(i -> new AnimationImportService.Size(i, 2)).toList();
+        var approval = new AnimationImportService.Approval(null, null, null, "", "", spec, List.of(), sizes);
+        var summary = StudioTools.summary(approval);
+        assertEquals(256, summary.get("frameCount"));
+        assertEquals(257, summary.get("estimatedFileWrites"));
+        var frames = (List<?>) summary.get("frames");
+        assertEquals(100, frames.size());
+        assertEquals(Map.of("width", 1, "height", 2), frames.getFirst());
+        assertEquals(Map.of("width", 100, "height", 2), frames.getLast());
+        var validator = new JacksonJsonSchemaValidatorSupplier().get();
+        try (var server = StudioMcpServer.start(true, token, 0, Runnable::run,
+                () -> new StudioAutomation(new EditorDocumentManager(), context -> true,
+                        () -> null, () -> false, null), messages::add, directory.newFolder().getAbsolutePath())) {
+            var transport = HttpClientStreamableHttpTransport.builder("http://127.0.0.1:" + server.port())
+                    .endpoint("/mcp").addHttpRequestCustomizer((builder, method, uri, body, context) ->
+                            builder.header("Authorization", "Bearer " + token)).build();
+            try (var client = McpClient.sync(transport).build()) {
+                client.initialize();
+                var tools = client.listTools().tools();
+                for (String name : List.of("preview_animation_asset", "create_animation_asset")) {
+                    var tool = tools.stream().filter(t -> t.name().equals(name)).findFirst().orElseThrow();
+                    var result = new HashMap<>(summary);
+                    if (name.startsWith("preview")) {
+                        result.put("creationToken", "preview");
+                    } else {
+                        result.put("created", true);
+                        result.put("assetRef", "animation");
+                    }
+                    var validation = validator.validate(tool.outputSchema(), result);
+                    assertTrue(validation.errorMessage(), validation.valid());
+                }
+            }
+        }
+    }
 
     @Test
     public void imageImportsAreOptInAndDoNotRelaxTheRequestSchema() throws Exception {

@@ -273,4 +273,17 @@ public class ParticleImportServiceTest {
         assertThrows(Rejected.class, this::preview);
         assertFalse(Files.exists(target));
     }
+
+    @Test
+    public void dependencyIsRecheckedAfterAcquiringTheEffect() throws Exception {
+        try (var stage = ParticleImportService.stage(input, snapshot(), preview())) {
+            stage.acquire();
+            assertTrue(stage.owned());
+            changeTexture();
+            assertThrows(Rejected.class, stage::owned);
+            stage.release();
+            assertFalse(Files.exists(target));
+        }
+        clean();
+    }
 }

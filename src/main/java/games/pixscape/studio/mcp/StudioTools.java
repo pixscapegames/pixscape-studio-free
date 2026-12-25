@@ -33,6 +33,7 @@ import java.util.function.BiFunction;
 import java.util.function.Supplier;
 
 final class StudioTools {
+    private static final int DEFAULT_ARRAY_LIMIT = 100;
     private static final Map<String, Object> STRING = Map.of("type", "string");
     private static final Map<String, Object> REF = Map.of("type", "string", "minLength", 1, "maxLength", 64);
     private static final Map<String, Object> INTEGER = Map.of("type", "integer", "minimum", 0, "maximum", Long.MAX_VALUE);
@@ -712,7 +713,7 @@ final class StudioTools {
                 (String) args.get("currentClip"), clips);
     }
 
-    private static Map<String, Object> summary(AnimationImportService.Approval approval) {
+    static Map<String, Object> summary(AnimationImportService.Approval approval) {
         Spec spec = approval.spec();
         var clips = spec.clips().stream().map(c -> {
             var row = new LinkedHashMap<String, Object>(Map.of("name", c.name(), "start", c.start(),
@@ -724,8 +725,10 @@ final class StudioTools {
             return row;
         }).toList();
         int count = approval.frames().size();
-        return Map.of("name", spec.name(), "assetType", "ANIMATION", "frameCount", count, "frames",
-                approval.frames().stream().map(f -> Map.of("width", f.width(), "height", f.height())).toList(),
+        // Both response schemas bound the dimension list. Only the ordered preview is capped.
+        var frames = approval.frames().stream().limit(DEFAULT_ARRAY_LIMIT)
+                .map(f -> Map.of("width", f.width(), "height", f.height())).toList();
+        return Map.of("name", spec.name(), "assetType", "ANIMATION", "frameCount", count, "frames", frames,
                 "fps", spec.fps(), "currentClip", spec.currentClip(), "clips", clips, "estimatedFileWrites", count + 1);
     }
 
@@ -908,7 +911,7 @@ final class StudioTools {
     }
 
     private static Map<String, Object> array(Map<String, Object> items) {
-        return Map.of("type", "array", "items", items, "maxItems", 100);
+        return Map.of("type", "array", "items", items, "maxItems", DEFAULT_ARRAY_LIMIT);
     }
 
     private static Map<String, Object> nullable(Map<String, Object> type) {

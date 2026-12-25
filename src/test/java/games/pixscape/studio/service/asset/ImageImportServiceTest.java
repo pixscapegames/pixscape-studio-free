@@ -224,4 +224,69 @@ public class ImageImportServiceTest {
         assertEquals(1, database.size());
         noStage();
     }
+
+    @Test
+    public void preparedExternalImageIsACopyButChangedPublicationCannotReportSuccess() throws Exception {
+        byte[] approved = Files.readAllBytes(png);
+        try (var stage = prepare()) {
+            Files.writeString(png, "external change");
+            stage.acquire();
+            assertArrayEquals(approved, Files.readAllBytes(stage.target));
+            assertTrue(stage.owned());
+            Files.writeString(stage.target, "changed through hard link");
+            assertFalse(stage.owned());
+            assertThrows(IOException.class, stage::release);
+            assertEquals("changed through hard link", Files.readString(stage.target));
+            assertEquals("OUTCOME_UNKNOWN", assertThrows(Rejected.class, stage::close).getMessage());
+        }
+    }
+
+    @Test
+    public void cleanupPreservesAReplacedCatalogCandidate() throws Exception {
+        try (var stage = prepare()) {
+            Files.delete(stage.json);
+            Files.writeString(stage.json, "external");
+            assertEquals("OUTCOME_UNKNOWN", assertThrows(Rejected.class, stage::close).getMessage());
+            assertEquals("external", Files.readString(stage.json));
+            assertFalse(Files.exists(catalog));
+        }
+    }
+
+    @Test
+    public void changedBackupIsNeitherInstalledOnRollbackNorDiscardedOnSuccess() throws Exception {
+        var original = database.registerIfAbsent(AssetType.IMAGE, "images/first", null, AssetMeta.AssetScope.USER);
+        for (boolean commit : new boolean[]{false, true}) {
+            byte[] disk = database.storageBytes();
+            Files.write(catalog, disk);
+            String live = database.toSnapshotJson();
+            var candidate = AssetMetaDatabase.fromSnapshotJson(live);
+            var meta = candidate.registerIfAbsent(AssetType.IMAGE, "images/rock", "orig/images/rock.png",
+                    AssetMeta.AssetScope.USER);
+            byte[] image = Files.readAllBytes(png);
+            Path target = images.resolve("rock.png");
+            var stage = new ImageImportService.Staged(new ImageImportService.Snapshot(project, live),
+                    ImageImportSource.directoryKey(project), ImageImportSource.digest(image), target, candidate,
+                    meta, disk, candidate.storageBytes()) {
+                @Override
+                boolean owned() throws IOException {
+                    Files.writeString(folder.resolve("previous"), "external");
+                    return commit && super.owned();
+                }
+            };
+            try (stage) {
+                ImageImportService.stageFile(stage, image);
+                assertEquals("OUTCOME_UNKNOWN",
+                        assertThrows(Rejected.class, () -> stage.publish(database, project)).getMessage());
+                assertEquals("external", Files.readString(stage.folder.resolve("previous")));
+                assertEquals(commit, Files.exists(catalog));
+                assertEquals(commit, Files.exists(target));
+                assertSame(original, database.findById(original.id()));
+                assertEquals(commit ? 2 : 1, database.size());
+                assertTrue(database.nextId() > meta.id());
+                if (commit) {
+                    assertArrayEquals(database.storageBytes(), Files.readAllBytes(catalog));
+                }
+            }
+        }
+    }
 }

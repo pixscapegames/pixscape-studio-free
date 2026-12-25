@@ -16,7 +16,6 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -224,7 +223,7 @@ public final class AnimationImportService {
         var staged = new Frames(input, snapshot, approval, db, asset, disk, replacement);
         try {
             staged.prepare();
-            Files.write(staged.json, replacement, StandardOpenOption.CREATE_NEW);
+            staged.prepareFile(staged.json, replacement, digest(replacement));
             return staged;
         } catch (IOException | RuntimeException failure) {
             staged.close();
@@ -303,10 +302,8 @@ public final class AnimationImportService {
             String file = StudioAnimationAssets.frameFileName(target.getFileName().toString(), index);
             Path prepared = folder.resolve(file);
             Frame frame = new Frame(prepared, target.resolve(file), digest(bytes));
-            try (var out = Files.newOutputStream(prepared, StandardOpenOption.CREATE_NEW)) {
-                manifest.add(frame);
-                out.write(bytes);
-            }
+            manifest.add(frame);
+            prepareFile(prepared, bytes, frame.hash);
             var image = decode(prepared, file, approval.spec.name).image();
             require(approval.frames.get(index).equals(new Size(image.width(), image.height()))
                     && image.hash().equals(frame.hash));
@@ -382,13 +379,6 @@ public final class AnimationImportService {
             Files.delete(target);
             if (!Files.notExists(target, LinkOption.NOFOLLOW_LINKS)) {
                 throw new IOException("Directory rollback not verified");
-            }
-        }
-
-        @Override
-        void cleanupSource() throws IOException {
-            for (Frame frame : manifest) {
-                Files.delete(frame.prepared);
             }
         }
     }
