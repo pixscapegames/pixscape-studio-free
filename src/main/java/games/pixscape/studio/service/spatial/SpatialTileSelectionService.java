@@ -278,6 +278,17 @@ public final class SpatialTileSelectionService {
      * filled occupied-cell rectangle. Peripheral empty cells are intentionally ignored.
      */
     public NormalizedSelection normalize(TiledLayerData map) {
+        return normalize(map, getMinGx(), getMinGy(), getMaxGx(), getMaxGy(),
+                hasSelection(), pointerCellValid, normalized);
+    }
+
+    /** Inclusive search window, no selection service or subscriptions required. */
+    public static NormalizedSelection normalize(TiledLayerData map, int left, int bottom, int right, int top) {
+        return normalize(map, left, bottom, right, top, true, true, new NormalizedSelection());
+    }
+
+    private static NormalizedSelection normalize(TiledLayerData map, int left, int bottom, int right, int top,
+                                                  boolean selected, boolean valid, NormalizedSelection normalized) {
         normalized.minGx = 0;
         normalized.maxGxExclusive = 0;
         normalized.minGy = 0;
@@ -285,16 +296,16 @@ public final class SpatialTileSelectionService {
         normalized.occupiedCellCount = 0;
         normalized.status = NormalizationStatus.EMPTY;
 
-        if (!hasSelection()) return normalized;
-        if (!pointerCellValid || map == null || map.mapWidth <= 0 || map.mapHeight <= 0) {
+        if (!selected) return normalized;
+        if (!valid || map == null || map.mapWidth <= 0 || map.mapHeight <= 0) {
             normalized.status = NormalizationStatus.OUTSIDE_MAP;
             return normalized;
         }
 
-        int scanMinGx = Math.max(0, getMinGx());
-        int scanMaxGx = Math.min(map.mapWidth - 1, getMaxGx());
-        int scanMinGy = Math.max(0, getMinGy());
-        int scanMaxGy = Math.min(map.mapHeight - 1, getMaxGy());
+        int scanMinGx = Math.max(0, left);
+        int scanMaxGx = Math.min(map.mapWidth - 1, right);
+        int scanMinGy = Math.max(0, bottom);
+        int scanMaxGy = Math.min(map.mapHeight - 1, top);
         if (scanMinGx > scanMaxGx || scanMinGy > scanMaxGy) {
             normalized.status = NormalizationStatus.OUTSIDE_MAP;
             return normalized;

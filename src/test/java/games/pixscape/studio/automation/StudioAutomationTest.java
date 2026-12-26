@@ -1057,6 +1057,376 @@ public class StudioAutomationTest {
         assertTrue(t.spatialEnabled);
     }
 
+    private record Walls(int layer, String ref, SpatialBlocksComponent blocks, TiledLayerComponent tiles) {}
+
+    private Walls walls() {
+        int layer = tileLayer("Floor", tiledMap("A", TiledProjection.ISO));
+        var world = context.world();
+        var tiles = world.getMapper(TiledLayerComponent.class).get(layer);
+        tiles.spatialEnabled = tiles.data.spatialEnabled = true;
+        tiles.defaultTileHeight = tiles.data.defaultTileHeight = 12f;
+        var blocks = world.getMapper(SpatialBlocksComponent.class).create(layer);
+        for (int x = 1; x <= 2; x++) {
+            tiles.data.setTile(x, 3, 5);
+            var wall = new SpatialBlockData();
+            wall.id = blocks.allocateNextSpatialBlockId();
+            wall.structureId = 1;
+            wall.x = x;
+            wall.y = 3.4f;
+            wall.width = 1f;
+            wall.depth = .2f;
+            wall.height = 8f;
+            wall.addLinkedTileRef(x, 3, 5);
+            blocks.blocks.add(wall);
+        }
+        blocks.links.add(new games.pixscape.runtime.spatial.SpatialBlockLink(1, 2, 2, 1));
+        world.process();
+        return new Walls(layer, reference("Floor"), blocks, tiles);
+    }
+
+    private String wallRef(Walls walls) {
+        return (String) first(tiled(walls.ref, "volumes", null, null, 0, 100), "volumes").get("volumeRef");
+    }
+
+    private Map<String, Object> update(Walls walls, String volume, Map<String, ?> patch, Map<String, Object> approval) {
+        return studio.editSpatialVolume(edit.sceneRef(), walls.ref, context.historyManager().getMutationRevision(),
+                "update", volume, patch, approval == null, approval == null ? null : (String) approval.get("previewRef"),
+                approval == null ? null : List.of(walls.ref),
+                approval == null ? null : (List<?>) approval.get("affectedVolumeRefs"));
+    }
+
+    @Test
+    public void oneVolumeApprovalPropagatesHeightAndKeepsRenderFlagsLocal() {
+        var w = walls();
+        var h = context.historyManager();
+        var patch = Map.of("height", 18, "actorOccluder", false);
+        var ref = wallRef(w);
+        long binding = h.historyIds().historyIdOfEntity(w.layer);
+        for (int i = 0; i < 100; i++) {
+            var pre = update(w, ref, patch, null);
+            assertEquals(2, ((List<?>) pre.get("affectedVolumeRefs")).size());
+            assertEquals(List.of(w.ref), pre.get("affectedRefs"));
+            assertEquals(18f, pre.get("defaultHeightAfter"));
+            assertEquals(12f, pre.get("defaultHeightBefore"));
+            assertEquals(0, h.getCursor());
+            assertEquals(binding, h.historyIds().historyIdOfEntity(w.layer));
+            assertEquals(3, w.blocks.peekNextSpatialBlockId());
+        }
+        var pending = update(w, ref, patch, null);
+        assertEquals(ref, wallRef(w));
+        var result = update(w, ref, patch, pending);
+        assertEquals(1, h.getCursor());
+        assertEquals(1, h.getMutationRevision());
+        assertEquals(18, w.tiles.data.defaultTileHeight, 0);
+        assertFalse(w.blocks.blocks.first().actorOccluder);
+        assertTrue(w.blocks.blocks.peek().actorOccluder);
+        assertEquals(18f, w.blocks.blocks.first().height, 0);
+        assertEquals(18f, w.blocks.blocks.peek().height, 0);
+        context.world().process();
+        studio.undo(edit.sceneRef(), 1, (String) result.get("undoToken"));
+        context.world().process();
+        assertEquals(8f, w.blocks.blocks.first().height, 0);
+        assertEquals(8f, w.blocks.blocks.peek().height, 0);
+        assertEquals(12f, w.tiles.defaultTileHeight, 0);
+        assertEquals(12f, w.tiles.data.defaultTileHeight, 0);
+        assertEquals(false, update(w, wallRef(w), Map.of("name", "  "), null).get("wouldChange"));
+        assertTrue(h.canRedo());
+        h.redo();
+        assertEquals(18f, w.blocks.blocks.peek().height, 0);
+    }
+
+    @Test
+    public void volumeGeometryAndRenderChangesSurviveNativeHistoryCycles() {
+        var w = walls();
+        var h = context.historyManager();
+        var patch = Map.of("depth", .3f, "height", 18, "actorOccluder", false);
+        var ref = wallRef(w);
+        update(w, ref, patch, update(w, ref, patch, null));
+        for (int i = 0; i < 100; i++) {
+            context.world().process();
+            assertEquals(.3f, w.blocks.blocks.first().depth, .00001f);
+            assertEquals(18f, w.blocks.blocks.peek().height, 0);
+            assertFalse(w.blocks.blocks.first().actorOccluder);
+            h.undo();
+            context.world().process();
+            assertEquals(.2f, w.blocks.blocks.first().depth, .00001f);
+            assertEquals(8f, w.blocks.blocks.peek().height, 0);
+            assertTrue(w.blocks.blocks.first().actorOccluder);
+            h.redo();
+        }
+        assertEquals(201, h.getMutationRevision());
+    }
+
+    @Test
+    public void volumeConsentCoversBothListsTheCompleteSnapshotAndManualUndo() {
+        var w = walls();
+        var ref = wallRef(w);
+        var patch = Map.of("name", "Gate");
+        var pre = update(w, ref, patch, null);
+        assertEquals(List.of(ref), pre.get("affectedVolumeRefs"));
+        for (var invalid : List.of(List.of(), List.of(ref, ref), List.of("other"))) {
+            var approval = new LinkedHashMap<>(update(w, ref, patch, null));
+            approval.put("affectedVolumeRefs", invalid);
+            assertEquals("IMPACT_MISMATCH", assertThrows(Failure.class,
+                    () -> update(w, ref, patch, approval)).getMessage());
+        }
+        var pending = update(w, ref, patch, null);
+        w.blocks.blocks.peek().name = "Manual";
+        assertThrows(Failure.class, () -> update(w, ref, patch, pending));
+        assertNull(w.blocks.blocks.first().name);
+        assertEquals("Manual", w.blocks.blocks.peek().name);
+        var newPreview = update(w, ref, patch, null);
+        var result = update(w, ref, patch, newPreview);
+        assertEquals("Gate", w.blocks.blocks.first().name);
+        assertEquals(12, w.tiles.defaultTileHeight, 0);
+        w.blocks.blocks.peek().name = "Manual 2";
+        assertEquals("UNDO_CONFLICT", assertThrows(Failure.class, () -> studio.undo(edit.sceneRef(), 1,
+                (String) result.get("undoToken"))).getMessage());
+        context.historyManager().undo();
+        assertEquals("Manual 2", w.blocks.blocks.peek().name);
+        assertEquals(1, context.historyManager().getCursor());
+    }
+
+    @Test
+    public void volumeEditsRequireFreshSpatialConsentAndValidValues() {
+        var w = walls();
+        var ref = wallRef(w);
+        var patch = Map.of("height", 18);
+        for (var invalid : List.<Map<String, ?>>of(Map.of(), Map.of("height", -1), Map.of("depth", 0),
+                Map.of("x", Float.NaN), Map.of("collision", true), Map.of("height", "3"))) {
+            assertThrows(Failure.class, () -> update(w, ref, invalid, null));
+        }
+        var first = update(w, ref, patch, null);
+        depth(w.ref, "disable", null, null, null);
+        assertThrows(Failure.class, () -> update(w, ref, patch, first));
+        var pending = depth(w.ref, "disable", null, null, null);
+        update(w, ref, patch, null);
+        assertThrows(Failure.class, () -> depth(w.ref, "disable", null, null, pending));
+        var next = update(w, ref, patch, null);
+        assertThrows(Failure.class, () -> update(w, ref, Map.of("height", 19), next));
+        assertThrows(Failure.class, () -> update(w, ref, patch, next));
+        w.tiles.data.spatialEnabled = w.tiles.spatialEnabled = false;
+        assertEquals("DEPTH_DISABLED", assertThrows(Failure.class,
+                () -> update(w, ref, patch, null)).getMessage());
+        assertEquals(0, context.historyManager().getMutationRevision());
+    }
+
+    private Map<String, Object> createWall(String layer, Map<String, Integer> rect, String axis,
+                                            Map<String, Object> preview) {
+        return studio.editSpatialVolume(edit.sceneRef(), layer, context.historyManager().getMutationRevision(),
+                "create", null, null, rect, axis, preview == null,
+                preview == null ? null : (String) preview.get("previewRef"),
+                preview == null ? null : List.of(layer),
+                preview == null ? null : (List<?>) preview.get("affectedVolumeRefs"));
+    }
+
+    private static Map<String, Integer> window(int x, int y, int width, int height) {
+        return Map.of("x", x, "y", y, "width", width, "height", height);
+    }
+
+    @Test
+    public void extensionUsesOccupiedCellsAndAllocatesOnlyOnFirstPublication() {
+        var w = walls();
+        w.blocks.blocks.pop();
+        w.blocks.links.clear();
+        var neighbor = w.blocks.blocks.first();
+        neighbor.width = 3;
+        for (int x = 2; x <= 5; x++) {
+            w.tiles.data.setTile(x, 3, 5);
+            if (x <= 3) {
+                neighbor.addLinkedTileRef(x, 3, 5);
+            }
+        }
+        var rect = window(3, 3, 3, 1);
+        var ref = wallRef(w);
+        var h = context.historyManager();
+        for (int i = 0; i < 100; i++) {
+            var pre = createWall(w.ref, rect, "horizontal", null);
+            assertEquals(3.4f, pre.get("alignment"));
+            assertEquals(.2f, pre.get("thickness"));
+            assertEquals(List.of(ref), pre.get("joinsVolumeRefs"));
+            assertFalse(pre.containsKey("createdVolumeRef"));
+            assertEquals(3, w.blocks.peekNextSpatialBlockId());
+            assertEquals(0, h.getCursor());
+        }
+        var pending = createWall(w.ref, rect, null, null);
+        w.tiles.data.setTile(5, 3, 6);
+        assertThrows(Failure.class, () -> createWall(w.ref, rect, null, pending));
+        w.tiles.data.setTile(5, 3, 5);
+        var result = createWall(w.ref, rect, null, createWall(w.ref, rect, null, null));
+        var fresh = (String) result.get("createdVolumeRef");
+        assertNotNull(fresh);
+        var row = first(tiled(w.ref, "volumes", null, fresh, 0, 100), "volumes");
+        assertEquals(3, row.get("anchorCount"));
+        assertEquals(8f, row.get("height"));
+        assertEquals(3.4f, row.get("y"));
+        assertEquals(.2f, row.get("depth"));
+        for (int i = 0; i < 100; i++) {
+            context.world().process();
+            assertEquals(3, w.blocks.blocks.peek().id);
+            for (int j = 0; j < 3; j++) {
+                var cell = w.blocks.blocks.peek().linkedTileRefs.get(j);
+                assertEquals(3 + j, cell.gx);
+                assertEquals(3, cell.gy);
+                assertEquals(5, cell.tileAssetId);
+            }
+            h.undo();
+            context.world().process();
+            assertEquals(1, w.blocks.blocks.size);
+            assertEquals(4, w.blocks.peekNextSpatialBlockId());
+            h.redo();
+        }
+        assertEquals(201, h.getMutationRevision());
+        assertEquals(4, w.blocks.peekNextSpatialBlockId());
+        assertThrows(Failure.class, () -> tiled(w.ref, "volumes", null, fresh, 0, 100));
+        assertEquals(2, tiled(w.ref, "volumes", null, null, 0, 100).get("total"));
+    }
+
+    @Test
+    public void creationOnAnEmptyLayerTrimsMarginsAndRejectsAmbiguousOrExcessiveWindows() {
+        int layer = tileLayer("Floor", tiledMap("A", TiledProjection.ORTHO));
+        var world = context.world();
+        var t = world.getMapper(TiledLayerComponent.class).get(layer);
+        t.spatialEnabled = t.data.spatialEnabled = true;
+        var ref = reference("Floor");
+        var rect = window(14, 14, 5, 5);
+        for (var bad : List.of(rect, window(1, 1, 0, 1), window(1, 1, Integer.MAX_VALUE, 2),
+                window(-1, 0, 2, 1), window(0, 0, 512, 256))) {
+            assertThrows(Failure.class, () -> createWall(ref, bad, null, null));
+        }
+        t.data.setTile(15, 15, 1);
+        t.data.setTile(17, 15, 1);
+        assertThrows(Failure.class, () -> createWall(ref, rect, null, null));
+        t.data.setTile(16, 15, 1);
+        t.data.setTile(15, 16, 1);
+        assertThrows(Failure.class, () -> createWall(ref, rect, null, null));
+        for (int x = 15; x <= 17; x++) {
+            for (int y = 15; y <= 17; y++) {
+                if (x != 16 || y != 16) {
+                    t.data.setTile(x, y, 1);
+                }
+            }
+        }
+        assertThrows(Failure.class, () -> createWall(ref, rect, null, null));
+        t.data.setTile(16, 16, 1);
+        var pre = createWall(ref, rect, "vertical", null);
+        assertEquals(window(15, 15, 3, 3), pre.get("occupiedRect"));
+        assertEquals(List.of(), pre.get("affectedVolumeRefs"));
+        assertThrows(Failure.class, () -> createWall(ref, rect, "horizontal", pre));
+        var mapper = world.getMapper(SpatialBlocksComponent.class);
+        assertFalse(mapper.has(layer));
+        var p = createWall(ref, rect, null, null);
+        assertFalse(mapper.has(layer));
+        var change = createWall(ref, rect, null, p);
+        world.process();
+        assertEquals(9, mapper.get(layer).blocks.first().linkedTileRefs.size);
+        studio.undo(edit.sceneRef(), 1, (String) change.get("undoToken"));
+        world.process();
+        assertEquals(0, mapper.get(layer).blocks.size);
+        assertEquals(2, mapper.get(layer).peekNextSpatialBlockId());
+    }
+
+    private Map<String, Object> deleteWall(Walls w, String target, Map<String, Object> preview) {
+        return studio.editSpatialVolume(edit.sceneRef(), w.ref, context.historyManager().getMutationRevision(),
+                "delete", target, null, preview == null, preview == null ? null : (String) preview.get("previewRef"),
+                preview == null ? null : List.of(w.ref),
+                preview == null ? null : (List<?>) preview.get("affectedVolumeRefs"));
+    }
+
+    @Test
+    public void middleRemovalSplitsBothLinksAndRestoresEveryAnchorAndFace() {
+        var w = walls();
+        var world = context.world();
+        var owner = w.blocks;
+        var last = owner.blocks.peek().copy();
+        last.id = owner.allocateNextSpatialBlockId();
+        last.x = 3;
+        last.linkedTileRefs.first().gx = 3;
+        w.tiles.data.setTile(3, 3, 5);
+        owner.blocks.add(last);
+        owner.links.add(new games.pixscape.runtime.spatial.SpatialBlockLink(2, 3, 2, 1));
+        var rows = (List<?>) tiled(w.ref, "volumes", null, null, 0, 100).get("volumes");
+        var middle = (String) ((Map<?, ?>) rows.get(1)).get("volumeRef");
+        var h = context.historyManager();
+        var pre = deleteWall(w, middle, null);
+        assertEquals(2, ((List<?>) pre.get("removedLinks")).size());
+        assertEquals(2, ((List<?>) pre.get("components")).size());
+        assertEquals(3, ((List<?>) pre.get("affectedVolumeRefs")).size());
+        assertEquals(2, owner.links.size);
+        var result = deleteWall(w, middle, pre);
+        assertEquals(pre.get("effects"), result.get("effects"));
+        for (int i = 0; i < 100; i++) {
+            world.process();
+            assertEquals(2, owner.blocks.size);
+            assertNotEquals(owner.blocks.first().structureId, owner.blocks.peek().structureId);
+            assertEquals(0, owner.links.size);
+            if (i == 0) {
+                studio.undo(edit.sceneRef(), 1, (String) result.get("undoToken"));
+            } else {
+                h.undo();
+            }
+            world.process();
+            assertEquals(3, owner.blocks.size);
+            assertEquals(2, owner.links.size);
+            for (int j = 0; j < 3; j++) {
+                var wall = owner.blocks.get(j);
+                assertEquals(1, wall.structureId);
+                assertEquals(j + 1, wall.linkedTileRefs.first().gx);
+                assertEquals(5, w.tiles.data.getTile(j + 1, 3));
+                if (j < 2) {
+                    var edge = owner.links.get(j);
+                    assertEquals(j + 1, edge.firstBlockId);
+                    assertEquals(j + 2, edge.secondBlockId);
+                    assertEquals(2, edge.firstFace);
+                    assertEquals(1, edge.secondFace);
+                }
+            }
+            h.redo();
+        }
+        assertEquals(201, h.getMutationRevision());
+    }
+
+    @Test
+    public void linkedCollisionOrSelectedTargetBlocksDeletionWithoutTouchingHistory() {
+        var w = walls();
+        var ref = wallRef(w);
+        var selection = context.spatialBlockSelectionService();
+        selection.selectBlock(w.layer, 1);
+        assertThrows(Failure.class, () -> deleteWall(w, ref, null));
+        assertEquals(1, selection.getSelectedBlockId());
+        selection.clear();
+        var pending = deleteWall(w, ref, null);
+        var shapes = context.world().getMapper(games.pixscape.runtime.component.physics.PhysicsShapesComponent.class)
+                .create(w.layer);
+        var shape = new games.pixscape.runtime.physics.PhysicsShapeData();
+        shape.physicsShapeId = 1;
+        shape.spatialBlockId = 1;
+        shapes.shapes.add(shape);
+        assertEquals("LINKED_COLLISION", assertThrows(Failure.class, () -> deleteWall(w, ref, pending)).getMessage());
+        assertEquals("LINKED_COLLISION", assertThrows(Failure.class, () -> deleteWall(w, ref, null)).getMessage());
+        assertEquals(2, w.blocks.blocks.size);
+        assertEquals(1, w.blocks.links.size);
+        assertSame(shape, shapes.shapes.first());
+        assertEquals(0, context.historyManager().getMutationRevision());
+    }
+
+    @Test
+    public void deleteLastUnlinkedVolumeLeavesTilesIntact() {
+        var w = walls();
+        w.blocks.links.clear();
+        w.blocks.blocks.pop();
+        var ref = wallRef(w);
+        var pre = deleteWall(w, ref, null);
+        assertEquals(List.of(), pre.get("components"));
+        assertEquals(List.of(), pre.get("removedLinks"));
+        var result = deleteWall(w, ref, pre);
+        context.world().process();
+        assertEquals(0, tiled(w.ref, "volumes", null, null, 0, 100).get("total"));
+        assertEquals(5, w.tiles.data.getTile(1, 3));
+        studio.undo(edit.sceneRef(), 1, (String) result.get("undoToken"));
+        assertEquals(1, w.blocks.blocks.first().id);
+    }
+
     private int tileLayer(String name, int map) {
         var world = context.world();
         var ids = context.identityRegistry();

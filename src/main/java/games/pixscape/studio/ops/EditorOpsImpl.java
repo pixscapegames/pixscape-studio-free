@@ -12,7 +12,6 @@ import com.badlogic.gdx.utils.Array;
 import com.badlogic.gdx.utils.IntArray;
 import games.pixscape.runtime.component.*;
 import games.pixscape.runtime.component.physics.PhysicsShapesComponent;
-import games.pixscape.runtime.component.spatial.SpatialBlocksComponent;
 import games.pixscape.runtime.helper.RuntimeFs;
 import games.pixscape.runtime.particle.ParticleEffect;
 import games.pixscape.runtime.particle.ParticleEmitter;
@@ -21,7 +20,6 @@ import games.pixscape.runtime.physics.PhysicsShapeData;
 import games.pixscape.runtime.render.BlendMode;
 import games.pixscape.runtime.render.InternalTextures;
 import games.pixscape.runtime.service.*;
-import games.pixscape.runtime.spatial.SpatialBlockData;
 import games.pixscape.runtime.tiled.TiledProjection;
 import games.pixscape.studio.asset.AnimationAssetMeta;
 import games.pixscape.studio.asset.AssetDisplayInfo;
@@ -969,30 +967,16 @@ public class EditorOpsImpl implements EditorOps {
         int targetGy = target.targetGy();
         if (!tiled.data.isInside(targetGx, targetGy)) return;
 
-        int tileAssetId = tiled.data.getTile(targetGx, targetGy);
-        if (tileAssetId <= 0) return;
-
-        SpatialBlockData block = SpatialTileSelectionService.fromOccupiedRect(
-                tiled.data, targetGx, targetGy, targetGx, targetGy,
-                tiled.defaultTileAltitude, tiled.defaultTileHeight);
-        if (block == null) return;
-        SpatialBlocksComponent existing = world.getMapper(SpatialBlocksComponent.class)
-                .getSafe(layerEntityId, null);
-        SpatialWallThicknessInheritance.Result inherited =
-                SpatialWallThicknessInheritance.apply(block, existing);
-        if (!inherited.valid) return;
-        block = inherited.wall;
-
-        AddSpatialBlockCommand command = new AddSpatialBlockCommand(
-                world,
-                historyManager.historyIds(),
-                spatialBlockSelectionService,
-                layerEntityId,
-                block
-        );
-        if (!command.isNoop()) {
-            historyManager.execute(command);
+        var range = SpatialTileSelectionService.normalize(tiled.data, targetGx, targetGy, targetGx, targetGy);
+        AddSpatialBlockCommand command;
+        try {
+            var plan = SpatialVolumeService.prepareCreate(world, layerEntityId, range, null, null);
+            command = new AddSpatialBlockCommand(world, historyManager.historyIds(), spatialBlockSelectionService,
+                    layerEntityId, plan, null);
+        } catch (IllegalArgumentException invalid) {
+            return;
         }
+        historyManager.execute(command);
     }
 
     @Override

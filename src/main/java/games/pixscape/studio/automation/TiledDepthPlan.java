@@ -126,7 +126,7 @@ record TiledDepthPlan(String ref, String action, Float altitude, Float height, S
     }
 
     static State capture(SceneEditorContext context, TiledTarget target, IntFunction<String> entityRef,
-                         IntFunction<String> layerRef, int limit) {
+                         IntFunction<String> layerRef, int limit, boolean volumeEdit, int creationArea) {
         var world = context.world();
         var ids = context.historyManager().historyIds();
         var live = world.getAspectSubscriptionManager().get(Aspect.all(TiledLayerComponent.class)).getEntities();
@@ -168,6 +168,19 @@ record TiledDepthPlan(String ref, String action, Float altitude, Float height, S
         refs.remove(entityRef.apply(target.entity()));
         var geometry = new ArrayList<Object>();
         var budget = new Budget();
+        if (volumeEdit) {
+            var blocks = target.blocks();
+            int size = blocks == null ? 0 : blocks.blocks.size;
+            if (creationArea > 0) {
+                size++;
+                budget.charge(18L + 5L * creationArea);
+            }
+            if (size + refs.size() + 1 > limit) {
+                throw new Limit();
+            }
+            budget.charge((long) size * size);
+            captureVolumeInputs(target, context, geometry, budget);
+        }
         captureGeometry(target, geometry, budget);
         int id = target.entity();
         var shapes = world.getMapper(PhysicsShapesComponent.class).getSafe(id, null);
@@ -196,6 +209,57 @@ record TiledDepthPlan(String ref, String action, Float altitude, Float height, S
                 List.copyOf(refs), List.copyOf(layers), List.copyOf(geometry), linked, staticBody,
                 linked && context.sceneMeta() != null ? context.sceneMeta().pixelsPerMeter : 0f);
         return new State(Settings.of(target.tiles()), ids.historyIdOfEntity(id), dependencies);
+    }
+
+    private static void captureVolumeInputs(TiledTarget target, SceneEditorContext context,
+                                             List<Object> out, Budget budget) {
+        var tiles = target.tiles();
+        var meta = context.sceneMeta();
+        var scene = context.world().getRegistered(games.pixscape.runtime.loading.SceneMetaRuntime.class);
+        out.add(List.of(tiles.atlasTag, tiles.data.collisionEnabled, meta.lightingEnabled, meta.forwardLighting,
+                meta.physicsEnabled, meta.pixelsPerMeter, scene != null && scene.lightingEnabled));
+        var blocks = target.blocks();
+        if (blocks != null) {
+            out.add(blocks.nextSpatialBlockId);
+            for (var wall : blocks.blocks) {
+                if (wall.linkedTileRefs != null) {
+                    budget.charge(2L * wall.linkedTileRefs.size);
+                    for (var cell : wall.linkedTileRefs) {
+                        out.add(List.of(tiles.data.getTile(cell.gx, cell.gy),
+                                tiles.data.getTileTransformFlags(cell.gx, cell.gy)));
+                    }
+                }
+            }
+        }
+        for (var surface : tiles.lightingDescriptions) {
+            budget.charge(8);
+            out.add(surface.assetId);
+            var g = surface.geometry;
+            if (g != null) {
+                budget.charge((long) g.xyz.length + g.uv.length + g.normals.length + g.triangles.length);
+                out.add(List.of(g.receiveLight, g.shadowCaster, g.twoSided));
+                for (var array : List.of(g.xyz, g.uv, g.normals)) {
+                    out.add(array.length);
+                    for (float value : array) {
+                        out.add(value);
+                    }
+                }
+                out.add(g.triangles.length);
+                for (int value : g.triangles) {
+                    out.add(value);
+                }
+            }
+            var rounded = surface.rounded;
+            if (rounded != null) {
+                out.add(List.of(rounded.centerGX, rounded.centerGY, rounded.radiusCells));
+                if (rounded.profileXY != null) {
+                    budget.charge(rounded.profileXY.length);
+                    for (float value : rounded.profileXY) {
+                        out.add(value);
+                    }
+                }
+            }
+        }
     }
 
     private static void captureGeometry(TiledTarget target, List<Object> out, Budget budget) {

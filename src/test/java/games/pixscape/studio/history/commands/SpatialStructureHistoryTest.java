@@ -53,9 +53,14 @@ public class SpatialStructureHistoryTest {
 
         fixture.walls.blocks.add(wall(20, 20, 9, 0, 1, 1, 0f, 10f));
         fixture.walls.nextSpatialBlockId = 21;
+        long revision = fixture.history.getMutationRevision();
         fixture.history.redo();
         Assert.assertEquals(4, command.getBlockId());
-        Assert.assertNotNull(find(fixture.walls, 4));
+        Assert.assertNull(find(fixture.walls, 4));
+        Assert.assertNotNull(find(fixture.walls, 20));
+        Assert.assertEquals(21, fixture.walls.nextSpatialBlockId);
+        Assert.assertEquals(revision, fixture.history.getMutationRevision());
+        Assert.assertTrue(fixture.history.canRedo());
     }
 
     @Test
@@ -146,6 +151,67 @@ public class SpatialStructureHistoryTest {
         cache.synchronize(fixture.layer, fixture.walls,
                 fixture.world.getMapper(TiledLayerComponent.class).get(fixture.layer).data);
         Assert.assertEquals(deleted, signature(cache.structure(0)));
+    }
+
+    @Test
+    public void noVolumeCommandCanRestoreOverAnUnrelatedEdit() {
+        for (int action = 0; action < 3; action++) {
+            for (int mutation = 0; mutation < 3; mutation++) {
+                Fixture f = fixture();
+                var owner = f.walls;
+                owner.blocks.add(wall(1, 1, 1, 1, 1, 1, 0, 8));
+                owner.blocks.add(wall(2, 1, 2, 1, 1, 1, 0, 8));
+                owner.links.add(new games.pixscape.runtime.spatial.SpatialBlockLink(1, 2, 2, 1));
+                owner.blocks.add(wall(3, 3, 6, 6, 1, 1, 0, 8));
+                owner.nextSpatialBlockId = 4;
+                f.world.process();
+                var ids = f.history.historyIds();
+                var replacement = owner.blocks.peek().copy();
+                replacement.name = "New name";
+                Command command = switch (action) {
+                    case 0 -> new EditSpatialBlockCommand(f.world, ids, null, f.layer, 3,
+                            owner.blocks.peek(), replacement);
+                    case 1 -> new AddSpatialBlockCommand(f.world, ids, null, f.layer,
+                            wall(0, 0, 8, 8, 1, 1, 0, 8));
+                    default -> new DeleteSpatialBlockCommand(f.world, ids, null, f.layer, 3);
+                };
+                f.history.execute(command);
+                f.world.process();
+                Assert.assertSame(command, f.history.undoHead());
+                for (boolean undo : new boolean[]{true, false}) {
+                    var neighbor = owner.blocks.first();
+                    var link = owner.links.first();
+                    if (mutation == 0) {
+                        neighbor.name = "Foreign";
+                    } else if (mutation == 1) {
+                        owner.links.set(0, new games.pixscape.runtime.spatial.SpatialBlockLink(1, 2, 4, 3));
+                    } else {
+                        neighbor.linkedTileRefs.first().tileAssetId = 12;
+                    }
+                    int cursor = f.history.getCursor();
+                    long revision = f.history.getMutationRevision();
+                    if (undo) {
+                        f.history.undo();
+                    } else {
+                        f.history.redo();
+                    }
+                    Assert.assertSame(neighbor, owner.blocks.first());
+                    Assert.assertEquals(cursor, f.history.getCursor());
+                    Assert.assertEquals(revision, f.history.getMutationRevision());
+                    Assert.assertEquals(mutation == 0 ? "Foreign" : null, neighbor.name);
+                    Assert.assertEquals(mutation == 1 ? 4 : 2, owner.links.first().firstFace);
+                    Assert.assertEquals(mutation == 2 ? 12 : 1, neighbor.linkedTileRefs.first().tileAssetId);
+                    neighbor.name = null;
+                    owner.links.set(0, link);
+                    neighbor.linkedTileRefs.first().tileAssetId = 1;
+                    if (undo) {
+                        f.history.undo();
+                        f.world.process();
+                        Assert.assertTrue(f.history.canRedo());
+                    }
+                }
+            }
+        }
     }
 
     private static Fixture fixture() {

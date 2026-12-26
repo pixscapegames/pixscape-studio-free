@@ -48,12 +48,18 @@ public final class SpatialStructureTopology {
         int index = indexOf(after, blockId);
         if (index < 0) return invalid("Authored wall does not exist.", after);
         after.removeIndex(index);
+        return normalize(before, after, remainingLinks(current, blockId), map);
+    }
+
+    public static Array<SpatialBlockLink> remainingLinks(SpatialBlocksComponent current, int blockId) {
         Array<SpatialBlockLink> links = SpatialBlockLinks.copy(current.links);
         for (int i = links.size - 1; i >= 0; i--) {
             SpatialBlockLink link = links.get(i);
-            if (link.firstBlockId == blockId || link.secondBlockId == blockId) links.removeIndex(i);
+            if (link.firstBlockId == blockId || link.secondBlockId == blockId) {
+                links.removeIndex(i);
+            }
         }
-        return normalize(before, after, links, map);
+        return links;
     }
 
     public static Plan edit(SpatialBlocksComponent current,

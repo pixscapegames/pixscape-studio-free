@@ -82,6 +82,7 @@ final class StudioTools {
         registerLayerDeletion(server);
         registerSpatial(server);
         registerTiledDepth(server);
+        registerVolume(server);
         registerStructure(server);
         registerBatch(server);
         register(server, Tool.builder("get_scene", object(pagination, "offset", "limit"))
@@ -139,6 +140,77 @@ final class StudioTools {
 
     private static Map<String, Object> patch(Map<String, ?> fields) {
         return merge(object(fields, fields.keySet().toArray(String[]::new)), Map.of("minProperties", 1));
+    }
+
+    @SuppressWarnings("unchecked")
+    private void registerVolume(McpServer.StreamableSyncSpecification server) {
+        var action = Map.of("type", "string", "enum", List.of("update", "create", "delete"));
+        var axis = Map.of("type", "string", "enum", List.of("horizontal", "vertical"));
+        var rect = object(Map.of("x", INTEGER, "y", INTEGER, "width", INTEGER, "height", INTEGER));
+        var values = new LinkedHashMap<String, Object>();
+        fields(values, NUMBER, "x y width depth altitude height");
+        fields(values, BOOL, "actorOccluder lightOccluder shadowCaster shadeUnlitFaces particleOccluder");
+        values.put("name", Map.of("type", "string", "maxLength", 256));
+        var patch = merge(object(values, values.keySet().toArray(String[]::new)), Map.of("minProperties", 1));
+        var refs = merge(array(REF), Map.of("uniqueItems", true));
+        var args = new LinkedHashMap<String, Object>();
+        fields(args, REF, "sceneRef entityRef volumeRef previewRef");
+        args.put("action", action);
+        args.put("patch", patch);
+        args.put("rect", rect);
+        args.put("axis", axis);
+        args.put("expectedRevision", INTEGER);
+        args.put("previewOnly", merge(BOOL, Map.of("default", true)));
+        fields(args, refs, "expectedAffectedRefs expectedAffectedVolumeRefs");
+        var input = object(args, "volumeRef", "patch", "rect", "axis", "previewOnly", "previewRef", "expectedAffectedRefs", "expectedAffectedVolumeRefs");
+        var wall = object(merge(values, Map.of("name", STRING)), "name");
+        var effect = object(Map.of("volumeRef", REF, "before", wall, "after", wall, "structureChanged", BOOL,
+                "membersBefore", array(REF), "membersAfter", array(REF), "removed", BOOL), "removed", "after");
+        var output = new LinkedHashMap<String, Object>();
+        fields(output, REF, "sceneRef entityRef mapRef layerRef volumeRef previewRef undoToken");
+        fields(output, BOOL, "previewOnly changed wouldChange linksChanged lightingGeometryChanged "
+                + "linkedPhysicsRecompiled publicationPending");
+        fields(output, NUMBER, "defaultHeightBefore defaultHeightAfter");
+        fields(output, array(REF), "affectedRefs affectedVolumeRefs dependencyRefs dependencyVolumeRefs");
+        output.put("action", action);
+        output.put("patch", patch);
+        output.put("rect", rect);
+        output.put("occupiedRect", rect);
+        output.put("candidate", wall);
+        output.put("axis", axis);
+        output.put("createdVolumeRef", REF);
+        output.put("joinsVolumeRefs", array(REF));
+        fields(output, NUMBER, "thickness alignment");
+        output.put("revision", INTEGER);
+        output.put("effects", array(effect));
+        output.put("components", array(array(REF)));
+        output.put("removedLinks", array(object(Map.of("first", REF, "second", REF,
+                "firstFace", INTEGER, "secondFace", INTEGER))));
+        register(server, Tool.builder("edit_spatial_volume", input)
+                .annotations(ToolAnnotations.builder().readOnlyHint(false).destructiveHint(true)
+                        .idempotentHint(false).openWorldHint(false).build())
+                .description("Preview an edit on one enabled TILE layer. Discover volumeRef with inspect_tiled_spatial. "
+                        + "Delete takes only volumeRef. It removes incident links and can split a structure. "
+                        + "LINKED_COLLISION protects volumes with physics. Review removedLinks and remaining components. "
+                        + "Create takes only rect (integer x, y, width, height in cells, exclusive upper bounds) "
+                        + "and optional axis. Empty margins are trimmed. The occupied area must be a filled rectangle. "
+                        + "Thickness and alignment use cells along the transverse axis. Joining can merge structures. "
+                        + "Update requires volumeRef and a nonempty patch. Blank name clears it. x/y/width/depth "
+                        + "use continuous cells. Altitude and vertical height use pixels. Thickness, altitude and height "
+                        + "can propagate to neighbors. Height also updates the layer default. Particle occlusion is metadata. "
+                        + "Review normalized effects and physics before consenting. Publication revalidates the candidate. "
+                        + "To apply, repeat with previewOnly=false, the latest single-use Spatial previewRef (2 minutes) "
+                        + "and both affected lists as expectedAffectedRefs and expectedAffectedVolumeRefs, even if empty. "
+                        + "Relist volumes after any change. Never retry an uncertain edit.")
+                .outputSchema(object(output, "previewRef", "undoToken", "volumeRef", "patch", "rect", "axis",
+                        "occupiedRect", "candidate", "createdVolumeRef", "thickness", "alignment", "joinsVolumeRefs",
+                        "components", "removedLinks")).build(),
+                (studio, data) -> studio.editSpatialVolume((String) data.get("sceneRef"),
+                        (String) data.get("entityRef"), revision(data), (String) data.get("action"),
+                        (String) data.get("volumeRef"), (Map<String, ?>) data.get("patch"),
+                        (Map<?, ?>) data.get("rect"), (String) data.get("axis"),
+                        !Boolean.FALSE.equals(data.get("previewOnly")), (String) data.get("previewRef"),
+                        (List<?>) data.get("expectedAffectedRefs"), (List<?>) data.get("expectedAffectedVolumeRefs")));
     }
 
     private void registerTiledDepth(McpServer.StreamableSyncSpecification server) {
@@ -1137,6 +1209,11 @@ final class StudioTools {
                     code + " at " + batch.index + " (" + batch.operation + "). " + reason)
                     .structuredContent(Map.of("code", code, "index", batch.index, "operation", batch.operation,
                             "phase", batch.phase, "reason", reason)).build();
+        }
+        if ("LINKED_COLLISION".equals(code)) {
+            String reason = "This volume owns a linked physics collision. Deletion is blocked to protect its body and joints.";
+            return CallToolResult.builder().isError(true).addTextContent(reason)
+                    .structuredContent(Map.of("code", code, "reason", reason)).build();
         }
         if ("SPATIAL_DEPTH_IN_USE".equals(code) && failure.key != null) {
             return CallToolResult.builder().isError(true).addTextContent(code)

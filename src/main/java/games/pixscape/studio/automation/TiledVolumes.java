@@ -69,6 +69,25 @@ final class TiledVolumes {
         return entry;
     }
 
+    int resolve(SpatialBlocksComponent blocks, String ref) {
+        Integer id = byRef.get(ref);
+        var wall = id == null ? null : byId.get(id).identity.get();
+        if (wall == null || !matches(blocks)) {
+            throw new IllegalArgumentException("Invalid volume reference.");
+        }
+        checked(blocks, wall);
+        return id;
+    }
+
+    String reference(SpatialBlocksComponent blocks, int id) {
+        var entry = byId.get(id);
+        var wall = entry == null ? null : entry.identity.get();
+        if (wall == null || !matches(blocks)) {
+            throw new IllegalArgumentException("Invalid volume reference.");
+        }
+        return checked(blocks, wall).ref;
+    }
+
     int page(Map<String, Object> output, SpatialBlocksComponent blocks, PhysicsShapesComponent shapes,
              String ref, int offset, int limit) {
         var collisions = new HashSet<Integer>();

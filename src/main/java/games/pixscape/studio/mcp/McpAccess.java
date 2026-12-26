@@ -35,7 +35,7 @@ final class McpAccess {
             case "align_entities", "apply_batch", "create_entity_from_asset", "create_sprite", "create_layer",
                     "delete_entity", "delete_layer", "duplicate_entities", "duplicate_entity", "move_entity",
                     "move_to_layer", "reorder_layer", "select_entities", "set_active_layer", "set_layer_properties",
-                    "configure_spatial_actor", "configure_spatial_layer", "configure_tiled_depth", "set_properties", "transform_entities", "undo" -> scene;
+                    "configure_spatial_actor", "configure_spatial_layer", "configure_tiled_depth", "edit_spatial_volume", "set_properties", "transform_entities", "undo" -> scene;
             case "preview_animation_asset", "preview_image_import", "preview_particle_asset",
                     "create_animation_asset", "create_particle_asset", "import_image_asset" -> assets;
             default -> false;

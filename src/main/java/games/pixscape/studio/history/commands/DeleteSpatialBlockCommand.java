@@ -3,7 +3,6 @@ package games.pixscape.studio.history.commands;
 import com.artemis.World;
 import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.utils.Array;
-import games.pixscape.runtime.component.TiledLayerComponent;
 import games.pixscape.runtime.component.physics.PhysicsShapesComponent;
 import games.pixscape.runtime.component.spatial.SpatialBlocksComponent;
 import games.pixscape.runtime.physics.PhysicsShapeData;
@@ -12,7 +11,6 @@ import games.pixscape.runtime.spatial.SpatialBlockData;
 import games.pixscape.studio.history.HistoryIdRegistry;
 import games.pixscape.studio.history.HistoryManager;
 import games.pixscape.studio.service.spatial.SpatialBlockSelectionService;
-import games.pixscape.studio.service.spatial.SpatialStructureTopology;
 
 /**
  * Atomic full-layer authored-wall snapshot command for deletion and structure splits.
@@ -22,50 +20,43 @@ public final class DeleteSpatialBlockCommand implements Command, HistoryManager.
     private final HistoryIdRegistry historyIds;
     private final SpatialBlockSelectionService selection;
     private final long layerHistoryId;
-    private final int blockId;
-    private final Array<games.pixscape.runtime.spatial.SpatialBlockLink> linksBefore;
-    private final Array<games.pixscape.runtime.spatial.SpatialBlockLink> linksAfter;
-    private final Array<SpatialBlockData> before;
-    private final Array<SpatialBlockData> after;
+    private final SpatialVolumeChange change;
+    private final Float scale;
     private final Array<PhysicsShapeData> physicsBefore;
     private final Array<PhysicsShapeData> physicsAfter;
     private final boolean removesLinkedCollision;
-    private final CommandOutcome initialOutcome;
     private DeleteEntitiesCommand jointDeletion;
     private boolean jointsDeleted;
 
     public DeleteSpatialBlockCommand(World world, HistoryIdRegistry historyIds,
                                      SpatialBlockSelectionService selection,
                                      int layerEntityId, int blockId) {
+        this(world, historyIds, selection, layerEntityId, SpatialVolumeChange.delete(world, layerEntityId, blockId),
+                null, true);
+    }
+
+    /** Approved volume edits can never opt into removing a body or its joints. */
+    public DeleteSpatialBlockCommand(World world, HistoryIdRegistry historyIds, int layerEntityId,
+                                     SpatialVolumeChange change, float scale) {
+        this(world, historyIds, null, layerEntityId, change, scale, false);
+    }
+
+    private DeleteSpatialBlockCommand(World world, HistoryIdRegistry historyIds, SpatialBlockSelectionService selection,
+                                      int layer, SpatialVolumeChange change, Float scale, boolean manual) {
         this.world = world;
         this.historyIds = historyIds;
         this.selection = selection;
-        this.layerHistoryId = historyIds != null ? historyIds.ensureForEntity(layerEntityId) : -1L;
-        this.blockId = blockId;
-        SpatialBlocksComponent component = world != null ? SpatialBlockCommandSupport.get(world, layerEntityId) : null;
-        this.before = SpatialBlockCommandSupport.snapshot(component);
-        this.linksBefore = games.pixscape.runtime.spatial.SpatialBlockLinks.copy(component != null ? component.links : null);
-        this.linksAfter = games.pixscape.runtime.spatial.SpatialBlockLinks.copy(linksBefore);
-        for (int i = linksAfter.size - 1; i >= 0; i--) {
-            games.pixscape.runtime.spatial.SpatialBlockLink link = linksAfter.get(i);
-            if (link.firstBlockId == blockId || link.secondBlockId == blockId) linksAfter.removeIndex(i);
+        this.change = change;
+        this.scale = scale;
+        layerHistoryId = historyIds != null && change.changed() ? historyIds.ensureForEntity(layer) : -1L;
+        var shapes = world == null ? null : world.getMapper(PhysicsShapesComponent.class).getSafe(layer, null);
+        int linkedIndex = manual ? SpatialBlockCommandSupport.indexOfLinkedPhysicsShape(shapes, change.target()) : -1;
+        removesLinkedCollision = linkedIndex >= 0;
+        physicsBefore = removesLinkedCollision ? SpatialBlockCommandSupport.copyPhysicsShapes(shapes) : null;
+        physicsAfter = removesLinkedCollision ? copyShapes(physicsBefore) : null;
+        if (removesLinkedCollision) {
+            physicsAfter.removeIndex(linkedIndex);
         }
-        TiledLayerComponent tiled = world != null
-                ? world.getMapper(TiledLayerComponent.class).getSafe(layerEntityId, null) : null;
-        SpatialStructureTopology.Plan plan = SpatialStructureTopology.delete(
-                component, blockId, tiled != null ? tiled.data : null);
-        this.after = plan.walls;
-        PhysicsShapesComponent shapes = world != null
-                ? world.getMapper(PhysicsShapesComponent.class).getSafe(layerEntityId, null)
-                : null;
-        this.physicsBefore = SpatialBlockCommandSupport.copyPhysicsShapes(shapes);
-        int linkedIndex = SpatialBlockCommandSupport.indexOfLinkedPhysicsShape(shapes, blockId);
-        this.removesLinkedCollision = linkedIndex >= 0;
-        this.physicsAfter = copyShapes(physicsBefore);
-        if (linkedIndex >= 0) physicsAfter.removeIndex(linkedIndex);
-        this.initialOutcome = !plan.valid ? CommandOutcome.REJECTED
-                : world == null || historyIds == null || layerHistoryId <= 0L
-                ? CommandOutcome.NO_CHANGE : CommandOutcome.APPLIED;
     }
 
     @Override
@@ -75,7 +66,7 @@ public final class DeleteSpatialBlockCommand implements Command, HistoryManager.
 
     @Override
     public boolean isNoop() {
-        return initialOutcome != CommandOutcome.APPLIED;
+        return layerHistoryId <= 0 || !change.changed();
     }
 
     @Override
@@ -85,24 +76,12 @@ public final class DeleteSpatialBlockCommand implements Command, HistoryManager.
 
     @Override
     public CommandOutcome executeOutcome() {
-        return applyAfter();
+        return apply(true);
     }
 
     @Override
     public CommandOutcome redoOutcome() {
-        return applyAfter();
-    }
-
-    private CommandOutcome applyAfter() {
-        if (initialOutcome != CommandOutcome.APPLIED) return initialOutcome;
-        int layer = resolveLayer();
-        if (layer < 0) return CommandOutcome.NO_CHANGE;
-        CommandOutcome outcome = applySnapshot(
-                layer, after, linksAfter, physicsAfter, removesLinkedCollision);
-        if (outcome != CommandOutcome.APPLIED) return outcome;
-        if (selection != null && selection.getSelectedBlockId() == blockId) selection.enterMap(layer);
-        SpatialBlockCommandSupport.markChanged(world, layer, this);
-        return CommandOutcome.APPLIED;
+        return apply(true);
     }
 
     @Override
@@ -112,32 +91,71 @@ public final class DeleteSpatialBlockCommand implements Command, HistoryManager.
 
     @Override
     public CommandOutcome undoOutcome() {
-        if (initialOutcome != CommandOutcome.APPLIED) return initialOutcome;
-        int layer = resolveLayer();
-        if (layer < 0) return CommandOutcome.NO_CHANGE;
-        CommandOutcome outcome = applySnapshot(
-                layer, before, linksBefore, physicsBefore, removesLinkedCollision);
-        if (outcome != CommandOutcome.APPLIED) return outcome;
-        if (selection != null) selection.selectBlock(layer, blockId);
-        SpatialBlockCommandSupport.markChanged(world, layer, this);
-        return CommandOutcome.APPLIED;
+        return apply(false);
     }
 
-    private int resolveLayer() {
-        int entity = historyIds.entityOfHistoryId(layerHistoryId);
-        return entity >= 0 && world.getEntityManager().isActive(entity) ? entity : -1;
+    private CommandOutcome apply(boolean forward) {
+        if (!change.changed()) {
+            return change.outcome();
+        }
+        if (historyIds == null || layerHistoryId <= 0 || world == null) {
+            return CommandOutcome.REJECTED;
+        }
+        int layer = historyIds.entityOfHistoryId(layerHistoryId);
+        if (layer < 0 || !world.getEntityManager().isActive(layer)) {
+            return CommandOutcome.REJECTED;
+        }
+        if (!removesLinkedCollision) {
+            var shapes = world.getMapper(PhysicsShapesComponent.class).getSafe(layer, null);
+            if (SpatialBlockCommandSupport.indexOfLinkedPhysicsShape(shapes, change.target()) >= 0) {
+                return CommandOutcome.REJECTED;
+            }
+            return change.apply(world, layer, forward, scale, this, () -> select(layer, forward), null);
+        }
+        if (!change.matches(world, layer, !forward) || !matchesPhysics(layer, forward ? physicsBefore : physicsAfter)) {
+            return CommandOutcome.REJECTED;
+        }
+        var snapshot = change.snapshot(forward);
+        var outcome = applySnapshot(layer, snapshot.blocks, snapshot.links, forward ? physicsAfter : physicsBefore);
+        if (outcome == CommandOutcome.APPLIED) {
+            select(layer, forward);
+            SpatialBlockCommandSupport.markChanged(world, layer, this);
+        }
+        return outcome;
+    }
+
+    private void select(int layer, boolean forward) {
+        if (selection == null) {
+            return;
+        }
+        if (!forward) {
+            selection.selectBlock(layer, change.target());
+        } else if (selection.getSelectedBlockId() == change.target()) {
+            selection.enterMap(layer);
+        }
+    }
+
+    private boolean matchesPhysics(int layer, Array<PhysicsShapeData> expected) {
+        var shapes = world.getMapper(PhysicsShapesComponent.class).getSafe(layer, null);
+        if (shapes == null || shapes.shapes == null) {
+            return expected.isEmpty();
+        }
+        if (shapes.shapes.size != expected.size) {
+            return false;
+        }
+        for (int i = 0; i < expected.size; i++) {
+            if (!expected.get(i).contentEquals(shapes.shapes.get(i))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private CommandOutcome applySnapshot(
             int layerEntityId,
             Array<SpatialBlockData> blockSnapshot,
             Array<games.pixscape.runtime.spatial.SpatialBlockLink> links,
-            Array<PhysicsShapeData> shapeSnapshot,
-            boolean publishPhysics) {
-        if (!publishPhysics) {
-            return SpatialBlockCommandSupport.replaceAllValidated(
-                    world, layerEntityId, blockSnapshot, links);
-        }
+            Array<PhysicsShapeData> shapeSnapshot) {
         if (SpatialBlockCommandSupport.validateBlocks(
                 world, layerEntityId, blockSnapshot, links) != CommandOutcome.APPLIED) {
             return CommandOutcome.REJECTED;

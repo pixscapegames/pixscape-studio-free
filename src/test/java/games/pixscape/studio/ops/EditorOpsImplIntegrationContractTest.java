@@ -107,9 +107,9 @@ public class EditorOpsImplIntegrationContractTest {
         String body = methodBody(source, "public void addSpatialBlock(int layerEntityId, SpatialBlockPlacementTarget target)");
 
         assertTrue(body.contains("if (!tiled.data.isInside(targetGx, targetGy)) return;"));
-        assertTrue(body.contains("int tileAssetId = tiled.data.getTile(targetGx, targetGy);"));
-        assertTrue(body.contains("if (tileAssetId <= 0) return;"));
-        assertTrue(body.contains("SpatialTileSelectionService.fromOccupiedRect("));
+        assertTrue(body.contains("SpatialTileSelectionService.normalize(tiled.data, targetGx, targetGy, targetGx, targetGy)"));
+        assertTrue(body.contains("SpatialVolumeService.prepareCreate("));
+        assertTrue(body.contains("new AddSpatialBlockCommand("));
         assertTrue(body.contains("historyManager.execute(command);"));
     }
 

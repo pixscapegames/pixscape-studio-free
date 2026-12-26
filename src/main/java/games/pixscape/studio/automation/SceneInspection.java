@@ -397,7 +397,7 @@ record SceneInspection(SceneEditorContext context, String sceneRef, StudioAutoma
         return total;
     }
 
-    private static int coordinate(Map<?, ?> rect, String field) {
+    static int coordinate(Map<?, ?> rect, String field) {
         Object value = rect.get(field);
         require(value instanceof Number number && number.doubleValue() == number.intValue()
                 && number.intValue() >= 0, "INVALID_RECT");

@@ -28,6 +28,8 @@ import games.pixscape.studio.ui.widget.SimpleFloatField;
 import games.pixscape.studio.ui.widget.SimpleTextField;
 
 import java.util.function.Consumer;
+import games.pixscape.studio.history.commands.SpatialVolumeService;
+import games.pixscape.studio.history.commands.SpatialVolumeService.Patch;
 
 public final class SpatialBlockProperties extends VisTable {
     private final World world;
@@ -184,7 +186,7 @@ public final class SpatialBlockProperties extends VisTable {
                     SpatialBlockData block = activeBlock();
                     return block != null && block.name != null ? block.name : "";
                 },
-                value -> submitEdit(block -> block.name = value != null && !value.isBlank() ? value : null)
+                value -> submitEdit(block -> block.name = value == null ? "" : value)
         );
 
         xField.bind(() -> readFloat(block -> block.x), value -> submitFootprintEdit(value, null, null, null));
@@ -228,28 +230,29 @@ public final class SpatialBlockProperties extends VisTable {
         return block != null ? reader.read(block) : 0f;
     }
 
-    private void submitEdit(Consumer<SpatialBlockData> edit) {
-        SpatialBlockData current = activeBlock();
-        if (current == null || edit == null) return;
-
-        SpatialBlockData before = current.copy();
-        SpatialBlockData after = current.copy();
-        edit.accept(after);
-
-        EditSpatialBlockCommand command = new EditSpatialBlockCommand(
-                world,
-                history.historyIds(),
-                selection,
-                layerEntityId,
-                blockId,
-                before,
-                after
-        );
-        if (!command.isNoop()) {
-            history.execute(command);
-            if (markCurrentSceneSaveRequired != null) markCurrentSceneSaveRequired.run();
+    private void submitEdit(Consumer<Patch> edit) {
+        if (activeBlock() == null) {
+            return;
         }
-        refreshFromModel();
+        var patch = new Patch();
+        edit.accept(patch);
+        try {
+            var change = SpatialVolumeService.prepareUpdate(world, layerEntityId, blockId, patch, null);
+            if (change.changed()) {
+                var command = new EditSpatialBlockCommand(world, history.historyIds(), selection, layerEntityId, change, null);
+                long revision = history.getMutationRevision();
+                history.execute(command);
+                if (history.getMutationRevision() != revision && markCurrentSceneSaveRequired != null) {
+                    markCurrentSceneSaveRequired.run();
+                }
+            }
+        } catch (IllegalArgumentException invalid) {
+            if (Gdx.app != null) {
+                Gdx.app.error("SpatialBlockProperties", invalid.getMessage());
+            }
+        } finally {
+            refreshFromModel();
+        }
     }
 
     private static void addTooltip(Actor actor, String text) {
@@ -296,30 +299,12 @@ public final class SpatialBlockProperties extends VisTable {
     }
 
     void submitFootprintEdit(Float x, Float y, Float width, Float depth) {
-        SpatialBlockData current = activeBlock();
-        SpatialBlocksComponent component = activeComponent();
-        TiledLayerComponent tiled = activeLayerEntity() >= 0
-                ? world.getMapper(TiledLayerComponent.class).getSafe(activeLayerEntity(), null) : null;
-        SpatialWallEditSession session = new SpatialWallEditSession();
-        if (current == null || component == null || tiled == null || tiled.data == null
-                || !session.begin(layerEntityId, blockId, component, tiled.data)
-                || !session.updateProperty(x, y, width, depth)) {
-            if (Gdx.app != null && session.rejectionReason() != null) {
-                Gdx.app.error("SpatialBlockProperties", session.rejectionReason());
-            }
-            session.cancel();
-            refreshFromModel();
-            return;
-        }
-        SpatialBlockData after = session.candidate().copy();
-        session.cancel();
-        EditSpatialBlockCommand command = new EditSpatialBlockCommand(
-                world, history.historyIds(), selection, layerEntityId, blockId, current, after);
-        if (!command.isNoop()) {
-            history.execute(command);
-            if (markCurrentSceneSaveRequired != null) markCurrentSceneSaveRequired.run();
-        }
-        refreshFromModel();
+        submitEdit(patch -> {
+            patch.x = x;
+            patch.y = y;
+            patch.width = width;
+            patch.depth = depth;
+        });
     }
 
     SpatialBlockData activeBlock() {
@@ -420,7 +405,7 @@ public final class SpatialBlockProperties extends VisTable {
     }
 
     private interface BooleanWriter {
-        void write(SpatialBlockData block, boolean value);
+        void write(Patch block, boolean value);
     }
 
 }

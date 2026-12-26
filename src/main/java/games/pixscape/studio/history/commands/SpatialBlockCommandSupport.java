@@ -254,55 +254,62 @@ public final class SpatialBlockCommandSupport {
     static CommandOutcome replaceAllValidated(World world, int layerEntityId,
                                               Array<SpatialBlockData> snapshot, Array<SpatialBlockLink> links,
                                               java.util.function.Consumer<String> refusal) {
-        if (validateBlocks(world, layerEntityId, snapshot, links, refusal) != CommandOutcome.APPLIED) {
+        var prepared = prepareReplacement(world, layerEntityId, snapshot, links, null, refusal);
+        if (prepared == null) {
             return CommandOutcome.REJECTED;
         }
-        Array<SpatialBlockData> replacement = new Array<>(SpatialBlockData[]::new);
-        if (snapshot != null) {
-            for (int i = 0; i < snapshot.size; i++) replacement.add(snapshot.get(i).copy());
-        }
-        SpatialBlocksComponent component = getOrCreate(world, layerEntityId);
-        PhysicsShapesComponent shapes = world.getMapper(
-                PhysicsShapesComponent.class).getSafe(layerEntityId, null);
-        if (!hasLinkedShape(shapes)) {
-            component.blocks = replacement;
-            component.links = SpatialBlockLinks.copy(links);
+        prepared.publish(world, layerEntityId, getOrCreate(world, layerEntityId));
+        return CommandOutcome.APPLIED;
+    }
+
+    record Replacement(SpatialBlocksComponent candidate, PreparedPhysicsBodyCandidate physics) {
+        void publish(World world, int layer, SpatialBlocksComponent component) {
+            component.blocks = candidate.blocks;
+            component.links = candidate.links;
             component.revision++;
-            return CommandOutcome.APPLIED;
+            if (physics != null) {
+                var shapes = world.getMapper(PhysicsShapesComponent.class).get(layer);
+                publishStaticTiledPhysicsCandidate(world, layer, shapes.shapes, physics);
+            }
         }
+    }
 
-        PhysicsCompiledFixturesComponent compiled = world.getMapper(
-                PhysicsCompiledFixturesComponent.class).getSafe(layerEntityId, null);
-        if (compiled == null || !compiled.valid) {
-            logPhysicsRejection(layerEntityId,
-                    "linked body has no valid PhysicsCompiledFixturesComponent");
-            if (refusal != null)
-                refusal.accept("The linked physics body has no valid compiled fixtures. The wall edit was not applied.");
-            return CommandOutcome.REJECTED;
+    /** Validate detached geometry and the complete body without borrowing the live block arrays for writes. */
+    static Replacement prepareReplacement(World world, int layerEntityId, Array<SpatialBlockData> snapshot,
+                                           Array<SpatialBlockLink> links, Float scale,
+                                           java.util.function.Consumer<String> refusal) {
+        if (validateBlocks(world, layerEntityId, snapshot, links, refusal) != CommandOutcome.APPLIED) {
+            return null;
         }
-
-        PreparedPhysicsBodyCandidate prepared;
-        SpatialBlocksComponent candidate = new SpatialBlocksComponent();
-        candidate.blocks = replacement;
+        var candidate = new SpatialBlocksComponent();
+        if (snapshot != null) {
+            for (int i = 0; i < snapshot.size; i++) {
+                candidate.blocks.add(snapshot.get(i).copy());
+            }
+        }
         candidate.links = SpatialBlockLinks.copy(links);
+        var shapes = world.getMapper(PhysicsShapesComponent.class).getSafe(layerEntityId, null);
+        if (!hasLinkedShape(shapes)) {
+            return new Replacement(candidate, null);
+        }
+        var compiled = world.getMapper(PhysicsCompiledFixturesComponent.class).getSafe(layerEntityId, null);
+        if (compiled == null || !compiled.valid || !world.getMapper(PhysicsBodyComponent.class).has(layerEntityId)) {
+            if (refusal != null) {
+                refusal.accept("The linked physics body has no valid compiled fixtures. The wall edit was not applied.");
+            }
+            return null;
+        }
         try {
-            prepared = PhysicsService.prepareBodyCandidate(
-                    world,
-                    layerEntityId,
-                    shapes.shapes,
-                    FixtureCommandSupport.requireCurrentPixelsPerMeter(), null, candidate);
+            var prepared = PhysicsService.prepareBodyCandidate(world, layerEntityId, shapes.shapes,
+                    scale == null ? FixtureCommandSupport.requireCurrentPixelsPerMeter() : scale, null, candidate);
+            return new Replacement(candidate, prepared);
         } catch (RuntimeException failure) {
             logPhysicsRejection(layerEntityId, failure.getMessage());
-            if (refusal != null) refusal.accept("Physics validation rejected the wall edit: " + failure.getMessage());
-            return CommandOutcome.REJECTED;
+            if (refusal != null) {
+                refusal.accept("Physics validation rejected the wall edit: " + failure.getMessage());
+            }
+            return null;
         }
-
-        component.blocks = replacement;
-        component.links = SpatialBlockLinks.copy(links);
-        component.revision++;
-        publishStaticTiledPhysicsCandidate(
-                world, layerEntityId, shapes.shapes, prepared);
-        return CommandOutcome.APPLIED;
     }
 
     private static boolean hasLinkedShape(PhysicsShapesComponent shapes) {
