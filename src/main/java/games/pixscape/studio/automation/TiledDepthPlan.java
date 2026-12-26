@@ -84,7 +84,7 @@ record TiledDepthPlan(String ref, String action, Float altitude, Float height, S
 
     static final class Limit extends RuntimeException {}
 
-    private static final class Budget {
+    static final class Budget {
         private long remaining = 65536;
 
         void charge(long count) {
@@ -126,7 +126,7 @@ record TiledDepthPlan(String ref, String action, Float altitude, Float height, S
     }
 
     static State capture(SceneEditorContext context, TiledTarget target, IntFunction<String> entityRef,
-                         IntFunction<String> layerRef, int limit, boolean volumeEdit, int creationArea) {
+                         IntFunction<String> layerRef, int limit, boolean volumeEdit, int creationArea, Budget budget) {
         var world = context.world();
         var ids = context.historyManager().historyIds();
         var live = world.getAspectSubscriptionManager().get(Aspect.all(TiledLayerComponent.class)).getEntities();
@@ -167,7 +167,6 @@ record TiledDepthPlan(String ref, String action, Float altitude, Float height, S
         }
         refs.remove(entityRef.apply(target.entity()));
         var geometry = new ArrayList<Object>();
-        var budget = new Budget();
         if (volumeEdit) {
             var blocks = target.blocks();
             int size = blocks == null ? 0 : blocks.blocks.size;

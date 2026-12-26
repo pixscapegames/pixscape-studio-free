@@ -29,7 +29,8 @@ record VolumeProposal(String entity, String volume, Map<String, ?> request, Tile
 
     static VolumeProposal prepare(SceneEditorContext context, TiledTarget target, TiledVolumes index,
                                   String ref, String volume, Map<String, ?> patch,
-                                  Map<String, Integer> rect, String axis, TiledDepthPlan.State state) {
+                                  Map<String, Integer> rect, String axis, TiledDepthPlan.State state,
+                                  TiledDepthPlan.Budget budget) {
         var blocks = target.blocks();
         SpatialVolumeChange change;
         Creation creation = null;
@@ -105,6 +106,10 @@ record VolumeProposal(String entity, String volume, Map<String, ?> request, Tile
                 effects.add(Map.of("volumeRef", key, "before", values(a), "removed", true,
                         "membersBefore", oldGroup, "membersAfter", List.of(), "structureChanged", true));
                 continue;
+            }
+            // The post-publication proof for Undo must fit the same limit as the preview.
+            if (b.name != null && !Objects.equals(a.name, b.name)) {
+                budget.charge(Math.max(0, b.name.length() - (a.name == null ? 0 : a.name.length())));
             }
             var newGroup = newGroups.get(b.structureId);
             if (!joins.contains(key) && SpatialBlockData.sameGeometry(a, b) && Objects.equals(a.name, b.name) && oldGroup.equals(newGroup)) {

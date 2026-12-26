@@ -1427,6 +1427,27 @@ public class StudioAutomationTest {
         assertEquals(1, w.blocks.blocks.first().id);
     }
 
+    @Test
+    public void volumePreviewMustLeaveRoomForThePublishedNameAndUndoProof() {
+        var w = walls();
+        var ref = wallRef(w);
+        var h = context.historyManager();
+        var patch = Map.of("name", "Gate");
+        // Two single-cell walls, one link and the 2 x 2 topology matrix.
+        int fixed = 2 * (18 + 5) + 4 + 4;
+        w.blocks.blocks.peek().name = "x".repeat(65536 - fixed - 3);
+        var failure = assertThrows(Failure.class, () -> update(w, ref, patch, null));
+        assertEquals("IMPACT_LIMIT", failure.getMessage());
+        assertEquals(0, h.getMutationRevision());
+        assertNull(w.blocks.blocks.first().name);
+        w.blocks.blocks.peek().name = "x".repeat(65536 - fixed - 4);
+        var result = update(w, ref, patch, update(w, ref, patch, null));
+        assertEquals("Gate", w.blocks.blocks.first().name);
+        context.world().process();
+        studio.undo(edit.sceneRef(), 1, (String) result.get("undoToken"));
+        assertNull(w.blocks.blocks.first().name);
+    }
+
     private int tileLayer(String name, int map) {
         var world = context.world();
         var ids = context.identityRegistry();

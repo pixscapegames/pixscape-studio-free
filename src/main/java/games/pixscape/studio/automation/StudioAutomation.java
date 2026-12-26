@@ -770,14 +770,15 @@ public final class StudioAutomation {
     }
 
     private TiledDepthPlan.State depthState(SceneEditorContext context, TiledTarget target, boolean volumeEdit) {
-        return depthState(context, target, volumeEdit, 0);
+        return depthState(context, target, volumeEdit, 0, new TiledDepthPlan.Budget());
     }
 
     private TiledDepthPlan.State depthState(SceneEditorContext context, TiledTarget target,
-                                             boolean volumeEdit, int creationArea) {
+                                             boolean volumeEdit, int creationArea, TiledDepthPlan.Budget budget) {
         try {
             return TiledDepthPlan.capture(context, target, id -> entityRefs.issue(SceneReferences.stable(context, id)),
-                    id -> layerRefs.issueLayer(context, SceneReferences.stable(context, id)), SceneStructure.IMPACT_LIMIT, volumeEdit, creationArea);
+                    id -> layerRefs.issueLayer(context, SceneReferences.stable(context, id)), SceneStructure.IMPACT_LIMIT,
+                    volumeEdit, creationArea, budget);
         } catch (TiledDepthPlan.Limit limit) {
             throw new Failure("IMPACT_LIMIT");
         } catch (IllegalArgumentException | IllegalStateException pending) {
@@ -898,7 +899,8 @@ public final class StudioAutomation {
             area = width * height;
             window = Map.of("x", x, "y", y, "width", width, "height", height);
         }
-        var state = depthState(context, target, true, area);
+        var budget = new TiledDepthPlan.Budget();
+        var state = depthState(context, target, true, area, budget);
         if (create) {
             indexVolumes(context, ref);
         }
@@ -920,7 +922,9 @@ public final class StudioAutomation {
         require(!state.dependencies().linked() || state.dependencies().staticBody(), "EDIT_REJECTED");
         VolumeProposal proposal;
         try {
-            proposal = VolumeProposal.prepare(context, target, index, ref, volume, patch, window, axis, state);
+            proposal = VolumeProposal.prepare(context, target, index, ref, volume, patch, window, axis, state, budget);
+        } catch (TiledDepthPlan.Limit limit) {
+            throw new Failure("IMPACT_LIMIT");
         } catch (IllegalArgumentException | ClassCastException invalid) {
             throw new Failure("EDIT_REJECTED");
         } catch (IllegalStateException unavailable) {
