@@ -245,12 +245,16 @@ public class ScenePropertiesPhysicsPurgeTest {
         SceneMeta meta = config.getCurrentSceneMeta();
         ProjectConfig.setInstance(config);
         boolean[] previewDirty = {false};
+        meta.physicsEnabled = true;
+        var history = new HistoryManager(8);
+        history.setListener((undo, redo, undoLabel, redoLabel, dirty) -> previewDirty[0] = dirty);
         World world = new World(new WorldConfigurationBuilder()
                 .with(new UiRefreshDispatchSystem())
                 .build());
         SceneProperties properties = new SceneProperties(
-                world, new HistoryManager(8), null, null, null, null, null,
-                () -> previewDirty[0] = true);
+                world, history, null, null, null, null, null, () -> Assert.fail("Unexpected explicit save flag"));
+        var fixture = new games.pixscape.studio.service.physics.ScenePhysicsFixture(world, meta, history);
+        properties.bindPhysics(fixture.settings);
 
         Assert.assertEquals(100f, meta.pixelsPerMeter, 0f);
         Method refreshPhysics = SceneProperties.class.getDeclaredMethod(
@@ -288,6 +292,10 @@ public class ScenePropertiesPhysicsPurgeTest {
         EventFlow.i().flush();
         Assert.assertEquals(1, eventCount[0]);
         Assert.assertEquals(64f, publishedPpm[0], 0f);
+        history.undo();
+        Assert.assertFalse(previewDirty[0]);
+        Assert.assertEquals(100f, meta.pixelsPerMeter, 0f);
+        fixture.close();
         EventFlow.i().unsubscribe(
                 EventFlow.ScenePhysicsPixelsPerMeterChanged.class, listener);
         String eventSource = Files.readString(

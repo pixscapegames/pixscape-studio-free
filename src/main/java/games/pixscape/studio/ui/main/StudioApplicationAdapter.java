@@ -1684,7 +1684,7 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
                 canvas.view, canvas::isPanning);
     }
 
-    private boolean automationReady(SceneEditorContext context) {
+    boolean automationReady(SceneEditorContext context) {
         return canvas.getAttachedSceneContext() == context && context.sceneMeta() != null
                 && context.sceneMeta() == ProjectConfig.getInstance().getCurrentSceneMeta()
                 && !sceneService.isOpeningProject() && !sceneService.isTilesetImportInProgress()

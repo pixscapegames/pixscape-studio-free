@@ -1,5 +1,6 @@
 package games.pixscape.studio.ui.main;
 
+import games.pixscape.studio.service.physics.ScenePhysicsSettingsService;
 import games.pixscape.runtime.configuration.AtlasFilter;
 import games.pixscape.studio.service.StandaloneTextureCache;
 import com.artemis.BaseSystem;
@@ -758,6 +759,7 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
         gizmoSystem.setSelectionService(selectionService());
         gizmoSystem.setCanvasVisuals(dynamicEntityState, this::ordinaryEditingAllowed);
         physicsService = new PhysicsService(world(), box2dWorldService, sceneMeta);
+        targetContext.bindScenePhysics(new PhysicsBinding(targetContext));
         alignService = new AlignService(this);
 
         clipboardService = new ClipboardService(this, identityRegistry(),
@@ -2149,11 +2151,98 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
         );
     }
 
+    private final class PhysicsBinding implements ScenePhysicsSettingsService.Binding {
+        private final SceneEditorContext owner;
+
+        PhysicsBinding(SceneEditorContext owner) {
+            this.owner = owner;
+        }
+
+        @Override
+        public boolean ready() {
+            return sceneEditorContext == owner && owner.isActive() && owner.sceneIdentity() != null
+                    && owner.documentType() == EditorDocumentType.SCENE && app.automationReady(owner)
+                    && !isPanning() && !owner.spatialTileSelectionService().isDragging()
+                    && box2dSyncSystem != null && !box2dSyncSystem.isStepEnabled()
+                    && (box2dWorldService == null || !box2dWorldService.isDisposed()
+                    && box2dWorldService.world != null && !box2dWorldService.world.isLocked());
+        }
+
+        @Override
+        public boolean representable(float ppm) {
+            float width = camera.viewportWidth / ppm;
+            float height = camera.viewportHeight / ppm;
+            float area = width * height;
+            return Float.isFinite(camera.position.x / ppm) && Float.isFinite(camera.position.y / ppm)
+                    && width > 0 && height > 0 && Float.isFinite(area) && Float.isFinite(1f / area);
+        }
+
+        @Override
+        public Object nativeWorld() {
+            return box2dWorldService;
+        }
+
+        @Override
+        public boolean empty() {
+            return box2dWorldService == null || box2dWorldService.world.getBodyCount() == 0
+                    && box2dWorldService.world.getJointCount() == 0 && box2dWorldService.world.getContactCount() == 0;
+        }
+
+        @Override
+        public boolean matches(ScenePhysicsSettingsService.Settings value) {
+            if (value.enabled() != physicsEnabled || physicsEnabled != lastPhysicsEnabled
+                    || physicsEnabled != physicsService.isAvailable() || physicsEnabled != box2dSyncSystem.isEnabled()
+                    || box2dSyncSystem.getBox2d() != box2dWorldService) {
+                return false;
+            }
+            if (!physicsEnabled) {
+                return box2dWorldService == null;
+            }
+            if (box2dWorldService == null || box2dWorldService.ppm != value.ppm()
+                    || value.sleep() != box2dWorldService.isDoSleep()) {
+                return false;
+            }
+            var gravity = box2dWorldService.world.getGravity();
+            return gravity.x == value.x() && gravity.y == value.y() && lastPpm == value.ppm()
+                    && lastGx == value.x() && lastGy == value.y() && lastDoSleep == value.sleep()
+                    && box2dCamera.viewportWidth == camera.viewportWidth / value.ppm()
+                    && box2dCamera.viewportHeight == camera.viewportHeight / value.ppm();
+        }
+
+        @Override
+        public void synchronize() {
+            var meta = owner.sceneMeta();
+            if (meta.physicsEnabled) {
+                ensureBox2dFromMeta(meta);
+                physicsEnabled = true;
+            } else {
+                disableBox2dRuntimeSync();
+                physicsEnabled = false;
+            }
+        }
+
+        @Override
+        public void changed(ScenePhysicsSettingsService.Settings before, ScenePhysicsSettingsService.Settings after) {
+            var events = EventFlow.i();
+            int tag = EventFlow.tag(owner);
+            if (before.enabled() != after.enabled()) {
+                events.publish(new EventFlow.ScenePhysicsEnabledChanged(after.enabled(), tag));
+            }
+            if (before.ppm() != after.ppm()) {
+                events.publish(new EventFlow.ScenePhysicsPixelsPerMeterChanged(after.ppm(), tag));
+            }
+            if (before.x() != after.x() || before.y() != after.y()) {
+                events.publish(new EventFlow.SceneGravityChanged(after.x(), after.y(), tag));
+            }
+        }
+    }
+
     private void bindPhysicsDebugEvents() {
 
         EventFlow.i().subscribe(EventFlow.ScenePhysicsEnabledChanged.class, ev -> {
             if (sceneEditorContext == null || sceneEditorContext.sceneIdentity() == null) return;
-            physicsEnabled = ev.enabled();
+            // Queued events may outlive an attachment or be superseded by Undo.
+            physicsEnabled = sceneEditorContext.sceneMeta().physicsEnabled;
 
             if (!physicsEnabled) {
                 disableBox2dRuntimeSync();
@@ -2186,6 +2275,11 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
     }
 
     private void disableBox2dRuntimeSync() {
+        if (box2dWorldService != null && box2dWorldService.world != null
+                && (box2dWorldService.world.getBodyCount() != 0 || box2dWorldService.world.getJointCount() != 0
+                || box2dWorldService.world.isLocked())) {
+            throw new IllegalStateException("Cannot detach a locked or populated Box2D world.");
+        }
         if (box2dSyncSystem != null) {
             box2dSyncSystem.setEnabled(false);
             box2dSyncSystem.setStepEnabled(false);
@@ -2195,16 +2289,12 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
             physicsService.setBox2d(null);
         }
         if (box2dWorldService != null) {
-            if (box2dWorldService.world != null
-                    && (box2dWorldService.world.getBodyCount() != 0
-                    || box2dWorldService.world.getJointCount() != 0)) {
-                throw new IllegalStateException(
-                        "Cannot dispose Box2D while native bodies or joints remain.");
-            }
             box2dWorldService.dispose();
             box2dWorldService = null;
         }
         lastPhysicsEnabled = false;
+        lastPpm = lastGx = lastGy = Float.NaN;
+        lastDoSleep = true;
     }
 
     public void disposeBox2dAfterPhysicsPurge() {
@@ -2245,11 +2335,12 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
         // 2) Update params if changed
         // -------------------------------------------------
         else {
-            if (ppmChanged) {
+            if (ppmChanged || box2dWorldService.ppm != ppm) {
                 PhysicsService.rebuildPreparedBodyCaches(world(), ppm);
             }
 
-            if (gravChanged) {
+            if (gravChanged || box2dWorldService.world.getGravity().x != gx
+                    || box2dWorldService.world.getGravity().y != gy) {
                 box2dWorldService.setGravity(gx, gy);
             }
 
@@ -2257,7 +2348,7 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
                 box2dWorldService.setDoSleep(doSleep);
             }
 
-            if (ppmChanged) {
+            if (ppmChanged || box2dWorldService.ppm != ppm) {
                 applyPixelsPerMeter(
                         box2dWorldService, ppm);
                 box2DcameraUpdate();
@@ -2269,7 +2360,10 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
         }
 
         if (box2dSyncSystem != null) {
-            box2dSyncSystem.setBox2d(box2dWorldService);
+            if (box2dSyncSystem.getBox2d() != box2dWorldService) {
+                box2dSyncSystem.setBox2d(box2dWorldService);
+            }
+            box2dSyncSystem.setSceneMeta(meta);
             box2dSyncSystem.setEnabled(true);
             box2dSyncSystem.setStepEnabled(false);
         }

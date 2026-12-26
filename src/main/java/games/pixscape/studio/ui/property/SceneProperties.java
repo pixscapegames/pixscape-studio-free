@@ -24,6 +24,8 @@ import games.pixscape.studio.history.HistoryManager;
 import games.pixscape.studio.service.LayerService;
 import games.pixscape.studio.service.SelectionService;
 import games.pixscape.studio.service.physics.PhysicsSelectionReconciler;
+import games.pixscape.studio.service.physics.ScenePhysicsSettingsService;
+import games.pixscape.studio.service.physics.ScenePhysicsSettingsService.Request;
 import games.pixscape.studio.system.UiRefreshDispatchSystem;
 import games.pixscape.studio.ui.config.CommonLayout;
 import games.pixscape.studio.ui.modal.StudioDialog;
@@ -88,6 +90,24 @@ public class SceneProperties extends VisTable {
     private final Runnable markCurrentSceneSaveRequired;
     private final Runnable teardownBox2dAfterPurge;
     private SceneMeta pendingPhysicsPurge;
+    private ScenePhysicsSettingsService settings;
+    private boolean physicsDirty;
+
+    void bindPhysics(ScenePhysicsSettingsService settings) {
+        this.settings = settings;
+        physicsDirty = true;
+    }
+
+    private void configure(Request request) {
+        if (!internalPhysicsRefresh && settings != null) {
+            try {
+                settings.editInspector(request);
+            } catch (IllegalArgumentException | IllegalStateException rejected) {
+                com.badlogic.gdx.Gdx.app.error("ScenePhysics", "Cannot apply physics settings.", rejected);
+            }
+            refreshPhysicsFromMeta();
+        }
+    }
 
     public SceneProperties(World world,
                            HistoryManager historyManager,
@@ -233,17 +253,9 @@ public class SceneProperties extends VisTable {
                     return;
                 }
 
-                m.physicsEnabled = requestedEnabled;
-                flagPreviewSaveRequired();
-                physicsBlock.show(m.physicsEnabled);
-
-                setPhysicsParallaxControlsEnabled(
-                        m.physicsEnabled && physicsParallaxCheckBox.isChecked()
-                );
-
-                EventFlow.i().publish(
-                        new EventFlow.ScenePhysicsEnabledChanged(m.physicsEnabled, MY_TAG)
-                );
+                if (requestedEnabled) {
+                    configure(new Request(true, null, null, null));
+                }
             }
         });
 
@@ -370,6 +382,9 @@ public class SceneProperties extends VisTable {
 
 
         UiRefreshDispatchSystem postProcess = world.getSystem(UiRefreshDispatchSystem.class);
+        EventFlow.i().subscribe(EventFlow.ScenePhysicsEnabledChanged.class, event -> physicsDirty = true);
+        EventFlow.i().subscribe(EventFlow.ScenePhysicsPixelsPerMeterChanged.class, event -> physicsDirty = true);
+        EventFlow.i().subscribe(EventFlow.SceneGravityChanged.class, event -> physicsDirty = true);
         postProcess.add(this::updateIfDirty);
         postProcess.add(this::completePendingPhysicsPurge);
 
@@ -487,7 +502,12 @@ public class SceneProperties extends VisTable {
     }
 
     private void updateIfDirty() {
-        if (!dirtyUi) return;
+        if (!dirtyUi) {
+            if (physicsDirty) {
+                refreshPhysicsFromMeta();
+            }
+            return;
+        }
         dirtyUi = false;
 
         currentSceneName = pendingSceneName != null ? pendingSceneName : "New Scene";
@@ -506,6 +526,7 @@ public class SceneProperties extends VisTable {
     }
 
     private void refreshPhysicsFromMeta() {
+        physicsDirty = false;
         SceneMeta m = currentMeta();
         if (m == null) {
             internalPhysicsRefresh = true;
@@ -524,44 +545,17 @@ public class SceneProperties extends VisTable {
             physicsEnabled.setChecked(m.physicsEnabled);
             physicsBlock.show(m.physicsEnabled);
 
-            pixelsPerMeter.bind(
-                    () -> m.pixelsPerMeter,
-                    v -> {
-                        m.pixelsPerMeter = v;
-                        flagPreviewSaveRequired();
-                        EventFlow.i().publish(new EventFlow.ScenePhysicsPixelsPerMeterChanged(
-                                m.pixelsPerMeter,
-                                MY_TAG
-                        ));
-                    }
-            );
+            pixelsPerMeter.bind(() -> m.pixelsPerMeter, v -> configure(new Request(false, null, null, v)));
             pixelsPerMeter.refresh();
-
-            gravityXField.bind(
-                    () -> m.gravityX,
-                    v -> {
-                        m.gravityX = v;
-                        flagPreviewSaveRequired();
-                    }
-            );
+            gravityXField.bind(() -> m.gravityX, v -> configure(new Request(false, v, m.gravityY, null)));
             gravityXField.refresh();
-
-            gravityYField.bind(
-                    () -> m.gravityY,
-                    v -> {
-                        m.gravityY = v;
-                        flagPreviewSaveRequired();
-                    }
-            );
+            gravityYField.bind(() -> m.gravityY, v -> configure(new Request(false, m.gravityX, v, null)));
             gravityYField.refresh();
 
             refreshPhysicsParallaxFromMeta(m);
         } finally {
             internalPhysicsRefresh = false;
         }
-
-        EventFlow.i().publish(new EventFlow.ScenePhysicsEnabledChanged(m.physicsEnabled, MY_TAG));
-        EventFlow.i().publish(new EventFlow.SceneGravityChanged(m.gravityX, m.gravityY, MY_TAG));
     }
 
     private void refreshLightingFromMeta() {
@@ -700,6 +694,9 @@ public class SceneProperties extends VisTable {
             historyManager.historyIds().unbindEntity(jointEntityIds.get(i));
         }
         pendingPhysicsPurge = sceneMeta;
+        if (settings != null) {
+            settings.setPurgePending(true);
+        }
     }
 
     private void completePendingPhysicsPurge() {
@@ -722,6 +719,9 @@ public class SceneProperties extends VisTable {
 
         SceneMeta completed = pendingPhysicsPurge;
         pendingPhysicsPurge = null;
+        if (settings != null) {
+            settings.setPurgePending(false);
+        }
         completed.physicsEnabled = false;
         physicsBlock.show(false);
         setPhysicsParallaxControlsEnabled(false);

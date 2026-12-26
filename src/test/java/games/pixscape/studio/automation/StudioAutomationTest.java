@@ -1,5 +1,6 @@
 package games.pixscape.studio.automation;
 
+import games.pixscape.studio.service.physics.ScenePhysicsFixture;
 import games.pixscape.studio.service.property.SpatialActorProperties;
 import games.pixscape.runtime.spatial.ActorSpatialRectangleData;
 import games.pixscape.runtime.spatial.ActorSpatialRectangles;
@@ -1691,6 +1692,100 @@ public class StudioAutomationTest {
         String other = (String) byType.get("PRISMATIC").get("jointRef");
         assertThrows(Failure.class, () -> physics("joints", null, null, other, 0));
         assertThrows(Failure.class, () -> physics("joints", null, null, null, 1));
+    }
+
+    private Map<String, Object> configure(long revision, Float ppm, String ref) {
+        return studio.configureScenePhysics(edit.sceneRef(), revision, "enable", 2f, -3f, ppm, ref == null, ref);
+    }
+
+    private String propose() {
+        return (String) configure(0, 64f, null).get("previewRef");
+    }
+
+    @Test
+    public void scenePhysicsProposalIsUniqueSessionBoundAndRevalidatedBeforeMutation() {
+        try (var nativeScene = new ScenePhysicsFixture(context.world(), context.sceneMeta(), context.historyManager())) {
+            context.bindScenePhysics(nativeScene);
+            var other = new StudioAutomation(documents, ctx -> true, () -> null, () -> false, null);
+            var otherRef = other.scene(page).sceneRef();
+            String old = propose();
+            assertEquals("PREVIEW_REQUIRED", assertThrows(Failure.class, () -> other.configureScenePhysics(
+                    otherRef, 0, "enable", 2f, -3f, 64f, false, old)).getMessage());
+            assertNotEquals(old, propose());
+            assertEquals("PREVIEW_REQUIRED", assertThrows(Failure.class, () -> configure(0, 64f, old)).getMessage());
+            String changed = propose();
+            assertEquals("IMPACT_MISMATCH", assertThrows(Failure.class, () -> configure(0, 50f, changed)).getMessage());
+            assertThrows(Failure.class, () -> configure(0, 64f, changed));
+            String drift = propose();
+            context.sceneMeta().gravityX = 1;
+            assertEquals("IMPACT_MISMATCH", assertThrows(Failure.class, () -> configure(0, 64f, drift)).getMessage());
+            String untracked = propose();
+            int id = context.world().create();
+            var mapper = context.world().getMapper(PhysicsShapesComponent.class);
+            mapper.create(id);
+            assertEquals("PHYSICS_DATA_PRESENT", assertThrows(Failure.class, () -> configure(0, 64f, untracked)).getMessage());
+            mapper.remove(id);
+            assertThrows(Failure.class, () -> configure(0, 64f, untracked));
+            assertNull(nativeScene.nativeWorld());
+            assertEquals(0, context.historyManager().getMutationRevision());
+            String latest = propose();
+            assertEquals(false, physics("scene", null, null, null, 0).get("physicsEnabled"));
+            var applied = configure(0, 64f, latest);
+            assertEquals(true, applied.get("changed"));
+            assertThrows(Failure.class, () -> configure(1, 64f, latest));
+            String token = (String) applied.get("undoToken");
+            var noChange = studio.configureScenePhysics(edit.sceneRef(), 1, "update", 2f, -3f, 64f, true, null);
+            assertFalse(noChange.containsKey("undoToken"));
+            assertFalse(noChange.containsKey("previewRef"));
+            assertEquals(false, noChange.get("wouldChange"));
+            mapper.create(id);
+            assertEquals("UNDO_CONFLICT", assertThrows(Failure.class, () -> studio.undo(edit.sceneRef(), 1, token)).getMessage());
+            assertTrue(context.sceneMeta().physicsEnabled);
+            assertEquals(1, context.historyManager().getCursor());
+            mapper.remove(id);
+            assertEquals(new StudioAutomation.SceneUndone(edit.sceneRef(), true, 2), studio.undo(edit.sceneRef(), 1, token));
+            assertEquals(1f, context.sceneMeta().gravityX, 0);
+            assertNull(nativeScene.nativeWorld());
+            assertTrue(context.historyManager().canRedo());
+        }
+    }
+
+    @Test
+    public void scenePhysicsConfirmationCannotCrossTwoSameNamedDocumentsOrAnAssetTab() {
+        var other = new SceneEditorContext("other", new StudioEditingModeService());
+        var asset = new SceneEditorContext(null, new StudioEditingModeService(),
+                games.pixscape.studio.document.EditorDocumentType.GAME_OBJECT);
+        var second = new SceneMeta("Scene", "other.json");
+        second.pixelsPerMeter = 50;
+        other.initializeWorld(new World(), new TiledAllocatorService(), second);
+        var original = documents.activeDocument();
+        try (var a = new ScenePhysicsFixture(context.world(), context.sceneMeta(), context.historyManager());
+             var b = new ScenePhysicsFixture(other.world(), second, other.historyManager())) {
+            context.bindScenePhysics(a);
+            other.bindScenePhysics(b);
+            String preview = propose();
+            context.detached();
+            documents.openScene("other", "Scene", other);
+            other.attached();
+            assertThrows(Failure.class, () -> configure(0, 64f, preview));
+            var next = studio.scene(page).sceneRef();
+            assertEquals(50f, studio.inspectPhysics(new Read(next, null), "scene", null, null, null, page)
+                    .get("pixelsPerMeter"));
+            other.detached();
+            documents.openGameObject(new games.pixscape.studio.document.GameObjectEditorDocument(
+                    "enemy", "Scene", new com.badlogic.gdx.files.FileHandle("enemy.json"), asset, 1));
+            assertEquals("NO_ACTIVE_SCENE", assertThrows(Failure.class, () -> configure(0, 64f, preview)).getMessage());
+            documents.activate(original.key());
+            context.attached();
+            assertThrows(Failure.class, () -> configure(0, 64f, preview));
+            assertEquals(100f, context.sceneMeta().pixelsPerMeter, 0);
+            assertEquals(50f, second.pixelsPerMeter, 0);
+            assertNull(a.nativeWorld());
+            assertNull(b.nativeWorld());
+        } finally {
+            other.dispose();
+            asset.dispose();
+        }
     }
 
     private int tileLayer(String name, int map) {

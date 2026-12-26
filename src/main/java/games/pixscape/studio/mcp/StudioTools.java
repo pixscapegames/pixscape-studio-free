@@ -80,6 +80,7 @@ final class StudioTools {
         registerViewport(server);
         registerLayers(server);
         registerLayerDeletion(server);
+        registerScenePhysics(server);
         registerSpatial(server);
         registerTiledDepth(server);
         registerVolume(server);
@@ -117,11 +118,13 @@ final class StudioTools {
                 .outputSchema(CHANGE).build(), (studio, args) -> studio.move(edit(args), (String) args.get("entityRef")));
         register(server, Tool.builder("undo", object(Map.of("sceneRef", REF, "expectedRevision", INTEGER, "undoToken", REF)))
                 .description("Undo only this session's verified latest edit. UNDO_CONFLICT preserves other work. "
-                        + "Returns entityRef or layerRef, exists and revision. Discard a removed handle. Never retry an uncertain edit.")
+                        + "Returns entityRef, layerRef or sceneRef, exists and revision. Scene undo keeps the document open. Discard a removed handle. Never retry an uncertain edit.")
                 .outputSchema(Map.of("type", "object", "oneOf", List.of(
                         object(Map.of("entityRef", REF, "exists", BOOL, "position", nullable(POSITION),
                                 "revision", INTEGER), "position"),
-                        object(Map.of("layerRef", REF, "exists", BOOL, "revision", INTEGER))))).build(), (studio, args) -> studio.undo(
+                        object(Map.of("layerRef", REF, "exists", BOOL, "revision", INTEGER)),
+                        object(Map.of("sceneRef", REF, "exists", Map.of("type", "boolean", "const", true),
+                                "revision", INTEGER))))).build(), (studio, args) -> studio.undo(
                                 (String) args.get("sceneRef"), revision(args), (String) args.get("undoToken")));
     }
 
@@ -651,6 +654,51 @@ final class StudioTools {
                     return studio.inspectTiledSpatial(read(args), (String) args.get("entityRef"), mode,
                             (Map<?, ?>) args.get("rect"), (String) args.get("volumeRef"), page(args));
                 });
+    }
+
+    private void registerScenePhysics(McpServer.StreamableSyncSpecification server) {
+        var action = Map.of("type", "string", "enum", List.of("enable", "update"));
+        var input = object(Map.of("sceneRef", REF, "expectedRevision", INTEGER, "action", action,
+                "gravity", POSITION, "pixelsPerMeter", Map.of("type", "number", "exclusiveMinimum", 0),
+                "previewOnly", merge(BOOL, Map.of("default", true)), "previewRef", REF),
+                "gravity", "pixelsPerMeter", "previewOnly", "previewRef");
+        var settings = object(Map.of("physicsEnabled", BOOL, "gravity", POSITION, "pixelsPerMeter", NUMBER,
+                "doSleep", BOOL));
+        var output = new LinkedHashMap<String, Object>();
+        fields(output, REF, "sceneRef previewRef undoToken");
+        fields(output, BOOL, "previewOnly wouldChange changed emptyPhysics nativeVerificationPending");
+        output.put("before", settings);
+        output.put("after", settings);
+        output.put("revision", INTEGER);
+        output.put("action", action);
+        output.put("units", object(Map.of("gravity", STRING, "pixelsPerMeter", STRING)));
+        output.put("effect", Map.of("type", "string", "enum",
+                List.of("none", "initialize", "synchronizeScale", "setGravity")));
+        register(server, Tool.builder("configure_scene_physics", input)
+                .description("Enable scene physics on a scene without physics data, optionally with gravity (x,y in "
+                        + "m/s^2) and initial pixelsPerMeter. Use update on an enabled scene with at least one setting. "
+                        + "Gravity can change on populated scenes. A scale change needs empty physics. No disable or "
+                        + "purge. Preview checks the active document, revision, current binding and dependencies. "
+                        + "Native initialization or synchronization and verification happen only on application. "
+                        + "If authorized and wouldChange, repeat the same arguments with previewOnly=false and this "
+                        + "session's latest single-use previewRef within two minutes. Use inspect_physics after a "
+                        + "lost response. Never retry an uncertain edit.")
+                .outputSchema(object(output, "previewRef", "undoToken")).build(), (studio, args) -> {
+                    var gravity = (Map<?, ?>) args.get("gravity");
+                    return studio.configureScenePhysics((String) args.get("sceneRef"), revision(args),
+                            (String) args.get("action"), gravity == null ? null : physicsNumber(gravity.get("x")),
+                            gravity == null ? null : physicsNumber(gravity.get("y")),
+                            args.containsKey("pixelsPerMeter") ? physicsNumber(args.get("pixelsPerMeter")) : null,
+                            !Boolean.FALSE.equals(args.get("previewOnly")), (String) args.get("previewRef"));
+                });
+    }
+
+    private static float physicsNumber(Object value) {
+        if (!(value instanceof Number n) || !Float.isFinite(n.floatValue())
+                || n.floatValue() == 0 && n.doubleValue() != 0) {
+            throw new Failure("INVALID_SETTINGS");
+        }
+        return n.floatValue();
     }
 
     private void registerPhysicsInspection(McpServer.StreamableSyncSpecification server, Map<String, ?> paged) {
@@ -1277,6 +1325,18 @@ final class StudioTools {
                     code + " at " + batch.index + " (" + batch.operation + "). " + reason)
                     .structuredContent(Map.of("code", code, "index", batch.index, "operation", batch.operation,
                             "phase", batch.phase, "reason", reason)).build();
+        }
+        String guidance = switch (code) {
+            case "PHYSICS_DATA_PRESENT" -> "Activation and scale changes require a scene without physics data.";
+            case "PHYSICS_NOT_READY" -> "Wait for the scene to finish synchronizing, then inspect physics.";
+            case "PHYSICS_DISABLED" -> "Use enable on a scene without physics data.";
+            case "USE_UPDATE" -> "Physics is already enabled. Use update to change its settings.";
+            case "INVALID_SETTINGS" -> "Supply a complete finite gravity vector or a representable positive scale.";
+            default -> null;
+        };
+        if (guidance != null) {
+            return CallToolResult.builder().isError(true).addTextContent(code + ". " + guidance)
+                    .structuredContent(Map.of("code", code, "reason", guidance)).build();
         }
         if ("LINKED_COLLISION".equals(code)) {
             String reason = "This volume owns a linked physics collision. Deletion is blocked to protect its body and joints.";

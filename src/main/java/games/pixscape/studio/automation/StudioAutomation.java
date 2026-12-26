@@ -1,5 +1,6 @@
 package games.pixscape.studio.automation;
 
+import games.pixscape.studio.service.physics.ScenePhysicsSettingsService;
 import games.pixscape.studio.history.commands.EditSpatialFootprintCommand;
 import games.pixscape.studio.history.commands.EditActorSpatialRectangleCommand;
 import games.pixscape.studio.service.property.SpatialActorProperties;
@@ -45,6 +46,7 @@ import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -85,7 +87,7 @@ public final class StudioAutomation {
     public record Edit(String sceneRef, String layerRef, long expectedRevision, Position position) {}
     public record Change(String entityRef, Position before, Position position, boolean changed,
                          long revision, String undoToken) {}
-    public sealed interface UndoResult permits Undone, LayerUndone {
+    public sealed interface UndoResult permits Undone, LayerUndone, SceneUndone {
         boolean exists();
         long revision();
 
@@ -98,6 +100,9 @@ public final class StudioAutomation {
     }
 
     public record LayerUndone(String layerRef, boolean exists, long revision) implements UndoResult {
+    }
+
+    public record SceneUndone(String sceneRef, boolean exists, long revision) implements UndoResult {
     }
 
     public static sealed class Failure extends RuntimeException {
@@ -143,7 +148,7 @@ public final class StudioAutomation {
     }
 
     private record Created(int stable, long historyId) {}
-    sealed interface EditProof permits PlacementProof, SpriteProof, PropertyProof, SceneStructure.Proof, BatchRequest.Proof,
+    sealed interface EditProof permits PhysicsProof, PlacementProof, SpriteProof, PropertyProof, SceneStructure.Proof, BatchRequest.Proof,
             SceneLayers.Proof, SceneLayerDeletion.Proof {}
     private record PlacementProof(String layerRef, Created key, StudioImages.Source source,
                                   PlacementState state) implements EditProof {}
@@ -201,6 +206,7 @@ public final class StudioAutomation {
     private Undo last;
     private SceneStructure.Preview preview;
     private SceneLayerDeletion.Preview layerPreview;
+    private PhysicsPreview physicsPreview;
     private SceneSpatial.Preview spatialPreview;
     private final Map<String, PhysicsShapeReferences> physicsShapes = new java.util.LinkedHashMap<>(8, .75f, true);
     private final Map<List<?>, List<?>> physicsPages = new java.util.LinkedHashMap<>(16, .75f, true);
@@ -250,6 +256,7 @@ public final class StudioAutomation {
             sceneRef = reference();
             layerStable = -1;
             last = null;
+            physicsPreview = null;
             preview = null;
             layerPreview = null;
             spatialPreview = null;
@@ -276,6 +283,7 @@ public final class StudioAutomation {
         if (recoveryFailures != failures) {
             recoveryFailures = failures;
             last = null;
+            physicsPreview = null;
             preview = null;
             layerPreview = null;
             spatialPreview = null;
@@ -435,6 +443,73 @@ public final class StudioAutomation {
 
     public Map<String, Object> entities(Read read, Filter filter, Page page) {
         return inspection(checked(read)).entities(filter, page);
+    }
+
+    private record PhysicsProof(ScenePhysicsSettingsService.Settings before,
+                                ScenePhysicsSettingsService.Settings after) implements EditProof {}
+
+    private record PhysicsPreview(String ref, long deadline, ScenePhysicsSettingsService.Plan plan) {}
+
+    private static Map<String, Object> physicsValues(ScenePhysicsSettingsService.Settings settings) {
+        return Map.of("physicsEnabled", settings.enabled(), "gravity", new Position(settings.x(), settings.y()),
+                "pixelsPerMeter", settings.ppm(), "doSleep", settings.sleep());
+    }
+
+    public Map<String, Object> configureScenePhysics(String scene, long revision, String action, Float x, Float y,
+                                                      Float ppm, boolean previewOnly, String confirmation) {
+        var context = active(scene);
+        var previous = physicsPreview;
+        physicsPreview = null;
+        checkInteraction(context, revision);
+        require(!panning.getAsBoolean() && context.scenePhysics() != null, "BUSY");
+        require("enable".equals(action) || "update".equals(action), "INVALID_SETTINGS");
+        if (previewOnly) {
+            require(confirmation == null, "INVALID_CONFIRMATION");
+        } else {
+            require(previous != null && previous.ref.equals(confirmation)
+                    && System.nanoTime() - previous.deadline < 0, "PREVIEW_REQUIRED");
+        }
+        var settings = context.scenePhysics();
+        ScenePhysicsSettingsService.Plan plan;
+        try {
+            plan = settings.prepare(new ScenePhysicsSettingsService.Request("enable".equals(action), x, y, ppm));
+        } catch (IllegalArgumentException | IllegalStateException rejected) {
+            throw new Failure(rejected.getMessage());
+        }
+        var before = plan.before();
+        var after = plan.after();
+        var result = new LinkedHashMap<String, Object>();
+        result.put("sceneRef", scene);
+        result.put("action", action);
+        result.put("previewOnly", previewOnly);
+        result.put("wouldChange", plan.changed());
+        result.put("before", physicsValues(before));
+        result.put("units", Map.of("gravity", "m/s^2", "pixelsPerMeter", "px/m"));
+        result.put("emptyPhysics", plan.empty());
+        result.put("effect", !plan.changed() ? "none" : !before.enabled() ? "initialize"
+                : before.ppm() != after.ppm() ? "synchronizeScale" : "setGravity");
+        result.put("nativeVerificationPending", previewOnly && plan.changed());
+        if (previewOnly) {
+            if (plan.changed()) {
+                physicsPreview = new PhysicsPreview(reference(), System.nanoTime() + IMPORT_TTL, plan);
+                result.put("previewRef", physicsPreview.ref);
+            }
+        } else {
+            require(plan.changed() && plan.equals(previous.plan), "IMPACT_MISMATCH");
+            try {
+                require(settings.apply(plan), "OUTCOME_UNKNOWN");
+            } catch (AtomicCommand.Failure failed) {
+                throw new Failure(failed.applied() || failed.recoveryFailed() ? "OUTCOME_UNKNOWN" : "EDIT_REJECTED");
+            } catch (IllegalStateException uncertain) {
+                throw new Failure("OUTCOME_UNKNOWN");
+            }
+            remember(context.historyManager(), scene, new PhysicsProof(before, after));
+            result.put("undoToken", last.token);
+        }
+        result.put("changed", !previewOnly);
+        result.put("revision", context.historyManager().getMutationRevision());
+        result.put("after", physicsValues(previewOnly ? after : settings.current()));
+        return Map.copyOf(result);
     }
 
     public Map<String, Object> inspectPhysics(Read read, String view, String entityRef, String shapeRef,
@@ -1481,6 +1556,7 @@ public final class StudioAutomation {
         preview = null;
         layerPreview = null;
         spatialPreview = null;
+        physicsPreview = null;
         last = new Undo(reference(), history.getMutationRevision(), history.getCursor(),
                 new WeakReference<>(history.undoHead()), ref, edit, spatial, depth, volume);
     }
@@ -1492,6 +1568,19 @@ public final class StudioAutomation {
         require(proof != null && proof.token.equals(token) && proof.revision == history.getMutationRevision()
                 && proof.cursor == history.getCursor() && history.undoHead() != null
                 && proof.head.get() == history.undoHead(), "UNDO_CONFLICT");
+        if (proof.edit instanceof PhysicsProof physics) {
+            checkInteraction(context, revision);
+            require(!panning.getAsBoolean(), "BUSY");
+            var settings = context.scenePhysics();
+            try {
+                require(settings != null && settings.current().equals(physics.after), "UNDO_CONFLICT");
+            } catch (IllegalArgumentException invalid) {
+                throw new Failure("UNDO_CONFLICT");
+            }
+            undoHead(history, proof);
+            require(settings.current().equals(physics.before), "OUTCOME_UNKNOWN");
+            return new SceneUndone(scene, true, history.getMutationRevision());
+        }
         if (proof.volume != null) {
             checkInteraction(context, revision);
             require(!panning.getAsBoolean(), "BUSY");

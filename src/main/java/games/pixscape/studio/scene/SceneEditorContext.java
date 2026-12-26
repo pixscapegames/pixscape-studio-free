@@ -1,5 +1,6 @@
 package games.pixscape.studio.scene;
 
+import games.pixscape.studio.service.physics.ScenePhysicsSettingsService;
 import com.artemis.World;
 import com.badlogic.gdx.utils.Disposable;
 import com.badlogic.gdx.utils.IntArray;
@@ -282,6 +283,19 @@ public final class SceneEditorContext implements Disposable {
         return entityProperties;
     }
 
+    private ScenePhysicsSettingsService scenePhysics;
+
+    public void bindScenePhysics(ScenePhysicsSettingsService.Binding binding) {
+        ensureInitialized();
+        if (documentType == EditorDocumentType.SCENE) {
+            scenePhysics = new ScenePhysicsSettingsService(world, sceneMeta, historyManager, binding);
+        }
+    }
+
+    public ScenePhysicsSettingsService scenePhysics() {
+        return scenePhysics;
+    }
+
     public HistoryManager historyManager() {
         ensureUsable();
         return historyManager;
@@ -468,6 +482,7 @@ public final class SceneEditorContext implements Disposable {
         if (identityRegistry != null) identityRegistry.bind(null, null);
         if (world != null) world.dispose();
         world = null;
+        scenePhysics = null;
         sceneMeta = null;
         selectionService = null;
         layerService = null;

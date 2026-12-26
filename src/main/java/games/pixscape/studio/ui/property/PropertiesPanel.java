@@ -525,6 +525,7 @@ public class PropertiesPanel extends DockablePanel {
                     world, sceneContext.historyManager(), canvas.getPhysicsService(),
                     selectionService, layerService, sceneContext.physicsSelectionReconciler(),
                     canvas::disposeBox2dAfterPhysicsPurge, markSaveRequired);
+            sceneProperties.bindPhysics(sceneContext.scenePhysics());
             sceneProperties.bindLighting(sceneContext.sceneMeta(), enabled -> {
                 if (enabled && sceneContext.sceneMeta().useNormalMaps) {
                     if (sceneContext.sceneIdentity() == null) {
