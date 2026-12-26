@@ -48,13 +48,15 @@ final class StudioTools {
 
     // One bounded decode/staging job per endpoint. Studio never waits for a worker.
     private final java.util.concurrent.atomic.AtomicBoolean importing = new java.util.concurrent.atomic.AtomicBoolean();
+    private final McpAccess access;
     private final StudioQueue queue;
     final ViewportCapture capture = new ViewportCapture(Duration.ofSeconds(5));
     private final Supplier<StudioAutomation> factory;
     // Accessed only from Studio. Eviction revokes all handles, never transfers them to another session.
     private final LinkedHashMap<String, StudioAutomation> sessions = new LinkedHashMap<>(16, 0.75f, true);
 
-    StudioTools(StudioQueue queue, Supplier<StudioAutomation> factory) {
+    StudioTools(StudioQueue queue, Supplier<StudioAutomation> factory, McpAccess access) {
+        this.access = access;
         this.queue = queue;
         this.factory = factory;
     }
@@ -457,7 +459,7 @@ final class StudioTools {
                         + "HUD uses a separate space. Fits 1280x720 by default, never upscales.")
                 .outputSchema(object(merge(frame, Map.of("hdpiX", NUMBER, "hdpiY", NUMBER, "readMicros", INTEGER))))
                 .build();
-        server.toolCall(tool, (exchange, request) -> {
+        expose(server, tool, (exchange, request) -> {
             var args = request.arguments();
             var target = read(args);
             String id = exchange.sessionId();
@@ -469,7 +471,7 @@ final class StudioTools {
                                 throw new Failure("INVALID_REFERENCE");
                             }
                             return studio.captureRevision(target, rendered);
-                        });
+                        }, () -> access.live(id));
             } catch (Failure failure) {
                 return error(failure);
             }
@@ -653,9 +655,9 @@ final class StudioTools {
                         .idempotentHint(false).openWorldHint(false).build())
                 .description("Create the previewed PARTICLE permanently without placing it. Ctrl+Z only undoes later placement. The token is not user consent. Read the catalog again and never retry an uncertain result.")
                 .outputSchema(object(merge(summary, Map.of("assetRef", REF, "created", BOOL)))).build();
-        server.toolCall(preview, (exchange, request) ->
+        expose(server, preview, (exchange, request) ->
                 importAsset(input, exchange.sessionId(), request.arguments(), false, ImportKind.PARTICLE));
-        server.toolCall(create, (exchange, request) ->
+        expose(server, create, (exchange, request) ->
                 importAsset(input, exchange.sessionId(), request.arguments(), true, ImportKind.PARTICLE));
     }
 
@@ -706,20 +708,20 @@ final class StudioTools {
             throws java.io.IOException {
         String scene = (String) args.get("sceneRef");
         if (publish) {
-            var request = (StudioAutomation.ParticleRequest) queue.call(() ->
+            var request = (StudioAutomation.ParticleRequest) queue.call(id, () ->
                     session(id).consumeParticle(scene, (String) args.get("creationToken")));
             try (var staged = ParticleImportService.stage(input, request.snapshot(), request.approval())) {
-                Object ref = queue.call(() -> session(id).publishParticle(scene, request, staged));
+                Object ref = queue.call(id, () -> session(id).publishParticle(scene, request, staged));
                 return merge(particleSummary(request.approval(), request.imageRef()), Map.of("assetRef", ref, "created", true));
             }
         }
         String name = (String) args.get("name");
         ParticleImportService.validateName(name);
         var spec = emitter((Map<?, ?>) args.get("emitter"));
-        var request = (StudioAutomation.ParticleRequest) queue.call(() ->
+        var request = (StudioAutomation.ParticleRequest) queue.call(id, () ->
                 session(id).beginParticle(scene, (String) args.get("imageRef")));
         var approval = ParticleImportService.preview(input, request.snapshot(), name, request.imageId(), spec);
-        Object token = queue.call(() -> session(id).approveParticle(scene, request, approval));
+        Object token = queue.call(id, () -> session(id).approveParticle(scene, request, approval));
         return merge(particleSummary(approval, request.imageRef()), Map.of("creationToken", token));
     }
 
@@ -754,9 +756,9 @@ final class StudioTools {
                         .idempotentHint(false).openWorldHint(false).build())
                 .description("Create the previewed ANIMATION permanently without placing it. Ctrl+Z only undoes later placement. The token is not user consent. Read the catalog again and never retry an uncertain result.")
                 .outputSchema(object(merge(summary, Map.of("assetRef", REF, "created", BOOL)))).build();
-        server.toolCall(preview, (exchange, requestArgs) ->
+        expose(server, preview, (exchange, requestArgs) ->
                 importAsset(input, exchange.sessionId(), requestArgs.arguments(), false, ImportKind.ANIMATION));
-        server.toolCall(create, (exchange, requestArgs) ->
+        expose(server, create, (exchange, requestArgs) ->
                 importAsset(input, exchange.sessionId(), requestArgs.arguments(), true, ImportKind.ANIMATION));
     }
 
@@ -804,18 +806,18 @@ final class StudioTools {
     private Object animation(ImageImportSource input, String id, Map<String, Object> args, boolean publish) throws java.io.IOException {
         String scene = (String) args.get("sceneRef");
         if (publish) {
-            var request = (StudioAutomation.AnimationRequest) queue.call(() ->
+            var request = (StudioAutomation.AnimationRequest) queue.call(id, () ->
                     session(id).consumeAnimation(scene, (String) args.get("creationToken")));
             try (var staged = AnimationImportService.stage(input, request.snapshot(), request.approval())) {
-                Object ref = queue.call(() -> session(id).publishAnimation(scene, request, staged));
+                Object ref = queue.call(id, () -> session(id).publishAnimation(scene, request, staged));
                 return merge(summary(request.approval()), Map.of("assetRef", ref, "created", true));
             }
         }
         AnimationImportService.validateName((String) args.get("name"));
-        var request = (StudioAutomation.AnimationRequest) queue.call(() ->
+        var request = (StudioAutomation.AnimationRequest) queue.call(id, () ->
                 session(id).beginAnimation(scene, (List<?>) args.get("frameRefs")));
         var approval = AnimationImportService.preview(input, request.snapshot(), spec(args, request.ids()));
-        var token = queue.call(() -> session(id).approveAnimation(scene, request, approval));
+        var token = queue.call(id, () -> session(id).approveAnimation(scene, request, approval));
         return merge(summary(approval), Map.of("creationToken", token));
     }
 
@@ -834,8 +836,8 @@ final class StudioTools {
                         .idempotentHint(false).openWorldHint(false).build())
                 .description("Add the previewed image permanently to the project. Ctrl+Z only undoes later placement. The token is not user consent. Never retry an uncertain result. Read the catalog again.")
                 .outputSchema(object(merge(image, Map.of("assetRef", REF, "imported", BOOL)))).build();
-        server.toolCall(preview, (exchange, request) -> importAsset(input, exchange.sessionId(), request.arguments(), false, ImportKind.IMAGE));
-        server.toolCall(publish, (exchange, request) -> importAsset(input, exchange.sessionId(), request.arguments(), true, ImportKind.IMAGE));
+        expose(server, preview, (exchange, request) -> importAsset(input, exchange.sessionId(), request.arguments(), false, ImportKind.IMAGE));
+        expose(server, publish, (exchange, request) -> importAsset(input, exchange.sessionId(), request.arguments(), true, ImportKind.IMAGE));
     }
 
     private CallToolResult importAsset(ImageImportSource input, String id, Map<String, Object> args,
@@ -852,16 +854,16 @@ final class StudioTools {
                 return CallToolResult.builder().structuredContent(animation(input, id, args, publish)).build();
             }
             String token = publish ? (String) args.get("importToken") : null;
-            var request = (StudioAutomation.ImportRequest) queue.call(() -> session(id).beginImport(scene, token));
+            var request = (StudioAutomation.ImportRequest) queue.call(id, () -> session(id).beginImport(scene, token));
             Object result;
             if (publish) {
                 try (var staged = ImageImportService.stage(input, request.snapshot(), request.approval())) {
-                    result = queue.call(() -> session(id).publishImport(scene, request, staged));
+                    result = queue.call(id, () -> session(id).publishImport(scene, request, staged));
                 }
             } else {
                 var approval = ImageImportService.preview(input, request.snapshot(),
                         (String) args.get("sourceFile"), (String) args.get("name"));
-                result = queue.call(() -> session(id).approveImport(scene, request, approval));
+                result = queue.call(id, () -> session(id).approveImport(scene, request, approval));
             }
             return CallToolResult.builder().structuredContent(result).build();
         } catch (ImageImportSource.Rejected refused) {
@@ -884,13 +886,26 @@ final class StudioTools {
         return error(new Failure(code));
     }
 
+    private void expose(McpServer.StreamableSyncSpecification server, Tool tool,
+                        BiFunction<io.modelcontextprotocol.server.McpSyncServerExchange,
+                                io.modelcontextprotocol.spec.McpSchema.CallToolRequest, CallToolResult> handler) {
+        if (access.allows(tool.name())) {
+            server.toolCall(tool, (exchange, request) -> {
+                if (!access.live(exchange.sessionId()) || !access.allows(tool.name())) {
+                    return error(new Failure("ACCESS_DENIED"));
+                }
+                return handler.apply(exchange, request);
+            });
+        }
+    }
+
     private void register(McpServer.StreamableSyncSpecification server, Tool tool,
                           BiFunction<StudioAutomation, Map<String, Object>, Object> handler) {
-        server.toolCall(tool, (exchange, request) -> {
+        expose(server, tool, (exchange, request) -> {
             String id = exchange.sessionId();
             Map<String, Object> args = request.arguments() == null ? Map.of() : Map.copyOf(request.arguments());
             try {
-                Object result = queue.call(() -> handler.apply(session(id), args));
+                Object result = queue.call(id, () -> handler.apply(session(id), args));
                 return CallToolResult.builder().structuredContent(result).build();
             } catch (Failure failure) {
                 return error(failure);
@@ -948,10 +963,6 @@ final class StudioTools {
         }
         return CallToolResult.builder().isError(true).addTextContent(code + " (" + failure.key + ")")
                 .structuredContent(Map.of("code", code, "key", failure.key)).build();
-    }
-
-    void clear() {
-        sessions.clear();
     }
 
     private static Page page(Map<String, Object> args) {

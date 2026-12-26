@@ -1,5 +1,6 @@
 package games.pixscape.studio.ui.main;
 
+import games.pixscape.studio.mcp.StudioMcpServer;
 import com.badlogic.gdx.ApplicationAdapter;
 import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.Input;
@@ -45,7 +46,7 @@ import games.pixscape.studio.helper.StudioHomeBootstrap;
 import games.pixscape.studio.io.StudioFs;
 import games.pixscape.studio.logging.StudioLogCapture;
 import games.pixscape.studio.logging.StudioLogLevel;
-import games.pixscape.studio.mcp.StudioMcpServer;
+import games.pixscape.studio.mcp.McpController;
 import games.pixscape.studio.scene.SceneEditorContext;
 import games.pixscape.studio.service.ProjectOpenFailure;
 import games.pixscape.studio.service.SceneService;
@@ -90,7 +91,7 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
     private ItemTreePanel itemTreePanel;
     private AssetsPanel assetsPanel;
     private SceneService sceneService;
-    private StudioMcpServer mcpServer;
+    private McpController mcpServer;
     private games.pixscape.studio.service.gameobject.GameObjectThumbnailService gameObjectThumbnails;
     private HudEditorSession hudEditorSession;
     private HudCanvasInputHost hudCanvasInputHost;
@@ -448,9 +449,9 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
                     warning
             ));
         }
-        mcpServer = StudioMcpServer.start(Gdx.app::postRunnable,
+        mcpServer = StudioMcpServer.controller(Gdx.app::postRunnable,
                 this::automationSession,
-                message -> Gdx.app.log("MCP", message));
+                message -> Gdx.app.log("MCP", message), projectDirectory());
         games.pixscape.studio.service.StartupDiagnostics.record("adapter-create", diagnosticStarted);
 
     }
@@ -1661,6 +1662,14 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
             if (actor == hudCanvasInputHost) return true;
         }
         return itemTreePanel != null && itemTreePanel.ownsHudKeyboardFocus(focus);
+    }
+
+    McpController mcpController() {
+        return mcpServer;
+    }
+
+    String projectDirectory() {
+        return java.util.Objects.toString(ProjectConfig.getInstance().projectDirectoryPath, "");
     }
 
     StudioAutomation automationSession() {

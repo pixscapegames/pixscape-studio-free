@@ -52,6 +52,7 @@ distributions {
 }
 
 dependencies {
+  implementation "org.tomlj:tomlj:1.1.1"
   implementation "io.modelcontextprotocol.sdk:mcp:2.2.1"
   implementation "org.eclipse.jetty.ee11:jetty-ee11-servlet:12.1.16"
 
@@ -223,6 +224,25 @@ tasks.named('jar', Jar).configure {
 
 def currentOs = System.getProperty("os.name").toLowerCase(java.util.Locale.ROOT)
 def isWindows = currentOs.contains("win")
+
+// Bundle a windowless Windows helper. Its only runtime dependency is the OS .NET Framework.
+if (isWindows) {
+  def headers = layout.buildDirectory.file("generated/mcp/McpHeaders.exe")
+  def compileHeaders = tasks.register("compileMcpHeaders", Exec) {
+    def source = file("src/main/windows/McpHeaders.cs")
+    inputs.file(source)
+    outputs.file(headers)
+    doFirst {
+      headers.get().asFile.parentFile.mkdirs()
+    }
+    executable file("${System.getenv('SystemRoot')}/Microsoft.NET/Framework64/v4.0.30319/csc.exe")
+    args "/nologo", "/target:winexe", "/reference:System.Security.dll", "/out:${headers.get().asFile}", source
+  }
+  tasks.named("processResources", Copy).configure {
+    dependsOn compileHeaders
+    from(headers) { into "mcp" }
+  }
+}
 def isLinux = currentOs.contains("linux")
 def isMac = currentOs.contains("mac")
 

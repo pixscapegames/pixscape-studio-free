@@ -18,17 +18,27 @@ final class StudioQueue implements AutoCloseable {
     private final Consumer<Runnable> post;
     private final long timeout;
     private final Set<Request> pending = new HashSet<>();
+    private final java.util.function.Predicate<String> live;
     private boolean closed;
 
     StudioQueue(Consumer<Runnable> post, Duration timeout) {
+        this(post, timeout, id -> true);
+    }
+
+    StudioQueue(Consumer<Runnable> post, Duration timeout, java.util.function.Predicate<String> live) {
+        this.live = live;
         this.post = post;
         this.timeout = timeout.toNanos();
     }
 
     Object call(Supplier<?> work) {
-        var request = new Request();
+        return call(null, work);
+    }
+
+    Object call(String session, Supplier<?> work) {
+        var request = new Request(session);
         synchronized (pending) {
-            if (closed || pending.size() >= 16) {
+            if (closed || !request.active() || pending.size() >= 16) {
                 throw new Failure("BUSY");
             }
             pending.add(request);
@@ -66,6 +76,16 @@ final class StudioQueue implements AutoCloseable {
         final AtomicBoolean claimed = new AtomicBoolean();
         final CompletableFuture<Object> result = new CompletableFuture<>();
 
+        final String session;
+
+        Request(String session) {
+            this.session = session;
+        }
+
+        boolean active() {
+            return session == null || live.test(session);
+        }
+
         Failure cancel() {
             if (!claimed.compareAndSet(false, true)) {
                 return new Failure("OUTCOME_UNKNOWN");
@@ -79,7 +99,7 @@ final class StudioQueue implements AutoCloseable {
             if (!claimed.compareAndSet(false, true)) {
                 return;
             }
-            if (System.nanoTime() - deadline >= 0) {
+            if (!active() || System.nanoTime() - deadline >= 0) {
                 result.completeExceptionally(new Failure("BUSY"));
                 return;
             }
@@ -87,6 +107,16 @@ final class StudioQueue implements AutoCloseable {
                 result.complete(work.get());
             } catch (RuntimeException failure) {
                 result.completeExceptionally(failure);
+            }
+        }
+    }
+
+    void cancelExpired() {
+        synchronized (pending) {
+            for (var request : pending) {
+                if (!request.active()) {
+                    request.cancel();
+                }
             }
         }
     }

@@ -1,5 +1,6 @@
 package games.pixscape.studio.ui.main;
 
+import games.pixscape.studio.ui.modal.StudioSettingsWindow;
 import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.files.FileHandle;
 import com.badlogic.gdx.graphics.Texture;
@@ -360,6 +361,11 @@ public class TopMenuBar extends MenuBar {
         file.addItem(save);
         file.addItem(saveAs);
         file.addSeparator();
+        MenuItem studioSettings = new MenuItem("Studio Settings...");
+        studioSettings.setName("studio-settings-item");
+        onClick(studioSettings, () -> getTable().getStage().addActor(
+                new StudioSettingsWindow(app.mcpController(), app.projectDirectory()).fadeIn()));
+        file.addItem(studioSettings);
         file.addItem(projectSettings);
         file.addSeparator();
         file.addItem(exit);

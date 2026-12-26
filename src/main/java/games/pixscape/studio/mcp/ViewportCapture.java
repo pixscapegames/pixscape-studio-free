@@ -40,18 +40,20 @@ final class ViewportCapture implements AutoCloseable {
         final long deadline = System.nanoTime() + timeout;
         final CompletableFuture<CanvasFrame> frame = new CompletableFuture<>();
         final String scene;
+        final java.util.function.BooleanSupplier active;
         final int width;
         final int height;
         volatile ToLongFunction<SceneEditorContext> armed;
 
-        Request(String scene, int width, int height) {
+        Request(String scene, int width, int height, java.util.function.BooleanSupplier active) {
+            this.active = active;
             this.scene = scene;
             this.width = width;
             this.height = height;
         }
 
         void check() {
-            if (closed || slot.get() != this || frame.isCancelled()) {
+            if (closed || !active.getAsBoolean() || slot.get() != this || frame.isCancelled()) {
                 throw new Failure("VIEWPORT_UNAVAILABLE");
             }
             if (System.nanoTime() - deadline >= 0) {
@@ -62,7 +64,12 @@ final class ViewportCapture implements AutoCloseable {
 
     CallToolResult capture(StudioQueue queue, String scene, int width, int height,
                            ToLongFunction<SceneEditorContext> validate) {
-        var request = new Request(scene, width, height);
+        return capture(queue, scene, width, height, validate, () -> true);
+    }
+
+    CallToolResult capture(StudioQueue queue, String scene, int width, int height,
+                           ToLongFunction<SceneEditorContext> validate, java.util.function.BooleanSupplier active) {
+        var request = new Request(scene, width, height, active);
         if (!slot.compareAndSet(null, request)) {
             throw new Failure("BUSY");
         }
@@ -115,6 +122,13 @@ final class ViewportCapture implements AutoCloseable {
                     request.width, request.height, request::check));
         } catch (RuntimeException failed) {
             request.frame.completeExceptionally(failed);
+        }
+    }
+
+    void cancelExpired() {
+        var request = slot.get();
+        if (request != null && !request.active.getAsBoolean()) {
+            request.frame.completeExceptionally(new Failure("VIEWPORT_UNAVAILABLE"));
         }
     }
 
