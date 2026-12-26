@@ -30,6 +30,7 @@ public final class RemovePhysicsBodyCommand
             new Array<>(true, 4, PhysicsShapeData.class);
     private final DeleteEntitiesCommand jointDeleteCommand;
     private final boolean noop;
+    private boolean deletingJoints;
 
     public RemovePhysicsBodyCommand(
             World world,
@@ -126,8 +127,10 @@ public final class RemovePhysicsBodyCommand
             return CommandOutcome.NO_CHANGE;
         }
 
+        deletingJoints = true;
         jointDeleteCommand.redo();
         physicsService.removePhysics(entityId);
+        deletingJoints = false;
         EventFlow.i().publish(new EventFlow.FixtureSelectionCleared(
                 EventFlow.tag(this)));
         FixtureCommandSupport.publishStructureChanged(entityId, this);
@@ -142,6 +145,11 @@ public final class RemovePhysicsBodyCommand
     @Override
     public CommandOutcome undoOutcome() {
         int entityId = resolveEntity();
+        if (deletingJoints && entityId >= 0 && world.getMapper(PhysicsBodyComponent.class).has(entityId)) {
+            jointDeleteCommand.restoreBodyJoints();
+            deletingJoints = false;
+            return CommandOutcome.APPLIED;
+        }
         if (noop || entityId < 0
                 || world.getMapper(PhysicsBodyComponent.class).has(entityId)) {
             return CommandOutcome.NO_CHANGE;
@@ -174,7 +182,8 @@ public final class RemovePhysicsBodyCommand
         PhysicsService.publishPreparedCandidate(shapes, compiled, prepared);
         FixtureCommandSupport.markDirty(world, entityId);
 
-        jointDeleteCommand.undo();
+        jointDeleteCommand.restoreBodyJoints();
+        deletingJoints = false;
         FixtureCommandSupport.publishStructureChanged(entityId, this);
         return CommandOutcome.APPLIED;
     }

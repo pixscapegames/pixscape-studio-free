@@ -45,7 +45,15 @@ public final class AddPhysicsBodyCommand
         if (world.getMapper(PhysicsBodyComponent.class).has(entity)) {
             return "Physics is already present.";
         }
+        return hierarchyRejection(world, entity);
+    }
+
+    public static String hierarchyRejection(World world, int entity) {
         try {
+            if (world.getMapper(GameObjectMemberComponent.class).has(entity)
+                    && !world.getMapper(TransformComponent.class).has(entity)) {
+                return "Game Object Physics member requires Transform.";
+            }
             TiledEntityRole.requireActorCapability(world, entity, "Body");
             GameObjectHierarchyCommandSupport.requirePhysicsAncestry(world, IdentityRegistry.boundTo(world), entity);
             return null;
@@ -89,15 +97,6 @@ public final class AddPhysicsBodyCommand
         if (valid) {
             try {
                 requireTarget(bodyEntityId);
-                if (world.getMapper(GameObjectMemberComponent.class).has(bodyEntityId)) {
-                    if (!world.getMapper(TransformComponent.class).has(bodyEntityId)) {
-                        throw new IllegalArgumentException("Game Object Physics member requires Transform.");
-                    }
-                    IdentityRegistry identities = IdentityRegistry.boundTo(world);
-                    if (identities == null) throw new IllegalStateException("IdentityRegistry is required.");
-                    GameObjectHierarchyCommandSupport.requirePhysicsAncestry(
-                            world, identities, bodyEntityId);
-                }
             } catch (RuntimeException ex) {
                 refusal = ex.getMessage();
                 valid = false;
@@ -157,6 +156,17 @@ public final class AddPhysicsBodyCommand
             refusal = ex.getMessage();
             return CommandOutcome.REJECTED;
         }
+        Array<PhysicsShapeData> candidate =
+                FixtureCommandSupport.copyFixtures(world, entityId);
+        if (createDefaultShape && candidate.size == 0) {
+            if (createdDefaultShape == null) {
+                int physicsShapeId = physicsService.allocateNewPhysicsShapeId();
+                createdDefaultShape =
+                        PhysicsService.createDefaultShape(physicsShapeId).copy();
+            }
+            candidate.add(createdDefaultShape.copy());
+        }
+        var prepared = PhysicsService.prepareBodyCandidate(candidate);
         if (!world.getMapper(TransformComponent.class).has(entityId)) {
             TransformComponent transform =
                     world.getMapper(TransformComponent.class).create(entityId);
@@ -171,17 +181,7 @@ public final class AddPhysicsBodyCommand
                 ? PhysicsBodyComponent.STATIC
                 : bodyType;
 
-        Array<PhysicsShapeData> candidate =
-                FixtureCommandSupport.copyFixtures(world, entityId);
-        if (createDefaultShape && candidate.size == 0) {
-            if (createdDefaultShape == null) {
-                int physicsShapeId = physicsService.allocateNewPhysicsShapeId();
-                createdDefaultShape =
-                        PhysicsService.createDefaultShape(physicsShapeId).copy();
-            }
-            candidate.add(createdDefaultShape.copy());
-        }
-        publish(entityId, PhysicsService.prepareBodyCandidate(candidate));
+        publish(entityId, prepared);
         FixtureCommandSupport.markDirty(world, entityId);
         FixtureCommandSupport.publishStructureChanged(entityId, this);
         return CommandOutcome.APPLIED;

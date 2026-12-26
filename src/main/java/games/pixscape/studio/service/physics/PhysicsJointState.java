@@ -1,0 +1,130 @@
+package games.pixscape.studio.service.physics;
+
+import com.artemis.World;
+import games.pixscape.runtime.component.physics.*;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.function.IntFunction;
+
+/** One lossless authored projection shared by inspection and dependency validation. */
+public final class PhysicsJointState {
+    private PhysicsJointState() {
+    }
+
+    private static float finite(float value) {
+        if (!Float.isFinite(value)) {
+            throw new IllegalStateException("Non-finite physics data.");
+        }
+        return value;
+    }
+
+    private static Map<String, Float> point(float x, float y, float ppm) {
+        return Map.of("x", finite(x * ppm), "y", finite(y * ppm));
+    }
+
+    private static <T extends com.artemis.Component> T required(World world, Class<T> type, int id) {
+        T component = world.getMapper(type).getSafe(id, null);
+        if (component == null) {
+            throw new IllegalStateException("Missing joint data.");
+        }
+        return component;
+    }
+
+    public static Map<String, Object> joint(World world, int id, String ref, float ppm, IntFunction<String> body,
+                                     IntFunction<String> source) {
+        var base = required(world, PhysicsJointComponent.class, id);
+        var out = new LinkedHashMap<String, Object>();
+        out.put("jointRef", ref);
+        out.put("bodyARef", body.apply(base.aEid));
+        out.put("bodyBRef", body.apply(base.bEid));
+        out.put("collideConnected", base.collideConnected);
+        out.put("anchorA", point(base.anchorAx, base.anchorAy, ppm));
+        out.put("anchorB", point(base.anchorBx, base.anchorBy, ppm));
+        switch (base.type) {
+            case PhysicsJointComponent.TYPE_DISTANCE -> {
+                var j = required(world, PhysicsDistanceJointComponent.class, id);
+                out.put("type", "DISTANCE");
+                out.put("lengthM", j.lengthM);
+                out.put("frequencyHz", j.frequencyHz);
+                out.put("dampingRatio", j.dampingRatio);
+            }
+            case PhysicsJointComponent.TYPE_REVOLUTE -> {
+                var j = required(world, PhysicsRevoluteJointComponent.class, id);
+                out.put("type", "REVOLUTE");
+                out.put("enableLimit", j.enableLimit);
+                out.put("lowerAngleRad", j.lowerAngleRad);
+                out.put("upperAngleRad", j.upperAngleRad);
+                out.put("enableMotor", j.enableMotor);
+                out.put("motorSpeedRad", j.motorSpeedRad);
+                out.put("maxMotorTorque", j.maxMotorTorque);
+            }
+            case PhysicsJointComponent.TYPE_PRISMATIC -> {
+                var j = required(world, PhysicsPrismaticJointComponent.class, id);
+                out.put("type", "PRISMATIC");
+                out.put("axis", point(j.axisX, j.axisY, 1));
+                out.put("enableLimit", j.enableLimit);
+                out.put("lowerTranslationM", j.lowerTranslationM);
+                out.put("upperTranslationM", j.upperTranslationM);
+                out.put("enableMotor", j.enableMotor);
+                out.put("motorSpeedMps", j.motorSpeedMps);
+                out.put("maxMotorForce", j.maxMotorForce);
+            }
+            case PhysicsJointComponent.TYPE_WHEEL -> {
+                var j = required(world, PhysicsWheelJointComponent.class, id);
+                out.put("type", "WHEEL");
+                out.put("axis", point(j.axisX, j.axisY, 1));
+                out.put("frequencyHz", j.frequencyHz);
+                out.put("dampingRatio", j.dampingRatio);
+                out.put("enableMotor", j.enableMotor);
+                out.put("motorSpeedRad", j.motorSpeedRad);
+                out.put("maxMotorTorque", j.maxMotorTorque);
+            }
+            case PhysicsJointComponent.TYPE_WELD -> {
+                var j = required(world, PhysicsWeldJointComponent.class, id);
+                out.put("type", "WELD");
+                out.put("referenceAngleRad", j.referenceAngleRad);
+                out.put("frequencyHz", j.frequencyHz);
+                out.put("dampingRatio", j.dampingRatio);
+            }
+            case PhysicsJointComponent.TYPE_FRICTION -> {
+                var j = required(world, PhysicsFrictionJointComponent.class, id);
+                out.put("type", "FRICTION");
+                out.put("maxForce", j.maxForce);
+                out.put("maxTorque", j.maxTorque);
+            }
+            case PhysicsJointComponent.TYPE_MOTOR -> {
+                var j = required(world, PhysicsMotorJointComponent.class, id);
+                out.put("type", "MOTOR");
+                out.put("linearOffset", point(j.linearOffsetX, j.linearOffsetY, ppm));
+                out.put("angularOffsetRad", j.angularOffsetRad);
+                out.put("maxForce", j.maxForce);
+                out.put("maxTorque", j.maxTorque);
+                out.put("correctionFactor", j.correctionFactor);
+            }
+            case PhysicsJointComponent.TYPE_PULLEY -> {
+                var j = required(world, PhysicsPulleyJointComponent.class, id);
+                out.put("type", "PULLEY");
+                out.put("groundA", point(j.groundAx, j.groundAy, ppm));
+                out.put("groundB", point(j.groundBx, j.groundBy, ppm));
+                out.put("lengthAM", j.lengthAM);
+                out.put("lengthBM", j.lengthBM);
+                out.put("ratio", j.ratio);
+            }
+            case PhysicsJointComponent.TYPE_GEAR -> {
+                var j = required(world, PhysicsGearJointComponent.class, id);
+                out.put("type", "GEAR");
+                out.put("joint1Ref", source.apply(j.joint1Eid));
+                out.put("joint2Ref", source.apply(j.joint2Eid));
+                out.put("ratio", j.ratio);
+            }
+            default -> throw new IllegalStateException("Unsupported authored joint.");
+        }
+        for (var value : out.values()) {
+            if (value instanceof Float number) {
+                finite(number);
+            }
+        }
+        return Map.copyOf(out);
+    }
+}

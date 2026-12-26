@@ -14,8 +14,7 @@ import games.pixscape.runtime.component.physics.PhysicsShapesComponent;
 import games.pixscape.runtime.physics.PhysicsGeometryData;
 import games.pixscape.runtime.physics.PhysicsShapeData;
 import games.pixscape.studio.event.EventFlow;
-import games.pixscape.studio.history.commands.AddPhysicsBodyCommand;
-import games.pixscape.studio.history.commands.RemovePhysicsBodyCommand;
+import games.pixscape.studio.ui.modal.StudioDialog;
 import games.pixscape.studio.service.physics.PhysicsBodyPropertyService;
 import games.pixscape.studio.ui.config.CommonLayout;
 import games.pixscape.studio.ui.property.entityproperties.EntityPropertiesContext;
@@ -227,51 +226,62 @@ public final class BodyPanel extends CollapsibleWidget {
         if (ctx.sceneMeta == null || !ctx.sceneMeta.physicsEnabled || entityId < 0 || hasPhysics(entityId)) {
             return;
         }
-        applyBodyPresenceChange(true, false);
+        if (ctx.document == null || ctx.document.bodies() == null) {
+            return;
+        }
+        try {
+            var service = ctx.document.bodies();
+            service.apply(service.prepareAdd(entityId, PhysicsBodyComponent.DYNAMIC));
+        } catch (IllegalArgumentException | IllegalStateException rejected) {
+            report(rejected);
+        }
         refreshFromModel(entityId);
+    }
+
+    private void report(RuntimeException rejected) {
+        if (getStage() != null) {
+            com.kotcrab.vis.ui.util.dialog.Dialogs.showOKDialog(getStage(), "Cannot edit Body", rejected.getMessage());
+        }
     }
 
     public boolean canRemoveBody() {
         return showRemovalAction && !internalRefresh && entityId >= 0 && hasPhysics(entityId)
-                && !hasLinkedShape(entityId);
+                && ctx.document != null && ctx.document.bodies() != null && !hasLinkedShape(entityId);
     }
 
     public void removeBody() {
-        if (!canRemoveBody()) {
+        if (!canRemoveBody() || getStage() == null) {
             return;
         }
-        applyBodyPresenceChange(false, true);
-        refreshFromModel(entityId);
-    }
-
-    private void applyBodyPresenceChange(boolean addBody, boolean hadPhysicsBeforeChange) {
-        if (addBody) {
-            boolean createDefaultShape = !hadPhysicsBeforeChange
-                    && shouldCreateDefaultFixture(entityId)
-                    && countFixtures(entityId) == 0;
-            AddPhysicsBodyCommand command = new AddPhysicsBodyCommand(
-                    ctx.world,
-                    ctx.history.historyIds(),
-                    ctx.physicsService,
-                    entityId,
-                    PhysicsBodyComponent.DYNAMIC,
-                    createDefaultShape
-            );
-            if (command.refusal() != null) {
-                com.kotcrab.vis.ui.util.dialog.Dialogs.showOKDialog(getStage(), "Cannot add Body", command.refusal());
-            } else {
-                ctx.history.execute(command);
-                if (command.refusal() != null) {
-                    com.kotcrab.vis.ui.util.dialog.Dialogs.showOKDialog(getStage(), "Cannot add Body", command.refusal());
+        var service = ctx.document.bodies();
+        try {
+            var plan = service.prepareRemove(entityId);
+            var dialog = new StudioDialog("Remove Physics Body") {
+                @Override
+                protected void result(Object answer) {
+                    if (Boolean.TRUE.equals(answer) && entityId == plan.entity() && service == ctx.document.bodies()) {
+                        setModal(false);
+                        try {
+                            service.apply(plan);
+                        } catch (IllegalArgumentException | IllegalStateException rejected) {
+                            report(rejected);
+                        }
+                        refreshFromModel(entityId);
+                    }
                 }
-            }
-        } else {
-            ctx.history.execute(new RemovePhysicsBodyCommand(
-                    ctx.world,
-                    ctx.history.historyIds(),
-                    ctx.physicsService,
-                    entityId
-            ));
+            };
+            long indirect = plan.graph().joints().stream().filter(j -> j.affected() && !j.direct()).count();
+            dialog.setName("remove-physics-dialog");
+            dialog.text("Remove this Body and " + plan.sources().size() + " shapes?\n"
+                    + "Joints removed: " + plan.graph().affected() + " (including " + indirect + " indirect Gear).\n"
+                    + "The actor and its children will stay. Undo restores the physics.");
+            dialog.button("Cancel", false);
+            dialog.button("Remove", true);
+            dialog.closeOnEscape();
+            dialog.setModal(true);
+            dialog.show(getStage());
+        } catch (IllegalArgumentException | IllegalStateException rejected) {
+            report(rejected);
         }
     }
 
@@ -319,16 +329,6 @@ public final class BodyPanel extends CollapsibleWidget {
         return hasPhysics(eid);
     }
 
-    private boolean shouldCreateDefaultFixture(int eid) {
-        return eid >= 0 && !mTiled.has(eid);
-    }
-
-    private int countFixtures(int eid) {
-        PhysicsShapesComponent fixtures = ctx.mPhysFixtures.getSafe(eid, null);
-        if (fixtures == null || fixtures.shapes == null) return 0;
-        return fixtures.shapes.size;
-    }
-
     private String buildShapeSummary(int eid) {
         PhysicsShapesComponent fixtures = ctx.mPhysFixtures.getSafe(eid, null);
         if (fixtures == null || fixtures.shapes == null || fixtures.shapes.size == 0) {
@@ -370,7 +370,14 @@ public final class BodyPanel extends CollapsibleWidget {
     }
 
     private int countJoints(int bodyEid) {
-        if (bodyEid < 0) return 0;
+        if (bodyEid < 0) {
+            return 0;
+        }
+        var sync = ctx.world.getSystem(games.pixscape.runtime.system.Box2dSyncSystem.class);
+        if (sync != null) {
+            var direct = sync.jointDependencies().jointsForBody(bodyEid);
+            return direct == null ? 0 : direct.size;
+        }
 
         IntBag bag = ctx.world.getAspectSubscriptionManager()
                 .get(Aspect.all(PhysicsJointComponent.class))

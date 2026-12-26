@@ -1,5 +1,7 @@
 package games.pixscape.studio.automation;
 
+import games.pixscape.studio.service.physics.PhysicsJointState;
+
 import com.artemis.Aspect;
 import com.artemis.World;
 import games.pixscape.runtime.physics.PhysicsShapeData;
@@ -327,7 +329,7 @@ record SceneInspection(SceneEditorContext context, String sceneRef, StudioAutoma
                 for (int i = page.offset(); i < total && page.includes(i); i++) {
                     int id = ids.get(i);
                     rows.add(bodies ? PhysicsInspection.body(world(), id, physicsBodyRef(id), name(id))
-                            : PhysicsInspection.joint(world(), id, refs.issueJoint(context, id), ppm,
+                            : PhysicsJointState.joint(world(), id, refs.issueJoint(context, id), ppm,
                                     this::physicsBodyRef, joint -> refs.issueJoint(context, joint)));
                 }
             }
@@ -375,6 +377,16 @@ record SceneInspection(SceneEditorContext context, String sceneRef, StudioAutoma
             ids.add(id);
         }
         return ids;
+    }
+
+    List<String> shapeRefs(int entity, String ref, Map<String, PhysicsShapeReferences> shapes) {
+        var sources = world().getMapper(PhysicsShapesComponent.class).get(entity);
+        var index = shapeIndex(shapes, ref, sources, null, new Page(0, 100));
+        var result = new ArrayList<String>();
+        for (int i = 0; i < sources.shapes.size; i++) {
+            result.add(index.reference(i));
+        }
+        return List.copyOf(result);
     }
 
     private static PhysicsShapeReferences shapeIndex(Map<String, PhysicsShapeReferences> shapes, String ref,

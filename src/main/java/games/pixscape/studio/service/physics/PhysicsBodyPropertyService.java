@@ -6,8 +6,10 @@ import games.pixscape.runtime.component.physics.PhysicsBodyComponent;
 import games.pixscape.studio.history.HistoryManager;
 import games.pixscape.studio.history.commands.EditPhysicsBodyCommand;
 import games.pixscape.studio.history.commands.EditPhysicsBodyCommand.Snapshot;
+import games.pixscape.studio.history.commands.Command;
 
 import java.util.Map;
+import java.util.function.UnaryOperator;
 
 /** Authored body properties only. Inspection and projection never bind a history identity. */
 public final class PhysicsBodyPropertyService {
@@ -69,20 +71,25 @@ public final class PhysicsBodyPropertyService {
     }
 
     public static boolean apply(World world, HistoryManager history, int entity, Map<String, ?> patch, Policy policy) {
+        return apply(world, history, entity, patch, policy, UnaryOperator.identity());
+    }
+
+    static boolean apply(World world, HistoryManager history, int entity, Map<String, ?> patch, Policy policy,
+                         UnaryOperator<Command> guard) {
         var state = inspect(world, entity);
         var after = project(state, patch, policy);
         if (after.sameAs(state.values())) {
             return false;
         }
         long revision = history.getMutationRevision();
-        history.execute(new EditPhysicsBodyCommand(world, history.historyIds(), entity, state.values(), after));
+        history.execute(guard.apply(new EditPhysicsBodyCommand(world, history.historyIds(), entity, state.values(), after)));
         if (history.getMutationRevision() != revision + 1 || !after.sameAs(inspect(world, entity).values())) {
             throw new IllegalStateException("Body edit could not be verified.");
         }
         return true;
     }
 
-    private static int type(Object value) {
+    public static int type(Object value) {
         if (value instanceof String text) {
             return switch (text) {
                 case "STATIC" -> PhysicsBodyComponent.STATIC;
@@ -103,7 +110,9 @@ public final class PhysicsBodyPropertyService {
 
     private static float number(Object value, boolean nonnegative) {
         if (!(value instanceof Number n) || !Float.isFinite(n.floatValue())
-                || nonnegative && n.doubleValue() < 0 || n.doubleValue() != 0 && n.floatValue() == 0) {
+                || nonnegative && n.doubleValue() < 0
+                || n.floatValue() == 0 && (n.doubleValue() != 0
+                || n instanceof java.math.BigDecimal decimal && decimal.signum() != 0)) {
             throw new IllegalArgumentException("Invalid body property value.");
         }
         return n.floatValue();

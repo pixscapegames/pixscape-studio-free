@@ -759,7 +759,7 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
         gizmoSystem.setSelectionService(selectionService());
         gizmoSystem.setCanvasVisuals(dynamicEntityState, this::ordinaryEditingAllowed);
         physicsService = new PhysicsService(world(), box2dWorldService, sceneMeta);
-        targetContext.bindScenePhysics(new PhysicsBinding(targetContext));
+        targetContext.bindScenePhysics(new PhysicsBinding(targetContext), physicsService);
         alignService = new AlignService(this);
 
         clipboardService = new ClipboardService(this, identityRegistry(),

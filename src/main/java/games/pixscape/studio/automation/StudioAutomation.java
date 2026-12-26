@@ -1,5 +1,7 @@
 package games.pixscape.studio.automation;
 
+import games.pixscape.studio.service.physics.PhysicsBodyLifecycleService;
+import games.pixscape.studio.service.physics.PhysicsBodyPropertyService;
 import games.pixscape.studio.service.physics.ScenePhysicsSettingsService;
 import games.pixscape.studio.history.commands.EditSpatialFootprintCommand;
 import games.pixscape.studio.history.commands.EditActorSpatialRectangleCommand;
@@ -148,7 +150,7 @@ public final class StudioAutomation {
     }
 
     private record Created(int stable, long historyId) {}
-    sealed interface EditProof permits PhysicsProof, PlacementProof, SpriteProof, PropertyProof, SceneStructure.Proof, BatchRequest.Proof,
+    sealed interface EditProof permits BodyProof, PhysicsProof, PlacementProof, SpriteProof, PropertyProof, SceneStructure.Proof, BatchRequest.Proof,
             SceneLayers.Proof, SceneLayerDeletion.Proof {}
     private record PlacementProof(String layerRef, Created key, StudioImages.Source source,
                                   PlacementState state) implements EditProof {}
@@ -206,6 +208,7 @@ public final class StudioAutomation {
     private Undo last;
     private SceneStructure.Preview preview;
     private SceneLayerDeletion.Preview layerPreview;
+    private BodyPreview bodyPreview;
     private PhysicsPreview physicsPreview;
     private SceneSpatial.Preview spatialPreview;
     private final Map<String, PhysicsShapeReferences> physicsShapes = new java.util.LinkedHashMap<>(8, .75f, true);
@@ -257,6 +260,7 @@ public final class StudioAutomation {
             layerStable = -1;
             last = null;
             physicsPreview = null;
+            bodyPreview = null;
             preview = null;
             layerPreview = null;
             spatialPreview = null;
@@ -284,6 +288,7 @@ public final class StudioAutomation {
             recoveryFailures = failures;
             last = null;
             physicsPreview = null;
+            bodyPreview = null;
             preview = null;
             layerPreview = null;
             spatialPreview = null;
@@ -445,6 +450,144 @@ public final class StudioAutomation {
         return inspection(checked(read)).entities(filter, page);
     }
 
+    private record BodyProof() implements EditProof {}
+
+    private record BodyPreview(String ref, long deadline, Map<String, Object> request,
+                               PhysicsBodyLifecycleService.Plan plan, Map<String, Object> impact) {}
+
+    private static Map<String, Object> bodyValues(PhysicsBodyLifecycleService.Body body) {
+        if (body == null) {
+            return Map.of("present", false);
+        }
+        var values = body.properties();
+        return Map.of("present", true, "type", PhysicsBodyPropertyService.typeName(values.type()),
+                "gravityScale", values.gravityScale(), "fixedRotation", values.fixedRotation(),
+                "linearDamping", values.linearDamping(), "angularDamping", values.angularDamping(),
+                "bullet", values.bullet(), "allowSleep", values.allowSleep(), "awake", body.awake());
+    }
+
+    private Map<String, Object> bodyImpact(SceneEditorContext context, String ref,
+                                            PhysicsBodyLifecycleService.Plan plan) {
+        var out = new LinkedHashMap<String, Object>();
+        out.put("createsTransform", plan.createsTransform());
+        out.put("pixelsPerMeter", plan.ppm());
+        out.put("childRefs", plan.children().stream().map(entityRefs::issue).toList());
+        if (plan.before() == null) {
+            var box = plan.sources().getFirst().copy().geometry;
+            out.put("defaultBox", Map.of("widthM", box.halfWidth * 2, "heightM", box.halfHeight * 2,
+                    "width", box.halfWidth * 2 * plan.ppm(), "height", box.halfHeight * 2 * plan.ppm()));
+            out.put("shapeRefs", List.of());
+        } else {
+            out.put("shapeRefs", inspection(context).shapeRefs(plan.entity(), ref, physicsShapes));
+        }
+        boolean remove = plan.after() == null;
+        out.put("removedShapeRefs", remove ? out.get("shapeRefs") : List.of());
+        out.put("removedJointRefs", remove ? plan.graph().joints().stream().filter(j -> j.affected())
+                .map(j -> entityRefs.issueJoint(context, j.entity())).toList() : List.of());
+        out.put("joints", plan.graph().joints().stream().map(j -> Map.of(
+                "removed", remove && j.affected(),
+                "jointRef", entityRefs.issueJoint(context, j.entity()), "type", j.values().get("type"),
+                "relation", j.direct() ? "direct" : j.affected() ? "indirect" : "source")).toList());
+        out.put("preservedBodyRefs", plan.graph().endpoints().keySet().stream()
+                .filter(id -> id != plan.entity()).map(id -> entityRefs.issue(SceneReferences.stable(context, id)))
+                .sorted().toList());
+        return Map.copyOf(out);
+    }
+
+    public Map<String, Object> editPhysicsBody(Map<String, Object> args) {
+        long revision;
+        require(args.get("expectedRevision") instanceof Number, "INVALID_REQUEST");
+        try {
+            revision = new java.math.BigDecimal(args.get("expectedRevision").toString()).longValueExact();
+        } catch (NumberFormatException | ArithmeticException invalid) {
+            throw new Failure("INVALID_REQUEST");
+        }
+        require(args.get("sceneRef") instanceof String && args.get("entityRef") instanceof String
+                && args.get("action") instanceof String && args.getOrDefault("previewOnly", true) instanceof Boolean
+                && (!args.containsKey("previewRef") || args.get("previewRef") instanceof String)
+                && java.util.Set.of("sceneRef", "entityRef", "expectedRevision", "action", "type", "patch",
+                        "previewOnly", "previewRef").containsAll(args.keySet()), "INVALID_REQUEST");
+        var scene = (String) args.get("sceneRef");
+        var ref = (String) args.get("entityRef");
+        var action = (String) args.get("action");
+        var context = active(scene);
+        var previous = bodyPreview;
+        bodyPreview = null;
+        checkInteraction(context, revision);
+        var bodies = context.bodies();
+        require(!panning.getAsBoolean() && bodies != null && !context.physicsSelectionService().hasSelectedShape(), "BUSY");
+        int entity = inspection(context).resolveEntity(ref);
+        boolean preview = !Boolean.FALSE.equals(args.get("previewOnly"));
+        boolean add = "add".equals(action);
+        boolean remove = "remove".equals(action);
+        require(add && !args.containsKey("patch") && args.getOrDefault("type", "DYNAMIC") instanceof String
+                || remove && !args.containsKey("patch") && !args.containsKey("type")
+                || "update".equals(action) && !args.containsKey("type") && args.get("patch") instanceof Map<?, ?>,
+                "INVALID_REQUEST");
+        var patch = new LinkedHashMap<String, Object>();
+        if (args.get("patch") instanceof Map<?, ?> fields) {
+            require(!fields.isEmpty() && fields.size() <= 7, "INVALID_PATCH");
+            for (var entry : fields.entrySet()) {
+                require(entry.getKey() instanceof String && entry.getValue() != null, "INVALID_PATCH");
+                patch.put((String) entry.getKey(), entry.getValue());
+            }
+        }
+        var request = new HashMap<>(args);
+        request.remove("previewRef");
+        request.remove("previewOnly");
+        if (!patch.isEmpty()) {
+            request.put("patch", Map.copyOf(patch));
+        }
+        if (preview) {
+            require(!args.containsKey("previewRef"), "INVALID_CONFIRMATION");
+        } else {
+            require(previous != null && previous.ref.equals(args.get("previewRef"))
+                    && System.nanoTime() - previous.deadline < 0, "PREVIEW_REQUIRED");
+            require(previous.request.equals(request), "IMPACT_MISMATCH");
+        }
+        PhysicsBodyLifecycleService.Plan plan;
+        try {
+            plan = add ? bodies.prepareAdd(entity, PhysicsBodyPropertyService.type(args.getOrDefault("type", "DYNAMIC")))
+                    : remove ? bodies.prepareRemove(entity) : bodies.prepareUpdate(entity, patch);
+        } catch (IllegalArgumentException rejected) {
+            throw new Failure("INVALID_PATCH");
+        } catch (IllegalStateException rejected) {
+            String message = rejected.getMessage();
+            throw new Failure(message != null && message.matches("[A-Z_]+") ? message : "INVALID_PHYSICS");
+        }
+        var impact = bodyImpact(context, ref, plan);
+        boolean change = !java.util.Objects.equals(plan.before(), plan.after());
+        var result = new LinkedHashMap<String, Object>();
+        result.put("action", action);
+        result.put("sceneRef", scene);
+        result.put("entityRef", ref);
+        result.put("previewOnly", preview);
+        result.put("wouldChange", change);
+        result.put("before", bodyValues(plan.before()));
+        result.put("after", bodyValues(plan.after()));
+        result.put("impact", impact);
+        if (preview) {
+            if (change) {
+                bodyPreview = new BodyPreview(reference(), System.nanoTime() + IMPORT_TTL, Map.copyOf(request), plan, impact);
+                result.put("previewRef", bodyPreview.ref);
+            }
+        } else {
+            require(change && previous.plan.sameRequest(plan) && previous.impact.equals(impact), "IMPACT_MISMATCH");
+            try {
+                require(add || remove ? bodies.apply(plan) : bodies.applyUpdate(plan, patch), "OUTCOME_UNKNOWN");
+            } catch (AtomicCommand.Failure failed) {
+                throw new Failure(failed.applied() || failed.recoveryFailed() ? "OUTCOME_UNKNOWN" : "EDIT_REJECTED");
+            } catch (RuntimeException uncertain) {
+                throw new Failure("OUTCOME_UNKNOWN");
+            }
+            remember(context.historyManager(), ref, new BodyProof());
+            result.put("undoToken", last.token);
+        }
+        result.put("changed", !preview);
+        result.put("revision", context.historyManager().getMutationRevision());
+        return Map.copyOf(result);
+    }
+
     private record PhysicsProof(ScenePhysicsSettingsService.Settings before,
                                 ScenePhysicsSettingsService.Settings after) implements EditProof {}
 
@@ -460,6 +603,7 @@ public final class StudioAutomation {
         var context = active(scene);
         var previous = physicsPreview;
         physicsPreview = null;
+        bodyPreview = null;
         checkInteraction(context, revision);
         require(!panning.getAsBoolean() && context.scenePhysics() != null, "BUSY");
         require("enable".equals(action) || "update".equals(action), "INVALID_SETTINGS");
@@ -1557,6 +1701,7 @@ public final class StudioAutomation {
         layerPreview = null;
         spatialPreview = null;
         physicsPreview = null;
+        bodyPreview = null;
         last = new Undo(reference(), history.getMutationRevision(), history.getCursor(),
                 new WeakReference<>(history.undoHead()), ref, edit, spatial, depth, volume);
     }
@@ -1568,6 +1713,14 @@ public final class StudioAutomation {
         require(proof != null && proof.token.equals(token) && proof.revision == history.getMutationRevision()
                 && proof.cursor == history.getCursor() && history.undoHead() != null
                 && proof.head.get() == history.undoHead(), "UNDO_CONFLICT");
+        if (proof.edit instanceof BodyProof) {
+            checkInteraction(context, revision);
+            require(!panning.getAsBoolean() && !context.physicsSelectionService().hasSelectedShape(), "BUSY");
+            int id = inspection(context).resolveEntity(proof.ref);
+            undoHead(history, proof);
+            require(inspection(context).resolveEntity(proof.ref) == id, "OUTCOME_UNKNOWN");
+            return new Undone(proof.ref, true, null, history.getMutationRevision());
+        }
         if (proof.edit instanceof PhysicsProof physics) {
             checkInteraction(context, revision);
             require(!panning.getAsBoolean(), "BUSY");

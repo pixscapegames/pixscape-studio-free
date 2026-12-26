@@ -90,6 +90,28 @@ public final class ScenePhysicsSettingsService {
                 world.getMapper(PhysicsGearJointComponent.class), world.getMapper(PhysicsMouseJointComponent.class));
     }
 
+    int slotCount() {
+        return slots.capacity;
+    }
+
+    int nextShapeId() {
+        return meta.getNextPhysicsShapeId();
+    }
+
+    Object requireBodyWorld() {
+        if (purging || !binding.ready()) {
+            throw new IllegalStateException("BUSY");
+        }
+        var state = current();
+        if (!state.enabled()) {
+            throw new IllegalStateException("PHYSICS_DISABLED");
+        }
+        if (!binding.matches(state) || binding.nativeWorld() == null) {
+            throw new IllegalStateException("PHYSICS_NOT_READY");
+        }
+        return binding.nativeWorld();
+    }
+
     public void setPurgePending(boolean pending) {
         purging = pending;
     }

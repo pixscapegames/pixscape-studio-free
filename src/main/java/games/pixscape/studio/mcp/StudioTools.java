@@ -81,6 +81,7 @@ final class StudioTools {
         registerLayers(server);
         registerLayerDeletion(server);
         registerScenePhysics(server);
+        registerBodyEdit(server);
         registerSpatial(server);
         registerTiledDepth(server);
         registerVolume(server);
@@ -654,6 +655,48 @@ final class StudioTools {
                     return studio.inspectTiledSpatial(read(args), (String) args.get("entityRef"), mode,
                             (Map<?, ?>) args.get("rect"), (String) args.get("volumeRef"), page(args));
                 });
+    }
+
+    private void registerBodyEdit(McpServer.StreamableSyncSpecification server) {
+        var type = Map.of("type", "string", "enum", List.of("STATIC", "KINEMATIC", "DYNAMIC"));
+        var action = Map.of("type", "string", "enum", List.of("add", "update", "remove"));
+        var damping = Map.of("type", "number", "minimum", 0);
+        var values = Map.of("type", type, "gravityScale", NUMBER, "linearDamping", damping,
+                "angularDamping", damping, "fixedRotation", BOOL, "bullet", BOOL, "allowSleep", BOOL);
+        var common = Map.of("sceneRef", REF, "entityRef", REF, "expectedRevision", INTEGER,
+                "previewOnly", merge(BOOL, Map.of("default", true)), "previewRef", REF);
+        var add = object(merge(common, Map.of("action", Map.of("const", "add"), "type", type)),
+                "type", "previewOnly", "previewRef");
+        var update = object(merge(common, Map.of("action", Map.of("const", "update"), "patch", patch(values))),
+                "previewOnly", "previewRef");
+        var remove = object(merge(common, Map.of("action", Map.of("const", "remove"))), "previewOnly", "previewRef");
+        var input = merge(object(merge(common, Map.of("action", action, "type", type, "patch", patch(values))),
+                "previewOnly", "previewRef", "type", "patch"), Map.of("oneOf", List.of(add, update, remove)));
+        var state = Map.of("oneOf", List.of(object(Map.of("present", Map.of("const", false))),
+                object(merge(values, Map.of("present", Map.of("const", true), "awake", BOOL)))));
+        var box = object(Map.of("widthM", NUMBER, "heightM", NUMBER, "width", NUMBER, "height", NUMBER));
+        var joint = object(Map.of("jointRef", REF, "type", STRING, "relation", STRING, "removed", BOOL));
+        var impact = object(Map.of("createsTransform", BOOL, "pixelsPerMeter", NUMBER, "childRefs", array(REF),
+                "defaultBox", box, "shapeRefs", array(REF), "joints", array(joint),
+                "removedShapeRefs", array(REF), "removedJointRefs", array(REF),
+                "preservedBodyRefs", array(REF)), "defaultBox");
+        var output = new LinkedHashMap<String, Object>();
+        fields(output, REF, "sceneRef entityRef previewRef undoToken");
+        fields(output, BOOL, "previewOnly wouldChange changed");
+        output.put("before", state);
+        output.put("after", state);
+        output.put("impact", impact);
+        output.put("revision", INTEGER);
+        output.put("action", action);
+        register(server, Tool.builder("edit_physics_body", input)
+                .description("Add one actor body (default DYNAMIC, native box dimensions in metres and scene units) "
+                        + "update its properties or remove only its physics. Physics must already be enabled. "
+                        + "Remove accepts no patch. Review all removedShapeRefs and removedJointRefs, including indirect "
+                        + "Gear dependencies. The actor, transform, children, animation and Spatial data remain. "
+                        + "Preview by default. To confirm repeat exactly with previewOnly=false and this session's "
+                        + "latest single-use previewRef within two minutes. After an uncertain response read get_scene, "
+                        + "get_entity and inspect_physics. Never replay automatically.")
+                .outputSchema(object(output, "previewRef", "undoToken")).build(), StudioAutomation::editPhysicsBody);
     }
 
     private void registerScenePhysics(McpServer.StreamableSyncSpecification server) {
@@ -1328,6 +1371,10 @@ final class StudioTools {
         }
         String guidance = switch (code) {
             case "PHYSICS_DATA_PRESENT" -> "Activation and scale changes require a scene without physics data.";
+            case "JOINT_CONFLICT" -> "Changing this body type would invalidate a Gear dependency.";
+            case "LINKED_SHAPE" -> "A shape is linked to a Spatial volume. Keep its collision body.";
+            case "ORPHAN_SHAPES" -> "Resolve existing physics data before adding a body.";
+            case "BODY_EXISTS" -> "This actor already has a body. Use update to change its properties.";
             case "PHYSICS_NOT_READY" -> "Wait for the scene to finish synchronizing, then inspect physics.";
             case "PHYSICS_DISABLED" -> "Use enable on a scene without physics data.";
             case "USE_UPDATE" -> "Physics is already enabled. Use update to change its settings.";

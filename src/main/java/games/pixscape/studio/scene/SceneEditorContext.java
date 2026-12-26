@@ -1,5 +1,7 @@
 package games.pixscape.studio.scene;
 
+import games.pixscape.runtime.service.PhysicsService;
+import games.pixscape.studio.service.physics.PhysicsBodyLifecycleService;
 import games.pixscape.studio.service.physics.ScenePhysicsSettingsService;
 import com.artemis.World;
 import com.badlogic.gdx.utils.Disposable;
@@ -285,7 +287,21 @@ public final class SceneEditorContext implements Disposable {
 
     private ScenePhysicsSettingsService scenePhysics;
 
+    private PhysicsBodyLifecycleService bodies;
+
+    public PhysicsBodyLifecycleService bodies() {
+        return bodies;
+    }
+
+    public void bindScenePhysics(ScenePhysicsSettingsService.Binding binding, PhysicsService physics) {
+        bindScenePhysics(binding);
+        if (scenePhysics != null) {
+            bodies = new PhysicsBodyLifecycleService(world, historyManager, scenePhysics, physics, layerService);
+        }
+    }
+
     public void bindScenePhysics(ScenePhysicsSettingsService.Binding binding) {
+        bodies = null;
         ensureInitialized();
         if (documentType == EditorDocumentType.SCENE) {
             scenePhysics = new ScenePhysicsSettingsService(world, sceneMeta, historyManager, binding);
@@ -454,6 +470,9 @@ public final class SceneEditorContext implements Disposable {
     public void recordProcessedFrame() {
         ensureInitialized();
         if (!active) throw new IllegalStateException("Inactive Scene context cannot process.");
+        if (bodies != null) {
+            bodies.afterFrame();
+        }
         processedFrameCount++;
         geometryRevision = historyManager.getMutationRevision();
     }
@@ -482,6 +501,7 @@ public final class SceneEditorContext implements Disposable {
         if (identityRegistry != null) identityRegistry.bind(null, null);
         if (world != null) world.dispose();
         world = null;
+        bodies = null;
         scenePhysics = null;
         sceneMeta = null;
         selectionService = null;

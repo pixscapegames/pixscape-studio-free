@@ -109,13 +109,28 @@ public final class DeleteEntitiesCommand implements Command {
 
     @Override
     public void undo() {
+        restore(false);
+    }
+
+    /** Removal lists gears first. Recreate their sources first, including on partial deletion rollback. */
+    void restoreBodyJoints() {
+        restore(true);
+    }
+
+    private void restore(boolean bodyJoints) {
         IntArray recreated = new IntArray(false, inits.size());
+        recreated.setSize(inits.size());
         IdentityRegistry identities = IdentityRegistry.boundTo(world);
 
-        for (int i = 0; i < inits.size(); i++) {
+        for (int slot = 0; slot < inits.size(); slot++) {
+            int i = bodyJoints ? inits.size() - 1 - slot : slot;
             GenericEntityInitializer init = inits.get(i);
             long historyId = historyIdsToDelete.get(i);
 
+            if (bodyJoints && historyIds.entityOfHistoryId(historyId) >= 0) {
+                recreated.set(i, -1);
+                continue;
+            }
             int e = world.create();
 
             // Reconstruit tous les composants via l'initializer
@@ -126,20 +141,27 @@ public final class DeleteEntitiesCommand implements Command {
             if (onRestoredEntity != null) {
                 onRestoredEntity.accept(e);
             }
-            recreated.add(e);
+            recreated.set(i, e);
         }
 
-        for (int i = 0; i < jointSnapshots.size(); i++) {
+        for (int slot = 0; slot < jointSnapshots.size(); slot++) {
+            int i = bodyJoints ? jointSnapshots.size() - 1 - slot : slot;
             JointHistorySnapshot snap = jointSnapshots.get(i);
-            if (snap == null) continue;
+            if (snap == null || recreated.get(i) < 0) {
+                continue;
+            }
 
             int jointEid = recreated.get(i);
             snap.restore(world, historyIds, jointEid);
         }
         // Publish only after every body and gear source has its current references.
         Box2dSyncSystem physics = world.getSystem(Box2dSyncSystem.class);
-        if (physics != null) for (int i = 0; i < jointSnapshots.size(); i++) {
-            if (jointSnapshots.get(i) != null) physics.publishJointRelations(recreated.get(i));
+        if (physics != null) {
+            for (int i = 0; i < jointSnapshots.size(); i++) {
+                if (jointSnapshots.get(i) != null && recreated.get(i) >= 0) {
+                    physics.publishJointRelations(recreated.get(i));
+                }
+            }
         }
     }
 

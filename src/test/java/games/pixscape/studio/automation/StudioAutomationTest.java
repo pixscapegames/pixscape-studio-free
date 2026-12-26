@@ -1788,6 +1788,136 @@ public class StudioAutomationTest {
         }
     }
 
+    private ScenePhysicsFixture bodyScene() {
+        var meta = context.sceneMeta();
+        meta.physicsEnabled = true;
+        var binding = new ScenePhysicsFixture(context.world(), meta, context.historyManager());
+        var physics = new games.pixscape.runtime.service.PhysicsService(context.world(),
+                (games.pixscape.runtime.service.Box2dWorldService) binding.nativeWorld(), meta);
+        context.bindScenePhysics(binding, physics);
+        return binding;
+    }
+
+    private Map<String, Object> bodyRequest(String ref, String action) {
+        var request = new LinkedHashMap<String, Object>();
+        request.put("sceneRef", edit.sceneRef());
+        request.put("entityRef", ref);
+        request.put("expectedRevision", context.historyManager().getMutationRevision());
+        request.put("action", action);
+        return request;
+    }
+
+    private Map<String, Object> confirmBody(Map<String, Object> request) {
+        var preview = studio.editPhysicsBody(request);
+        var apply = new LinkedHashMap<>(request);
+        apply.put("previewOnly", false);
+        apply.put("previewRef", preview.get("previewRef"));
+        return studio.editPhysicsBody(apply);
+    }
+
+    @Test
+    public void bodyEditsAreStrictAndBoundedBeforeHistoryOrConfirmation() {
+        try (var ignored = bodyScene()) {
+            int id = item("Mage", EntityKind.ANIMATION, 0);
+            String ref = reference("Mage");
+            var add = bodyRequest(ref, "add");
+            add.put("patch", Map.of("bullet", true));
+            assertThrows(Failure.class, () -> studio.editPhysicsBody(add));
+            add.remove("patch");
+            var done = confirmBody(add);
+            var update = bodyRequest(ref, "update");
+            for (Map<?, ?> patch : List.of(Map.of(), Map.of("awake", false), Map.of("type", 2),
+                    Map.of("bullet", 1), Map.of("angularDamping", -1), Map.of("linearDamping", Double.NaN),
+                    Map.of("gravityScale", Double.POSITIVE_INFINITY), Map.of("gravityScale", 1e-60),
+                    Map.of("gravityScale", new java.math.BigDecimal("1e-400")))) {
+                update.put("patch", patch);
+                assertThrows(Failure.class, () -> studio.editPhysicsBody(update));
+            }
+            update.put("patch", Map.of("gravityScale", 1));
+            assertEquals(false, studio.editPhysicsBody(update).get("wouldChange"));
+            var shapes = context.world().getMapper(PhysicsShapesComponent.class).get(id).shapes;
+            var allocator = new PhysicsShapeIdAllocator(context.sceneMeta());
+            for (int i = 1; i < 100; i++) {
+                shapes.add(games.pixscape.runtime.service.PhysicsService.createDefaultShape(allocator.allocateNewPhysicsShapeId()));
+            }
+            update.put("patch", Map.of("bullet", true));
+            var preview = studio.editPhysicsBody(update);
+            var impact = (Map<?, ?>) preview.get("impact");
+            assertEquals(100, ((List<?>) impact.get("shapeRefs")).size());
+            shapes.add(games.pixscape.runtime.service.PhysicsService.createDefaultShape(allocator.allocateNewPhysicsShapeId()));
+            assertEquals("DATA_LIMIT", assertThrows(Failure.class, () -> studio.editPhysicsBody(update)).getMessage());
+            assertEquals(1, context.historyManager().getMutationRevision());
+            assertEquals("UNDO_CONFLICT", assertThrows(Failure.class,
+                    () -> studio.undo(edit.sceneRef(), 1, (String) done.get("undoToken"))).getMessage());
+        }
+    }
+
+    @Test
+    public void bodyConfirmationCannotSurviveSameNamedDocumentsOrAnAssetTab() {
+        var original = documents.activeDocument();
+        var other = new SceneEditorContext("other", new StudioEditingModeService());
+        var asset = new SceneEditorContext(null, new StudioEditingModeService(),
+                games.pixscape.studio.document.EditorDocumentType.GAME_OBJECT);
+        other.initializeWorld(new World(), new TiledAllocatorService(), new SceneMeta("Scene", "other.json"));
+        try (var ignored = bodyScene()) {
+            int id = item("Mage", EntityKind.ANIMATION, 0);
+            var request = bodyRequest(reference("Mage"), "add");
+            var preview = studio.editPhysicsBody(request);
+            request.put("previewOnly", false);
+            request.put("previewRef", preview.get("previewRef"));
+            context.detached();
+            documents.openScene("other", "Scene", other);
+            other.attached();
+            assertThrows(Failure.class, () -> studio.editPhysicsBody(request));
+            other.detached();
+            documents.openGameObject(new games.pixscape.studio.document.GameObjectEditorDocument(
+                    "enemy", "Scene", new com.badlogic.gdx.files.FileHandle("enemy.json"), asset, 1));
+            assertEquals("NO_ACTIVE_SCENE", assertThrows(Failure.class, () -> studio.editPhysicsBody(request)).getMessage());
+            documents.activate(original.key());
+            context.attached();
+            assertThrows(Failure.class, () -> studio.editPhysicsBody(request));
+            assertFalse(context.world().getMapper(PhysicsBodyComponent.class).has(id));
+            assertEquals(0, context.historyManager().getMutationRevision());
+        } finally {
+            other.dispose();
+            asset.dispose();
+        }
+    }
+
+    @Test
+    public void removalBindsTheExactA2ShapeEvenWhenCountAndRevisionAreUnchanged() {
+        try (var ignored = bodyScene()) {
+            int id = item("Mage", EntityKind.ANIMATION, 0);
+            String ref = reference("Mage");
+            confirmBody(bodyRequest(ref, "add"));
+            var request = bodyRequest(ref, "remove");
+            request.put("type", "STATIC");
+            assertThrows(Failure.class, () -> studio.editPhysicsBody(request));
+            request.remove("type");
+            var read = new Read(edit.sceneRef(), null);
+            var shape = first(studio.inspectPhysics(read, "shapes", ref, null, null, page), "shapes");
+            var preview = studio.editPhysicsBody(request);
+            var impact = (Map<?, ?>) preview.get("impact");
+            assertEquals(List.of(shape.get("shapeRef")), impact.get("removedShapeRefs"));
+            assertEquals(List.of(), impact.get("removedJointRefs"));
+            var shapes = context.world().getMapper(PhysicsShapesComponent.class).get(id).shapes;
+            shapes.set(0, shapes.first().copy());
+            var stale = new LinkedHashMap<>(request);
+            stale.put("previewOnly", false);
+            stale.put("previewRef", preview.get("previewRef"));
+            assertEquals("IMPACT_MISMATCH", assertThrows(Failure.class, () -> studio.editPhysicsBody(stale)).getMessage());
+            var removed = confirmBody(request);
+            assertEquals("BODY_REQUIRED", assertThrows(Failure.class,
+                    () -> studio.inspectPhysics(read, "bodies", ref, null, null, page)).getMessage());
+            var result = studio.undo(edit.sceneRef(), 2, (String) removed.get("undoToken"));
+            assertEquals(new StudioAutomation.Undone(ref, true, null, 3), result);
+            var restored = first(studio.inspectPhysics(read, "shapes", ref, null, null, page), "shapes");
+            assertNotEquals(shape.get("shapeRef"), restored.get("shapeRef"));
+            assertEquals("INVALID_REFERENCE", assertThrows(Failure.class, () -> studio.inspectPhysics(
+                    read, "shapes", ref, (String) shape.get("shapeRef"), null, page)).getMessage());
+        }
+    }
+
     private int tileLayer(String name, int map) {
         var world = context.world();
         var ids = context.identityRegistry();

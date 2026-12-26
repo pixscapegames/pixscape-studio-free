@@ -721,6 +721,7 @@ public class EntityActionsInspectorTest {
     @Test
     public void parentWithoutSpatialShowsItsOwnPhysicsAndCanRemoveItWithUndo() throws Exception {
         try (Harness h = new Harness()) {
+            h.enableBodyEditing();
             int parent = h.sprite(), child = h.sprite();
             h.world.getMapper(GameObjectComponent.class).create(parent);
             h.world.getMapper(GameObjectMemberComponent.class).create(child).parentStableId = h.identities.getStableId(parent);
@@ -739,7 +740,7 @@ public class EntityActionsInspectorTest {
             h.select(child);
             assertFalse("An ancestor Body is not a child's own component", field(h.panel, "physicsSection", ToggleSection.class).isVisible());
             h.select(parent);
-            remove.fire(new ChangeListener.ChangeEvent());
+            h.confirmRemoval();
             for (int cycle = 0; cycle < 3; cycle++) {
                 h.select(parent);
                 assertFalse(h.world.getMapper(PhysicsBodyComponent.class).has(parent));
@@ -857,6 +858,7 @@ public class EntityActionsInspectorTest {
     @Test
     public void physicsAddRemoveUsesHistoryAndPreservesIndependentFootprint() throws Exception {
         try (Harness h = new Harness()) {
+            h.enableBodyEditing();
             int entity = h.sprite();
             SpatialFootprintComponent footprint = h.world.getMapper(SpatialFootprintComponent.class).create(entity);
             footprint.radiusPx = 17;
@@ -876,7 +878,7 @@ public class EntityActionsInspectorTest {
             h.history.redo();
             h.world.process();
             h.select(entity);
-            h.panel.findActor("remove-physics").fire(new ChangeListener.ChangeEvent());
+            h.confirmRemoval();
             assertFalse(h.world.getMapper(PhysicsBodyComponent.class).has(entity));
             for (int cycle = 0; cycle < 3; cycle++) {
                 h.history.undo();
@@ -1034,6 +1036,36 @@ public class EntityActionsInspectorTest {
             panel = new EntityProperties(context, resolver, Array::new, ignored -> { });
         }
 
+        private games.pixscape.studio.service.physics.ScenePhysicsFixture physics;
+        private com.badlogic.gdx.scenes.scene2d.Stage stage;
+
+        void enableBodyEditing() throws Exception {
+            physics = new games.pixscape.studio.service.physics.ScenePhysicsFixture(world, meta, history);
+            var ctx = field(panel, "ctx", EntityPropertiesContext.class);
+            ctx.physicsService.setBox2d((games.pixscape.runtime.service.Box2dWorldService) physics.nativeWorld());
+            document.bindScenePhysics(physics, ctx.physicsService);
+            var batch = (com.badlogic.gdx.graphics.g2d.Batch) java.lang.reflect.Proxy.newProxyInstance(
+                    com.badlogic.gdx.graphics.g2d.Batch.class.getClassLoader(),
+                    new Class[]{com.badlogic.gdx.graphics.g2d.Batch.class}, (proxy, method, args) -> null);
+            stage = new com.badlogic.gdx.scenes.scene2d.Stage(new com.badlogic.gdx.utils.viewport.ScreenViewport(), batch);
+            stage.addActor(panel);
+        }
+
+        void confirmRemoval() {
+            long revision = history.getMutationRevision();
+            for (int answer = 0; answer <= 1; answer++) {
+                panel.findActor("remove-physics").fire(new ChangeListener.ChangeEvent());
+                var dialog = (games.pixscape.studio.ui.modal.StudioDialog) stage.getRoot().findActor("remove-physics-dialog");
+                assertNotNull(dialog);
+                assertEquals(revision, history.getMutationRevision());
+                dialog.getButtonsTable().getChildren().get(answer).fire(new ChangeListener.ChangeEvent());
+                stage.act(com.kotcrab.vis.ui.widget.VisDialog.FADE_TIME);
+                stage.act(0);
+                stage.act(0);
+                assertEquals(revision + answer, history.getMutationRevision());
+            }
+        }
+
         int sprite() {
             int entity = world.create();
             identities.ensureStableId(entity);
@@ -1065,6 +1097,10 @@ public class EntityActionsInspectorTest {
 
         @Override
         public void close() throws Exception {
+            if (stage != null) {
+                stage.dispose();
+                physics.close();
+            }
             panel.dispose();
             document.dispose();
             globals.close();

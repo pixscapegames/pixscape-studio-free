@@ -115,17 +115,17 @@ public class McpImportFolderTest {
         assertTrue(controller.running());
         assertEquals(token, profiles.token("other"));
         assertArrayEquals(bytes, Files.readAllBytes(settings));
-        assertTrue(get(controller.test()).contains("43 tools"));
+        assertTrue(get(controller.test()).contains("44 tools"));
         apply(new McpOptions(false, true, port, true, true, true, folder.toString()));
         assertFalse(controller.running());
         assertFalse(controller.options().autoStart());
         assertThrows(ExecutionException.class, () -> get(controller.lifecycle("start", "")));
         apply(new McpOptions(true, false, port, true, true, false, folder.toString()));
-        assertTrue(get(controller.test()).contains("37 tools"));
+        assertTrue(get(controller.test()).contains("38 tools"));
         assertEquals(folder.toString(), controller.options().directory());
         assertFalse(Files.exists(folder));
         rejected(enabled(folder), McpController.Field.DIRECTORY);
-        assertTrue(get(controller.test()).contains("37 tools"));
+        assertTrue(get(controller.test()).contains("38 tools"));
     }
 
     @Test
@@ -148,7 +148,7 @@ public class McpImportFolderTest {
             rejected(enabled(folder), McpController.Field.PORT);
             assertEquals(before, controller.options().port());
             assertEquals(token, profiles.token("other"));
-            assertTrue(get(controller.test()).contains("43 tools"));
+            assertTrue(get(controller.test()).contains("44 tools"));
         }
         apply(enabled(folder));
         assertEquals(port, controller.options().port());
@@ -164,7 +164,7 @@ public class McpImportFolderTest {
         failListen.set(true);
         rejected(change, McpController.Field.PORT);
         assertEquals(original, controller.options());
-        assertTrue(get(controller.test()).contains("43 tools"));
+        assertTrue(get(controller.test()).contains("44 tools"));
         failSave.set(true);
         assertTrue(rejected(change, McpController.Field.SETTINGS).contains("could not be restored"));
         assertFalse(controller.running());
@@ -180,7 +180,7 @@ public class McpImportFolderTest {
         failSave.set(true);
         assertTrue(rejected(enabled(folder), McpController.Field.SETTINGS).contains("save"));
         assertEquals(original, controller.options());
-        assertTrue(get(controller.test()).contains("43 tools"));
+        assertTrue(get(controller.test()).contains("44 tools"));
     }
 
     @Test
