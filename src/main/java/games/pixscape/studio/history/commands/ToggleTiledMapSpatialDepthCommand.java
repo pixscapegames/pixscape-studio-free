@@ -2,8 +2,6 @@ package games.pixscape.studio.history.commands;
 
 import com.artemis.World;
 import games.pixscape.runtime.component.TiledLayerComponent;
-import games.pixscape.runtime.system.DirtyTrackerSystem;
-import games.pixscape.studio.event.EventFlow;
 import games.pixscape.studio.history.HistoryIdRegistry;
 import games.pixscape.studio.history.HistoryManager;
 
@@ -15,6 +13,7 @@ public final class ToggleTiledMapSpatialDepthCommand
     private final World world;
     private final HistoryIdRegistry historyIds;
     private final long mapHistoryId;
+    private final int parent;
     private final Snapshot before;
     private final Snapshot after;
     private final boolean noop;
@@ -28,6 +27,7 @@ public final class ToggleTiledMapSpatialDepthCommand
         this.world = world;
         this.historyIds = historyIds;
 
+        parent = TiledDepthPublication.parent(world, mapEntityId);
         TiledLayerComponent tiled = validMap(mapEntityId);
         boolean allowed = tiled != null && (!enabled || games.pixscape.runtime.service.SpatialScenePolicy
                 .tiledActivationRejection(world, mapEntityId) == null);
@@ -97,25 +97,21 @@ public final class ToggleTiledMapSpatialDepthCommand
         if (tiled == null || snapshot == null) {
             return CommandOutcome.NO_CHANGE;
         }
+        if (parent != TiledDepthPublication.parent(world, mapEntityId)) {
+            return CommandOutcome.REJECTED;
+        }
         if (snapshot.mapSpatialEnabled && games.pixscape.runtime.service.SpatialScenePolicy
                 .tiledActivationRejection(world, mapEntityId) != null) {
             return CommandOutcome.REJECTED;
         }
 
-        tiled.spatialEnabled = snapshot.mapSpatialEnabled;
-        tiled.defaultTileAltitude = snapshot.defaultAltitude;
-        tiled.defaultTileHeight = Math.max(0f, snapshot.defaultHeight);
-        if (tiled.data != null) {
-            tiled.data.spatialEnabled = tiled.spatialEnabled;
-            tiled.data.defaultTileAltitude = tiled.defaultTileAltitude;
-            tiled.data.defaultTileHeight = tiled.defaultTileHeight;
-            tiled.data.markAllChunksContentDirty();
-        }
+        return TiledDepthPublication.publish(this, world, mapEntityId, tiled, snapshot.mapSpatialEnabled,
+                snapshot.defaultAltitude, Math.max(0f, snapshot.defaultHeight), null);
+    }
 
-        markDirty(mapEntityId);
-        EventFlow.i().publish(new EventFlow.LayerSpatialDepthChanged(
-                mapEntityId, EventFlow.tag(this)));
-        return CommandOutcome.APPLIED;
+    /** Inspector fallback on both transitions, never on a request to keep the current role. */
+    public static float heightOnToggle(TiledLayerComponent tiled) {
+        return tiled.defaultTileHeight > 0f ? tiled.defaultTileHeight : tiled.tileHeight;
     }
 
     private TiledLayerComponent validMap(int entityId) {
@@ -132,14 +128,6 @@ public final class ToggleTiledMapSpatialDepthCommand
         return entityId >= 0 && world.getEntityManager().isActive(entityId)
                 ? entityId
                 : -1;
-    }
-
-    private void markDirty(int entityId) {
-        DirtyTrackerSystem dirty = world.getSystem(DirtyTrackerSystem.class);
-        if (dirty != null) {
-            dirty.layer(entityId);
-            dirty.order(entityId);
-        }
     }
 
     private record Snapshot(boolean mapSpatialEnabled,

@@ -292,6 +292,31 @@ public class SpatialLinkedPhysicsCommandsTest {
     }
 
     @Test
+    public void simultaneousDefaultsUseTheExplicitDocumentAndOneEntry() {
+        Harness h = new Harness(true);
+        try {
+            var tiled = h.world.getMapper(TiledLayerComponent.class).get(h.owner);
+            var before = vertices(h.compiled());
+            var start = EditTiledLayerSpatialDefaultsCommand.Snapshot.capture(tiled);
+            var next = start.withDefaultAltitude(16f).withDefaultHeight(42f);
+            var revision = h.history.getMutationRevision();
+            h.history.execute(new EditTiledLayerSpatialDefaultsCommand(h.world, h.history.historyIds(), h.owner,
+                    start, next, meta));
+            Assert.assertEquals(revision + 1, h.history.getMutationRevision());
+            Assert.assertEquals(42f, tiled.data.defaultTileHeight, 0);
+            var projected = vertices(h.compiled());
+            for (int i = 1; i < projected.length; i += 2) {
+                Assert.assertEquals(before[i] - 16f / meta.pixelsPerMeter, projected[i], .0001f);
+            }
+            h.history.undo();
+            Assert.assertTrue(start.sameAs(EditTiledLayerSpatialDefaultsCommand.Snapshot.capture(tiled)));
+            Assert.assertArrayEquals(before, vertices(h.compiled()), .0001f);
+        } finally {
+            h.world.dispose();
+        }
+    }
+
+    @Test
     public void drawnPlanePreparationFailureLeavesAllPublishedStateAndHistoryUntouched() {
         Harness h = new Harness(true);
         TiledLayerComponent tiled = h.world.getMapper(TiledLayerComponent.class).get(h.owner);

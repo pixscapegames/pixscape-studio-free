@@ -178,6 +178,10 @@ final class ResolvedSceneActivationPipeline {
                     int assetId = tiled.tileAssetIds.get(t);
                     byte flags = tiled.tileTransformFlags.get(t);
                     tiled.data.setTile(gx, gy, assetId, flags);
+                    if (tiled.hasSparseSpatialOverride(t)) {
+                        tiled.data.setTileSpatialOverride(gx, gy, tiled.sparseTileAltitude(t),
+                                tiled.sparseTileHeight(t), tiled.sparseTileSpatialFlags(t));
+                    }
 
                     if (lookup != null) {
                         int cx = gx / tiled.data.chunkSize;

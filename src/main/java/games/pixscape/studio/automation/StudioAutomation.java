@@ -161,9 +161,9 @@ public final class StudioAutomation {
         }
     }
     private record Undo(String token, long revision, int cursor, WeakReference<Command> head,
-                        String ref, EditProof edit, SceneSpatial.Proof spatial) {
+                        String ref, EditProof edit, SceneSpatial.Proof spatial, TiledDepthPlan.Proof depth) {
         Undo {
-            if ((edit == null) == (spatial == null)) {
+            if ((edit == null ? 0 : 1) + (spatial == null ? 0 : 1) + (depth == null ? 0 : 1) != 1) {
                 throw new IllegalArgumentException("Exactly one undo proof is required.");
             }
         }
@@ -200,6 +200,8 @@ public final class StudioAutomation {
     private SceneStructure.Preview preview;
     private SceneLayerDeletion.Preview layerPreview;
     private SceneSpatial.Preview spatialPreview;
+    private final Map<String, TiledVolumes> tiledVolumes = new java.util.LinkedHashMap<>(8, .75f, true);
+    private final Map<List<?>, List<?>> tiledPages = new java.util.LinkedHashMap<>(64, .75f, true);
 
     public StudioAutomation(EditorDocumentManager documents, Predicate<SceneEditorContext> ready,
                             Supplier<EditorOps> ops, BooleanSupplier undoActive, SceneService scenes) {
@@ -247,7 +249,10 @@ public final class StudioAutomation {
             preview = null;
             layerPreview = null;
             spatialPreview = null;
+            tiledVolumes.clear();
+            tiledPages.clear();
             entityRefs = new SceneReferences(context, ref -> {
+                tiledVolumes.remove(ref);
                 created.remove(ref);
                 propertiesCodec.forget(ref);
             });
@@ -423,6 +428,11 @@ public final class StudioAutomation {
 
     public Map<String, Object> entities(Read read, Filter filter, Page page) {
         return inspection(checked(read)).entities(filter, page);
+    }
+
+    public Map<String, Object> inspectTiledSpatial(Read read, String ref, String view, Map<?, ?> rect,
+                                                    String volumeRef, Page page) {
+        return inspection(checked(read)).tiled(ref, view, rect, volumeRef, page, tiledVolumes, tiledPages);
     }
 
     public Map<String, Object> entity(Read read, String ref) {
@@ -689,7 +699,7 @@ public final class StudioAutomation {
 
     private SceneSpatial.Preview previewSpatial(SceneSpatial.State state, long revision, long deadline) {
         var refs = state.effects().keySet().stream().sorted().map(key -> state.bindings().get(key).ref()).toList();
-        return new SceneSpatial.Preview(state.changed() ? reference() : null, revision, deadline, state, refs);
+        return new SceneSpatial.Preview(state.changed() ? reference() : null, revision, deadline, state, refs, null);
     }
 
     private static void confirmSpatial(SceneSpatial.Preview previous, String ref, long revision, List<?> expected) {
@@ -740,6 +750,135 @@ public final class StudioAutomation {
         throw new Failure(restored ? "OUTCOME_UNKNOWN" : "UNDO_CONFLICT");
     }
 
+    private TiledTarget depthTarget(SceneEditorContext context, String ref) {
+        int id = inspection(context).resolveEntity(ref);
+        try {
+            var target = TiledTarget.resolve(context, id);
+            require(!target.locked(), "LAYER_LOCKED");
+            return target;
+        } catch (IllegalArgumentException invalid) {
+            throw new Failure("INVALID_TILE_LAYER");
+        } catch (IllegalStateException pending) {
+            throw new Failure("BUSY");
+        }
+    }
+
+    private TiledDepthPlan.State depthState(SceneEditorContext context, TiledTarget target) {
+        try {
+            return TiledDepthPlan.capture(context, target, id -> entityRefs.issue(SceneReferences.stable(context, id)),
+                    id -> layerRefs.issueLayer(context, SceneReferences.stable(context, id)), SceneStructure.IMPACT_LIMIT);
+        } catch (TiledDepthPlan.Limit limit) {
+            throw new Failure("IMPACT_LIMIT");
+        } catch (IllegalArgumentException | IllegalStateException pending) {
+            throw new Failure("BUSY");
+        }
+    }
+
+    private TiledDepthPlan inspectDepth(SceneEditorContext context, String ref, String action, Float altitude, Float height) {
+        var target = depthTarget(context, ref);
+        boolean defaults = "set_defaults".equals(action);
+        require(defaults || "enable".equals(action) || "disable".equals(action), "INVALID_ACTION");
+        require(defaults == (altitude != null || height != null)
+                && (altitude == null || Float.isFinite(altitude))
+                && (height == null || Float.isFinite(height) && height >= 0)
+                && target.tiles().defaultTileHeight >= 0, "INVALID_DEFAULTS");
+        require(!defaults || target.tiles().spatialEnabled, "DEPTH_DISABLED");
+        var plan = TiledDepthPlan.create(target, ref, action, altitude, height, depthState(context, target));
+        var dependencies = plan.before().dependencies();
+        require(!defaults || !dependencies.linked() || dependencies.staticBody(), "EDIT_REJECTED");
+        if (plan.after().spatialEnabled() && games.pixscape.runtime.service.SpatialScenePolicy
+                .tiledActivationRejection(context.world(), target.entity()) != null) {
+            int other = target.conflictingMap(context);
+            throw new Failure("SPATIAL_DEPTH_IN_USE",
+                    other < 0 ? null : entityRefs.issue(SceneReferences.stable(context, other)));
+        }
+        return plan;
+    }
+
+    private void verifyDepth(SceneEditorContext context, TiledDepthPlan.Proof proof, boolean restored, String error) {
+        try {
+            var plan = proof.plan();
+            var target = depthTarget(context, plan.ref());
+            var state = depthState(context, target);
+            require(state.history() > 0 && state.history() == proof.history()
+                    && context.historyManager().historyIds().entityOfHistoryId(proof.history()) == target.entity()
+                    && state.values().equals(restored ? plan.before().values() : plan.after())
+                    && state.dependencies().equals(plan.before().dependencies()), error);
+        } catch (RuntimeException conflict) {
+            throw new Failure(error);
+        }
+    }
+
+    private TiledDepthPlan.Proof applyDepth(SceneEditorContext context, TiledDepthPlan plan, long revision) {
+        var history = context.historyManager();
+        var ids = history.historyIds();
+        long recoveries = history.getRecoveryFailures();
+        int id = plan.before().dependencies().id();
+        int cursor = history.getCursor();
+        try {
+            var command = plan.command(context);
+            history.execute(command);
+            require(history.undoHead() == command && history.getCursor() == cursor + 1
+                    && history.getMutationRevision() == revision + 1, "OUTCOME_UNKNOWN");
+            var proof = new TiledDepthPlan.Proof(plan, ids.historyIdOfEntity(id));
+            verifyDepth(context, proof, false, "OUTCOME_UNKNOWN");
+            return proof;
+        } catch (RuntimeException failure) {
+            if (history.getMutationRevision() == revision && history.getCursor() == cursor
+                    && history.getRecoveryFailures() == recoveries) {
+                if (plan.before().history() <= 0) {
+                    ids.unbindEntity(id);
+                }
+                TiledDepthPlan.State restored;
+                try {
+                    restored = depthState(context, depthTarget(context, plan.ref()));
+                } catch (RuntimeException uncertain) {
+                    throw new Failure("OUTCOME_UNKNOWN");
+                }
+                if (restored.equals(plan.before())) {
+                    throw new Failure(failure instanceof Failure ? "EDIT_REJECTED" : "EDIT_ROLLED_BACK");
+                }
+            }
+            throw new Failure("OUTCOME_UNKNOWN");
+        }
+    }
+
+    public Map<String, Object> configureTiledDepth(String scene, String ref, long revision, String action,
+                                                   Float altitude, Float height, boolean previewOnly,
+                                                   String confirmation, List<?> expected) {
+        var context = active(scene);
+        var previous = beginSpatial(context, revision, previewOnly, confirmation, expected);
+        var plan = inspectDepth(context, ref, action, altitude, height);
+        if (previewOnly) {
+            String proposal = plan.changed() ? reference() : null;
+            if (proposal != null) {
+                spatialPreview = new SceneSpatial.Preview(proposal, revision, System.nanoTime() + IMPORT_TTL,
+                        null, List.of(ref), plan);
+            }
+            return Map.copyOf(plan.response(scene, revision, true, proposal));
+        }
+        require(plan.changed() && plan.equals(previous.tiled()), "IMPACT_MISMATCH");
+        var proof = applyDepth(context, plan, revision);
+        remember(context.historyManager(), ref, null, null, proof);
+        var response = plan.response(scene, revision + 1, false, null);
+        response.put("undoToken", last.token);
+        return Map.copyOf(response);
+    }
+
+    private SceneSpatial.Preview beginSpatial(SceneEditorContext context, long revision, boolean previewOnly,
+                                              String confirmation, List<?> expected) {
+        var previous = spatialPreview;
+        spatialPreview = null;
+        checkInteraction(context, revision);
+        require(!panning.getAsBoolean(), "BUSY");
+        if (previewOnly) {
+            require(confirmation == null && expected == null, "INVALID_CONFIRMATION");
+        } else {
+            confirmSpatial(previous, confirmation, revision, expected);
+        }
+        return previous;
+    }
+
     public Map<String, Object> configureSpatialActor(String scene, String ref, long revision, String action,
                                                      boolean previewOnly, String confirmation, List<?> expected) {
         return configureSpatial(scene, ref, revision, action, previewOnly, confirmation, expected, false);
@@ -754,15 +893,7 @@ public final class StudioAutomation {
                                                  boolean previewOnly, String confirmation, List<?> expected,
                                                  boolean layer) {
         var context = active(scene);
-        var previous = spatialPreview;
-        spatialPreview = null;
-        checkInteraction(context, revision);
-        require(!panning.getAsBoolean(), "BUSY");
-        if (previewOnly) {
-            require(confirmation == null && expected == null, "INVALID_CONFIRMATION");
-        } else {
-            confirmSpatial(previous, confirmation, revision, expected);
-        }
+        var previous = beginSpatial(context, revision, previewOnly, confirmation, expected);
         var state = layer ? inspectSpatialLayer(context, ref, action)
                 : inspectSpatial(context, inspection(context).resolveEntity(ref), action);
         if (!previewOnly) {
@@ -1183,11 +1314,15 @@ public final class StudioAutomation {
     }
 
     private void remember(HistoryManager history, String ref, EditProof edit, SceneSpatial.Proof spatial) {
+        remember(history, ref, edit, spatial, null);
+    }
+
+    private void remember(HistoryManager history, String ref, EditProof edit, SceneSpatial.Proof spatial, TiledDepthPlan.Proof depth) {
         preview = null;
         layerPreview = null;
         spatialPreview = null;
         last = new Undo(reference(), history.getMutationRevision(), history.getCursor(),
-                new WeakReference<>(history.undoHead()), ref, edit, spatial);
+                new WeakReference<>(history.undoHead()), ref, edit, spatial, depth);
     }
 
     public UndoResult undo(String scene, long revision, String token) {
@@ -1197,6 +1332,14 @@ public final class StudioAutomation {
         require(proof != null && proof.token.equals(token) && proof.revision == history.getMutationRevision()
                 && proof.cursor == history.getCursor() && history.undoHead() != null
                 && proof.head.get() == history.undoHead(), "UNDO_CONFLICT");
+        if (proof.depth != null) {
+            checkInteraction(context, revision);
+            require(!panning.getAsBoolean(), "BUSY");
+            verifyDepth(context, proof.depth, false, "UNDO_CONFLICT");
+            undoHead(history, proof);
+            verifyDepth(context, proof.depth, true, "OUTCOME_UNKNOWN");
+            return new Undone(proof.ref, true, null, history.getMutationRevision());
+        }
         if (proof.spatial != null) {
             checkInteraction(context, revision);
             require(!panning.getAsBoolean(), "BUSY");

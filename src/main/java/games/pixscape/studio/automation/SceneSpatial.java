@@ -47,7 +47,7 @@ final class SceneSpatial {
                     && (role == null ? plan.applied(other.plan) : role.applied(other.role));
         }
     }
-    record Preview(String ref, long revision, long deadline, State state, List<String> affected) {}
+    record Preview(String ref, long revision, long deadline, State state, List<String> affected, TiledDepthPlan tiled) {}
     record Proof(State before, State after) {}
 
     private static Map<String, Object> circle(State state, int key, Circle circle) {

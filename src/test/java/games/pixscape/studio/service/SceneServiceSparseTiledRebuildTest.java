@@ -14,6 +14,40 @@ import static org.junit.Assert.assertFalse;
 
 public class SceneServiceSparseTiledRebuildTest {
     @Test
+    public void spatialOverridesFollowCellsAfterInsertionAndRemovalIncludingExplicitZero() {
+        World world = new World();
+        try {
+            var tiled = world.getMapper(TiledLayerComponent.class).create(world.create());
+            tiled.projection = TiledProjection.ISO;
+            tiled.tileWidth = tiled.tileHeight = 16;
+            tiled.mapWidthCells = tiled.mapHeightCells = tiled.chunkSize = 4;
+            tiled.data = tiled.createLayerData();
+            tiled.data.setTile(2, 0, 77);
+            tiled.data.setTileSpatialOverride(2, 0, 0, 0, 0);
+            tiled.data.setTileSpatialOverride(3, 0, 4, 8, 1);
+            world.process();
+            SceneService.rebuildSparseFromDense(world);
+            assertEquals(2, tiled.tileXs.size);
+            tiled.data.setTile(0, 0, 21);
+            SceneService.rebuildSparseFromDense(world);
+            assertFalse(tiled.hasSparseSpatialOverride(0));
+            assertEquals(1, tiled.tileSpatialOverrides.get(1));
+            assertEquals(0f, tiled.sparseTileHeight(1), 0);
+            assertEquals(0, tiled.tileAssetIds.get(2));
+            assertEquals(4f, tiled.sparseTileAltitude(2), 0);
+            assertEquals(8f, tiled.sparseTileHeight(2), 0);
+            assertEquals(1, tiled.sparseTileSpatialFlags(2));
+            tiled.data.clearTileSpatialOverride(2, 0);
+            tiled.data.clearTileSpatialOverride(3, 0);
+            SceneService.rebuildSparseFromDense(world);
+            assertEquals(2, tiled.tileXs.size);
+            assertFalse(tiled.hasSparseSpatialOverride(1));
+        } finally {
+            world.dispose();
+        }
+    }
+
+    @Test
     public void rebuildsOrdinaryLayerMapFromMapOwnedStateWithoutLayerComponent() {
         World world = new World(new WorldConfiguration());
         try {

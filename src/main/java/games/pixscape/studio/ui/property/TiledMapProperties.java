@@ -153,9 +153,7 @@ public final class TiledMapProperties extends VisTable {
                         mapEntityId,
                         requested,
                         tiled.defaultTileAltitude,
-                        tiled.defaultTileHeight > 0f
-                                ? tiled.defaultTileHeight
-                                : tiled.tileHeight));
+                        ToggleTiledMapSpatialDepthCommand.heightOnToggle(tiled)));
                 refreshFromModel();
             }
         });

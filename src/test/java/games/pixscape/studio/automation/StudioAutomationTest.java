@@ -6,6 +6,10 @@ import games.pixscape.runtime.spatial.ActorSpatialRectangles;
 import games.pixscape.runtime.component.spatial.SpatialRepresentationComponent;
 import games.pixscape.runtime.component.spatial.SpatialFootprintComponent;
 import com.artemis.World;
+import games.pixscape.runtime.component.spatial.SpatialBlocksComponent;
+import games.pixscape.runtime.spatial.SpatialBlockData;
+import games.pixscape.runtime.tiled.TiledMapHierarchy;
+import games.pixscape.runtime.tiled.TiledProjection;
 import com.artemis.WorldConfigurationBuilder;
 import games.pixscape.runtime.system.DirtyTrackerSystem;
 import games.pixscape.runtime.component.*;
@@ -899,6 +903,304 @@ public class StudioAutomationTest {
                 (String) done.get("undoToken"))).getMessage());
         assertFalse(feet.has(second));
         assertEquals(1, context.historyManager().getMutationRevision());
+    }
+
+    private Map<String, Object> depth(String ref, String action, Float altitude, Float height, Map<String, Object> preview) {
+        return studio.configureTiledDepth(edit.sceneRef(), ref, context.historyManager().getMutationRevision(),
+                action, altitude, height, preview == null, preview == null ? null : (String) preview.get("previewRef"),
+                preview == null ? null : List.of(ref));
+    }
+
+    private Map<String, Object> transition(String ref, String action, Float altitude, Float height) {
+        var history = context.historyManager();
+        var cursor = history.getCursor();
+        long revision = history.getMutationRevision();
+        var proposal = depth(ref, action, altitude, height, null);
+        assertEquals(false, proposal.get("changed"));
+        assertEquals(List.of(ref), proposal.get("affectedRefs"));
+        assertFalse(((List<?>) proposal.get("dependencyRefs")).contains(ref));
+        assertEquals(revision, history.getMutationRevision());
+        context.world().process();
+        var result = depth(ref, action, altitude, height, proposal);
+        assertEquals(true, result.get("changed"));
+        assertEquals(cursor + 1, history.getCursor());
+        assertEquals(revision + 1, history.getMutationRevision());
+        assertNotNull(result.get("undoToken"));
+        context.world().process();
+        var summary = tiled(ref, "summary", null, null, 0, 1);
+        ((Map<?, ?>) result.get("after")).forEach((key, value) -> assertEquals(value, summary.get(key)));
+        return result;
+    }
+
+    @Test
+    public void tiledDepthTransitionsKeepOverridesAndUndoAcrossEcsTurns() {
+        var world = context.world();
+        int id = tileLayer("Floor", tiledMap("Map", TiledProjection.ISO));
+        var ref = reference("Floor");
+        var tile = world.getMapper(TiledLayerComponent.class).get(id);
+        tile.data.setTileSpatialOverride(2, 1, 0, 0, 0);
+        var history = context.historyManager();
+        long initial = history.historyIds().historyIdOfEntity(id);
+        var pending = depth(ref, "enable", null, null, null);
+        assertEquals("tile_height", pending.get("heightFallback"));
+        assertEquals(initial, history.historyIds().historyIdOfEntity(id));
+        assertEquals(false, depth(ref, "disable", null, null, null).get("wouldChange"));
+        assertEquals(0f, tile.defaultTileHeight, 0);
+        assertThrows(Failure.class, () -> depth(ref, "set_defaults", 1f, null, null));
+        transition(ref, "enable", null, null);
+        for (int i = 0; i < 100; i++) {
+            var change = transition(ref, "set_defaults", 16f, 0f);
+            assertEquals(16f, tile.data.getTileAltitude(1, 1), 0);
+            assertEquals(0f, tile.data.getTileAltitude(2, 1), 0);
+            var disabled = transition(ref, "disable", null, null);
+            assertEquals("tile_height", disabled.get("heightFallback"));
+            assertEquals(16f, tile.defaultTileHeight, 0);
+            assertThrows(Failure.class, () -> studio.undo(edit.sceneRef(), history.getMutationRevision(),
+                    (String) change.get("undoToken")));
+            studio.undo(edit.sceneRef(), history.getMutationRevision(), (String) disabled.get("undoToken"));
+            world.process();
+            assertTrue(tile.spatialEnabled);
+            assertEquals(0f, tile.defaultTileHeight, 0);
+            history.redo();
+            world.process();
+            assertFalse(tile.spatialEnabled);
+            transition(ref, "enable", null, null);
+            transition(ref, "set_defaults", 0f, null);
+            assertTrue(tile.data.hasTileSpatialOverride(2, 1));
+            assertEquals(16f, tile.data.defaultTileHeight, 0);
+        }
+        history.undo();
+        world.process();
+        var noop = depth(ref, "set_defaults", 16f, 16f, null);
+        assertEquals(false, noop.get("wouldChange"));
+        assertFalse(noop.containsKey("previewRef"));
+        assertFalse(noop.containsKey("undoToken"));
+        assertTrue(history.canRedo());
+    }
+
+    @Test
+    public void tiledDepthSharesOneSpatialProposalAndChecksLiveDependenciesAndUndo() {
+        var world = context.world();
+        int root = tiledMap("Map", TiledProjection.ORTHO);
+        int id = tileLayer("F", root);
+        tileLayer("G", root);
+        tileLayer("B", tiledMap("Other", TiledProjection.ORTHO));
+        int actor = spatialActor("Tree");
+        world.getMapper(SpatialFootprintComponent.class).remove(actor);
+        String ref = reference("F");
+        String tree = reference("Tree");
+        var first = previewActor(tree, "enable");
+        depth(ref, "enable", null, null, null);
+        assertEquals("PREVIEW_REQUIRED", assertThrows(Failure.class, () -> confirmActor(first)).getMessage());
+        var next = depth(ref, "enable", null, null, null);
+        previewActor(tree, "enable");
+        assertThrows(Failure.class, () -> depth(ref, "enable", null, null, next));
+        var proposal = depth(ref, "enable", null, null, null);
+        var t = world.getMapper(TiledLayerComponent.class).get(id);
+        t.data.setTileSpatialOverride(0, 0, 0, 0, 0);
+        assertEquals("IMPACT_MISMATCH", assertThrows(Failure.class,
+                () -> depth(ref, "enable", null, null, proposal)).getMessage());
+        t.data.clearTileSpatialOverride(0, 0);
+        assertEquals("PREVIEW_REQUIRED", assertThrows(Failure.class,
+                () -> depth(ref, "enable", null, null, proposal)).getMessage());
+        transition(ref, "enable", null, null);
+        transition(reference("G"), "enable", null, null);
+        assertEquals("SPATIAL_DEPTH_IN_USE", assertThrows(Failure.class,
+                () -> depth(reference("B"), "enable", null, null, null)).getMessage());
+        var changed = transition(ref, "set_defaults", 12f, null);
+        t.data.defaultTileAltitude = t.defaultTileAltitude = 21f;
+        assertEquals("UNDO_CONFLICT", assertThrows(Failure.class, () -> studio.undo(edit.sceneRef(),
+                context.historyManager().getMutationRevision(), (String) changed.get("undoToken"))).getMessage());
+        assertEquals(21f, t.defaultTileAltitude, 0);
+    }
+
+    @Test
+    public void tiledDepthRequiresExactConsentAndAnIdleUnlockedDocument() {
+        int id = tileLayer("Floor", tiledMap("Map", TiledProjection.ORTHO));
+        var ref = reference("Floor");
+        assertThrows(Failure.class, () -> depth(ref, "disable", 0f, null, null));
+        assertThrows(Failure.class, () -> depth(ref, "set_defaults", null, null, null));
+        var proposal = depth(ref, "enable", null, null, null);
+        var other = client(canvas());
+        String scene = other.scene(page).sceneRef();
+        assertEquals("PREVIEW_REQUIRED", assertThrows(Failure.class, () -> other.configureTiledDepth(
+                scene, ref, 0, "enable", null, null, false, (String) proposal.get("previewRef"), List.of(ref))).getMessage());
+        assertEquals("IMPACT_MISMATCH", assertThrows(Failure.class, () -> studio.configureTiledDepth(
+                edit.sceneRef(), ref, 0, "enable", null, null, false, (String) proposal.get("previewRef"),
+                List.of(ref, ref))).getMessage());
+        var key = (String) first(other.entities(new Read(scene, null), new Filter(null, null, "Floor"), page),
+                "entities").get("entityRef");
+        for (int i = 0; i < 3; i++) {
+            var pending = other.configureTiledDepth(scene, key, 0, "enable", null, null, true, null, null);
+            panning = i == 0;
+            normal = i != 1;
+            idle = i != 2;
+            assertEquals("BUSY", assertThrows(Failure.class, () -> other.configureTiledDepth(scene, key, 0,
+                    "enable", null, null, false, (String) pending.get("previewRef"), List.of(key))).getMessage());
+            panning = false;
+            normal = idle = true;
+        }
+        int layer = context.layerService().getFirstLayerEntity();
+        context.layerService().setLayerLocked(layer, true);
+        assertEquals("LAYER_LOCKED", assertThrows(Failure.class, () -> depth(ref, "enable", null, null, null)).getMessage());
+        context.layerService().setLayerLocked(layer, false);
+        transition(ref, "enable", null, null);
+        assertThrows(Failure.class, () -> depth(ref, "set_defaults", Float.NaN, null, null));
+        assertThrows(Failure.class, () -> depth(ref, "set_defaults", null, -1f, null));
+        var pending = depth(ref, "set_defaults", 16f, 8f, null);
+        assertEquals("IMPACT_MISMATCH", assertThrows(Failure.class,
+                () -> depth(ref, "set_defaults", 16f, null, pending)).getMessage());
+        var t = context.world().getMapper(TiledLayerComponent.class).get(id);
+        var prior = depth(ref, "disable", null, null, null);
+        t.data = t.createLayerData();
+        assertThrows(Failure.class, () -> depth(ref, "disable", null, null, prior));
+        assertTrue(t.spatialEnabled);
+    }
+
+    private int tileLayer(String name, int map) {
+        var world = context.world();
+        var ids = context.identityRegistry();
+        int id = world.create();
+        world.getMapper(EntityIndexComponent.class).create(id);
+        var pose = world.getMapper(TransformComponent.class).create(id);
+        pose.x = 13;
+        pose.y = -7;
+        pose.refreshCaches();
+        var t = world.getMapper(TiledLayerComponent.class).create(id);
+        t.originX = pose.x;
+        t.originY = pose.y;
+        t.projection = world.getMapper(TiledMapComponent.class).get(map).projection;
+        t.tileWidth = 32;
+        t.tileHeight = 16;
+        t.mapWidthCells = 512;
+        t.mapHeightCells = 256;
+        t.chunkSize = 16;
+        t.data = t.createLayerData();
+        TiledMapHierarchy.attachLayer(world, ids, map, id, TiledMapLayerComponent.Kind.TILE, 0);
+        ids.setName(id, name);
+        world.process();
+        return id;
+    }
+
+    private int tiledMap(String name, TiledProjection projection) {
+        return TiledMapHierarchy.createMap(context.world(), context.identityRegistry(), name,
+                0, 0, projection, 32, 16, 512, 256);
+    }
+
+    private Map<String, Object> tiled(String ref, String view, Map<?, ?> rect, String volume, int offset, int limit) {
+        return studio.inspectTiledSpatial(new Read(edit.sceneRef(), null), ref, view, rect, volume, new Page(offset, limit));
+    }
+
+    @Test
+    public void tiledCellsReadNativeValuesAcrossChunksWithoutPublishingOrSelecting() {
+        for (var projection : TiledProjection.values()) {
+            int root = tiledMap("Map", projection);
+            int id = tileLayer(projection.name(), root);
+            var component = context.world().getMapper(TiledLayerComponent.class).get(id);
+            var data = component.data;
+            component.defaultTileAltitude = data.defaultTileAltitude = 12;
+            component.defaultTileHeight = data.defaultTileHeight = 16;
+            data.setTile(15, 2, 1, (byte) 1);
+            data.setTileSpatialOverride(15, 2, 0, 0, 0);
+            data.setTile(16, 2, 2);
+            String ref = reference(projection.name());
+            var history = context.historyManager();
+            var binding = history.historyIds().historyIdOfEntity(id);
+            var window = Map.of("x", 15, "y", 2, "width", 101, "height", 1);
+            var result = tiled(ref, "cells", window, null, 0, 100);
+            assertEquals(100, result.get("nextOffset"));
+            var cells = (List<?>) result.get("cells");
+            assertEquals(100, cells.size());
+            var left = (Map<?, ?>) cells.getFirst();
+            assertEquals(true, left.get("occupied"));
+            assertEquals(true, left.get("override"));
+            assertEquals(0f, left.get("altitude"));
+            assertEquals(0f, left.get("height"));
+            assertEquals(1, left.get("transformFlags"));
+            assertEquals(0, left.get("spatialFlags"));
+            var right = (Map<?, ?>) cells.get(1);
+            assertEquals(12f, right.get("altitude"));
+            assertEquals(16f, right.get("height"));
+            assertEquals(false, right.get("override"));
+            float[] corners = new float[8];
+            data.tileToCellVertices(16, 2, corners);
+            assertEquals(new Position(corners[0], corners[1]), ((List<?>) right.get("vertices")).getFirst());
+            var last = tiled(ref, "cells", window, null, 100, 1);
+            assertEquals(false, first(last, "cells").get("occupied"));
+            assertFalse(last.containsKey("nextOffset"));
+            data.setTile(17, 2, 1);
+            assertEquals("RESTART_PAGINATION", assertThrows(Failure.class,
+                    () -> tiled(ref, "cells", window, null, 100, 1)).getMessage());
+            assertEquals(binding, history.historyIds().historyIdOfEntity(id));
+            assertEquals(0, history.getMutationRevision());
+            assertTrue(context.selectionService().getSelectionSnapshot().isEmpty());
+            assertFalse(context.world().getMapper(SpatialBlocksComponent.class).has(id));
+        }
+    }
+
+    @Test
+    public void tiledInspectionRejectsInvalidWindowsKindsAndPendingPublication() {
+        int root = tiledMap("Atlas", TiledProjection.ORTHO);
+        int id = tileLayer("Floor", root);
+        String ref = reference("Floor");
+        String parent = reference("Atlas");
+        assertThrows(Failure.class, () -> tiled(parent, "summary", null, null, 0, 1));
+        assertThrows(Failure.class, () -> tiled(edit.layerRef(), "summary", null, null, 0, 1));
+        assertThrows(Failure.class, () -> tiled(ref, "cells", null, null, 0, 1));
+        assertThrows(Failure.class, () -> tiled(ref, "summary", Map.of(), null, 0, 1));
+        assertThrows(Failure.class, () -> tiled(ref, "volumes", null, "wrong", 0, 1));
+        assertThrows(Failure.class, () -> tiled(ref, "volumes", null, null, 0, 101));
+        for (int x : new int[]{-1, 511, Integer.MAX_VALUE}) {
+            assertThrows(Failure.class, () -> tiled(ref, "cells", Map.of("x", x, "y", 0,
+                    "width", 2, "height", 1), null, 0, 1));
+        }
+        assertEquals("DATA_LIMIT", assertThrows(Failure.class, () -> tiled(ref, "cells", Map.of("x", 0,
+                "y", 0, "width", 512, "height", 256), null, 0, 1)).getMessage());
+        context.layerService().setLayerLocked(context.layerService().getFirstLayerEntity(), true);
+        assertEquals(true, tiled(ref, "summary", null, null, 0, 1).get("locked"));
+        var data = context.world().getMapper(TiledLayerComponent.class).get(id).data;
+        data.beginAtomicMutation();
+        assertEquals("BUSY", assertThrows(Failure.class, () -> tiled(ref, "summary", null, null, 0, 1)).getMessage());
+        data.rollbackAtomicMutation();
+        context.world().getMapper(TransformComponent.class).get(root).x++;
+        assertEquals("BUSY", assertThrows(Failure.class, () -> tiled(ref, "summary", null, null, 0, 1)).getMessage());
+    }
+
+    @Test
+    public void tiledVolumesAreLocalStableAndExpireWithThePublishedCollection() {
+        int map = tiledMap("Map", TiledProjection.ISO);
+        int a = tileLayer("North", map);
+        int b = tileLayer("South", map);
+        var blocks = context.world().getMapper(SpatialBlocksComponent.class);
+        for (int id : new int[]{a, b}) {
+            var owner = blocks.create(id);
+            var wall = new SpatialBlockData();
+            wall.id = owner.allocateNextSpatialBlockId();
+            wall.structureId = wall.id;
+            wall.width = 3.25f;
+            wall.depth = 1;
+            for (int x = 0; x < 100; x++) {
+                wall.addLinkedTileRef(x, 0, 1);
+            }
+            owner.blocks.add(wall);
+        }
+        String north = reference("North");
+        String south = reference("South");
+        var list = tiled(north, "volumes", null, null, 0, 1);
+        String volume = (String) first(list, "volumes").get("volumeRef");
+        assertEquals(list, tiled(north, "volumes", null, null, 0, 1));
+        assertNotEquals(volume, first(tiled(south, "volumes", null, null, 0, 1), "volumes").get("volumeRef"));
+        assertThrows(Failure.class, () -> tiled(south, "volumes", null, volume, 0, 1));
+        var details = tiled(north, "volumes", null, volume, 0, 100);
+        assertEquals(101, details.get("total"));
+        assertEquals("member", first(tiled(north, "volumes", null, volume, 100, 1), "details").get("kind"));
+        blocks.get(a).blocks.set(0, blocks.get(a).blocks.first().copy());
+        blocks.get(a).revision++;
+        assertThrows(Failure.class, () -> tiled(north, "volumes", null, volume, 0, 1));
+        assertNotEquals(volume, first(tiled(north, "volumes", null, null, 0, 1), "volumes").get("volumeRef"));
+        blocks.remove(a);
+        context.world().process();
+        assertEquals(0, tiled(north, "volumes", null, null, 0, 1).get("total"));
     }
 
     private int spatialActor(String name) {

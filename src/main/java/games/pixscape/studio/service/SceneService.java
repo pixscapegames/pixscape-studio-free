@@ -2472,6 +2472,12 @@ public final class SceneService {
             tiled.tileYs.clear();
             tiled.tileAssetIds.clear();
             tiled.tileTransformFlags.clear();
+            // The sparse order can change after any brush edit. Rebuild overrides by cell.
+            tiled.tileAltitudes = null;
+            tiled.tileHeights = null;
+            tiled.tileSpatialFlags = null;
+            tiled.tileSpatialOverrides = null;
+            boolean hasOverrides = false;
 
             var chunks = tiled.data.getChunks();
 
@@ -2482,7 +2488,11 @@ public final class SceneService {
                     for (int lx = 0; lx < chunk.chunkWidth; lx++) {
 
                         int assetId = chunk.get(lx, ly);
-                        if (assetId == 0) continue;
+                        boolean override = chunk.hasSpatialOverride(lx, ly);
+                        if (assetId == 0 && !override) {
+                            continue;
+                        }
+                        hasOverrides |= override;
 
                         int gx = chunk.chunkX * tiled.data.chunkSize + lx;
                         int gy = chunk.chunkY * tiled.data.chunkSize + ly;
@@ -2492,6 +2502,18 @@ public final class SceneService {
                         tiled.tileYs.add(gy);
                         tiled.tileAssetIds.add(assetId);
                         tiled.tileTransformFlags.add(flags);
+                    }
+                }
+            }
+            if (hasOverrides) {
+                // Allocate once at the final size, even if the only explicit value is zero.
+                tiled.ensureSparseSpatialStorage();
+                for (int tile = 0; tile < tiled.tileAssetIds.size; tile++) {
+                    int x = tiled.tileXs.get(tile);
+                    int y = tiled.tileYs.get(tile);
+                    if (tiled.data.hasTileSpatialOverride(x, y)) {
+                        tiled.setSparseSpatialOverride(tile, tiled.data.getTileAltitude(x, y),
+                                tiled.data.getTileHeight(x, y), tiled.data.getTileSpatialFlags(x, y));
                     }
                 }
             }

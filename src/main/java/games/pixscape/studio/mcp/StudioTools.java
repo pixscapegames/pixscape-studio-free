@@ -81,6 +81,7 @@ final class StudioTools {
         registerLayers(server);
         registerLayerDeletion(server);
         registerSpatial(server);
+        registerTiledDepth(server);
         registerStructure(server);
         registerBatch(server);
         register(server, Tool.builder("get_scene", object(pagination, "offset", "limit"))
@@ -138,6 +139,59 @@ final class StudioTools {
 
     private static Map<String, Object> patch(Map<String, ?> fields) {
         return merge(object(fields, fields.keySet().toArray(String[]::new)), Map.of("minProperties", 1));
+    }
+
+    private void registerTiledDepth(McpServer.StreamableSyncSpecification server) {
+        var action = Map.of("type", "string", "enum", List.of("enable", "disable", "set_defaults"));
+        var input = object(Map.of("sceneRef", REF, "entityRef", REF, "action", action,
+                "expectedRevision", INTEGER, "defaultTileAltitude", NUMBER,
+                "defaultTileHeight", merge(NUMBER, Map.of("minimum", 0)),
+                "previewOnly", merge(BOOL, Map.of("default", true)), "previewRef", REF,
+                "expectedAffectedRefs", merge(array(REF), Map.of("uniqueItems", true))),
+                "defaultTileAltitude", "defaultTileHeight", "previewOnly", "previewRef", "expectedAffectedRefs");
+        var settings = object(Map.of("spatialEnabled", BOOL, "defaultTileAltitude", NUMBER, "defaultTileHeight", NUMBER));
+        var result = new LinkedHashMap<String, Object>();
+        fields(result, REF, "sceneRef entityRef mapRef layerRef previewRef undoToken");
+        fields(result, BOOL, "previewOnly changed wouldChange drawnPlaneChanges inheritedValuesChange "
+                + "linkedPhysicsRecompiled linkedPhysicsReprojected nativeValidationPending");
+        result.put("revision", INTEGER);
+        result.put("action", action);
+        result.put("before", settings);
+        result.put("after", settings);
+        result.put("heightFallback", STRING);
+        result.put("affectedRefs", array(REF));
+        result.put("dependencyRefs", array(REF));
+        result.put("preserved", array(STRING));
+        register(server, Tool.builder("configure_tiled_depth", input)
+                .annotations(ToolAnnotations.builder().readOnlyHint(false).destructiveHint(true)
+                        .idempotentHint(false).openWorldHint(false).build())
+                .description("Preview Spatial Depth for one unlocked TILE entityRef. One participating map per scene "
+                        + "(SPATIAL_DEPTH_IN_USE). Enable and disable take no values. Both use tile_height for a zero "
+                        + "stored height on transition. Volumes stay absolute. set_defaults requires enabled depth and "
+                        + "one or both finite values in pixels. Omitted values stay unchanged. Negative heights are "
+                        + "rejected, not clamped as in the Inspector. Linked physics needs native validation on apply. "
+                        + "Preview is not consent. If authorized and wouldChange, repeat with previewOnly=false, the "
+                        + "latest single-use Spatial previewRef (2 minutes) and affectedRefs as expectedAffectedRefs. "
+                        + "Exclude layerRef and dependencyRefs. IMPACT_LIMIT above 100 objects or the data budget. "
+                        + "Reinspect after mismatch. Never retry an uncertain edit.")
+                .outputSchema(object(result, "previewRef", "undoToken")).build(),
+                (studio, args) -> studio.configureTiledDepth((String) args.get("sceneRef"),
+                        (String) args.get("entityRef"), revision(args), (String) args.get("action"),
+                        depthValue(args.get("defaultTileAltitude")), depthValue(args.get("defaultTileHeight")),
+                        !Boolean.FALSE.equals(args.get("previewOnly")), (String) args.get("previewRef"),
+                        (List<?>) args.get("expectedAffectedRefs")));
+    }
+
+    private static Float depthValue(Object value) {
+        if (value == null) {
+            return null;
+        }
+        var number = (Number) value;
+        float result = number.floatValue();
+        if (!Float.isFinite(result) || result == 0f && number.doubleValue() != 0d) {
+            throw new StudioAutomation.Failure("INVALID_DEFAULTS");
+        }
+        return result;
     }
 
     private void registerSpatial(McpServer.StreamableSyncSpecification server) {
@@ -464,10 +518,74 @@ final class StudioTools {
                         revision(args), Boolean.TRUE.equals(args.get("previewOnly")), (List<?>) args.get("expectedAffectedRefs")));
     }
 
+    private void registerTiledInspection(McpServer.StreamableSyncSpecification server, Map<String, ?> paged) {
+        var coordinate = Map.of("type", "integer", "minimum", 0, "maximum", Integer.MAX_VALUE);
+        var length = Map.of("type", "integer", "minimum", 1, "maximum", Integer.MAX_VALUE);
+        var rect = object(Map.of("x", coordinate, "y", coordinate, "width", length, "height", length));
+        var view = Map.of("type", "string", "enum", List.of("summary", "cells", "volumes"), "default", "summary");
+        var input = object(merge(paged, Map.of("entityRef", REF, "view", view, "rect", rect, "volumeRef", REF)),
+                "expectedRevision", "offset", "limit", "view", "rect", "volumeRef");
+        var signed = Map.<String, Object>of("type", "integer");
+        var cell = object(Map.of("x", INTEGER, "y", INTEGER, "occupied", BOOL, "override", BOOL,
+                "altitude", NUMBER, "height", NUMBER, "spatialFlags", signed, "transformFlags", INTEGER,
+                "vertices", array(POSITION)));
+        var wall = new LinkedHashMap<String, Object>();
+        fields(wall, REF, "volumeRef structureRef");
+        fields(wall, INTEGER, "memberCount linkCount anchorCount");
+        fields(wall, NUMBER, "x y width depth altitude height");
+        fields(wall, BOOL, "anchorsAuthored actorOccluder lightOccluder shadowCaster shadeUnlitFaces "
+                + "silhouetteShadowCaster particleOccluder collisionLinked");
+        wall.put("name", STRING);
+        var detail = object(Map.of("kind", STRING, "x", signed, "y", signed, "volumeRef", REF,
+                "face", INTEGER, "otherFace", INTEGER), "x", "y", "volumeRef", "face", "otherFace");
+        var common = new LinkedHashMap<String, Object>();
+        fields(common, REF, "sceneRef entityRef mapRef layerRef");
+        fields(common, INTEGER, "revision volumeCount");
+        fields(common, signed, "contentRevision contentStateRevision volumeRevision");
+        fields(common, NUMBER, "defaultTileAltitude defaultTileHeight");
+        common.put("spatialEnabled", BOOL);
+        common.put("origin", POSITION);
+        common.put("view", view);
+        common.put("projection", STRING);
+        var extra = new LinkedHashMap<String, Object>();
+        fields(extra, INTEGER, "mapWidth mapHeight widthCells heightCells tileWidth tileHeight chunkSize "
+                + "offset limit total nextOffset");
+        fields(extra, BOOL, "visible locked collisionEnabled activationAllowed");
+        extra.put("activationRejection", STRING);
+        extra.put("conflictingMapRef", REF);
+        extra.put("cells", array(cell));
+        extra.put("volumes", array(object(wall, "name")));
+        extra.put("details", array(detail));
+        register(server, Tool.builder("inspect_tiled_spatial", input).annotations(READ)
+                .description("Read a TILE child entityRef from list_entities/get_entity. Map roots and other kinds "
+                        + "are invalid. Summary takes no paging, rect or volumeRef. Activation describes scene rules, "
+                        + "not client permissions. Origin and vertices are world pixels on defaultTileAltitude, "
+                        + "before display offsets. Cells require only rect, nonnegative grid x/y, exclusive end, "
+                        + "up to 65536 cells in bounds, y then x including empty cells. override=false inherits "
+                        + "defaults. Volumes in collection order use continuous grid units and absolute pixel altitudes "
+                        + "and heights. Flags describe authored settings, not proof of particle occlusion. "
+                        + "With volumeRef, page details in stored anchor, explicit link, then structure member order "
+                        + "(including self). Face bits are -X/+X/-Y/+Y = 1/2/4/8, zero for overlap. "
+                        + "Start at offset 0, limit 1..100. On RESTART_PAGINATION, stale revision, or expired refs "
+                        + "reread from the beginning. Session retains 64 queries and 8 volume collections "
+                        + "(65536 volumes plus links each). BUSY means pending publication. Invalid transforms "
+                        + "or unavailable projections yield no coordinates.")
+                .outputSchema(object(merge(common, extra), extra.keySet().toArray(String[]::new))).build(),
+                (studio, args) -> {
+                    String mode = (String) args.getOrDefault("view", "summary");
+                    if (mode.equals("summary") && (args.containsKey("offset") || args.containsKey("limit"))) {
+                        throw new Failure("INVALID_QUERY");
+                    }
+                    return studio.inspectTiledSpatial(read(args), (String) args.get("entityRef"), mode,
+                            (Map<?, ?>) args.get("rect"), (String) args.get("volumeRef"), page(args));
+                });
+    }
+
     private void registerInspection(McpServer.StreamableSyncSpecification server, Map<String, ?> pagination,
                                     Map<String, Object> layer) {
         var read = Map.of("sceneRef", REF, "expectedRevision", INTEGER);
         var paged = merge(read, pagination);
+        registerTiledInspection(server, paged);
         var input = object(paged, "expectedRevision", "offset", "limit");
         var base = Map.of("sceneRef", REF, "revision", INTEGER);
         var page = merge(base, Map.of("offset", INTEGER, "limit", INTEGER, "total", INTEGER, "nextOffset", INTEGER));
@@ -1019,6 +1137,10 @@ final class StudioTools {
                     code + " at " + batch.index + " (" + batch.operation + "). " + reason)
                     .structuredContent(Map.of("code", code, "index", batch.index, "operation", batch.operation,
                             "phase", batch.phase, "reason", reason)).build();
+        }
+        if ("SPATIAL_DEPTH_IN_USE".equals(code) && failure.key != null) {
+            return CallToolResult.builder().isError(true).addTextContent(code)
+                    .structuredContent(Map.of("code", code, "conflictingMapRef", failure.key)).build();
         }
         if ("SPATIAL_LAYER_IN_USE".equals(code)) {
             return CallToolResult.builder().isError(true).addTextContent(code)

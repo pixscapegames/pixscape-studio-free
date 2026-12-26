@@ -29,7 +29,7 @@ public class SpatialDrawnPlaneTest {
     @Test
     public void productionCreationEditAndSceneReloadKeepAbsoluteAltitudeAndAlignedProjection() throws Exception {
         float[][] cases = {{0, 0, 0}, {128, 128, 0}, {256, 256, 0},
-                {128, 160, 32}, {128, 96, -32}};
+                {128, 160, 32}, {128, 96, -32}, {0, 24, 24}, {16, 24, 8}};
         for (TiledProjection projection : new TiledProjection[]{TiledProjection.ISO, TiledProjection.ORTHO}) {
             for (float[] c : cases) {
                 try (Fixture f = new Fixture(c[0], projection)) {

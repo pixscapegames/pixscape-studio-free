@@ -9,9 +9,7 @@ import games.pixscape.runtime.physics.PreparedPhysicsBodyCandidate;
 import games.pixscape.runtime.service.PhysicsService;
 import games.pixscape.runtime.spatial.SpatialCompiledLayerCache;
 import games.pixscape.runtime.spatial.SpatialProjectedFaceCache;
-import games.pixscape.runtime.system.DirtyTrackerSystem;
 import games.pixscape.runtime.tiled.TiledLayerData;
-import games.pixscape.studio.event.EventFlow;
 import games.pixscape.studio.history.HistoryIdRegistry;
 import games.pixscape.studio.history.HistoryManager;
 
@@ -40,6 +38,7 @@ public final class EditTiledLayerSpatialDefaultsCommand implements Command, Hist
     private final World world;
     private final HistoryIdRegistry historyIds;
     private final long layerHistoryId;
+    private final int parent;
     private final Snapshot before;
     private final Snapshot after;
     private final boolean noop;
@@ -50,9 +49,20 @@ public final class EditTiledLayerSpatialDefaultsCommand implements Command, Hist
                                                 int layerEntityId,
                                                 Snapshot before,
                                                 Snapshot after) {
+        this(world, historyIds, layerEntityId, before, after, currentDocument());
+    }
+
+    private static games.pixscape.studio.configuration.SceneMeta currentDocument() {
+        var config = games.pixscape.studio.configuration.ProjectConfig.getInstance();
+        return config != null ? config.getCurrentSceneMeta() : null;
+    }
+
+    public EditTiledLayerSpatialDefaultsCommand(World world, HistoryIdRegistry historyIds, int layerEntityId,
+                                                Snapshot before, Snapshot after,
+                                                games.pixscape.studio.configuration.SceneMeta documentMeta) {
         this.world = world;
-        games.pixscape.studio.configuration.ProjectConfig config = games.pixscape.studio.configuration.ProjectConfig.getInstance();
-        this.documentMeta = config != null ? config.getCurrentSceneMeta() : null;
+        parent = TiledDepthPublication.parent(world, layerEntityId);
+        this.documentMeta = documentMeta;
         this.historyIds = historyIds;
         this.before = before;
         this.after = after;
@@ -106,6 +116,11 @@ public final class EditTiledLayerSpatialDefaultsCommand implements Command, Hist
         if (entityId < 0) return CommandOutcome.NO_CHANGE;
         TiledLayerComponent tiled = world.getMapper(TiledLayerComponent.class).getSafe(entityId, null);
         if (tiled == null) return CommandOutcome.NO_CHANGE;
+        if (parent != TiledDepthPublication.parent(world, entityId)
+                || parent > 0 && (!tiled.spatialEnabled || games.pixscape.runtime.service.SpatialScenePolicy
+                        .tiledActivationRejection(world, entityId) != null)) {
+            return CommandOutcome.REJECTED;
+        }
         if (!Float.isFinite(snapshot.defaultAltitude) || !Float.isFinite(snapshot.defaultHeight)) {
             return CommandOutcome.REJECTED;
         }
@@ -140,20 +155,20 @@ public final class EditTiledLayerSpatialDefaultsCommand implements Command, Hist
         }
 
         // Blocks already have explicit absolute altitudes. Never infer inheritance from a value.
-        tiled.defaultTileAltitude = snapshot.defaultAltitude;
-        tiled.defaultTileHeight = height;
-        syncRuntimeDefaults(tiled);
-        if (linked)
-            SpatialBlockCommandSupport.publishStaticTiledPhysicsCandidate(world, entityId, shapes.shapes, physics);
-        markDirty(entityId);
-        return CommandOutcome.APPLIED;
+        return TiledDepthPublication.publish(this, world, entityId, tiled, tiled.spatialEnabled,
+                snapshot.defaultAltitude, height, physics);
     }
 
     private static TiledLayerData projectionCandidate(TiledLayerComponent tiled, float altitude, float height) {
         TiledLayerData source = tiled.data;
-        TiledLayerData map = source == null ? tiled.createLayerData() : new TiledLayerData(
-                source.mapWidth, source.mapHeight, source.tileWidth, source.tileHeight, source.chunkSize, source.projection);
+        TiledLayerData map = source == null ? tiled.createLayerData() : new TiledLayerData();
         if (source != null) {
+            map.mapWidth = source.mapWidth;
+            map.mapHeight = source.mapHeight;
+            map.tileWidth = source.tileWidth;
+            map.tileHeight = source.tileHeight;
+            map.chunkSize = source.chunkSize;
+            map.projection = source.projection;
             map.originX = source.originX;
             map.originY = source.originY;
         }
@@ -175,22 +190,5 @@ public final class EditTiledLayerSpatialDefaultsCommand implements Command, Hist
             return -1;
         }
         return entityId;
-    }
-
-    private void syncRuntimeDefaults(TiledLayerComponent tiled) {
-        if (tiled.data != null) {
-            tiled.data.defaultTileAltitude = tiled.defaultTileAltitude;
-            tiled.data.defaultTileHeight = tiled.defaultTileHeight;
-            tiled.data.markAllChunksContentDirty();
-        }
-    }
-
-    private void markDirty(int entityId) {
-        DirtyTrackerSystem dirty = world.getSystem(DirtyTrackerSystem.class);
-        if (dirty != null) {
-            dirty.layer(entityId);
-            dirty.order(entityId);
-        }
-        EventFlow.i().publish(new EventFlow.LayerSpatialDepthChanged(entityId, EventFlow.tag(this)));
     }
 }

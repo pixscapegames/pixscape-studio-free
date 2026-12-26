@@ -79,6 +79,35 @@ public class LayerSpatialDepthCommandsTest {
     }
 
     @Test
+    public void activationRedoRechecksTheOtherMapWithoutDiscardingTheEntry() {
+        World world = new World();
+        try {
+            var history = new HistoryManager(8);
+            int id = createMap(world, 0, 4, false);
+            int rival = createMap(world, 1, 4, false);
+            world.process();
+            var tile = world.getMapper(TiledLayerComponent.class).get(id);
+            var other = world.getMapper(TiledLayerComponent.class).get(rival);
+            Assert.assertEquals(32f, ToggleTiledMapSpatialDepthCommand.heightOnToggle(tile), 0);
+            history.execute(new ToggleTiledMapSpatialDepthCommand(world, history.historyIds(), id, true, 0, 32));
+            history.undo();
+            long revision = history.getMutationRevision();
+            other.spatialEnabled = other.data.spatialEnabled = true;
+            history.redo();
+            Assert.assertEquals(revision, history.getMutationRevision());
+            Assert.assertTrue(history.canRedo());
+            Assert.assertFalse(tile.spatialEnabled);
+            Assert.assertEquals(0f, tile.defaultTileHeight, 0);
+            other.spatialEnabled = other.data.spatialEnabled = false;
+            history.redo();
+            Assert.assertTrue(tile.spatialEnabled);
+        } finally {
+            games.pixscape.runtime.service.IdentityRegistry.boundTo(world).bind(null, null);
+            world.dispose();
+        }
+    }
+
+    @Test
     public void mapSpatialDepthNeverChangesOwningLayer() {
         World world = new World(new WorldConfiguration());
         HistoryManager history = new HistoryManager(8);

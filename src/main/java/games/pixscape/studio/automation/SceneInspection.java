@@ -2,6 +2,8 @@ package games.pixscape.studio.automation;
 
 import com.artemis.Aspect;
 import com.artemis.World;
+import games.pixscape.runtime.component.physics.PhysicsShapesComponent;
+import games.pixscape.runtime.tiled.TiledLayerData;
 import games.pixscape.runtime.component.*;
 import games.pixscape.runtime.component.light.ConeLightComponent;
 import games.pixscape.studio.service.property.LightProperty;
@@ -263,6 +265,143 @@ record SceneInspection(SceneEditorContext context, String sceneRef, StudioAutoma
         if (visibility != null) {
             out.put(key, visibility.visible);
         }
+    }
+
+    Map<String, Object> tiled(String ref, String view, Map<?, ?> rect, String volumeRef, Page page,
+                              Map<String, TiledVolumes> volumes, Map<List<?>, List<?>> pages) {
+        require(("cells".equals(view) == (rect != null)) && (volumeRef == null || "volumes".equals(view)),
+                "INVALID_QUERY");
+        int id = resolveEntity(ref);
+        TiledTarget target;
+        try {
+            target = TiledTarget.resolve(context, id);
+        } catch (IllegalArgumentException invalid) {
+            throw new StudioAutomation.Failure("INVALID_TILE_LAYER");
+        } catch (IllegalStateException pending) {
+            throw new StudioAutomation.Failure("BUSY");
+        }
+        var out = result();
+        var data = target.tiles().data;
+        var blocks = target.blocks();
+        int collection = blocks == null ? 0 : blocks.revision;
+        int count = blocks == null ? 0 : blocks.blocks.size;
+        out.put("entityRef", ref);
+        out.put("view", view);
+        reference(out, "mapRef", target.map());
+        out.put("layerRef", layers.issueLayer(context, stable(context, target.layer())));
+        out.put("contentRevision", data.contentRevision());
+        out.put("contentStateRevision", data.contentStateRevision());
+        out.put("volumeRevision", collection);
+        out.put("volumeCount", count);
+        out.put("spatialEnabled", data.spatialEnabled);
+        out.put("defaultTileAltitude", data.defaultTileAltitude);
+        out.put("defaultTileHeight", data.defaultTileHeight);
+        out.put("projection", data.projection.name());
+        out.put("origin", new Position(data.originX, data.originY));
+        if ("summary".equals(view)) {
+            var map = world().getMapper(TiledMapComponent.class).get(target.map());
+            out.put("mapWidth", map.width);
+            out.put("mapHeight", map.height);
+            out.put("widthCells", data.mapWidth);
+            out.put("heightCells", data.mapHeight);
+            out.put("tileWidth", data.tileWidth);
+            out.put("tileHeight", data.tileHeight);
+            out.put("chunkSize", data.chunkSize);
+            out.put("visible", target.visible());
+            out.put("locked", target.locked());
+            out.put("collisionEnabled", data.collisionEnabled);
+            var rejection = games.pixscape.runtime.service.SpatialScenePolicy.tiledActivationRejection(world(), id);
+            out.put("activationAllowed", rejection == null && !target.locked());
+            if (rejection != null) {
+                out.put("activationRejection", rejection);
+                reference(out, "conflictingMapRef", target.conflictingMap(context));
+            } else if (target.locked()) {
+                out.put("activationRejection", "The scene layer is locked.");
+            }
+            return Map.copyOf(out);
+        }
+
+        // A continuation must follow a first page in this session for exactly this window.
+        var key = List.of(ref, view, rect == null ? Map.of() : Map.copyOf(rect), volumeRef == null ? "" : volumeRef);
+        var version = List.of(Map.copyOf(out), data.mapWidth, data.mapHeight, data.tileWidth, data.tileHeight);
+        require(page.offset() == 0 || version.equals(pages.get(key)), "RESTART_PAGINATION");
+        int total;
+        if ("cells".equals(view)) {
+            total = cells(data, rect, page, out);
+        } else {
+            require("volumes".equals(view), "INVALID_QUERY");
+            var index = volumes.get(ref);
+            if (blocks == null) {
+                volumes.remove(ref);
+                require(volumeRef == null, "INVALID_REFERENCE");
+                out.put("volumes", List.of());
+                total = 0;
+            } else {
+                require((long) count + blocks.links.size <= 65536, "DATA_LIMIT");
+                try {
+                    if (index == null || !index.matches(blocks)) {
+                        require(page.offset() == 0, "RESTART_PAGINATION");
+                        index = new TiledVolumes(blocks, StudioAutomation::reference);
+                        volumes.put(ref, index);
+                        if (volumes.size() > 8) {
+                            volumes.remove(volumes.keySet().iterator().next());
+                        }
+                    }
+                    var shapes = world().getMapper(PhysicsShapesComponent.class).getSafe(id, null);
+                    total = index.page(out, blocks, shapes, volumeRef, page.offset(), page.limit());
+                } catch (IllegalArgumentException expired) {
+                    throw new StudioAutomation.Failure("INVALID_REFERENCE");
+                } catch (IllegalStateException pending) {
+                    volumes.remove(ref);
+                    throw new StudioAutomation.Failure("BUSY");
+                }
+            }
+        }
+        pages.put(key, version);
+        if (pages.size() > 64) {
+            pages.remove(pages.keySet().iterator().next());
+        }
+        out.putAll(result(page, total));
+        return Map.copyOf(out);
+    }
+
+    private static int cells(TiledLayerData data, Map<?, ?> rect, Page page, Map<String, Object> out) {
+        int x = coordinate(rect, "x");
+        int y = coordinate(rect, "y");
+        int width = coordinate(rect, "width");
+        int height = coordinate(rect, "height");
+        require(rect.size() == 4 && width > 0 && height > 0 && width <= data.mapWidth - x
+                && height <= data.mapHeight - y, "INVALID_RECT");
+        require((long) width * height <= 65536, "DATA_LIMIT");
+        int total = width * height;
+        var rows = new ArrayList<Map<String, Object>>();
+        float[] vertices = new float[8];
+        for (int i = page.offset(); i < total && page.includes(i); i++) {
+            int gx = x + i % width;
+            int gy = y + i / width;
+            var chunk = data.getChunk(gx / data.chunkSize, gy / data.chunkSize);
+            require(chunk != null, "BUSY");
+            data.tileToCellVertices(gx, gy, vertices);
+            var corners = new ArrayList<Position>(4);
+            for (int j = 0; j < 8; j += 2) {
+                require(Float.isFinite(vertices[j]) && Float.isFinite(vertices[j + 1]), "PROJECTION_UNAVAILABLE");
+                corners.add(new Position(vertices[j], vertices[j + 1]));
+            }
+            int flags = Byte.toUnsignedInt(chunk.getTransformFlags(gx % data.chunkSize, gy % data.chunkSize));
+            rows.add(Map.of("x", gx, "y", gy, "occupied", data.getTile(gx, gy) > 0,
+                    "override", data.hasTileSpatialOverride(gx, gy), "altitude", data.getTileAltitude(gx, gy),
+                    "height", data.getTileHeight(gx, gy), "spatialFlags", data.getTileSpatialFlags(gx, gy),
+                    "transformFlags", flags, "vertices", corners));
+        }
+        out.put("cells", rows);
+        return total;
+    }
+
+    private static int coordinate(Map<?, ?> rect, String field) {
+        Object value = rect.get(field);
+        require(value instanceof Number number && number.doubleValue() == number.intValue()
+                && number.intValue() >= 0, "INVALID_RECT");
+        return ((Number) value).intValue();
     }
 
     int resolveEntity(String ref) {
