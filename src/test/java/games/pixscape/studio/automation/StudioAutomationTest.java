@@ -621,6 +621,286 @@ public class StudioAutomationTest {
         assertFalse(context.historyManager().canUndo());
     }
 
+    @Test
+    public void disableRemovesOnlyTheApprovedSpatialRootAndRestoresNestedOwners() {
+        var world = context.world();
+        int neutral = spatialActor("Neutral");
+        int mage = spatialActor("Mage");
+        int staff = spatialActor("Staff");
+        int ornament = spatialActor("Ornament");
+        int oak = spatialActor("Oak");
+        var shapes = world.getMapper(SpatialFootprintComponent.class);
+        shapes.remove(neutral);
+        attachActor(neutral, mage);
+        attachActor(mage, staff);
+        attachActor(staff, ornament);
+        shapes.create(mage).radiusPx = 40;
+        shapes.create(staff).radiusPx = 32;
+        world.getMapper(VisibilityComponent.class).get(oak).visible = false;
+        var mageRef = reference("Mage");
+        var staffRef = reference("Staff");
+        var tip = reference("Ornament");
+        var top = reference("Neutral");
+        var history = context.historyManager();
+        var binding = history.historyIds().historyIdOfEntity(staff);
+        var rejected = assertThrows(Failure.class, () -> previewActor(staffRef, "disable"));
+        assertEquals(mageRef, rejected.key);
+        assertEquals("inherit", rejected.domain);
+        assertNull(assertThrows(Failure.class, () -> previewActor(tip, "disable")).domain);
+        assertThrows(Failure.class, () -> previewActor(top, "disable"));
+        var inherit = previewActor(staffRef, "inherit");
+        assertEquals(1, inherit.get("removedFootprintCount"));
+        assertEquals(2, inherit.get("affectedCount"));
+        var proposal = previewActor(mageRef, "disable");
+        assertEquals(List.of(mageRef, staffRef, tip), proposal.get("affectedRefs"));
+        assertEquals(List.of(top), proposal.get("dependencyRefs"));
+        assertEquals(2, proposal.get("removedFootprintCount"));
+        var row = (Map<?, ?>) ((List<?>) proposal.get("effects")).getLast();
+        assertFalse(row.containsKey("ownerAfter"));
+        assertFalse(row.containsKey("removedFootprint"));
+        assertEquals(staffRef, row.get("ownerBefore"));
+        assertEquals(binding, history.historyIds().historyIdOfEntity(staff));
+        shapes.get(staff).radiusPx = 33;
+        assertEquals("IMPACT_MISMATCH", assertThrows(Failure.class, () -> confirmActor(proposal)).getMessage());
+        shapes.get(staff).radiusPx = 32;
+        var ok = confirmActor(previewActor(mageRef, "disable"));
+        world.process();
+        assertEquals(Map.of("mode", "none"), ok.get("after"));
+        assertFalse(shapes.has(mage));
+        assertFalse(shapes.has(staff));
+        assertTrue(shapes.has(oak));
+        assertFalse(previewActor(mageRef, "disable").containsKey("previewRef"));
+        assertTrue(context.layerService().admitsSpatialActor(mage));
+        var dim = world.getMapper(DimensionsComponent.class).get(ornament);
+        dim.width++;
+        var token = (String) ok.get("undoToken");
+        assertEquals("UNDO_CONFLICT", assertThrows(Failure.class, () -> studio.undo(edit.sceneRef(), 1, token)).getMessage());
+        dim.width--;
+        studio.undo(edit.sceneRef(), 1, token);
+        world.process();
+        for (int i = 0; i < 100; i++) {
+            history.redo();
+            world.process();
+            assertEquals(-1, SpatialActorProperties.owner(world, ornament));
+            history.undo();
+            world.process();
+            assertEquals(staff, SpatialActorProperties.owner(world, ornament));
+            assertEquals(32, shapes.get(staff).radiusPx, 0);
+            assertEquals(40, shapes.get(mage).radiusPx, 0);
+        }
+    }
+
+    @Test
+    public void unpublishedDescendantsBlockRemovalAndRetainedFootprintsStayInspectorOnly() {
+        var world = context.world();
+        int root = spatialActor("Root");
+        var ref = reference("Root");
+        var plan = previewActor(ref, "disable");
+        int child = spatialActor("Pending");
+        attachActor(root, child);
+        assertEquals("BUSY", assertThrows(Failure.class, () -> confirmActor(plan)).getMessage());
+        world.process();
+        var next = previewActor(ref, "disable");
+        games.pixscape.runtime.service.IdentityRegistry.unindexEntityImmediately(world, child);
+        world.delete(child);
+        assertEquals("BUSY", assertThrows(Failure.class, () -> confirmActor(next)).getMessage());
+        world.process();
+        world.getMapper(LayerComponent.class).get(context.layerService().getFirstLayerEntity()).spatialEnabled = false;
+        assertEquals("RETAINED_FOOTPRINT_OUTSIDE_SPATIAL_LAYER",
+                assertThrows(Failure.class, () -> previewActor(ref, "disable")).getMessage());
+        assertTrue(games.pixscape.studio.history.commands.SpatialActorTransition
+                .inspectorRemoval(world, context.layerService(), root).changed());
+        assertEquals(0, context.historyManager().getMutationRevision());
+    }
+
+    private String bottomLayerRef() {
+        var rows = (List<?>) studio.layers(new Read(edit.sceneRef(), null), page).get("layers");
+        return (String) ((Map<?, ?>) rows.getLast()).get("layerRef");
+    }
+
+    private Map<String, Object> role(String layer, String action) {
+        return studio.configureSpatialLayer(edit.sceneRef(), layer, context.historyManager().getMutationRevision(),
+                action, true, null, null);
+    }
+
+    private Map<String, Object> applyRole(Map<String, Object> plan) {
+        return studio.configureSpatialLayer(edit.sceneRef(), (String) plan.get("layerRef"), (long) plan.get("revision"),
+                (String) plan.get("action"), false, (String) plan.get("previewRef"), (List<?>) plan.get("affectedRefs"));
+    }
+
+    @Test
+    public void layerApprovalIncludesHiddenAndNestedOwnersButReactivationOnlySetsTheRole() {
+        var world = context.world();
+        int mage = spatialActor("Mage");
+        int staff = spatialActor("Staff");
+        int tip = spatialActor("Ornament");
+        int oak = spatialActor("Oak");
+        attachActor(mage, staff);
+        attachActor(staff, tip);
+        var feet = world.getMapper(SpatialFootprintComponent.class);
+        feet.create(staff).radiusPx = 32;
+        feet.get(oak).radiusPx = 24;
+        world.getMapper(EntityIndexComponent.class).get(staff).layerIndex = 1;
+        world.getMapper(VisibilityComponent.class).get(oak).visible = false;
+        int other = context.layerService().getLayerEntity(context.layerService().addLayerTop("Notes"));
+        context.selectionService().setActivelayerId(other);
+        var ref = reference("Mage");
+        var staffRef = reference("Staff");
+        var layer = bottomLayerRef();
+        var proposal = role(layer, "disable");
+        assertEquals(3, proposal.get("removedFootprintCount"));
+        assertEquals(4, proposal.get("affectedCount"));
+        assertEquals(1, proposal.get("hiddenAffectedCount"));
+        assertEquals(false, proposal.get("reactivationRestoresFootprints"));
+        assertEquals(staffRef, ((Map<?, ?>) ((List<?>) proposal.get("effects")).get(2)).get("ownerBefore"));
+        var actor = previewActor(ref, "disable");
+        assertEquals("PREVIEW_REQUIRED", assertThrows(Failure.class, () -> applyRole(proposal)).getMessage());
+        role(layer, "disable");
+        assertEquals("PREVIEW_REQUIRED", assertThrows(Failure.class, () -> confirmActor(actor)).getMessage());
+        var stale = role(layer, "disable");
+        feet.get(staff).radiusPx = 31;
+        assertEquals("IMPACT_MISMATCH", assertThrows(Failure.class, () -> applyRole(stale)).getMessage());
+        feet.get(staff).radiusPx = 32;
+        var ok = applyRole(role(layer, "disable"));
+        world.process();
+        assertFalse(feet.has(staff));
+        assertFalse(feet.has(oak));
+        assertFalse(feet.has(mage));
+        assertEquals(1L, ok.get("revision"));
+        assertFalse(role(layer, "disable").containsKey("previewRef"));
+        var empty = role(layer, "enable");
+        assertEquals(List.of(), empty.get("affectedRefs"));
+        assertNotNull(empty.get("previewRef"));
+        assertEquals("PREVIEW_REQUIRED", assertThrows(Failure.class, () -> studio.configureSpatialLayer(
+                edit.sceneRef(), layer, 1, "enable", false, (String) empty.get("previewRef"), null)).getMessage());
+        var enabled = applyRole(role(layer, "enable"));
+        world.process();
+        assertFalse(feet.has(mage));
+        assertTrue(context.layerService().admitsSpatialActor(mage));
+        assertEquals(other, context.selectionService().getActivelayerId());
+        studio.undo(edit.sceneRef(), 2, (String) enabled.get("undoToken"));
+        world.process();
+        assertFalse(feet.has(mage));
+        var history = context.historyManager();
+        history.undo();
+        world.process();
+        for (int i = 0; i < 100; i++) {
+            assertEquals(staff, SpatialActorProperties.owner(world, tip));
+            assertEquals(32, feet.get(staff).radiusPx, 0);
+            assertEquals(24, feet.get(oak).radiusPx, 0);
+            history.redo();
+            world.process();
+            assertFalse(feet.has(oak));
+            history.undo();
+            world.process();
+        }
+        assertEquals(staffRef, reference("Staff"));
+    }
+
+    @Test
+    public void emptyLayerProofAndRetainedOwnersAreReversibleAndCannotTransferTheRole() {
+        var world = context.world();
+        int other = context.layerService().getLayerEntity(context.layerService().addLayerTop("Other"));
+        context.selectionService().setActivelayerId(other);
+        world.process();
+        var layer = bottomLayerRef();
+        var history = context.historyManager();
+        var plan = role(layer, "enable");
+        assertEquals(List.of(), plan.get("affectedRefs"));
+        var ok = applyRole(plan);
+        world.process();
+        var second = studio.scene(page).activeLayer().layerRef();
+        assertEquals(layer, assertThrows(Failure.class, () -> role(second, "enable")).key);
+        assertFalse(role(layer, "enable").containsKey("previewRef"));
+        studio.undo(edit.sceneRef(), 1, (String) ok.get("undoToken"));
+        world.process();
+        assertTrue(history.canRedo());
+        int id = spatialActor("Retained");
+        world.getMapper(LayerComponent.class).get(context.layerService().getFirstLayerEntity()).spatialEnabled = false;
+        world.process();
+        var retained = world.getMapper(SpatialFootprintComponent.class).get(id);
+        assertEquals(false, role(layer, "disable").get("wouldChange"));
+        var enable = role(layer, "enable");
+        assertEquals(1, enable.get("affectedCount"));
+        assertEquals(0, enable.get("removedFootprintCount"));
+        var result = applyRole(enable);
+        world.process();
+        studio.undo(edit.sceneRef(), 3, (String) result.get("undoToken"));
+        world.process();
+        assertSame(retained, world.getMapper(SpatialFootprintComponent.class).get(id));
+        var surface = world.getMapper(SurfaceLightingComponent.class).create(id);
+        surface.surface = SurfaceLightingComponent.Surface.GROUND;
+        history.redo();
+        assertTrue(history.canRedo());
+        assertFalse(context.layerService().admitsSpatialActor(id));
+    }
+
+    @Test
+    public void layerUndoChecksRestoredComponentsBeforeTheNextPublication() {
+        int mage = spatialActor("Mage");
+        var world = context.world();
+        world.process();
+        var layer = bottomLayerRef();
+        var result = applyRole(role(layer, "disable"));
+        world.process();
+        studio.undo(edit.sceneRef(), 1, (String) result.get("undoToken"));
+        assertEquals(40, world.getMapper(SpatialFootprintComponent.class).get(mage).radiusPx, 0);
+        world.process();
+        assertEquals(1, role(layer, "disable").get("affectedCount"));
+    }
+
+    @Test
+    public void layerProposalLimitsIncludeNeutralMembersAndInactiveClipData() {
+        var world = context.world();
+        int id = spatialActor("Actor");
+        var rectangles = world.getMapper(SpatialRepresentationComponent.class).get(id).rectangles;
+        rectangles.put(7, "x".repeat(65537), new ActorSpatialRectangleData());
+        world.process();
+        String layer = bottomLayerRef();
+        assertEquals("IMPACT_LIMIT", assertThrows(Failure.class, () -> role(layer, "disable")).getMessage());
+        var small = new ActorSpatialRectangles();
+        small.staticRectangle = new ActorSpatialRectangleData();
+        world.getMapper(SpatialRepresentationComponent.class).get(id).rectangles = small;
+        for (int i = 1; i < 100; i++) {
+            item("Neutral", EntityKind.SPRITE, 0);
+        }
+        world.process();
+        assertEquals(99, ((List<?>) role(layer, "disable").get("dependencyRefs")).size());
+        item("Neutral", EntityKind.SPRITE, 0);
+        world.process();
+        assertEquals("IMPACT_LIMIT", assertThrows(Failure.class, () -> role(layer, "disable")).getMessage());
+        assertEquals(0, context.historyManager().getCursor());
+    }
+
+    @Test
+    public void layerProofRejectsOwnerSwapLockAndManualChangeAfterRemoval() {
+        int first = spatialActor("Twin");
+        int second = spatialActor("Twin");
+        var world = context.world();
+        var feet = world.getMapper(SpatialFootprintComponent.class);
+        feet.remove(second);
+        world.process();
+        var layer = bottomLayerRef();
+        var proposal = role(layer, "disable");
+        feet.remove(first);
+        feet.create(second).radiusPx = 40;
+        world.process();
+        assertEquals("IMPACT_MISMATCH", assertThrows(Failure.class, () -> applyRole(proposal)).getMessage());
+        var approval = role(layer, "disable");
+        var meta = world.getMapper(games.pixscape.studio.component.LayerMetaComponent.class)
+                .get(context.layerService().getFirstLayerEntity());
+        meta.locked = true;
+        assertEquals("LAYER_LOCKED", assertThrows(Failure.class, () -> applyRole(approval)).getMessage());
+        meta.locked = false;
+        var done = applyRole(role(layer, "disable"));
+        world.process();
+        world.getMapper(DimensionsComponent.class).get(first).width++;
+        assertEquals("UNDO_CONFLICT", assertThrows(Failure.class, () -> studio.undo(edit.sceneRef(), 1,
+                (String) done.get("undoToken"))).getMessage());
+        assertFalse(feet.has(second));
+        assertEquals(1, context.historyManager().getMutationRevision());
+    }
+
     private int spatialActor(String name) {
         int id = item(name, EntityKind.SPRITE, 0);
         var world = context.world();

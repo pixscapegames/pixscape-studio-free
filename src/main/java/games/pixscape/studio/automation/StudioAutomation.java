@@ -19,6 +19,7 @@ import games.pixscape.studio.document.SceneEditorDocument;
 import games.pixscape.studio.history.HistoryManager;
 import games.pixscape.studio.history.commands.AtomicCommand;
 import games.pixscape.studio.history.commands.SpatialActorTransition;
+import games.pixscape.studio.history.commands.SpatialLayerTransition;
 import games.pixscape.studio.history.commands.SpatialActorTransition.Action;
 import games.pixscape.studio.history.commands.Command;
 import games.pixscape.studio.history.commands.CreateEntityCommand;
@@ -620,16 +621,23 @@ public final class StudioAutomation {
 
     private SceneSpatial.State inspectSpatial(SceneEditorContext context, int id, String action) {
         int layer = SceneProperties.writableLayer(context, id);
-        require(context.layerService().admitsSpatialActor(id), "INCOMPATIBLE_LAYER");
+        require(context.layerService().admitsSpatialActor(id),
+                "disable".equals(action) && context.world().getMapper(
+                        games.pixscape.runtime.component.spatial.SpatialFootprintComponent.class).has(id)
+                        ? "RETAINED_FOOTPRINT_OUTSIDE_SPATIAL_LAYER" : "INCOMPATIBLE_LAYER");
         Action request = switch (action) {
             case "enable" -> Action.ENABLE;
             case "make_own" -> Action.MAKE_OWN;
             case "inherit" -> Action.INHERIT;
+            case "disable" -> Action.DISABLE;
             default -> throw new Failure("INVALID_ACTION");
         };
         SpatialActorTransition plan;
         try {
             plan = SpatialActorTransition.inspect(context.world(), context.layerService(), id, request);
+        } catch (SpatialActorTransition.RootRequired root) {
+            throw new Failure("SPATIAL_ROOT_REQUIRED", root.root > 0 ? entityRefs.issue(root.root) : null,
+                    root.override ? "inherit" : null);
         } catch (IllegalStateException pending) {
             throw new Failure("BUSY");
         } catch (IllegalArgumentException invalid) {
@@ -637,16 +645,51 @@ public final class StudioAutomation {
                     ? "USE_MAKE_OWN" : "UNREPRESENTABLE_IMPACT");
         }
         require(plan.dependencies().size() <= SceneStructure.IMPACT_LIMIT && plan.withinBudget(65536), "IMPACT_LIMIT");
+        return new SceneSpatial.State(plan, null,
+                layerRefs.issueLayer(context, SceneReferences.stable(context, layer)), null,
+                spatialBindings(context, plan.dependencies()));
+    }
+
+    private SceneSpatial.State inspectSpatialLayer(SceneEditorContext context, String ref, String action) {
+        int layer = layerRefs.resolveLayer(context, ref);
+        var properties = context.layerProperties();
+        var values = properties.read(properties.target(layer));
+        require(values != null, "INVALID_REFERENCE");
+        require(!values.locked(), "LAYER_LOCKED");
+        require("enable".equals(action) || "disable".equals(action), "INVALID_ACTION");
+        boolean enable = "enable".equals(action);
+        int other = context.layerService().otherSpatialActorLayer(layer);
+        if (enable && other >= 0) {
+            throw new Failure("SPATIAL_LAYER_IN_USE",
+                    layerRefs.issueLayer(context, SceneReferences.stable(context, other)));
+        }
+        try {
+            var role = SpatialLayerTransition.inspect(context.world(), context.layerService(), layer, enable);
+            long budget = 65536L - java.util.Objects.toString(values.name(), "").length()
+                    - java.util.Objects.toString(values.description(), "").length();
+            require(budget >= 0 && role.dependencies().size() <= SceneStructure.IMPACT_LIMIT
+                    && role.withinBudget(budget), "IMPACT_LIMIT");
+            return new SceneSpatial.State(null, role, ref, values, spatialBindings(context, role.dependencies()));
+        } catch (IllegalStateException pending) {
+            throw new Failure("BUSY");
+        } catch (IllegalArgumentException invalid) {
+            throw new Failure("UNREPRESENTABLE_IMPACT");
+        }
+    }
+
+    private Map<Integer, SceneSpatial.Binding> spatialBindings(SceneEditorContext context,
+                                                              Map<Integer, SpatialActorTransition.Dependency> dependencies) {
         var bindings = new HashMap<Integer, SceneSpatial.Binding>();
         var ids = context.historyManager().historyIds();
-        plan.dependencies().forEach((key, dep) -> bindings.put(key,
-                new SceneSpatial.Binding(entityRefs.issue(key), ids.historyIdOfEntity(dep.entity()))));
-        return new SceneSpatial.State(plan, layerRefs.issueLayer(context, SceneReferences.stable(context, layer)), Map.copyOf(bindings));
+        dependencies.forEach((key, dep) -> bindings.put(key,
+                new SceneSpatial.Binding(entityRefs.issue(key), ids.historyIdOfEntity(dep.entity()),
+                        !context.layerService().isPublishedContentVisible(dep.entity()))));
+        return Map.copyOf(bindings);
     }
 
     private SceneSpatial.Preview previewSpatial(SceneSpatial.State state, long revision, long deadline) {
-        var refs = state.plan().effects().keySet().stream().sorted().map(key -> state.bindings().get(key).ref()).toList();
-        return new SceneSpatial.Preview(refs.isEmpty() ? null : reference(), revision, deadline, state, refs);
+        var refs = state.effects().keySet().stream().sorted().map(key -> state.bindings().get(key).ref()).toList();
+        return new SceneSpatial.Preview(state.changed() ? reference() : null, revision, deadline, state, refs);
     }
 
     private static void confirmSpatial(SceneSpatial.Preview previous, String ref, long revision, List<?> expected) {
@@ -660,24 +703,35 @@ public final class StudioAutomation {
         var history = context.historyManager();
         var plan = state.plan();
         int cursor = history.getCursor();
-        var command = plan.command(context.world(), context.layerService(), history);
+        var command = plan == null ? state.role().command(context.world(), context.layerService(), history)
+                : plan.command(context.world(), context.layerService(), history);
         try {
             history.execute(command);
             require(history.undoHead() == command && history.getCursor() == cursor + 1
                     && history.getMutationRevision() == revision + 1, "OUTCOME_UNKNOWN");
-            var result = inspectSpatial(context, plan.dependencies().get(plan.target()).entity(), SceneSpatial.action(plan));
-            require(state.layer().equals(result.layer()) && plan.applied(result.plan()), "OUTCOME_UNKNOWN");
-            return new SceneSpatial.Proof(plan, result);
+            var result = readSpatialState(context, state);
+            require(state.applied(result), "OUTCOME_UNKNOWN");
+            return new SceneSpatial.Proof(state, result);
         } catch (RuntimeException uncertain) {
             throw new Failure("OUTCOME_UNKNOWN");
         }
     }
 
+    private SceneSpatial.State readSpatialState(SceneEditorContext context, SceneSpatial.State state) {
+        var plan = state.plan();
+        return plan == null ? inspectSpatialLayer(context, state.layer(), state.action())
+                : inspectSpatial(context, plan.dependencies().get(plan.target()).entity(), state.action());
+    }
+
     private void verifySpatial(SceneEditorContext context, SceneSpatial.Proof proof, boolean restored) {
-        var plan = proof.before();
+        var state = proof.before();
         try {
-            var current = inspectSpatial(context, plan.dependencies().get(plan.target()).entity(), SceneSpatial.action(plan));
-            if (restored ? current.plan().equals(plan) : current.equals(proof.after())) {
+            // Restored components are readable immediately. Their footprint subscription is
+            // published on the next ECS turn. Inspect the restored role without planning a removal.
+            var current = restored && state.role() != null
+                    ? inspectSpatialLayer(context, state.layer(), state.role().before() ? "enable" : "disable")
+                    : readSpatialState(context, state);
+            if (restored ? current.sameModel(state) : current.equals(proof.after())) {
                 return;
             }
         } catch (RuntimeException unavailable) {
@@ -688,6 +742,17 @@ public final class StudioAutomation {
 
     public Map<String, Object> configureSpatialActor(String scene, String ref, long revision, String action,
                                                      boolean previewOnly, String confirmation, List<?> expected) {
+        return configureSpatial(scene, ref, revision, action, previewOnly, confirmation, expected, false);
+    }
+
+    public Map<String, Object> configureSpatialLayer(String scene, String ref, long revision, String action,
+                                                     boolean previewOnly, String confirmation, List<?> expected) {
+        return configureSpatial(scene, ref, revision, action, previewOnly, confirmation, expected, true);
+    }
+
+    private Map<String, Object> configureSpatial(String scene, String ref, long revision, String action,
+                                                 boolean previewOnly, String confirmation, List<?> expected,
+                                                 boolean layer) {
         var context = active(scene);
         var previous = spatialPreview;
         spatialPreview = null;
@@ -698,8 +763,8 @@ public final class StudioAutomation {
         } else {
             confirmSpatial(previous, confirmation, revision, expected);
         }
-        int id = inspection(context).resolveEntity(ref);
-        var state = inspectSpatial(context, id, action);
+        var state = layer ? inspectSpatialLayer(context, ref, action)
+                : inspectSpatial(context, inspection(context).resolveEntity(ref), action);
         if (!previewOnly) {
             require(state.equals(previous.state()), "IMPACT_MISMATCH");
         }
@@ -1138,6 +1203,9 @@ public final class StudioAutomation {
             verifySpatial(context, proof.spatial, false);
             undoHead(history, proof);
             verifySpatial(context, proof.spatial, true);
+            if (proof.spatial.before().role() != null) {
+                return new LayerUndone(proof.ref, true, history.getMutationRevision());
+            }
             return new Undone(proof.ref, true, null, history.getMutationRevision());
         }
         if (proof.edit instanceof SceneLayerDeletion.Proof deleted) {

@@ -15,7 +15,7 @@ import games.pixscape.runtime.component.LayerParallaxComponent;
 import games.pixscape.studio.event.EventFlow;
 import games.pixscape.studio.history.HistoryManager;
 import games.pixscape.studio.history.commands.Command;
-import games.pixscape.studio.history.commands.ToggleSpatialActorLayerCommand;
+import games.pixscape.studio.history.commands.SpatialLayerTransition;
 import games.pixscape.studio.service.LayerService;
 import games.pixscape.studio.service.property.LayerPropertyService;
 import games.pixscape.studio.service.property.LayerPropertyService.Patch;
@@ -144,11 +144,17 @@ public class LayerProperties extends VisTable {
                     return;
                 }
 
-                if (!requestedActive && ToggleSpatialActorLayerCommand.footprintOwners(
-                        world, mIndex.get(layerEntityId).layerIndex).notEmpty()) {
-                    showDisableSpatialDialog(layerEntityId);
-                } else {
-                    executeOrdinarySpatialToggle(layerEntityId, requestedActive);
+                try {
+                    var plan = SpatialLayerTransition.inspect(world, layerService, layerEntityId, requestedActive);
+                    if (!requestedActive && !plan.effects().isEmpty()) {
+                        showDisableSpatialDialog(layerEntityId, plan);
+                    } else {
+                        executeCommand(plan.command(world, layerService, history));
+                    }
+                } catch (IllegalArgumentException | IllegalStateException unavailable) {
+                    if (getStage() != null) {
+                        com.kotcrab.vis.ui.util.dialog.Dialogs.showOKDialog(getStage(), "Spatial", unavailable.getMessage());
+                    }
                 }
                 refreshFromModel(layerEntityId);
             }
@@ -285,7 +291,7 @@ public class LayerProperties extends VisTable {
         }
     }
 
-    private void showDisableSpatialDialog(int layerEntityId) {
+    private void showDisableSpatialDialog(int layerEntityId, SpatialLayerTransition plan) {
         if (getStage() == null) {
             return;
         }
@@ -296,8 +302,9 @@ public class LayerProperties extends VisTable {
             protected void result(Object result) {
                 if (Boolean.TRUE.equals(result) && history.getMutationRevision() == revision
                         && world.getEntityManager().isActive(layerEntityId)
-                        && mIndex.getSafe(layerEntityId, null) == layer && layer.spatialEnabled) {
-                    executeOrdinarySpatialToggle(layerEntityId, false);
+                        && mIndex.getSafe(layerEntityId, null) == layer && layer.spatialEnabled
+                        && plan.current(world, layerService)) {
+                    executeCommand(plan.command(world, layerService, history));
                 }
                 refreshFromModel(nameField.getEntityId());
             }
@@ -305,7 +312,7 @@ public class LayerProperties extends VisTable {
         dialog.setName("disable-layer-spatial-dialog");
         dialog.text("Disabling Spatial will remove all footprints in this layer,\n"
                 + "including those owned by objects inside its compositions.\n"
-                + "This operation can be undone.");
+                + "Undo restores footprints. Enabling again only restores the role.");
         dialog.button("Cancel", false);
         dialog.button("OK", true);
         dialog.closeOnEscape();
@@ -319,15 +326,4 @@ public class LayerProperties extends VisTable {
             boolean anotherOrdinaryLayerEnabled) {
         return currentlyEnabled || !anotherOrdinaryLayerEnabled;
     }
-
-    private void executeOrdinarySpatialToggle(int layerEntityId, boolean enabled) {
-        executeCommand(new ToggleSpatialActorLayerCommand(
-                world,
-                history.historyIds(),
-                layerService,
-                layerEntityId,
-                enabled
-        ));
-    }
-
 }

@@ -80,7 +80,7 @@ final class StudioTools {
         registerViewport(server);
         registerLayers(server);
         registerLayerDeletion(server);
-        registerSpatialActor(server);
+        registerSpatial(server);
         registerStructure(server);
         registerBatch(server);
         register(server, Tool.builder("get_scene", object(pagination, "offset", "limit"))
@@ -140,8 +140,8 @@ final class StudioTools {
         return merge(object(fields, fields.keySet().toArray(String[]::new)), Map.of("minProperties", 1));
     }
 
-    private void registerSpatialActor(McpServer.StreamableSyncSpecification server) {
-        var action = Map.of("type", "string", "enum", List.of("enable", "make_own", "inherit"));
+    private void registerSpatial(McpServer.StreamableSyncSpecification server) {
+        var action = Map.of("type", "string", "enum", List.of("enable", "make_own", "inherit", "disable"));
         var input = object(Map.of("sceneRef", REF, "entityRef", REF, "action", action,
                 "expectedRevision", INTEGER, "previewOnly", merge(BOOL, Map.of("default", true)),
                 "previewRef", REF, "expectedAffectedRefs", merge(array(REF), Map.of("uniqueItems", true))),
@@ -150,24 +150,57 @@ final class StudioTools {
                 "radius", NUMBER, "altitude", NUMBER, "worldX", NUMBER, "worldY", NUMBER),
                 "ownerRef", "offsetX", "offsetY", "radius", "altitude", "worldX", "worldY");
         var pivot = object(Map.of("x", NUMBER, "y", NUMBER, "projectedX", NUMBER, "projectedY", NUMBER));
+        var removed = object(Map.of("offsetX", NUMBER, "offsetY", NUMBER, "radius", NUMBER, "altitude", NUMBER));
         var effect = object(Map.of("entityRef", REF, "ownerBefore", REF, "ownerAfter", REF, "groundToSprite", BOOL,
-                "initializeVisual", BOOL, "discardOverride", BOOL, "pivotBefore", pivot, "pivotAfter", pivot),
-                "ownerBefore", "pivotBefore", "pivotAfter");
+                "initializeVisual", BOOL, "discardOverride", BOOL, "pivotBefore", pivot, "pivotAfter", pivot,
+                "hidden", BOOL, "removedFootprint", removed),
+                "ownerBefore", "ownerAfter", "pivotBefore", "pivotAfter", "removedFootprint");
         var result = merge(Map.of("sceneRef", REF, "entityRef", REF, "layerRef", REF, "revision", INTEGER,
                 "previewOnly", BOOL, "changed", BOOL, "wouldChange", BOOL, "action", action, "source", STRING),
                 Map.of("before", circle, "after", circle, "effects", array(effect), "affectedRefs", array(REF),
                         "dependencyRefs", array(REF), "previewRef", REF, "undoToken", REF));
+        var counts = Map.of("affectedCount", INTEGER, "hiddenAffectedCount", INTEGER,
+                "removedFootprintCount", INTEGER, "warning", STRING);
+        var role = Map.of("type", "string", "enum", List.of("enable", "disable"));
+        var layerInput = object(Map.of("sceneRef", REF, "layerRef", REF, "action", role,
+                "expectedRevision", INTEGER, "previewOnly", merge(BOOL, Map.of("default", true)),
+                "previewRef", REF, "expectedAffectedRefs", merge(array(REF), Map.of("uniqueItems", true))),
+                "previewOnly", "previewRef", "expectedAffectedRefs");
+        var layerOutput = merge(Map.of("sceneRef", REF, "layerRef", REF, "revision", INTEGER,
+                "previewOnly", BOOL, "changed", BOOL, "wouldChange", BOOL, "action", role),
+                Map.of("spatialEnabledBefore", BOOL, "spatialEnabledAfter", BOOL,
+                        "reactivationRestoresFootprints", BOOL, "undoRestoresRemovedFootprints", BOOL,
+                        "effects", array(effect), "affectedRefs", array(REF), "dependencyRefs", array(REF),
+                        "previewRef", REF, "undoToken", REF));
+        register(server, Tool.builder("configure_spatial_layer", layerInput)
+                .annotations(ToolAnnotations.builder().readOnlyHint(false).destructiveHint(true)
+                        .idempotentHint(false).openWorldHint(false).build())
+                .description("Preview a change to the single ordinary Spatial actor layer. No automatic transfer. "
+                        + "Disable removes all footprints on that layer, including hidden and nested owners. "
+                        + "Enable assigns only the role. Only Undo restores removed footprints. Present the losses "
+                        + "unless clearly authorized. A preview is not consent. If wouldChange, repeat with "
+                        + "previewOnly=false, the latest single-use Spatial previewRef (2 minutes) and all affectedRefs "
+                        + "as expectedAffectedRefs, explicitly [] for a role-only change. Exclude layerRef and "
+                        + "dependencyRefs. IMPACT_LIMIT means the whole layer exceeds 100 objects or the data budget. "
+                        + "Never split automatically or retry an uncertain edit.")
+                .outputSchema(object(merge(layerOutput, counts), "previewRef", "undoToken", "warning")).build(),
+                (studio, args) -> studio.configureSpatialLayer((String) args.get("sceneRef"),
+                        (String) args.get("layerRef"), revision(args), (String) args.get("action"),
+                        !Boolean.FALSE.equals(args.get("previewOnly")), (String) args.get("previewRef"),
+                        (List<?>) args.get("expectedAffectedRefs")));
         register(server, Tool.builder("configure_spatial_actor", input)
                 .annotations(ToolAnnotations.builder().readOnlyHint(false).destructiveHint(true)
                         .idempotentHint(false).openWorldHint(false).build())
                 .description("Preview a footprint transition on an unlocked Spatial layer. Enable an unowned actor, "
                         + "use make_own for inherited circles or inherit to discard the local override. "
+                        + "Disable only a spatial root to remove ALL its stored footprints including nested overrides. "
+                        + "Review each removedFootprint and affected heir. Missing ownerAfter means no owner. "
                         + "Present Ground to Sprite conversions, discarded values and projected pivot moves to the "
                         + "user for approval unless already clearly authorized. A preview is not consent. "
                         + "If wouldChange, repeat with previewOnly=false, the latest single-use previewRef (2 minutes) "
                         + "and all affectedRefs as expectedAffectedRefs. Exclude dependencyRefs. Maximum 100 objects. "
                         + "Inspect again after a mismatch. Never retry an uncertain edit. Success returns one undoToken.")
-                .outputSchema(object(result, "previewRef", "undoToken")).build(),
+                .outputSchema(object(merge(result, counts), "previewRef", "undoToken", "warning")).build(),
                 (studio, args) -> studio.configureSpatialActor((String) args.get("sceneRef"),
                         (String) args.get("entityRef"), revision(args), (String) args.get("action"),
                         !Boolean.FALSE.equals(args.get("previewOnly")), (String) args.get("previewRef"),
@@ -986,6 +1019,21 @@ final class StudioTools {
                     code + " at " + batch.index + " (" + batch.operation + "). " + reason)
                     .structuredContent(Map.of("code", code, "index", batch.index, "operation", batch.operation,
                             "phase", batch.phase, "reason", reason)).build();
+        }
+        if ("SPATIAL_LAYER_IN_USE".equals(code)) {
+            return CallToolResult.builder().isError(true).addTextContent(code)
+                    .structuredContent(Map.of("code", code, "conflictingLayerRef", failure.key)).build();
+        }
+        if ("SPATIAL_ROOT_REQUIRED".equals(code)) {
+            var details = new LinkedHashMap<String, Object>();
+            details.put("code", code);
+            if (failure.key != null) {
+                details.put("rootRef", failure.key);
+            }
+            if (failure.domain != null) {
+                details.put("suggestedAction", failure.domain);
+            }
+            return CallToolResult.builder().isError(true).addTextContent(code).structuredContent(details).build();
         }
         if (failure.key == null) {
             return CallToolResult.builder().isError(true).addTextContent(code)

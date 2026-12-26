@@ -34,7 +34,9 @@ public class LayerPropertiesCollisionVisibilityContractTest {
 
         assertFalse(source.contains("new VisCheckBox(\"Spatial Depth\")"));
         assertTrue(source.contains("new VisCheckBox(\"Spatial\")"));
-        assertTrue(source.contains("new ToggleSpatialActorLayerCommand("));
+        assertTrue(source.contains("SpatialLayerTransition.inspect("));
+        assertTrue(read("src/main/java/games/pixscape/studio/history/commands/SpatialLayerTransition.java")
+                .contains("new ToggleSpatialActorLayerCommand("));
         assertFalse(source.contains("ToggleTiledMapSpatialDepthCommand"));
         assertFalse(source.contains("TiledMapProperties"));
         assertFalse(source.contains("StudioEditingMode.SPATIAL"));

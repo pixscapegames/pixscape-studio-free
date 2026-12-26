@@ -29,17 +29,32 @@ public record SpatialActorTransition(Action action, int target, int layer, Strin
                                      Map<Integer, Dependency> dependencies) {
     public static final String USE_MAKE_OWN = "Inherited footprint. Use make_own.";
 
-    public enum Action { ENABLE, MAKE_OWN, INHERIT }
+    public enum Action { ENABLE, MAKE_OWN, INHERIT, DISABLE }
+
+    public static final class RootRequired extends IllegalArgumentException {
+        public final int root;
+        public final boolean override;
+
+        RootRequired(int root, boolean override) {
+            super("Remove Spatial only from the spatial composition root.");
+            this.root = root;
+            this.override = override;
+        }
+    }
 
     public record Circle(int owner, Snapshot local, float worldX, float worldY) {}
     public record Pivot(float x, float y, float projectedX, float projectedY) {}
-    public record Effect(boolean convert, boolean initialize, Pivot before, Pivot after,
+    public record Effect(int ownerBefore, Snapshot removed, boolean convert, boolean initialize, Pivot before, Pivot after,
                          SpatialLightingTransaction.Representation initialized) {}
     public record Dependency(int entity, SpatialLightingTransaction.Node authored,
                              Float width, Float height, boolean visual, int owner) {}
 
     /** Bound variable-length data retained by clients, including inactive clips and custom surfaces. */
     public boolean withinBudget(long remaining) {
+        return withinBudget(dependencies, effects, remaining);
+    }
+
+    static boolean withinBudget(Map<Integer, Dependency> dependencies, Map<Integer, Effect> effects, long remaining) {
         for (var dependency : dependencies.values()) {
             var node = dependency.authored;
             remaining -= node.storageCost();
@@ -60,6 +75,16 @@ public record SpatialActorTransition(Action action, int target, int layer, Strin
     }
 
     public static SpatialActorTransition inspect(World world, LayerService layers, int id, Action action) {
+        return inspect(world, layers, id, action, false);
+    }
+
+    /** The Inspector also allows explicit cleanup of a retained footprint outside the actor layer. */
+    public static SpatialActorTransition inspectorRemoval(World world, LayerService layers, int id) {
+        return inspect(world, layers, id, Action.DISABLE, true);
+    }
+
+    private static SpatialActorTransition inspect(World world, LayerService layers, int id, Action action,
+                                                   boolean allowRetained) {
         var ids = IdentityRegistry.boundTo(world);
         int target = stable(world, ids, id);
         TiledEntityRole.requireActorCapability(world, id, "Footprint");
@@ -68,7 +93,8 @@ public record SpatialActorTransition(Action action, int target, int layer, Strin
                 && layer != layers.getPublishedEffectiveLayerIndex(id)) {
             throw new IllegalStateException("Waiting for the layer to be published.");
         }
-        if (!SpatialActorProperties.writable(world, layers, id)) {
+        if (!SpatialActorProperties.writable(world, layers, id)
+                && !(allowRetained && !layers.admitsSpatialActor(id))) {
             throw new IllegalArgumentException("Choose an unlocked Spatial actor layer first.");
         }
         var dependencies = new HashMap<Integer, Dependency>();
@@ -86,6 +112,24 @@ public record SpatialActorTransition(Action action, int target, int layer, Strin
         }
         var shapes = world.getMapper(SpatialFootprintComponent.class);
         boolean own = shapes.has(id);
+        if (action == Action.DISABLE) {
+            if (ancestor >= 0) {
+                int root = ids.getStableId(ancestor);
+                for (int key = root; key > 0; key = dependencies.get(key).authored.parent()) {
+                    if (shapes.has(dependencies.get(key).entity)) {
+                        root = key;
+                    }
+                }
+                throw new RootRequired(root, own);
+            }
+            if (!own && dependencies.values().stream().anyMatch(dep -> dep.owner >= 0)) {
+                throw new RootRequired(-1, false);
+            }
+            var effects = removals(world, ids, dependencies);
+            Circle before = own ? circle(world, ids, id, shapes.get(id)) : null;
+            return new SpatialActorTransition(action, target, layer, "none", before, null, effects,
+                    Map.copyOf(dependencies));
+        }
         if (action == Action.ENABLE && !own && ancestor >= 0) {
             throw new IllegalArgumentException(USE_MAKE_OWN);
         }
@@ -135,11 +179,30 @@ public record SpatialActorTransition(Action action, int target, int layer, Strin
             var stored = table == null ? null : table.rectangles;
             var oldPivot = current < 0 ? null : pivot(world, entity, dependency, stored, current);
             var newPivot = pivot(world, entity, dependency, candidate == null ? stored : candidate, future);
-            effects.put(key, new Effect(conversion, candidate != null, oldPivot, newPivot,
+            effects.put(key, new Effect(before == null ? -1 : before.owner,
+                    action == Action.INHERIT && key == target ? before.local : null,
+                    conversion, candidate != null, oldPivot, newPivot,
                     candidate == null ? null : SpatialLightingTransaction.Representation.snapshot(candidate)));
         }
         return new SpatialActorTransition(action, target, layer, source, before, after,
                 Map.copyOf(effects), Map.copyOf(dependencies));
+    }
+
+    static Map<Integer, Effect> removals(World world, IdentityRegistry ids, Map<Integer, Dependency> dependencies) {
+        var effects = new HashMap<Integer, Effect>();
+        var shapes = world.getMapper(SpatialFootprintComponent.class);
+        for (var entry : dependencies.entrySet()) {
+            var dep = entry.getValue();
+            if (dep.owner >= 0) {
+                int owner = stable(world, ids, dep.owner);
+                if (!dependencies.containsKey(owner)) {
+                    throw new IllegalStateException("Spatial owner outside the removal scope.");
+                }
+                var removed = Snapshot.capture(shapes.getSafe(dep.entity, null));
+                effects.put(entry.getKey(), new Effect(owner, removed, false, false, null, null, null));
+            }
+        }
+        return Map.copyOf(effects);
     }
 
     private static int stable(World world, IdentityRegistry ids, int entity) {
@@ -150,7 +213,7 @@ public record SpatialActorTransition(Action action, int target, int layer, Strin
         return ids.getStableId(entity);
     }
 
-    private static void capture(World world, IdentityRegistry ids, Map<Integer, Dependency> values, int entity) {
+    static void capture(World world, IdentityRegistry ids, Map<Integer, Dependency> values, int entity) {
         int key = stable(world, ids, entity);
         if (values.containsKey(key)) {
             throw new IllegalArgumentException("Invalid footprint ancestry.");
@@ -163,7 +226,7 @@ public record SpatialActorTransition(Action action, int target, int layer, Strin
         }
         if (hierarchy != null) {
             var poses = hierarchy.worldTransforms();
-            var topology = hierarchy.topology();
+            var topology = hierarchy.topologyForRemoval();
             int parent = node.parent() > 0 ? ids.findByStableId(node.parent()) : -1;
             var pose = GameObjectHierarchyCommandSupport.worldTransform(world, ids, entity);
             if (entity >= topology.getEntityCapacity() || topology.parentEntityId[entity] != parent
@@ -174,7 +237,8 @@ public record SpatialActorTransition(Action action, int target, int layer, Strin
             }
             for (int child = topology.firstChildEntityId[entity]; child >= 0; child = topology.nextSiblingEntityId[child]) {
                 var member = world.getMapper(GameObjectMemberComponent.class).getSafe(child, null);
-                if (member == null || member.parentStableId != key) {
+                if (member == null || member.parentStableId != key || !world.getEntityManager().isActive(child)
+                        || ids.getStableId(child) <= 0 || ids.findByStableId(ids.getStableId(child)) != child) {
                     throw new IllegalStateException("Waiting for current child links.");
                 }
             }
@@ -214,7 +278,15 @@ public record SpatialActorTransition(Action action, int target, int layer, Strin
     }
 
     public boolean applied(SpatialActorTransition result) {
-        if (result.changed() || !after.equals(result.before) || !dependencies.keySet().equals(result.dependencies.keySet())) {
+        if (result.changed() || !java.util.Objects.equals(after, result.before) || layer != result.layer) {
+            return false;
+        }
+        return matches(dependencies, effects, target, after, result.dependencies);
+    }
+
+    static boolean matches(Map<Integer, Dependency> dependencies, Map<Integer, Effect> effects, int target,
+                           Circle after, Map<Integer, Dependency> actual) {
+        if (!dependencies.keySet().equals(actual.keySet())) {
             return false;
         }
         for (var entry : dependencies.entrySet()) {
@@ -223,12 +295,13 @@ public record SpatialActorTransition(Action action, int target, int layer, Strin
             var effect = effects.get(key);
             var expected = value;
             if (effect != null) {
-                var node = value.authored.withSpatial(target == after.owner ? after.local : null, key == target,
+                var node = value.authored.withSpatial(after != null && target == after.owner ? after.local : null,
+                        key == target || effect.removed != null,
                         effect.convert, effect.initialized);
                 expected = new Dependency(value.entity, node, value.width, value.height, value.visual,
-                        dependencies.get(after.owner).entity);
+                        after == null ? -1 : dependencies.get(after.owner).entity);
             }
-            if (!expected.equals(result.dependencies.get(key))) {
+            if (!expected.equals(actual.get(key))) {
                 return false;
             }
         }
@@ -248,6 +321,9 @@ public record SpatialActorTransition(Action action, int target, int layer, Strin
             throw new IllegalStateException("The footprint plan has changed.");
         }
         int id = dependencies.get(target).entity;
+        if (action == Action.DISABLE) {
+            return new RemoveSpatialSubtreeCommand(world, history.historyIds(), id);
+        }
         if (action == Action.ENABLE) {
             var initial = new SpatialFootprintComponent();
             initial.localOffsetXPx = after.local.offsetX();

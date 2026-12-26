@@ -82,6 +82,8 @@ public class LayerPropertiesSpatialActivationTest {
             var lc = world.getMapper(LayerComponent.class).get(layer);
             lc.spatialEnabled = true;
             int actor = world.create();
+            ids.ensureStableId(actor);
+            world.getMapper(games.pixscape.runtime.component.TransformComponent.class).create(actor);
             world.getMapper(games.pixscape.runtime.component.EntityIndexComponent.class).create(actor).layerIndex = 0;
             var footprints = world.getMapper(games.pixscape.runtime.component.spatial.SpatialFootprintComponent.class);
             footprints.create(actor).radiusPx = 19.25f;

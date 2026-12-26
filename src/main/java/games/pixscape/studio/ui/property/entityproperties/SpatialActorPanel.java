@@ -173,15 +173,28 @@ public final class SpatialActorPanel extends CollapsibleWidget {
         int target = entityId;
         long revision = ctx.history.getMutationRevision();
         var identity = ctx.mIdentity.getSafe(target, null);
-        var command = new games.pixscape.studio.history.commands.RemoveSpatialSubtreeCommand(
-                ctx.world, ctx.history.historyIds(), target);
+        SpatialActorTransition plan;
+        try {
+            plan = SpatialActorTransition.inspectorRemoval(ctx.world, ctx.layerService, target);
+        } catch (IllegalArgumentException | IllegalStateException unavailable) {
+            showValidation(unavailable.getMessage());
+            return;
+        }
         var dialog = new games.pixscape.studio.ui.modal.StudioDialog("Remove Spatial") {
             @Override
             protected void result(Object result) {
                 if (Boolean.TRUE.equals(result) && ctx.history.getMutationRevision() == revision
                         && ctx.world.getEntityManager().isActive(target)
                         && ctx.mIdentity.getSafe(target, null) == identity) {
-                    executeCommand(command);
+                    try {
+                        if (plan.equals(SpatialActorTransition.inspectorRemoval(ctx.world, ctx.layerService, target))) {
+                            executeCommand(new games.pixscape.studio.history.commands.RemoveSpatialSubtreeCommand(
+                                    ctx.world, ctx.history.historyIds(), target));
+                        }
+                    } catch (IllegalArgumentException | IllegalStateException unavailable) {
+                        showValidation(unavailable.getMessage());
+                        return;
+                    }
                 }
                 refreshFromModel(entityId);
             }

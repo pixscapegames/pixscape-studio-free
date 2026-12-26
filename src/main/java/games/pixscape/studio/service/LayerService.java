@@ -303,6 +303,11 @@ public final class LayerService {
      * Returns whether another ordinary layer already owns the Spatial actor slot.
      */
     public boolean hasOtherSpatialActorLayer(int currentLayerEntityId) {
+        return otherSpatialActorLayer(currentLayerEntityId) >= 0;
+    }
+
+    /** Cold role assignment check, returning the conflicting ordinary layer when present. */
+    public int otherSpatialActorLayer(int currentLayerEntityId) {
         rebuildIfDirty();
         for (int i = 0; i < layerEntities.size; i++) {
             int layerEntity = layerEntities.get(i);
@@ -311,10 +316,10 @@ public final class LayerService {
             }
             LayerComponent layer = mL.getSafe(layerEntity, null);
             if (isSpatialActorLayer(layer)) {
-                return true;
+                return layerEntity;
             }
         }
-        return false;
+        return -1;
     }
 
     public static boolean isSpatialActorLayer(LayerComponent layer) {
