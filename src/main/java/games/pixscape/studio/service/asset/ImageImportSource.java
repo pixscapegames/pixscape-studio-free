@@ -36,13 +36,55 @@ public final class ImageImportSource {
     }
 
     public ImageImportSource(Path path) throws IOException {
+        validateRoot(path);
+        directory = path;
+        key = directoryKey(directory);
+    }
+
+    /** Reusing a listener also reuses its pinned input identity. A path alone is insufficient. */
+    public boolean sameDirectory(ImageImportSource other) {
+        return other != null && directory.equals(other.directory) && key.equals(other.key);
+    }
+
+    public static Path defaultDirectory() {
+        return Path.of(StudioFs.STUDIO_HOME_DIR, "mcp-imports").toAbsolutePath();
+    }
+
+    public static boolean overlaps(Path directory, Path project) {
+        return directory.startsWith(project) || project.startsWith(directory);
+    }
+
+    private static void validateRoot(Path path) throws IOException {
         String raw = path.toString();
         if (!path.isAbsolute() || path.getParent() == null || !path.equals(path.normalize())
                 || raw.startsWith("\\\\") || raw.startsWith("//")) {
             throw new IOException("Invalid input root");
         }
-        directory = path;
-        key = directoryKey(directory);
+        if (overlaps(path, defaultDirectory().resolveSibling("mcp"))) {
+            throw new IOException("Protected Studio directory");
+        }
+    }
+
+    /** Only the explicit settings action may create these two fixed, direct children. */
+    public static void prepareDefault(Path project) throws IOException {
+        Path target = defaultDirectory();
+        validateRoot(target);
+        if (project != null && overlaps(target, project)) {
+            throw new Rejected("INVALID_IMPORT_DIRECTORY");
+        }
+        Path studio = target.getParent();
+        directoryKey(studio.getParent());
+        ensureChild(studio);
+        ensureChild(target);
+    }
+
+    private static void ensureChild(Path child) throws IOException {
+        try {
+            Files.createDirectory(child);
+        } catch (java.nio.file.FileAlreadyExistsException exists) {
+            // Validate an existing or concurrently created directory exactly like a new one.
+        }
+        directoryKey(child);
     }
 
     static Object directoryKey(Path path) throws IOException {
@@ -58,7 +100,9 @@ public final class ImageImportSource {
         }
         AtomicDirectoryPublication.rejectSymlinks(path);
         if (java.io.File.separatorChar == '\\') {
-            for (Path part = path; part.getParent() != null; part = part.getParent()) {
+            Path part = path.getRoot();
+            for (Path name : path) {
+                part = part.resolve(name);
                 // Junctions are reparse points, but Files.isSymbolicLink does not identify all of them.
                 int flags = (int) Files.getAttribute(part, "dos:attributes", LinkOption.NOFOLLOW_LINKS);
                 if ((flags & 0x400) != 0) {
@@ -92,7 +136,7 @@ public final class ImageImportSource {
     }
 
     public void checkProject(Path project) throws IOException {
-        if (directory.startsWith(project) || project.startsWith(directory)
+        if (overlaps(directory, project)
                 || !key.equals(directoryKey(directory)) || Files.isSameFile(directory, project)) {
             throw new Rejected("INVALID_IMPORT_DIRECTORY");
         }

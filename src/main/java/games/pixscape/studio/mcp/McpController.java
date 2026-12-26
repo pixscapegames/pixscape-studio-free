@@ -7,6 +7,7 @@ import io.modelcontextprotocol.client.McpClient;
 import io.modelcontextprotocol.client.transport.HttpClientStreamableHttpTransport;
 
 import java.io.IOException;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.concurrent.Callable;
@@ -29,6 +30,7 @@ public final class McpController implements AutoCloseable {
     private volatile boolean locked = true;
     private volatile boolean closed;
     private ClientChange pending;
+    private ImageImportSource activeSource;
     private final CompletableFuture<Void> finished = new CompletableFuture<>();
 
     private static Path profile(String variable, String fallback) {
@@ -107,7 +109,7 @@ public final class McpController implements AutoCloseable {
     }
 
     private static String error(Exception failure) {
-        if (failure.getClass() == IOException.class && failure.getMessage() != null) {
+        if ((failure instanceof SettingsFailure || failure.getClass() == IOException.class) && failure.getMessage() != null) {
             return failure.getMessage();
         }
         return "Cannot complete the operation. Check the profile path, permissions and client version.";
@@ -121,32 +123,91 @@ public final class McpController implements AutoCloseable {
                     throw new IOException("MCP controls unavailable for this process.");
                 }
                 future.complete(action.call());
+            } catch (CodexProfile.ManualConfiguration manual) {
+                future.completeExceptionally(new SettingsFailure(Field.MANUAL_CODEX, manual.getMessage()));
             } catch (Exception failure) {
-                future.completeExceptionally(new IOException(error(failure)));
+                future.completeExceptionally(failure instanceof SettingsFailure ? failure : new IOException(error(failure)));
             }
         });
         return future;
     }
 
-    private static ImageImportSource source(McpOptions options, String project) throws IOException {
-        if (!options.assets()) {
-            return null;
+    public enum Field { PORT, DIRECTORY, SETTINGS, MANUAL_CODEX }
+
+    public static final class SettingsFailure extends IOException {
+        private final Field field;
+
+        private SettingsFailure(Field field, String message) {
+            super(message);
+            this.field = field;
+        }
+
+        public Field field() {
+            return field;
+        }
+    }
+
+    private ImageImportSource source(McpOptions options, String project) throws IOException {
+        return options.assets() ? directory(options.directory(), project, false) : null;
+    }
+
+    private ImageImportSource directory(String value, String project, boolean createDefault) throws SettingsFailure {
+        if (value.isBlank()) {
+            throw new SettingsFailure(Field.DIRECTORY, "Choose an import folder or reset to the default.");
         }
         try {
-            var input = new ImageImportSource(Path.of(options.directory()));
-            if (!project.isBlank()) {
-                input.checkProject(Path.of(project).toRealPath());
+            Path path = Path.of(value);
+            Path game = project.isBlank() ? null : Path.of(project).toRealPath();
+            if (game != null && ImageImportSource.overlaps(path, game)) {
+                throw new SettingsFailure(Field.DIRECTORY, "Choose a folder outside the game project.");
+            }
+            if (profiles.protectedDirectory(path)) {
+                throw new SettingsFailure(Field.DIRECTORY, "Choose a folder outside Studio and client configuration folders.");
+            }
+            boolean standard = path.equals(ImageImportSource.defaultDirectory());
+            ImageImportSource input;
+            try {
+                input = new ImageImportSource(path);
+            } catch (NoSuchFileException missing) {
+                if (!standard || !createDefault) {
+                    throw new SettingsFailure(Field.DIRECTORY, standard && !createDefault
+                            ? "This folder will be created when you click Apply."
+                            : "This folder does not exist.");
+                }
+                try {
+                    ImageImportSource.prepareDefault(game);
+                    input = new ImageImportSource(path);
+                } catch (IOException | RuntimeException refused) {
+                    throw new SettingsFailure(Field.DIRECTORY, "Studio could not create the default folder. Choose another folder.");
+                }
+            }
+            if (game != null) {
+                input.checkProject(game);
             }
             return input;
-        } catch (Exception failure) {
-            throw new IOException("Choose a readable local import directory outside the project.");
+        } catch (SettingsFailure failure) {
+            throw failure;
+        } catch (IOException | RuntimeException refused) {
+            throw new SettingsFailure(Field.DIRECTORY, "Choose a readable, absolute local folder without links or redirections.");
         }
+    }
+
+    public CompletableFuture<String> openFolder(String value, String project) {
+        return submit(() -> {
+            directory(value, project, false);
+            try {
+                java.awt.Desktop.getDesktop().open(Path.of(value).toFile());
+            } catch (IOException | RuntimeException unavailable) {
+                throw new IOException("Cannot open the file manager. You can still apply these settings.");
+            }
+            return "Folder opened.";
+        });
     }
 
     private McpEndpoint listen(McpOptions options, ImageImportSource source, McpAccess rights) throws IOException {
         var next = factory.open(options.port(), source, rights, log);
         if (next == null) {
-            throw new IOException("Cannot bind 127.0.0.1:" + options.port() + ". Check port availability.");
+            throw new SettingsFailure(Field.PORT, "Cannot listen on port " + options.port() + ". Choose a free port.");
         }
         return next;
     }
@@ -155,10 +216,11 @@ public final class McpController implements AutoCloseable {
         profiles.check();
         var rights = new McpAccess(options.view(), options.edit(), options.assets());
         var next = listen(options, source, rights);
-        publish(next, rights);
+        publish(next, rights, source);
     }
 
-    private void publish(McpEndpoint next, McpAccess rights) {
+    private void publish(McpEndpoint next, McpAccess rights, ImageImportSource source) {
+        activeSource = source;
         access = rights;
         server = next;
         if (closed) {
@@ -174,6 +236,7 @@ public final class McpController implements AutoCloseable {
             old.disarm();
             server = null;
             access = null;
+            activeSource = null;
             diagnostic = "MCP handshake not tested";
             old.close();
         }
@@ -203,18 +266,24 @@ public final class McpController implements AutoCloseable {
 
     public CompletableFuture<String> apply(McpOptions draft, String project) {
         return submit(() -> {
-            profiles.check();
-            pending = null;
+            try {
+                profiles.check();
+            } catch (IOException | RuntimeException refused) {
+                throw new SettingsFailure(Field.SETTINGS, "Cannot verify settings. Check the profile or reopen Studio.");
+            }
             var old = options();
+            boolean requested = draft.assets() && (draft.enabled() || !old.assets()
+                    || !old.directory().equals(draft.directory()));
+            var input = requested ? directory(draft.directory(), project, true) : null;
+            pending = null;
             boolean samePort = old.port() == draft.port();
             if (!draft.enabled()) {
-                profiles.saveOptions(draft);
+                save(draft);
                 stop();
             } else if (running() && samePort && old.view() == draft.view() && old.edit() == draft.edit()
-                    && old.assets() == draft.assets() && old.directory().equals(draft.directory())) {
-                profiles.saveOptions(draft);
+                    && old.assets() == draft.assets() && (input == null || input.sameDirectory(activeSource))) {
+                save(draft);
             } else {
-                var input = source(draft, project);
                 boolean restore = samePort && running();
                 if (restore) {
                     stop();
@@ -223,22 +292,36 @@ public final class McpController implements AutoCloseable {
                 McpEndpoint next = null;
                 try {
                     next = listen(draft, input, rights);
-                    profiles.saveOptions(draft);
+                    save(draft);
                 } catch (Exception failure) {
                     if (next != null) {
                         next.close();
                     }
                     if (restore) {
-                        start(old, source(old, project));
+                        try {
+                            start(old, source(old, project));
+                        } catch (Exception unavailable) {
+                            throw new SettingsFailure(Field.SETTINGS,
+                                    "Settings not applied. The previous server could not be restored. Check the port and folder.");
+                        }
                     }
                     throw failure;
                 }
                 stop();
-                publish(next, rights);
+                publish(next, rights, input);
             }
             status = "";
-            return samePort ? "Settings saved." : "Port changed. Reconfigure clients for the new URL.";
+            String message = samePort ? "Settings saved." : "Port changed. Reconfigure clients for the new URL.";
+            return input == null ? message : "Import folder ready. " + message;
         });
+    }
+
+    private void save(McpOptions draft) throws SettingsFailure {
+        try {
+            profiles.saveOptions(draft);
+        } catch (IOException | RuntimeException refused) {
+            throw new SettingsFailure(Field.SETTINGS, "Could not save settings. Check the Studio profile and try again.");
+        }
     }
 
     public CompletableFuture<String> detect(String client, String selected, String project) {

@@ -22,6 +22,12 @@ final class CodexProfile {
         this.vault = vault;
     }
 
+    static final class ManualConfiguration extends IOException {
+        ManualConfiguration(String message) {
+            super(message);
+        }
+    }
+
     private static String text(byte[] bytes) throws IOException {
         return bytes == null ? "" : StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
     }
@@ -29,11 +35,11 @@ final class CodexProfile {
     private static TomlTable parse(String text) throws IOException {
         var parsed = Toml.parse(text.startsWith("\ufeff") ? text.substring(1) : text);
         if (parsed.hasErrors()) {
-            throw new IOException("Invalid TOML. No changes. Use the manual configuration.");
+            throw new ManualConfiguration("Invalid TOML. No changes. Use the manual configuration.");
         }
         Object servers = parsed.get("mcp_servers");
         if (servers != null && !(servers instanceof TomlTable)) {
-            throw new IOException("The MCP table is not editable. Use the manual configuration.");
+            throw new ManualConfiguration("The MCP table is not editable. Use the manual configuration.");
         }
         return parsed.getTableOrEmpty("mcp_servers");
     }
@@ -98,7 +104,7 @@ final class CodexProfile {
         var link = new ClientLink("codex", id, name, port, file.toString(), block,
                 true, persistent, old == null ? bytes == null : old.created());
         if (!owns(base + block, link)) {
-            throw new IOException("Unsafe TOML layout. Use the manual configuration.");
+            throw new ManualConfiguration("Unsafe TOML layout. Use the manual configuration.");
         }
         return new ClientChange(link, digest, false, false, exe);
     }
@@ -132,7 +138,7 @@ final class CodexProfile {
         var link = plan.link();
         String result = plan.remove() ? base : base + link.block();
         if (!plan.remove() && !owns(result, link)) {
-            throw new IOException("Unsafe TOML layout.");
+            throw new ManualConfiguration("Unsafe TOML layout.");
         }
         byte[] after = result.isEmpty() && link.created() ? null : result.getBytes(StandardCharsets.UTF_8);
         ProfileFiles.replace(file, before, after);

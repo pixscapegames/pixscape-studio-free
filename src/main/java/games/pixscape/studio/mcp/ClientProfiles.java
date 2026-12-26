@@ -76,6 +76,14 @@ final class ClientProfiles {
         }
     }
 
+    boolean protectedDirectory(Path path) {
+        Path home = Path.of(System.getProperty("user.home"));
+        return file.startsWith(path) || path.startsWith(file.getParent())
+                || codex.startsWith(path) || codex.isAbsolute() && path.startsWith(codex.getParent())
+                || claude.startsWith(path) || path.startsWith(home.resolve(".claude"))
+                || claude.isAbsolute() && !home.equals(claude.getParent()) && path.startsWith(claude.getParent());
+    }
+
     void authorize(McpAccess access) {
         tokens.forEach(access::replace);
     }
