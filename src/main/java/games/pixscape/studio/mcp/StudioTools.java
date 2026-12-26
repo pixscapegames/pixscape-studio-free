@@ -653,11 +653,79 @@ final class StudioTools {
                 });
     }
 
+    private void registerPhysicsInspection(McpServer.StreamableSyncSpecification server, Map<String, ?> paged) {
+        var view = Map.of("type", "string", "enum", List.of("scene", "bodies", "shapes", "joints"), "default", "scene");
+        var input = object(merge(paged, Map.of("view", view, "entityRef", REF, "shapeRef", REF, "jointRef", REF)),
+                "expectedRevision", "view", "entityRef", "shapeRef", "jointRef", "offset", "limit");
+        var body = new LinkedHashMap<String, Object>();
+        body.put("entityRef", REF);
+        body.put("name", STRING);
+        body.put("shapeCount", INTEGER);
+        body.put("type", Map.of("type", "string", "enum", List.of("STATIC", "KINEMATIC", "DYNAMIC")));
+        fields(body, NUMBER, "gravityScale linearDamping angularDamping");
+        fields(body, BOOL, "staticOnly fixedRotation bullet allowSleep");
+
+        var shape = new LinkedHashMap<String, Object>();
+        shape.put("shapeRef", REF);
+        shape.put("kind", Map.of("type", "string", "enum", List.of("BOX", "CIRCLE", "POLYGON")));
+        fields(shape, BOOL, "enabled sensor linked");
+        fields(shape, NUMBER, "density friction restitution");
+        fields(shape, Map.of("type", "integer", "minimum", 0, "maximum", 65535), "categoryBits maskBits");
+        shape.put("groupIndex", Map.of("type", "integer", "minimum", -32768, "maximum", 32767));
+        var geometry = new LinkedHashMap<String, Object>();
+        fields(geometry, NUMBER, "offsetX offsetY angleDegrees width height diameter");
+        geometry.put("volumeRef", REF);
+        geometry.put("vertices", array(POSITION));
+
+        var joint = new LinkedHashMap<String, Object>();
+        fields(joint, REF, "jointRef bodyARef bodyBRef");
+        fields(joint, POSITION, "anchorA anchorB");
+        joint.put("collideConnected", BOOL);
+        joint.put("type", STRING);
+        var params = new LinkedHashMap<String, Object>();
+        fields(params, NUMBER, "lengthM frequencyHz dampingRatio lowerAngleRad upperAngleRad motorSpeedRad "
+                + "maxMotorTorque lowerTranslationM upperTranslationM motorSpeedMps maxMotorForce referenceAngleRad "
+                + "maxForce maxTorque angularOffsetRad correctionFactor lengthAM lengthBM ratio");
+        fields(params, POSITION, "axis linearOffset groundA groundB");
+        fields(params, BOOL, "enableLimit enableMotor");
+        fields(params, REF, "joint1Ref joint2Ref");
+        var common = Map.of("sceneRef", REF, "revision", INTEGER, "view", view, "physicsEnabled", BOOL,
+                "pixelsPerMeter", NUMBER, "gravity", POSITION, "doSleep", BOOL);
+        var extra = new LinkedHashMap<String, Object>();
+        fields(extra, INTEGER, "bodyCount jointCount offset limit total nextOffset");
+        extra.put("entityRef", REF);
+        extra.put("bodies", array(object(body)));
+        extra.put("shapes", array(object(merge(shape, geometry), geometry.keySet().toArray(String[]::new))));
+        extra.put("joints", array(object(merge(joint, params), params.keySet().toArray(String[]::new))));
+        register(server, Tool.builder("inspect_physics", input).annotations(READ)
+                .description("Read authored Physics in the active scene, without changing focus. Scene (default) "
+                        + "takes no filters or paging. List bodies or pass a body entityRef. Shapes requires its "
+                        + "owner entityRef and returns source shapes, not compiled pieces. Use shapeRef for one "
+                        + "source. Linked geometry comes from inspect_tiled_spatial with the same entityRef and "
+                        + "volumeRef. Joints accepts a body entityRef or a jointRef. Native joints without a stable "
+                        + "entity reference have revision-scoped read handles. "
+                        + "Shape dimensions, offsets, vertices and joint anchors are local world units. Ground anchors "
+                        + "are world positions. Gravity is m/s^2, damping is nonnegative, angles and speeds use the "
+                        + "indicated degrees, radians, metres or per-second units. Tiled bodies are static only. "
+                        + "Use offset 0, limit 1..100 and expectedRevision for continuation. Rediscover after "
+                        + "replacement, document changes, expired references or RESTART_PAGINATION.")
+                .outputSchema(object(merge(common, extra), extra.keySet().toArray(String[]::new))).build(),
+                (studio, args) -> {
+                    String mode = (String) args.getOrDefault("view", "scene");
+                    if (mode.equals("scene") && (args.containsKey("offset") || args.containsKey("limit"))) {
+                        throw new Failure("INVALID_QUERY");
+                    }
+                    return studio.inspectPhysics(read(args), mode, (String) args.get("entityRef"),
+                            (String) args.get("shapeRef"), (String) args.get("jointRef"), page(args));
+                });
+    }
+
     private void registerInspection(McpServer.StreamableSyncSpecification server, Map<String, ?> pagination,
                                     Map<String, Object> layer) {
         var read = Map.of("sceneRef", REF, "expectedRevision", INTEGER);
         var paged = merge(read, pagination);
         registerTiledInspection(server, paged);
+        registerPhysicsInspection(server, paged);
         var input = object(paged, "expectedRevision", "offset", "limit");
         var base = Map.of("sceneRef", REF, "revision", INTEGER);
         var page = merge(base, Map.of("offset", INTEGER, "limit", INTEGER, "total", INTEGER, "nextOffset", INTEGER));

@@ -6,7 +6,22 @@ import games.pixscape.runtime.spatial.ActorSpatialRectangles;
 import games.pixscape.runtime.component.spatial.SpatialRepresentationComponent;
 import games.pixscape.runtime.component.spatial.SpatialFootprintComponent;
 import com.artemis.World;
+import games.pixscape.runtime.component.physics.PhysicsBodyComponent;
+import games.pixscape.runtime.component.physics.PhysicsDistanceJointComponent;
+import games.pixscape.runtime.component.physics.PhysicsFrictionJointComponent;
+import games.pixscape.runtime.component.physics.PhysicsGearJointComponent;
+import games.pixscape.runtime.component.physics.PhysicsMotorJointComponent;
+import games.pixscape.runtime.component.physics.PhysicsPrismaticJointComponent;
+import games.pixscape.runtime.component.physics.PhysicsPulleyJointComponent;
+import games.pixscape.runtime.component.physics.PhysicsRevoluteJointComponent;
+import games.pixscape.runtime.component.physics.PhysicsWeldJointComponent;
+import games.pixscape.runtime.component.physics.PhysicsWheelJointComponent;
+import games.pixscape.runtime.component.physics.PhysicsJointComponent;
+import games.pixscape.runtime.component.physics.PhysicsShapesComponent;
 import games.pixscape.runtime.component.spatial.SpatialBlocksComponent;
+import games.pixscape.runtime.physics.PhysicsGeometryData;
+import games.pixscape.runtime.physics.PhysicsShapeData;
+import games.pixscape.runtime.physics.PhysicsShapeIdAllocator;
 import games.pixscape.runtime.spatial.SpatialBlockData;
 import games.pixscape.runtime.tiled.TiledMapHierarchy;
 import games.pixscape.runtime.tiled.TiledProjection;
@@ -1446,6 +1461,236 @@ public class StudioAutomationTest {
         context.world().process();
         studio.undo(edit.sceneRef(), 1, (String) result.get("undoToken"));
         assertNull(w.blocks.blocks.first().name);
+    }
+
+    private Map<String, Object> physics(String view, String owner, String shape, String joint, int offset) {
+        return studio.inspectPhysics(new Read(edit.sceneRef(), null), view, owner, shape, joint, new Page(offset, 1));
+    }
+
+    private PhysicsShapeData addShape(int id) {
+        var shape = new PhysicsShapeData();
+        shape.physicsShapeId = new PhysicsShapeIdAllocator(context.sceneMeta()).allocateNewPhysicsShapeId();
+        shape.geometry = new PhysicsGeometryData();
+        context.world().getMapper(PhysicsShapesComponent.class).create(id).shapes.add(shape);
+        return shape;
+    }
+
+    @Test
+    public void physicsDiscoveryPreservesSelectionHistoryAndSpatialReferences() {
+        var walls = walls();
+        var world = context.world();
+        context.sceneMeta().physicsEnabled = true;
+        context.sceneMeta().pixelsPerMeter = 50;
+        int mage = item("Mage", EntityKind.ANIMATION, 0);
+        world.getMapper(PhysicsBodyComponent.class).create(mage).type = PhysicsBodyComponent.DYNAMIC;
+        world.getMapper(PhysicsBodyComponent.class).create(walls.layer).type = PhysicsBodyComponent.STATIC;
+        var box = addShape(mage);
+        box.geometry.halfWidth = 0.25f;
+        box.geometry.offsetX = -2;
+        box.categoryBits = (short) 0x8000;
+        box.groupIndex = -4;
+        var circle = addShape(mage);
+        circle.geometry.shapeType = PhysicsGeometryData.SHAPE_CIRCLE;
+        circle.geometry.radius = 1.5f;
+        var linked = addShape(walls.layer);
+        linked.spatialBlockId = 1;
+        linked.geometry = null;
+        int joint = item("Rope", EntityKind.SPRITE, 0);
+        var base = world.getMapper(PhysicsJointComponent.class).create(joint);
+        base.type = PhysicsJointComponent.TYPE_DISTANCE;
+        base.aEid = mage;
+        base.bEid = walls.layer;
+        base.anchorAx = 0.5f;
+        world.getMapper(PhysicsDistanceJointComponent.class).create(joint).lengthM = 2;
+        world.process();
+        var history = context.historyManager();
+        var selection = context.physicsSelectionService();
+        long binding = history.historyIds().historyIdOfEntity(mage);
+        int next = context.sceneMeta().nextPhysicsShapeId;
+        boolean dirty = context.isDirty();
+        assertTrue(context.selectionService().getSelectionSnapshot().isEmpty());
+        var scene = physics("scene", null, null, null, 0);
+        assertEquals(2, scene.get("bodyCount"));
+        assertEquals(1, scene.get("jointCount"));
+        var firstPage = physics("bodies", null, null, null, 0);
+        assertEquals(1, firstPage.get("nextOffset"));
+        var a = first(firstPage, "bodies");
+        var b = first(physics("bodies", null, null, null, 1), "bodies");
+        var actor = "Mage".equals(a.get("name")) ? a : b;
+        var layer = actor == a ? b : a;
+        var actorRef = (String) actor.get("entityRef");
+        assertEquals("DYNAMIC", actor.get("type"));
+        assertEquals(2, actor.get("shapeCount"));
+        assertEquals(true, layer.get("staticOnly"));
+        assertEquals(walls.ref, layer.get("entityRef"));
+        var fixture = first(physics("shapes", actorRef, null, null, 0), "shapes");
+        assertEquals(25f, fixture.get("width"));
+        assertEquals(-100f, fixture.get("offsetX"));
+        assertEquals(32768, fixture.get("categoryBits"));
+        assertEquals(65535, fixture.get("maskBits"));
+        assertEquals(-4, fixture.get("groupIndex"));
+        var shapeRef = (String) fixture.get("shapeRef");
+        assertEquals(150f, first(physics("shapes", actorRef, null, null, 1), "shapes").get("diameter"));
+        var attached = first(physics("shapes", walls.ref, null, null, 0), "shapes");
+        assertEquals(wallRef(walls), attached.get("volumeRef"));
+        assertFalse(attached.containsKey("width"));
+        var rope = first(physics("joints", actorRef, null, null, 0), "joints");
+        assertEquals(actorRef, rope.get("bodyARef"));
+        assertEquals(walls.ref, rope.get("bodyBRef"));
+        assertEquals(Map.of("x", 25f, "y", 0f), rope.get("anchorA"));
+        assertEquals(2f, rope.get("lengthM"));
+        assertEquals(reference("Rope"), rope.get("jointRef"));
+        assertEquals(-1, selection.getFocusedBodyEid());
+        selection.setSelectedJoint(mage, joint);
+        assertEquals(rope, first(physics("joints", null, null, (String) rope.get("jointRef"), 0), "joints"));
+        assertEquals(joint, selection.getSelectedJointEid());
+        selection.setSelectedShape(mage, box.physicsShapeId);
+        assertEquals(fixture, first(physics("shapes", actorRef, shapeRef, null, 0), "shapes"));
+        assertEquals(box.physicsShapeId, selection.getSelectedPhysicsShapeId());
+        assertEquals(mage, selection.getFocusedBodyEid());
+        assertEquals(next, context.sceneMeta().nextPhysicsShapeId);
+        assertEquals(binding, history.historyIds().historyIdOfEntity(mage));
+        assertEquals(0, history.getCursor());
+        assertEquals(0, history.getMutationRevision());
+        assertEquals(dirty, context.isDirty());
+        assertTrue(context.selectionService().getSelectionSnapshot().isEmpty());
+    }
+
+    @Test
+    public void shapeReferencesAreScopedToOnePublishedSourceAndOwner() {
+        int id = item("Owner", EntityKind.SPRITE, 0);
+        int second = item("Other", EntityKind.SPRITE, 0);
+        var world = context.world();
+        var bodies = world.getMapper(PhysicsBodyComponent.class);
+        bodies.create(id);
+        bodies.create(second);
+        var original = addShape(id);
+        addShape(id);
+        addShape(second);
+        var collection = world.getMapper(PhysicsShapesComponent.class).get(id);
+        String owner = reference("Owner");
+        String other = reference("Other");
+        assertEquals("RESTART_PAGINATION", assertThrows(Failure.class,
+                () -> physics("shapes", owner, null, null, 1)).getMessage());
+        String ref = (String) first(physics("shapes", owner, null, null, 0), "shapes").get("shapeRef");
+        physics("shapes", other, null, null, 0);
+        assertThrows(Failure.class, () -> physics("shapes", other, ref, null, 0));
+        assertThrows(Failure.class, () -> physics("shapes", owner, "missing", null, 0));
+        assertThrows(Failure.class, () -> physics("bodies", owner, ref, null, 0));
+        assertThrows(Failure.class, () -> physics("joints", null, null, owner, 0));
+        var replacement = original.copy();
+        collection.shapes.set(0, replacement);
+        assertThrows(Failure.class, () -> physics("shapes", owner, ref, null, 0));
+        assertThrows(Failure.class, () -> physics("shapes", owner, null, null, 1));
+        var fresh = first(physics("shapes", owner, null, null, 0), "shapes");
+        assertNotEquals(ref, fresh.get("shapeRef"));
+        collection.shapes.removeIndex(0);
+        physics("shapes", owner, null, null, 0);
+        collection.shapes.insert(0, replacement);
+        assertThrows(Failure.class, () -> physics("shapes", owner, (String) fresh.get("shapeRef"), null, 0));
+        collection.shapes.peek().physicsShapeId = original.physicsShapeId;
+        assertEquals("INVALID_PHYSICS", assertThrows(Failure.class,
+                () -> physics("shapes", owner, null, null, 0)).getMessage());
+        assertEquals("STALE_REVISION", assertThrows(Failure.class, () ->
+                studio.inspectPhysics(new Read(edit.sceneRef(), 99L), "scene", null, null, null, page)).getMessage());
+        assertEquals(0, context.historyManager().getMutationRevision());
+    }
+
+    @Test
+    public void authoredPolygonStaysOneSourceAndRequiresTheCurrentDocumentScale() {
+        int id = item("Contour", EntityKind.SPRITE, 0);
+        context.world().getMapper(PhysicsBodyComponent.class).create(id);
+        var shape = addShape(id);
+        shape.geometry.shapeType = PhysicsGeometryData.SHAPE_POLYGON;
+        shape.geometry.polygonVertexCount = 5;
+        shape.geometry.polygonVertices = new float[]{0, 0, 2, 0, 2, 2, 1, 1, 0, 2};
+        var owner = reference("Contour");
+        for (float scale : new float[]{50, 100}) {
+            context.sceneMeta().pixelsPerMeter = scale;
+            var result = physics("shapes", owner, null, null, 0);
+            assertEquals(1, result.get("total"));
+            var vertices = (List<?>) first(result, "shapes").get("vertices");
+            assertEquals(5, vertices.size());
+            assertEquals(Map.of("x", 2 * scale, "y", 0f), vertices.get(1));
+        }
+        for (float scale : new float[]{0, Float.NaN, -1, Float.POSITIVE_INFINITY}) {
+            context.sceneMeta().pixelsPerMeter = scale;
+            assertEquals("INVALID_PPM", assertThrows(Failure.class,
+                    () -> physics("shapes", owner, null, null, 0)).getMessage());
+        }
+    }
+
+    private int joint(int type, int a, int b) {
+        var world = context.world();
+        int id = world.create();
+        var joint = world.getMapper(PhysicsJointComponent.class).create(id);
+        joint.type = type;
+        joint.aEid = a;
+        joint.bEid = b;
+        return id;
+    }
+
+    @Test
+    public void nativeJointsWithoutStableIdsAreReadableWithoutAssigningIdentities() {
+        var world = context.world();
+        int a = item("Engine", EntityKind.SPRITE, 0);
+        int b = item("Wheel", EntityKind.SPRITE, 0);
+        world.getMapper(PhysicsBodyComponent.class).create(a);
+        world.getMapper(PhysicsBodyComponent.class).create(b);
+        int revolute = joint(PhysicsJointComponent.TYPE_REVOLUTE, a, b);
+        world.getMapper(PhysicsRevoluteJointComponent.class).create(revolute).maxMotorTorque = 1;
+        int prismatic = joint(PhysicsJointComponent.TYPE_PRISMATIC, a, b);
+        world.getMapper(PhysicsPrismaticJointComponent.class).create(prismatic).motorSpeedMps = 2;
+        int distance = joint(PhysicsJointComponent.TYPE_DISTANCE, a, b);
+        world.getMapper(PhysicsDistanceJointComponent.class).create(distance).lengthM = 3;
+        int wheel = joint(PhysicsJointComponent.TYPE_WHEEL, a, b);
+        world.getMapper(PhysicsWheelJointComponent.class).create(wheel).frequencyHz = 4;
+        int friction = joint(PhysicsJointComponent.TYPE_FRICTION, a, b);
+        world.getMapper(PhysicsFrictionJointComponent.class).create(friction).maxForce = 5;
+        int weld = joint(PhysicsJointComponent.TYPE_WELD, a, b);
+        world.getMapper(PhysicsWeldJointComponent.class).create(weld).referenceAngleRad = 6;
+        int motor = joint(PhysicsJointComponent.TYPE_MOTOR, a, b);
+        world.getMapper(PhysicsMotorJointComponent.class).create(motor).angularOffsetRad = 7;
+        int pulley = joint(PhysicsJointComponent.TYPE_PULLEY, a, b);
+        world.getMapper(PhysicsPulleyJointComponent.class).create(pulley).lengthAM = 8;
+        int gear = joint(PhysicsJointComponent.TYPE_GEAR, a, b);
+        var link = world.getMapper(PhysicsGearJointComponent.class).create(gear);
+        link.joint1Eid = revolute;
+        link.joint2Eid = prismatic;
+        link.ratio = 9;
+        var history = context.historyManager();
+        long binding = history.historyIds().ensureForEntity(revolute);
+        world.process();
+        int next = context.sceneMeta().nextEntityStableId;
+        var byType = new LinkedHashMap<String, Map<?, ?>>();
+        for (int i = 0; i < 9; i++) {
+            var row = first(physics("joints", null, null, null, i), "joints");
+            byType.put((String) row.get("type"), row);
+            assertEquals(row, first(physics("joints", null, null, (String) row.get("jointRef"), 0), "joints"));
+        }
+        assertEquals(1f, byType.get("REVOLUTE").get("maxMotorTorque"));
+        assertEquals(2f, byType.get("PRISMATIC").get("motorSpeedMps"));
+        assertEquals(3f, byType.get("DISTANCE").get("lengthM"));
+        assertEquals(4f, byType.get("WHEEL").get("frequencyHz"));
+        assertEquals(5f, byType.get("FRICTION").get("maxForce"));
+        assertEquals(6f, byType.get("WELD").get("referenceAngleRad"));
+        assertEquals(7f, byType.get("MOTOR").get("angularOffsetRad"));
+        assertEquals(8f, byType.get("PULLEY").get("lengthAM"));
+        assertEquals(9f, byType.get("GEAR").get("ratio"));
+        String source = (String) byType.get("REVOLUTE").get("jointRef");
+        assertEquals(source, byType.get("GEAR").get("joint1Ref"));
+        assertEquals(byType.get("PRISMATIC").get("jointRef"), byType.get("GEAR").get("joint2Ref"));
+        assertEquals(next, context.sceneMeta().nextEntityStableId);
+        assertEquals(-1L, history.historyIds().historyIdOfEntity(gear));
+        assertEquals(binding, history.historyIds().historyIdOfEntity(revolute));
+        assertEquals(0, history.getMutationRevision());
+        assertFalse(world.getMapper(PixscapeIdentityComponent.class).has(revolute));
+        history.historyIds().unbindEntity(revolute);
+        assertThrows(Failure.class, () -> physics("joints", null, null, source, 0));
+        history.resetAfterIrreversibleChange();
+        String other = (String) byType.get("PRISMATIC").get("jointRef");
+        assertThrows(Failure.class, () -> physics("joints", null, null, other, 0));
+        assertThrows(Failure.class, () -> physics("joints", null, null, null, 1));
     }
 
     private int tileLayer(String name, int map) {

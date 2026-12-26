@@ -6,6 +6,7 @@ import com.badlogic.gdx.scenes.scene2d.utils.ChangeListener;
 import com.badlogic.gdx.utils.Array;
 import com.kotcrab.vis.ui.widget.VisCheckBox;
 import com.kotcrab.vis.ui.widget.VisLabel;
+import com.kotcrab.vis.ui.widget.VisSelectBox;
 import com.kotcrab.vis.ui.widget.VisTextButton;
 import games.pixscape.runtime.component.*;
 import games.pixscape.runtime.component.physics.PhysicsBodyComponent;
@@ -16,18 +17,24 @@ import games.pixscape.studio.asset.AssetMetaDatabase;
 import games.pixscape.studio.component.EntityMetaComponent;
 import games.pixscape.studio.configuration.SceneMeta;
 import games.pixscape.studio.history.HistoryManager;
+import games.pixscape.studio.history.commands.EditPhysicsBodyCommand.Snapshot;
 import games.pixscape.studio.model.EntityKind;
 import games.pixscape.studio.service.IconResolver;
 import games.pixscape.studio.service.LayerService;
 import games.pixscape.studio.service.SelectionService;
 import games.pixscape.studio.service.asset.StudioAssetVisualResolver;
 import games.pixscape.studio.service.atlas.AtlasStudioService;
+import games.pixscape.studio.service.physics.PhysicsBodyPropertyService;
+import games.pixscape.studio.service.physics.PhysicsBodyPropertyService.Policy;
 import games.pixscape.studio.service.physics.PhysicsSelectionService;
 import games.pixscape.studio.ui.property.entityproperties.physics.BodyPanel;
+import games.pixscape.studio.ui.widget.FloatField;
 import games.pixscape.studio.ui.widget.VisUiTestBootstrap;
 import org.junit.AfterClass;
 import org.junit.BeforeClass;
 import org.junit.Test;
+
+import java.util.Map;
 
 import static org.junit.Assert.*;
 
@@ -745,6 +752,105 @@ public class EntityActionsInspectorTest {
                 assertFalse(h.world.getMapper(PhysicsBodyComponent.class).has(child));
                 h.history.redo();
             }
+        }
+    }
+
+    @Test
+    public void inspectorAndOneCombinedBodyEditHaveTheSameSevenValues() throws Exception {
+        try (Harness h = new Harness()) {
+            int id = h.sprite();
+            var body = h.world.getMapper(PhysicsBodyComponent.class).create(id);
+            body.type = PhysicsBodyComponent.DYNAMIC;
+            body.allowSleep = true;
+            h.select(id);
+            var panel = field(h.panel, "bodyPanel", BodyPanel.class);
+            var initial = Snapshot.capture(body);
+            var patch = Map.of("type", "KINEMATIC", "gravityScale", -2.5, "linearDamping", 3.25,
+                    "angularDamping", 4.75, "fixedRotation", true, "bullet", true, "allowSleep", false);
+            var expected = new Snapshot(PhysicsBodyComponent.KINEMATIC, -2.5f, 3.25f, 4.75f, true, true, false);
+            var history = h.history;
+            long revision = history.getMutationRevision();
+            field(panel, "bodyTypeBox", VisSelectBox.class).setSelectedIndex(PhysicsBodyComponent.KINEMATIC);
+            for (String key : new String[]{"gravityScale", "linearDamping", "angularDamping"}) {
+                var control = field(panel, key, FloatField.class);
+                control.setText(patch.get(key).toString());
+                control.commit();
+            }
+            for (String key : new String[]{"fixedRotation", "bullet", "allowSleep"}) {
+                field(panel, key + "Box", VisCheckBox.class).setChecked((boolean) patch.get(key));
+            }
+            assertEquals(expected, Snapshot.capture(body));
+            assertEquals(revision + 7, history.getMutationRevision());
+            for (int i = 0; i < 7; i++) {
+                history.undo();
+            }
+            assertEquals(initial, Snapshot.capture(body));
+            assertTrue(history.canRedo());
+            assertFalse(PhysicsBodyPropertyService.apply(h.world, history, id, Map.of("bullet", false), Policy.STRICT));
+            assertTrue(history.canRedo());
+            assertTrue(PhysicsBodyPropertyService.apply(h.world, history, id, patch, Policy.STRICT));
+            assertEquals(1, history.getCursor());
+            assertEquals(revision + 15, history.getMutationRevision());
+            assertEquals(expected, Snapshot.capture(body));
+            history.undo();
+            assertEquals(initial, Snapshot.capture(body));
+            history.redo();
+            assertEquals(expected, Snapshot.capture(body));
+            assertTrue(h.selection.isOnlySelected(id));
+        }
+    }
+
+    @Test
+    public void inspectorClampsDampingButStrictBodyProjectionRejectsInvalidInputWithoutHistory() throws Exception {
+        try (Harness h = new Harness()) {
+            int id = h.sprite();
+            var body = h.world.getMapper(PhysicsBodyComponent.class).create(id);
+            body.linearDamping = 2;
+            h.select(id);
+            var panel = field(h.panel, "bodyPanel", BodyPanel.class);
+            var input = field(panel, "linearDamping", FloatField.class);
+            var history = h.history;
+            long binding = history.historyIds().historyIdOfEntity(id);
+            var state = PhysicsBodyPropertyService.inspect(h.world, id);
+            for (var bad : java.util.List.of(Map.of("linearDamping", -1), Map.of("angularDamping", -0.5),
+                    Map.of("type", 2), Map.of("type", "UNKNOWN"), Map.of("gravityScale", Double.NaN),
+                    Map.of("gravityScale", Double.POSITIVE_INFINITY), Map.of("gravityScale", Double.MAX_VALUE),
+                    Map.of("allowSleep", 1), Map.of("bullet", "false"), Map.of("other", false))) {
+                assertThrows(IllegalArgumentException.class, () ->
+                        PhysicsBodyPropertyService.apply(h.world, history, id, bad, Policy.STRICT));
+            }
+            input.setText("1e100");
+            input.commit();
+            assertEquals(state.values(), Snapshot.capture(body));
+            assertEquals(binding, history.historyIds().historyIdOfEntity(id));
+            assertEquals(0, history.getMutationRevision());
+            input.setText("-1");
+            input.commit();
+            assertEquals(0f, body.linearDamping, 0);
+            assertEquals(1, history.getCursor());
+            history.undo();
+            assertEquals(2f, body.linearDamping, 0);
+            h.world.getMapper(PhysicsBodyComponent.class).remove(id);
+            assertThrows(IllegalStateException.class, () ->
+                    PhysicsBodyPropertyService.apply(h.world, history, id, Map.of("bullet", true), Policy.STRICT));
+            assertTrue(history.canRedo());
+        }
+    }
+
+    @Test
+    public void tiledBodyProjectsStaticBeforeAnyHistoryAllocation() throws Exception {
+        try (Harness h = new Harness()) {
+            int id = h.sprite();
+            h.world.getMapper(TiledLayerComponent.class).create(id);
+            h.world.getMapper(PhysicsBodyComponent.class).create(id).type = PhysicsBodyComponent.STATIC;
+            var state = PhysicsBodyPropertyService.inspect(h.world, id);
+            assertTrue(state.staticOnly());
+            var patch = Map.of("type", "DYNAMIC");
+            assertThrows(IllegalArgumentException.class, () ->
+                    PhysicsBodyPropertyService.project(state, patch, Policy.STRICT));
+            assertFalse(PhysicsBodyPropertyService.apply(h.world, h.history, id, patch, Policy.INSPECTOR));
+            assertTrue(h.history.historyIds().historyIdOfEntity(id) <= 0);
+            assertEquals(0, h.history.getMutationRevision());
         }
     }
 

@@ -2,6 +2,9 @@ package games.pixscape.studio.automation;
 
 import com.artemis.Aspect;
 import com.artemis.World;
+import games.pixscape.runtime.physics.PhysicsShapeData;
+import games.pixscape.runtime.component.spatial.SpatialBlocksComponent;
+import games.pixscape.runtime.component.physics.PhysicsBodyComponent;
 import games.pixscape.runtime.component.physics.PhysicsShapesComponent;
 import games.pixscape.runtime.tiled.TiledLayerData;
 import games.pixscape.runtime.component.*;
@@ -265,6 +268,158 @@ record SceneInspection(SceneEditorContext context, String sceneRef, StudioAutoma
         if (visibility != null) {
             out.put(key, visibility.visible);
         }
+    }
+
+    Map<String, Object> physics(String view, String entityRef, String shapeRef, String jointRef, Page page,
+                                Map<String, PhysicsShapeReferences> shapes, Map<String, TiledVolumes> volumes,
+                                Map<List<?>, List<?>> pages) {
+        boolean scene = "scene".equals(view);
+        boolean bodies = "bodies".equals(view);
+        boolean fixtures = "shapes".equals(view);
+        boolean joints = "joints".equals(view);
+        require((scene || bodies || fixtures || joints) && (!scene || entityRef == null && page.offset() == 0)
+                && (!fixtures || entityRef != null) && (shapeRef == null || fixtures && page.offset() == 0)
+                && (jointRef == null || joints && entityRef == null && page.offset() == 0), "INVALID_QUERY");
+        var meta = context.sceneMeta();
+        require(meta != null, "BUSY");
+        float ppm = meta.pixelsPerMeter;
+        require(Float.isFinite(ppm) && ppm > 0, "INVALID_PPM");
+        require(Float.isFinite(meta.gravityX) && Float.isFinite(meta.gravityY), "INVALID_PHYSICS");
+        var out = result();
+        out.put("view", view);
+        out.put("physicsEnabled", meta.physicsEnabled);
+        out.put("pixelsPerMeter", ppm);
+        out.put("gravity", new Position(meta.gravityX, meta.gravityY));
+        out.put("doSleep", meta.doSleep);
+        if (scene) {
+            var subscriptions = world().getAspectSubscriptionManager();
+            out.put("bodyCount", subscriptions.get(Aspect.all(PhysicsBodyComponent.class)).getEntities().size());
+            out.put("jointCount", subscriptions.get(Aspect.all(PhysicsJointComponent.class)).getEntities().size());
+            return Map.copyOf(out);
+        }
+        int owner = entityRef == null ? -1 : resolveEntity(entityRef);
+        require(owner < 0 || world().getMapper(PhysicsBodyComponent.class).has(owner), "BODY_REQUIRED");
+        var rows = new ArrayList<Map<String, Object>>();
+        int total;
+        List<?> membership;
+        try {
+            if (fixtures) {
+                out.put("entityRef", entityRef);
+                var collection = world().getMapper(PhysicsShapesComponent.class).getSafe(owner, null);
+                var index = shapeIndex(shapes, entityRef, collection, shapeRef, page);
+                if (shapeRef != null) {
+                    var shape = index == null ? null : index.resolve(collection, shapeRef);
+                    require(shape != null, "INVALID_REFERENCE");
+                    rows.add(physicsShape(shape, shapeRef, entityRef, owner, ppm, volumes));
+                    total = 1;
+                } else {
+                    total = collection == null ? 0 : collection.shapes.size;
+                    for (int i = page.offset(); i < total && page.includes(i); i++) {
+                        rows.add(physicsShape(collection.shapes.get(i), index.reference(i), entityRef, owner, ppm, volumes));
+                    }
+                }
+                membership = index == null ? List.of() : List.of(index);
+            } else {
+                var ids = physicsEntities(bodies, owner, jointRef);
+                total = ids.size();
+                membership = bodies ? ids.stream().map(id -> stable(context, id)).toList()
+                        : ids.stream().map(id -> refs.issueJoint(context, id)).toList();
+                for (int i = page.offset(); i < total && page.includes(i); i++) {
+                    int id = ids.get(i);
+                    rows.add(bodies ? PhysicsInspection.body(world(), id, physicsBodyRef(id), name(id))
+                            : PhysicsInspection.joint(world(), id, refs.issueJoint(context, id), ppm,
+                                    this::physicsBodyRef, joint -> refs.issueJoint(context, joint)));
+                }
+            }
+        } catch (IllegalStateException invalid) {
+            throw new StudioAutomation.Failure("INVALID_PHYSICS");
+        }
+        if (shapeRef == null && jointRef == null) {
+            var key = List.of(view, entityRef == null ? "" : entityRef);
+            var version = List.of(Map.copyOf(out), membership);
+            require(page.offset() == 0 || version.equals(pages.get(key)), "RESTART_PAGINATION");
+            pages.put(key, version);
+            if (pages.size() > 16) {
+                pages.remove(pages.keySet().iterator().next());
+            }
+        }
+        out.putAll(result(page, total));
+        out.put(view, List.copyOf(rows));
+        return Map.copyOf(out);
+    }
+
+    private List<Integer> physicsEntities(boolean bodies, int owner, String jointRef) {
+        if (bodies && owner >= 0) {
+            return List.of(owner);
+        }
+        if (jointRef != null) {
+            return List.of(refs.resolveJoint(context, jointRef));
+        }
+        // One cold collection visit. Filter connected joints without scanning per body.
+        var aspect = bodies ? Aspect.all(PhysicsBodyComponent.class) : Aspect.all(PhysicsJointComponent.class);
+        var live = world().getAspectSubscriptionManager().get(aspect).getEntities();
+        require(live.size() <= 65536, "DATA_LIMIT");
+        var ids = new ArrayList<Integer>();
+        var jointMapper = world().getMapper(PhysicsJointComponent.class);
+        for (int i = 0; i < live.size(); i++) {
+            int id = live.get(i);
+            if (bodies) {
+                require(editable(id) && world().getMapper(PhysicsBodyComponent.class).has(id), "BUSY");
+            } else {
+                var joint = jointMapper.getSafe(id, null);
+                require(joint != null, "BUSY");
+                if (owner >= 0 && joint.aEid != owner && joint.bEid != owner) {
+                    continue;
+                }
+            }
+            ids.add(id);
+        }
+        return ids;
+    }
+
+    private static PhysicsShapeReferences shapeIndex(Map<String, PhysicsShapeReferences> shapes, String ref,
+                                                       PhysicsShapesComponent collection, String shapeRef, Page page) {
+        if (collection == null) {
+            shapes.remove(ref);
+            return null;
+        }
+        require(collection.shapes.size <= 65536, "DATA_LIMIT");
+        var index = shapes.get(ref);
+        if (shapeRef == null && (index == null || !index.matches(collection))) {
+            shapes.remove(ref);
+            require(page.offset() == 0, "RESTART_PAGINATION");
+            index = new PhysicsShapeReferences(collection, StudioAutomation::reference);
+            shapes.put(ref, index);
+            if (shapes.size() > 8) {
+                shapes.remove(shapes.keySet().iterator().next());
+            }
+        }
+        return index;
+    }
+
+    private String physicsBodyRef(int id) {
+        require(editable(id) && world().getMapper(PhysicsBodyComponent.class).has(id), "BUSY");
+        return refs.issue(stable(context, id));
+    }
+
+    private Map<String, Object> physicsShape(PhysicsShapeData shape, String shapeRef, String ref, int owner,
+                                             float ppm, Map<String, TiledVolumes> volumes) {
+        require(shape.spatialBlockId > 0 || shape.geometry == null || shape.geometry.polygonVertexCount <= 100,
+                "DATA_LIMIT");
+        return PhysicsInspection.shape(shape, shapeRef, ppm, block -> {
+            var blocks = world().getMapper(SpatialBlocksComponent.class).getSafe(owner, null);
+            require(blocks != null, "INVALID_PHYSICS");
+            var index = volumes.get(ref);
+            if (index == null || !index.matches(blocks)) {
+                tiled(ref, "volumes", null, null, new Page(0, 1), volumes, new LinkedHashMap<>());
+                index = volumes.get(ref);
+            }
+            try {
+                return index.reference(blocks, block);
+            } catch (IllegalArgumentException missing) {
+                throw new StudioAutomation.Failure("INVALID_PHYSICS");
+            }
+        });
     }
 
     Map<String, Object> tiled(String ref, String view, Map<?, ?> rect, String volumeRef, Page page,

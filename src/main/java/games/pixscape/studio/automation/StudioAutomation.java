@@ -202,6 +202,8 @@ public final class StudioAutomation {
     private SceneStructure.Preview preview;
     private SceneLayerDeletion.Preview layerPreview;
     private SceneSpatial.Preview spatialPreview;
+    private final Map<String, PhysicsShapeReferences> physicsShapes = new java.util.LinkedHashMap<>(8, .75f, true);
+    private final Map<List<?>, List<?>> physicsPages = new java.util.LinkedHashMap<>(16, .75f, true);
     private final Map<String, TiledVolumes> tiledVolumes = new java.util.LinkedHashMap<>(8, .75f, true);
     private final Map<List<?>, List<?>> tiledPages = new java.util.LinkedHashMap<>(64, .75f, true);
 
@@ -253,8 +255,11 @@ public final class StudioAutomation {
             spatialPreview = null;
             tiledVolumes.clear();
             tiledPages.clear();
+            physicsShapes.clear();
+            physicsPages.clear();
             entityRefs = new SceneReferences(context, ref -> {
                 tiledVolumes.remove(ref);
+                physicsShapes.remove(ref);
                 created.remove(ref);
                 propertiesCodec.forget(ref);
             });
@@ -430,6 +435,12 @@ public final class StudioAutomation {
 
     public Map<String, Object> entities(Read read, Filter filter, Page page) {
         return inspection(checked(read)).entities(filter, page);
+    }
+
+    public Map<String, Object> inspectPhysics(Read read, String view, String entityRef, String shapeRef,
+                                               String jointRef, Page page) {
+        return inspection(checked(read)).physics(view, entityRef, shapeRef, jointRef, page,
+                physicsShapes, tiledVolumes, physicsPages);
     }
 
     public Map<String, Object> inspectTiledSpatial(Read read, String ref, String view, Map<?, ?> rect,

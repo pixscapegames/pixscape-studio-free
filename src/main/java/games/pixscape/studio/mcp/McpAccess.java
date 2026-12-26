@@ -29,7 +29,7 @@ final class McpAccess {
 
     boolean allows(String tool) {
         return !closed && switch (tool) {
-            case "get_scene", "inspect_tiled_spatial", "list_entities", "get_entity", "get_selection", "list_layers", "list_assets",
+            case "get_scene", "inspect_physics", "inspect_tiled_spatial", "list_entities", "get_entity", "get_selection", "list_layers", "list_assets",
                     "list_placeable_assets", "get_editable_properties", "get_viewport", "capture_viewport" -> true;
             case "frame_entities", "set_viewport" -> view;
             case "align_entities", "apply_batch", "create_entity_from_asset", "create_sprite", "create_layer",

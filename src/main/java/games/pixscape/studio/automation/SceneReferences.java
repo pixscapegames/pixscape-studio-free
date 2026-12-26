@@ -1,5 +1,6 @@
 package games.pixscape.studio.automation;
 
+import games.pixscape.runtime.component.physics.PhysicsJointComponent;
 import games.pixscape.studio.scene.SceneEditorContext;
 
 import java.util.HashMap;
@@ -34,6 +35,8 @@ final class SceneReferences {
 
     void clear() {
         layerHistory.clear();
+        joints.clear();
+        byJointRef.clear();
         byStable.clear();
         byRef.clear();
     }
@@ -56,6 +59,66 @@ final class SceneReferences {
             byRef.put(ref, key);
             return ref;
         });
+    }
+
+    // Native joints can lack both a stable ID and (after loading) a history binding.
+    // In that case issue a read handle for this component in this revision only.
+    private record Joint(String ref, int entity, long history, java.lang.ref.WeakReference<PhysicsJointComponent> base) {
+        boolean matches(SceneEditorContext context) {
+            var world = context.world();
+            return world.getEntityManager().isActive(entity)
+                    && world.getMapper(PhysicsJointComponent.class).has(entity)
+                    && base.refersTo(world.getMapper(PhysicsJointComponent.class).get(entity))
+                    && context.historyManager().historyIds().historyIdOfEntity(entity) == history
+                    && stable(context, entity) <= 0;
+        }
+    }
+
+    private long revision = -1;
+    private final Map<Integer, Joint> joints = new HashMap<>();
+    private final Map<String, Joint> byJointRef = new HashMap<>();
+
+    private void refreshJoints(SceneEditorContext context) {
+        long current = context.historyManager().getMutationRevision();
+        if (revision != current) {
+            joints.clear();
+            byJointRef.clear();
+            revision = current;
+        }
+    }
+
+    String issueJoint(SceneEditorContext context, int id) {
+        var world = context.world();
+        StudioAutomation.require(id >= 0 && world.getEntityManager().isActive(id)
+                && world.getMapper(PhysicsJointComponent.class).has(id), "BUSY");
+        int key = stable(context, id);
+        if (key > 0) {
+            return issue(key);
+        }
+        refreshJoints(context);
+        var entry = joints.get(id);
+        if (entry == null || !entry.matches(context)) {
+            if (entry != null) {
+                byJointRef.remove(entry.ref);
+            }
+            entry = new Joint(StudioAutomation.reference(), id, context.historyManager().historyIds().historyIdOfEntity(id),
+                    new java.lang.ref.WeakReference<>(world.getMapper(PhysicsJointComponent.class).get(id)));
+            joints.put(id, entry);
+            byJointRef.put(entry.ref, entry);
+        }
+        return entry.ref;
+    }
+
+    int resolveJoint(SceneEditorContext context, String ref) {
+        refreshJoints(context);
+        var entry = byJointRef.get(ref);
+        if (entry != null) {
+            StudioAutomation.require(entry.matches(context), "INVALID_REFERENCE");
+            return entry.entity;
+        }
+        int id = resolve(context, ref);
+        StudioAutomation.require(context.world().getMapper(PhysicsJointComponent.class).has(id), "INVALID_REFERENCE");
+        return id;
     }
 
     String issueLayer(SceneEditorContext context, int key) {

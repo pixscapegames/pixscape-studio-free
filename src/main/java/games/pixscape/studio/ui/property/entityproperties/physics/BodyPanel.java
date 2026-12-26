@@ -14,16 +14,16 @@ import games.pixscape.runtime.component.physics.PhysicsShapesComponent;
 import games.pixscape.runtime.physics.PhysicsGeometryData;
 import games.pixscape.runtime.physics.PhysicsShapeData;
 import games.pixscape.studio.event.EventFlow;
-import games.pixscape.studio.history.HistoryManager;
 import games.pixscape.studio.history.commands.AddPhysicsBodyCommand;
-import games.pixscape.studio.history.commands.Command;
-import games.pixscape.studio.history.commands.EditPhysicsBodyCommand;
 import games.pixscape.studio.history.commands.RemovePhysicsBodyCommand;
+import games.pixscape.studio.service.physics.PhysicsBodyPropertyService;
 import games.pixscape.studio.ui.config.CommonLayout;
 import games.pixscape.studio.ui.property.entityproperties.EntityPropertiesContext;
 import games.pixscape.studio.ui.widget.CollapsibleVisTable;
 import games.pixscape.studio.ui.widget.FloatField;
 import games.pixscape.studio.ui.widget.UiBinders;
+
+import java.util.Map;
 
 public final class BodyPanel extends CollapsibleWidget {
     private static final Array<String> BODY_TYPES = Array.with("Static", "Kinematic", "Dynamic");
@@ -80,29 +80,29 @@ public final class BodyPanel extends CollapsibleWidget {
         gravityScale = new FloatField(
                 ctx.world,
                 eid -> ctx.mPhysBody.get(eid).gravityScale,
-                this::hasPhysics
+                this::hasPhysics, FloatField.finiteValidator(false), null
         ).setDisplayDecimals(2);
 
         linearDamping = new FloatField(
                 ctx.world,
                 eid -> ctx.mPhysBody.get(eid).linearDamping,
-                this::hasPhysics
+                this::hasPhysics, FloatField.finiteValidator(false), null
         ).setDisplayDecimals(2);
 
         angularDamping = new FloatField(
                 ctx.world,
                 eid -> ctx.mPhysBody.get(eid).angularDamping,
-                this::hasPhysics
+                this::hasPhysics, FloatField.finiteValidator(false), null
         ).setDisplayDecimals(2);
 
         gravityScale.setApplier((eid, v) ->
-                submitBodyEdit(eid, s -> s.withGravityScale(v)));
+                submitBodyEdit(eid, "gravityScale", v));
 
         linearDamping.setApplier((eid, v) ->
-                submitBodyEdit(eid, s -> s.withLinearDamping(Math.max(0f, v))));
+                submitBodyEdit(eid, "linearDamping", v));
 
         angularDamping.setApplier((eid, v) ->
-                submitBodyEdit(eid, s -> s.withAngularDamping(Math.max(0f, v))));
+                submitBodyEdit(eid, "angularDamping", v));
 
         editShapesBtn.addListener(new ChangeListener() {
             @Override
@@ -168,14 +168,9 @@ public final class BodyPanel extends CollapsibleWidget {
                 ctx.world,
                 bodyTypeBox,
                 this::hasPhysics,
-                eid -> BODY_TYPES.get(mTiled.has(eid)
-                        ? PhysicsBodyComponent.STATIC
-                        : clamp(ctx.mPhysBody.get(eid).type, BODY_TYPES.size - 1)),
-                (eid, before, after) -> {
-                    int idx = BODY_TYPES.indexOf(after, false);
-                    int typeIdx = (idx < 0) ? PhysicsBodyComponent.DYNAMIC : idx;
-                    submitBodyEdit(eid, s -> s.withType(typeIdx));
-                }
+                eid -> BODY_TYPES.get(PhysicsBodyPropertyService.inspect(ctx.world, eid).values().type()),
+                (eid, before, after) -> submitBodyEdit(eid, "type",
+                        PhysicsBodyPropertyService.typeName(BODY_TYPES.indexOf(after, false)))
         );
         bodyTypeBinder.setItems(BODY_TYPES);
 
@@ -184,7 +179,7 @@ public final class BodyPanel extends CollapsibleWidget {
                 fixedRotationBox,
                 this::hasPhysics,
                 eid -> ctx.mPhysBody.get(eid).fixedRotation,
-                (eid, v) -> submitBodyEdit(eid, s -> s.withFixedRotation(v))
+                (eid, v) -> submitBodyEdit(eid, "fixedRotation", v)
         );
 
         bulletBinder = new UiBinders.CheckBoxBinder(
@@ -192,7 +187,7 @@ public final class BodyPanel extends CollapsibleWidget {
                 bulletBox,
                 this::hasPhysics,
                 eid -> ctx.mPhysBody.get(eid).bullet,
-                (eid, v) -> submitBodyEdit(eid, s -> s.withBullet(v))
+                (eid, v) -> submitBodyEdit(eid, "bullet", v)
         );
 
         allowSleepBinder = new UiBinders.CheckBoxBinder(
@@ -200,7 +195,7 @@ public final class BodyPanel extends CollapsibleWidget {
                 allowSleepBox,
                 this::hasPhysics,
                 eid -> ctx.mPhysBody.get(eid).allowSleep,
-                (eid, v) -> submitBodyEdit(eid, s -> s.withAllowSleep(v))
+                (eid, v) -> submitBodyEdit(eid, "allowSleep", v)
         );
     }
 
@@ -393,34 +388,10 @@ public final class BodyPanel extends CollapsibleWidget {
         return count;
     }
 
-    private void submitBodyEdit(
-            int eid,
-            java.util.function.UnaryOperator<EditPhysicsBodyCommand.Snapshot> edit
-    ) {
-        if (eid < 0 || !hasPhysics(eid) || edit == null) return;
-
-        EditPhysicsBodyCommand.Snapshot before =
-                EditPhysicsBodyCommand.Snapshot.capture(ctx.mPhysBody.get(eid));
-        EditPhysicsBodyCommand.Snapshot after = edit.apply(before);
-
-        EditPhysicsBodyCommand command = new EditPhysicsBodyCommand(
-                ctx.world,
-                ctx.history.historyIds(),
-                eid,
-                before,
-                after
-        );
-        executeCommand(command);
-    }
-
-    private void executeCommand(Command command) {
-        if (command instanceof HistoryManager.SupportsNoop supportsNoop && supportsNoop.isNoop()) {
-            return;
+    private void submitBodyEdit(int eid, String property, Object value) {
+        if (!internalRefresh && hasPhysics(eid)) {
+            PhysicsBodyPropertyService.apply(ctx.world, ctx.history, eid, Map.of(property, value),
+                    PhysicsBodyPropertyService.Policy.INSPECTOR);
         }
-        ctx.history.execute(command);
-    }
-
-    private static int clamp(int v, int max) {
-        return Math.max(0, Math.min(max, v));
     }
 }
