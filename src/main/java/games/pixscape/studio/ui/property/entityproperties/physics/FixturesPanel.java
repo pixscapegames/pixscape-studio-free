@@ -11,7 +11,7 @@ import games.pixscape.runtime.component.physics.PhysicsShapesComponent;
 import games.pixscape.runtime.physics.PhysicsGeometryData;
 import games.pixscape.runtime.physics.PhysicsShapeData;
 import games.pixscape.runtime.render.PhysicsDirtyBits;
-import games.pixscape.studio.configuration.SceneMeta;
+import games.pixscape.studio.service.physics.PhysicsShapePropertyService;
 import games.pixscape.studio.event.EventFlow;
 import games.pixscape.studio.history.HistoryManager;
 import games.pixscape.studio.history.commands.Command;
@@ -27,11 +27,14 @@ import games.pixscape.studio.ui.widget.FloatField;
 import games.pixscape.studio.ui.widget.IntField;
 import games.pixscape.studio.ui.widget.UiBinders;
 
+import java.util.Map;
 import java.util.function.Consumer;
+
+import static games.pixscape.studio.service.physics.PhysicsShapePropertyService.MIN_SHAPE_HALF_M;
+import static games.pixscape.studio.service.physics.PhysicsShapePropertyService.worldUnits;
 
 public final class FixturesPanel extends CollapsibleWidget {
 
-    private static final float MIN_SHAPE_HALF_M = 0.001f;
     private static final Array<String> SHAPES = Array.with("Box", "Circle", "Polygon");
 
     private final EntityPropertiesContext ctx;
@@ -88,107 +91,55 @@ public final class FixturesPanel extends CollapsibleWidget {
         deleteFixtureBtn.setColor(CommonLayout.BUTTON_COLOR);
 
         widthWUField = new FloatField(ctx.world, this::readWidthWU, this::hasActiveFixture).setDisplayDecimals(2);
-        widthWUField.setApplier((eid, v) -> {
-            applyGeometryEdit(eid, PhysicsDirtyBits.FIXTURE, false, snapshot -> {
-                if (!isBoxShape(snapshot.geometry.shapeType)) return;
-                float ppm = resolvePixelsPerMeter();
-                float wM = wuToM(Math.abs(v), ppm);
-                snapshot.geometry.halfWidth = clampMin(wM * 0.5f, MIN_SHAPE_HALF_M);
-            });
-            refreshShapeUi(eid);
-        });
+        widthWUField.setApplier((eid, v) -> project(eid, Map.of("width", v)));
 
         heightWUField = new FloatField(ctx.world, this::readHeightWU, this::hasActiveFixture).setDisplayDecimals(2);
-        heightWUField.setApplier((eid, v) -> {
-            applyGeometryEdit(eid, PhysicsDirtyBits.FIXTURE, false, snapshot -> {
-                if (!isBoxShape(snapshot.geometry.shapeType)) return;
-                float ppm = resolvePixelsPerMeter();
-                float hM = wuToM(Math.abs(v), ppm);
-                snapshot.geometry.halfHeight = clampMin(hM * 0.5f, MIN_SHAPE_HALF_M);
-            });
-            refreshShapeUi(eid);
-        });
+        heightWUField.setApplier((eid, v) -> project(eid, Map.of("height", v)));
 
         diameterWUField = new FloatField(ctx.world, this::readDiameterWU, this::hasActiveFixture).setDisplayDecimals(2);
-        diameterWUField.setApplier((eid, v) -> {
-            applyGeometryEdit(eid, PhysicsDirtyBits.FIXTURE, false, snapshot -> {
-                if (!isCircleShape(snapshot.geometry.shapeType)) return;
-                float ppm = resolvePixelsPerMeter();
-                float dM = wuToM(Math.abs(v), ppm);
-                snapshot.geometry.radius = clampMin(dM * 0.5f, MIN_SHAPE_HALF_M);
-            });
-            refreshShapeUi(eid);
-        });
+        diameterWUField.setApplier((eid, v) -> project(eid, Map.of("diameter", v)));
 
         offsetXWUField = new FloatField(ctx.world, this::readOffsetXWU, this::hasActiveFixture).setDisplayDecimals(2);
-        offsetXWUField.setApplier((eid, v) -> {
-            applyGeometryEdit(eid, PhysicsDirtyBits.FIXTURE, false, snapshot -> {
-                float ppm = resolvePixelsPerMeter();
-                snapshot.geometry.offsetX = wuToM(v, ppm);
-            });
-        });
+        offsetXWUField.setApplier((eid, v) -> project(eid, Map.of("offsetX", v)));
 
         offsetYWUField = new FloatField(ctx.world, this::readOffsetYWU, this::hasActiveFixture).setDisplayDecimals(2);
-        offsetYWUField.setApplier((eid, v) -> {
-            applyGeometryEdit(eid, PhysicsDirtyBits.FIXTURE, false, snapshot -> {
-                float ppm = resolvePixelsPerMeter();
-                snapshot.geometry.offsetY = wuToM(v, ppm);
-            });
-        });
+        offsetYWUField.setApplier((eid, v) -> project(eid, Map.of("offsetY", v)));
 
         densityField = new FloatField(ctx.world, (int e) -> {
             PhysicsShapeData f = activeFixture(e);
             return (f != null) ? f.density : 0f;
         }, this::hasActiveFixture).setDisplayDecimals(3);
-        densityField.setApplier((eid, v) -> {
-            applyFixtureEdit(eid, PhysicsDirtyBits.FIXTURE, false, snapshot -> snapshot.density = v);
-        });
+        densityField.setApplier((eid, v) -> project(eid, Map.of("density", v)));
 
         frictionField = new FloatField(ctx.world, (int e) -> {
             PhysicsShapeData f = activeFixture(e);
             return (f != null) ? f.friction : 0f;
         }, this::hasActiveFixture).setDisplayDecimals(3);
-        frictionField.setApplier((eid, v) -> {
-            applyFixtureEdit(eid, PhysicsDirtyBits.FIXTURE, false, snapshot -> snapshot.friction = v);
-        });
+        frictionField.setApplier((eid, v) -> project(eid, Map.of("friction", v)));
 
         restitutionField = new FloatField(ctx.world, (int e) -> {
             PhysicsShapeData f = activeFixture(e);
             return (f != null) ? f.restitution : 0f;
         }, this::hasActiveFixture).setDisplayDecimals(3);
-        restitutionField.setApplier((eid, v) -> {
-            applyFixtureEdit(eid, PhysicsDirtyBits.FIXTURE, false, snapshot -> snapshot.restitution = v);
-        });
+        restitutionField.setApplier((eid, v) -> project(eid, Map.of("restitution", v)));
 
         categoryBitsField = newHexIntField((int e) -> {
             PhysicsShapeData f = activeFixture(e);
             return (f != null) ? (((int) f.categoryBits) & 0xFFFF) : 0;
         });
-        categoryBitsField.setApplier((eid, v) -> {
-            applyFixtureEdit(eid, PhysicsDirtyBits.FILTER, false, snapshot -> {
-                snapshot.categoryBits = toShortClampedUnsigned(v);
-            });
-        });
+        categoryBitsField.setApplier((eid, v) -> project(eid, Map.of("categoryBits", v)));
 
         maskBitsField = newHexIntField((int e) -> {
             PhysicsShapeData f = activeFixture(e);
             return (f != null) ? (((int) f.maskBits) & 0xFFFF) : 0;
         });
-        maskBitsField.setApplier((eid, v) -> {
-            applyFixtureEdit(eid, PhysicsDirtyBits.FILTER, false, snapshot -> {
-                snapshot.maskBits = toShortClampedUnsigned(v);
-            });
-        });
+        maskBitsField.setApplier((eid, v) -> project(eid, Map.of("maskBits", v)));
 
         groupIndexField = new IntField(ctx.world, (int e) -> {
             PhysicsShapeData f = activeFixture(e);
             return (f != null) ? (int) f.groupIndex : 0;
         }, this::hasActiveFixture);
-        groupIndexField.setApplier((eid, v) -> {
-            applyFixtureEdit(eid, PhysicsDirtyBits.FILTER, false, snapshot -> {
-                snapshot.groupIndex = toShortClampedSigned(v);
-            });
-        });
+        groupIndexField.setApplier((eid, v) -> project(eid, Map.of("groupIndex", v)));
 
         setTable(root);
         root.left().top();
@@ -279,14 +230,15 @@ public final class FixturesPanel extends CollapsibleWidget {
                 (eid, before, after) -> {
                     int idx = SHAPES.indexOf(after, false);
                     if (idx < 0) idx = PhysicsGeometryData.SHAPE_BOX;
-                    final int targetShape = idx;
-                    applyGeometryEdit(eid, PhysicsDirtyBits.FIXTURE, true, snapshot -> {
-                        int prevType = snapshot.geometry.shapeType;
-                        snapshot.geometry.shapeType = targetShape;
-                        if (targetShape == PhysicsGeometryData.SHAPE_POLYGON) {
-                            seedDefaultPolygon(snapshot, prevType);
-                        }
-                    });
+                    if (idx == PhysicsGeometryData.SHAPE_POLYGON) {
+                        applyGeometryEdit(eid, PhysicsDirtyBits.FIXTURE, true, snapshot -> {
+                            int previous = snapshot.geometry.shapeType;
+                            snapshot.geometry.shapeType = PhysicsGeometryData.SHAPE_POLYGON;
+                            seedDefaultPolygon(snapshot, previous);
+                        });
+                    } else {
+                        project(eid, Map.of("kind", isBoxShape(idx) ? "BOX" : "CIRCLE"));
+                    }
                     refreshShapeUi(eid);
                 }
         );
@@ -301,7 +253,7 @@ public final class FixturesPanel extends CollapsibleWidget {
                     return f != null && f.sensor;
                 },
                 (eid, v) -> {
-                    applyFixtureEdit(eid, PhysicsDirtyBits.FIXTURE, false, snapshot -> snapshot.sensor = v);
+                    project(eid, Map.of("sensor", v));
                 }
         );
 
@@ -596,16 +548,25 @@ public final class FixturesPanel extends CollapsibleWidget {
         ctx.history.execute(command);
     }
 
-    private void applyFixtureEdit(int eid,
-                                  int dirtyMask,
-                                  boolean publishStructureChanged,
-                                  Consumer<PhysicsShapeData> edit) {
+    private void project(int eid, Map<String, ?> patch) {
         PhysicsShapeData current = activeFixture(eid);
-        if (current == null || edit == null) return;
+        if (current == null) {
+            return;
+        }
+        PhysicsShapePropertyService.Projection projection;
+        try {
+            projection = PhysicsShapePropertyService.project(current, resolvePixelsPerMeter(), patch,
+                    PhysicsShapePropertyService.Policy.INSPECTOR);
+        } catch (IllegalArgumentException invalid) {
+            refreshShapeUi(eid);
+            return;
+        }
+        applyFixtureEdit(eid, current, projection.data(), projection.dirtyMask(), projection.typeChanged());
+        refreshShapeUi(eid);
+    }
 
-        PhysicsShapeData afterData = current.copy();
-        edit.accept(afterData);
-
+    private void applyFixtureEdit(int eid, PhysicsShapeData current, PhysicsShapeData afterData,
+                                  int dirtyMask, boolean publishStructureChanged) {
         EditFixtureCommand command = new EditFixtureCommand(
                 ctx.world,
                 ctx.history.historyIds(),
@@ -626,7 +587,9 @@ public final class FixturesPanel extends CollapsibleWidget {
                                    Consumer<PhysicsShapeData> edit) {
         PhysicsShapeData current = activeFixture(eid);
         if (current == null || current.geometry == null) return;
-        applyFixtureEdit(eid, dirtyMask, publishStructureChanged, edit);
+        PhysicsShapeData after = current.copy();
+        edit.accept(after);
+        applyFixtureEdit(eid, current, after, dirtyMask, publishStructureChanged);
     }
 
     private void markPhysicsDirty(int eid, int mask) {
@@ -705,33 +668,33 @@ public final class FixturesPanel extends CollapsibleWidget {
         PhysicsShapeData f = activeFixture(eid);
         if (!isBox(f)) return 0f;
         float ppm = resolvePixelsPerMeter();
-        return mToWu(2f * Math.max(MIN_SHAPE_HALF_M, f.geometry.halfWidth), ppm);
+        return worldUnits(2f * Math.max(MIN_SHAPE_HALF_M, f.geometry.halfWidth), ppm);
     }
 
     private float readHeightWU(int eid) {
         PhysicsShapeData f = activeFixture(eid);
         if (!isBox(f)) return 0f;
         float ppm = resolvePixelsPerMeter();
-        return mToWu(2f * Math.max(MIN_SHAPE_HALF_M, f.geometry.halfHeight), ppm);
+        return worldUnits(2f * Math.max(MIN_SHAPE_HALF_M, f.geometry.halfHeight), ppm);
     }
 
     private float readDiameterWU(int eid) {
         PhysicsShapeData f = activeFixture(eid);
         if (!isCircle(f)) return 0f;
         float ppm = resolvePixelsPerMeter();
-        return mToWu(2f * Math.max(MIN_SHAPE_HALF_M, f.geometry.radius), ppm);
+        return worldUnits(2f * Math.max(MIN_SHAPE_HALF_M, f.geometry.radius), ppm);
     }
 
     private float readOffsetXWU(int eid) {
         PhysicsShapeData f = activeFixture(eid);
         if (f == null || f.geometry == null) return 0f;
-        return mToWu(f.geometry.offsetX, resolvePixelsPerMeter());
+        return worldUnits(f.geometry.offsetX, resolvePixelsPerMeter());
     }
 
     private float readOffsetYWU(int eid) {
         PhysicsShapeData f = activeFixture(eid);
         if (f == null || f.geometry == null) return 0f;
-        return mToWu(f.geometry.offsetY, resolvePixelsPerMeter());
+        return worldUnits(f.geometry.offsetY, resolvePixelsPerMeter());
     }
 
     private void autoSizeFromSprite(int eid) {
@@ -743,21 +706,13 @@ public final class FixturesPanel extends CollapsibleWidget {
         DimensionsComponent d = ctx.mDimensions.get(eid);
         if (t == null || d == null) return;
 
-        float ppm = resolvePixelsPerMeter();
-        float worldWwu = Math.abs(d.width * t.scaleX);
-        float worldHwu = Math.abs(d.height * t.scaleY);
-        float wM = clampMin(wuToM(worldWwu, ppm), 2f * MIN_SHAPE_HALF_M);
-        float hM = clampMin(wuToM(worldHwu, ppm), 2f * MIN_SHAPE_HALF_M);
-
-        applyGeometryEdit(eid, PhysicsDirtyBits.FIXTURE, false, snapshot -> {
-            if (isBoxShape(snapshot.geometry.shapeType)) {
-                snapshot.geometry.halfWidth = clampMin(wM * 0.5f, MIN_SHAPE_HALF_M);
-                snapshot.geometry.halfHeight = clampMin(hM * 0.5f, MIN_SHAPE_HALF_M);
-            } else if (isCircleShape(snapshot.geometry.shapeType)) {
-                float dM = Math.max(2f * MIN_SHAPE_HALF_M, Math.min(wM, hM));
-                snapshot.geometry.radius = clampMin(dM * 0.5f, MIN_SHAPE_HALF_M);
-            }
-        });
+        float width = Math.abs(d.width * t.scaleX);
+        float height = Math.abs(d.height * t.scaleY);
+        if (isBox(f)) {
+            project(eid, Map.of("width", width, "height", height));
+        } else if (isCircle(f)) {
+            project(eid, Map.of("diameter", Math.min(width, height)));
+        }
     }
 
     private IntField newHexIntField(java.util.function.IntFunction<Integer> reader) {
@@ -802,35 +757,10 @@ public final class FixturesPanel extends CollapsibleWidget {
     }
 
     private float resolvePixelsPerMeter() {
-        SceneMeta meta = ctx.sceneMeta;
-        if (meta == null) return 100f;
-        float ppm = meta.pixelsPerMeter;
-        return (ppm > 0f) ? ppm : 100f;
-    }
-
-    private static float wuToM(float wu, float ppm) {
-        return wu / ((ppm > 0f) ? ppm : 100f);
-    }
-
-    private static float mToWu(float m, float ppm) {
-        return m * ((ppm > 0f) ? ppm : 100f);
-    }
-
-    private static float clampMin(float v, float min) {
-        return Math.max(v, min);
+        return ctx.sceneMeta.pixelsPerMeter;
     }
 
     private static int clamp(int v, int max) {
         return Math.max(0, Math.min(max, v));
-    }
-
-    private static short toShortClampedUnsigned(int v) {
-        int clamped = Math.max(0, Math.min(0xFFFF, v));
-        return (short) (clamped & 0xFFFF);
-    }
-
-    private static short toShortClampedSigned(int v) {
-        int clamped = Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, v));
-        return (short) clamped;
     }
 }

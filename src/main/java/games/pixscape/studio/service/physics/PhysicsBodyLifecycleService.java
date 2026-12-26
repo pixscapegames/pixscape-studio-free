@@ -148,6 +148,16 @@ public final class PhysicsBodyLifecycleService {
         return prepare(entity, true, Body.read(body));
     }
 
+    int nextShapeId() {
+        return scene.nextShapeId();
+    }
+
+    Plan prepareShapeOwner(int entity) {
+        var plan = prepare(entity, false, null);
+        return new Plan(entity, plan.revision, plan.nativeWorld, plan.ppm, plan.ancestry, plan.children,
+                plan.before, plan.before, plan.sources, plan.graph);
+    }
+
     public Plan prepareRemove(int entity) {
         return prepare(entity, false, null);
     }
@@ -313,7 +323,29 @@ public final class PhysicsBodyLifecycleService {
                 ? new AddPhysicsBodyCommand(world, history.historyIds(), physics, plan.entity,
                         plan.after.properties.type(), true)
                 : new RemovePhysicsBodyCommand(world, history.historyIds(), physics, plan.entity);
-        var command = guarded(current, nativeEdit);
+        execute(current, guarded(current, nativeEdit));
+        return true;
+    }
+
+    void executeShape(Plan current, Command nativeEdit, List<Source> result, PhysicsSelectionReconciler selection) {
+        var step = new Transition(current, nativeEdit);
+        step.result = result;
+        step.published = current.sources;
+        step.publicationRevision = current.revision;
+        execute(current, new AtomicCommand(nativeEdit.label(), List.of(step), (committed, undo, first) -> {
+            if (step.started) {
+                int entity = history.historyIds().entityOfHistoryId(step.owner);
+                step.published = sources(entity);
+                step.publicationRevision = history.getMutationRevision() + (committed ? 1 : 0);
+                step.started = false;
+                if (committed) {
+                    selection.reconcile();
+                }
+            }
+        }));
+    }
+
+    private void execute(Plan current, AtomicCommand command) {
         int cursor = history.getCursor();
         history.execute(command);
         if (command.failure() != null) {
@@ -321,7 +353,6 @@ public final class PhysicsBodyLifecycleService {
         }
         check(history.undoHead() == command && history.getMutationRevision() == current.revision + 1
                 && history.getCursor() == cursor + 1, "OUTCOME_UNKNOWN");
-        return true;
     }
 
     private AtomicCommand guarded(Plan current, Command nativeEdit) {
@@ -336,6 +367,9 @@ public final class PhysicsBodyLifecycleService {
         private final long owner;
         private final Map<Integer, Long> links = new HashMap<>();
         private boolean started;
+        private List<Source> result;
+        private List<Source> published;
+        private long publicationRevision;
 
         Transition(Plan plan, Command edit) {
             this.plan = plan;
@@ -383,8 +417,15 @@ public final class PhysicsBodyLifecycleService {
                 }
                 if (expected == null) {
                     requireAbsent(id);
-                } else if (!sameShapes(plan.sources, sources(id), false)) {
-                    return false;
+                } else {
+                    var actual = sources(id);
+                    var required = applied && result != null ? result : plan.sources;
+                    // Undo of an intervening command can legitimately republish deep copies.
+                    if (!sameShapes(required, actual, false) || !started && published != null
+                            && publicationRevision == history.getMutationRevision()
+                            && !sameShapes(published, actual, true)) {
+                        return false;
+                    }
                 }
                 return matchesJoints(id, expected != null);
             } catch (RuntimeException invalid) {

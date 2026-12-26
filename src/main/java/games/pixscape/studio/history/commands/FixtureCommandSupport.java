@@ -184,13 +184,8 @@ public final class FixtureCommandSupport {
                         + physicsShapeId + ": " + operation + ".");
     }
 
-    static PhysicsShapeData deepCopyWithFreshId(
-            games.pixscape.runtime.service.PhysicsService physicsService,
-            PhysicsShapeData source) {
-        if (source == null) return null;
-        PhysicsShapeData copy = source.copy();
-        copy.physicsShapeId = physicsService.allocateNewPhysicsShapeId();
-        return copy;
+    public enum Selection {
+        INSPECTOR, PRESERVE
     }
 
     static void focusAndSelect(PhysicsSelectionService selection, int bodyEid, int physicsShapeId) {

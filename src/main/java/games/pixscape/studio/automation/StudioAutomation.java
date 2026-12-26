@@ -1,6 +1,7 @@
 package games.pixscape.studio.automation;
 
 import games.pixscape.studio.service.physics.PhysicsBodyLifecycleService;
+import games.pixscape.studio.service.physics.PhysicsShapeEditService;
 import games.pixscape.studio.service.physics.PhysicsBodyPropertyService;
 import games.pixscape.studio.service.physics.ScenePhysicsSettingsService;
 import games.pixscape.studio.history.commands.EditSpatialFootprintCommand;
@@ -209,6 +210,7 @@ public final class StudioAutomation {
     private SceneStructure.Preview preview;
     private SceneLayerDeletion.Preview layerPreview;
     private BodyPreview bodyPreview;
+    private ShapePreview shapePreview;
     private PhysicsPreview physicsPreview;
     private SceneSpatial.Preview spatialPreview;
     private final Map<String, PhysicsShapeReferences> physicsShapes = new java.util.LinkedHashMap<>(8, .75f, true);
@@ -261,6 +263,7 @@ public final class StudioAutomation {
             last = null;
             physicsPreview = null;
             bodyPreview = null;
+            shapePreview = null;
             preview = null;
             layerPreview = null;
             spatialPreview = null;
@@ -289,6 +292,7 @@ public final class StudioAutomation {
             last = null;
             physicsPreview = null;
             bodyPreview = null;
+            shapePreview = null;
             preview = null;
             layerPreview = null;
             spatialPreview = null;
@@ -450,6 +454,150 @@ public final class StudioAutomation {
         return inspection(checked(read)).entities(filter, page);
     }
 
+    private record ShapePreview(String ref, long deadline, Map<String, Object> request,
+                                PhysicsShapeEditService.Plan plan, Map<String, Object> impact) {}
+
+    private static String shapeArgument(Map<String, Object> args, String key) {
+        require(args.get(key) instanceof String value && !value.isBlank() && value.length() <= 64, "INVALID_REQUEST");
+        return (String) args.get(key);
+    }
+
+    private static Map<String, Object> shapeValues(games.pixscape.runtime.physics.PhysicsShapeData shape, float ppm) {
+        return shape == null ? Map.of("present", false) : PhysicsInspection.shape(shape, null, ppm, null);
+    }
+
+    public Map<String, Object> editPhysicsShape(Map<String, Object> args) {
+        var previous = shapePreview;
+        shapePreview = null;
+        String scene = shapeArgument(args, "sceneRef");
+        String ref = shapeArgument(args, "entityRef");
+        String action = shapeArgument(args, "action");
+        boolean add = "add".equals(action);
+        boolean update = "update".equals(action);
+        boolean duplicate = "duplicate".equals(action);
+        boolean remove = "remove".equals(action);
+        require((add || update || duplicate || remove) && args.get("expectedRevision") instanceof Number
+                && args.getOrDefault("previewOnly", true) instanceof Boolean, "INVALID_REQUEST");
+        long revision;
+        try {
+            revision = new java.math.BigDecimal(args.get("expectedRevision").toString()).longValueExact();
+        } catch (NumberFormatException | ArithmeticException invalid) {
+            throw new Failure("INVALID_REQUEST");
+        }
+        var context = active(scene);
+        checkInteraction(context, revision);
+        var service = context.shapes();
+        require(!panning.getAsBoolean() && service != null && !context.physicsSelectionService().hasSelectedShape(), "BUSY");
+        int entity = inspection(context).resolveEntity(ref);
+        boolean preview = !Boolean.FALSE.equals(args.get("previewOnly"));
+        String target = add ? null : shapeArgument(args, "shapeRef");
+        String key = add ? "shape" : "patch";
+        var allowed = new java.util.HashSet<>(List.of("sceneRef", "entityRef", "expectedRevision", "action", "previewOnly", "previewRef"));
+        if (!add) {
+            allowed.add("shapeRef");
+        }
+        var patch = new LinkedHashMap<String, Object>();
+        if (add || update) {
+            allowed.add(key);
+            require(args.get(key) instanceof Map<?, ?>, "INVALID_PATCH");
+            var fields = (Map<?, ?>) args.get(key);
+            require(!fields.isEmpty() && fields.size() <= 13, "INVALID_PATCH");
+            for (var entry : fields.entrySet()) {
+                var value = entry.getValue();
+                require(entry.getKey() instanceof String name && name.length() <= 16
+                        && (value instanceof Boolean || value instanceof String text && text.length() <= 6
+                        || value instanceof Number number && number.toString().length() <= 64), "INVALID_PATCH");
+                patch.put((String) entry.getKey(), value);
+            }
+        }
+        require(args.size() <= allowed.size() && allowed.containsAll(args.keySet()), "INVALID_REQUEST");
+        var request = new HashMap<>(args);
+        request.remove("previewRef");
+        request.remove("previewOnly");
+        if (!patch.isEmpty()) {
+            request.put(key, Map.copyOf(patch));
+        }
+        if (preview) {
+            require(!args.containsKey("previewRef"), "INVALID_CONFIRMATION");
+        } else {
+            require(previous != null && previous.ref.equals(shapeArgument(args, "previewRef"))
+                    && System.nanoTime() - previous.deadline < 0, "PREVIEW_REQUIRED");
+            require(previous.request.equals(request), "IMPACT_MISMATCH");
+        }
+        int id = 0;
+        if (!add) {
+            var sources = context.world().getMapper(games.pixscape.runtime.component.physics.PhysicsShapesComponent.class)
+                    .getSafe(entity, null);
+            var index = physicsShapes.get(ref);
+            require(sources != null && sources.shapes != null && sources.shapes.size <= 100
+                    && index != null && index.matches(sources), "STALE_SHAPE");
+            var source = index.resolve(sources, target);
+            require(source != null, "STALE_SHAPE");
+            id = source.physicsShapeId;
+        }
+        PhysicsShapeEditService.Plan plan;
+        try {
+            plan = service.prepare(entity, PhysicsShapeEditService.Action.valueOf(action.toUpperCase(java.util.Locale.ROOT)), id, patch);
+        } catch (IllegalArgumentException rejected) {
+            throw new Failure("INVALID_PATCH");
+        } catch (IllegalStateException rejected) {
+            String message = rejected.getMessage();
+            throw new Failure(message != null && message.matches("[A-Z_]+") ? message : "INVALID_PHYSICS");
+        }
+        // Two orders of at most 100 UUIDs, two fixed-size simple shapes and no polygon payload.
+        var order = inspection(context).shapeRefs(entity, ref, physicsShapes);
+        var surviving = new ArrayList<>(order);
+        if (remove) {
+            surviving.remove(plan.index());
+        }
+        var impact = new LinkedHashMap<String, Object>();
+        impact.put("entityRef", ref);
+        impact.put("pixelsPerMeter", plan.ppm());
+        impact.put("units", "localWorldUnits");
+        impact.put("beforeShapeRefs", order);
+        impact.put("survivingShapeRefs", List.copyOf(surviving));
+        impact.put("afterCount", surviving.size() + (add || duplicate ? 1 : 0));
+        if ((add || duplicate) && plan.index() > 0) {
+            impact.put("insertAfterShapeRef", order.get(plan.index() - 1));
+        }
+        if (!add) {
+            impact.put("targetShapeRef", target);
+        }
+        var result = new LinkedHashMap<String, Object>();
+        result.put("action", action);
+        result.put("sceneRef", scene);
+        result.put("entityRef", ref);
+        result.put("previewOnly", preview);
+        result.put("wouldChange", plan.changed());
+        result.put("before", shapeValues(plan.before(), plan.ppm()));
+        result.put("after", shapeValues(plan.after(), plan.ppm()));
+        result.put("impact", Map.copyOf(impact));
+        if (preview) {
+            if (plan.changed()) {
+                shapePreview = new ShapePreview(reference(), System.nanoTime() + IMPORT_TTL,
+                        Map.copyOf(request), plan, Map.copyOf(impact));
+                result.put("previewRef", shapePreview.ref);
+            }
+        } else {
+            require(plan.changed() && previous.plan.sameRequest(plan) && previous.impact.equals(impact), "IMPACT_MISMATCH");
+            try {
+                require(service.apply(plan), "OUTCOME_UNKNOWN");
+                remember(context.historyManager(), ref, new BodyProof());
+                result.put("undoToken", last.token);
+                if (!remove) {
+                    result.put("shapeRef", inspection(context).shapeRefs(entity, ref, physicsShapes).get(plan.index()));
+                }
+            } catch (AtomicCommand.Failure failed) {
+                throw new Failure(failed.applied() || failed.recoveryFailed() ? "OUTCOME_UNKNOWN" : "EDIT_REJECTED");
+            } catch (RuntimeException uncertain) {
+                throw new Failure("OUTCOME_UNKNOWN");
+            }
+        }
+        result.put("changed", !preview);
+        result.put("revision", context.historyManager().getMutationRevision());
+        return Map.copyOf(result);
+    }
+
     private record BodyProof() implements EditProof {}
 
     private record BodyPreview(String ref, long deadline, Map<String, Object> request,
@@ -513,6 +661,7 @@ public final class StudioAutomation {
         var context = active(scene);
         var previous = bodyPreview;
         bodyPreview = null;
+        shapePreview = null;
         checkInteraction(context, revision);
         var bodies = context.bodies();
         require(!panning.getAsBoolean() && bodies != null && !context.physicsSelectionService().hasSelectedShape(), "BUSY");
@@ -604,6 +753,7 @@ public final class StudioAutomation {
         var previous = physicsPreview;
         physicsPreview = null;
         bodyPreview = null;
+        shapePreview = null;
         checkInteraction(context, revision);
         require(!panning.getAsBoolean() && context.scenePhysics() != null, "BUSY");
         require("enable".equals(action) || "update".equals(action), "INVALID_SETTINGS");
@@ -1702,6 +1852,7 @@ public final class StudioAutomation {
         spatialPreview = null;
         physicsPreview = null;
         bodyPreview = null;
+        shapePreview = null;
         last = new Undo(reference(), history.getMutationRevision(), history.getCursor(),
                 new WeakReference<>(history.undoHead()), ref, edit, spatial, depth, volume);
     }

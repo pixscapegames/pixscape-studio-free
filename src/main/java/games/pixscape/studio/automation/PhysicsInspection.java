@@ -37,7 +37,9 @@ final class PhysicsInspection {
 
     static Map<String, Object> shape(PhysicsShapeData shape, String ref, float ppm, IntFunction<String> volume) {
         var out = new LinkedHashMap<String, Object>();
-        out.put("shapeRef", ref);
+        if (ref != null) {
+            out.put("shapeRef", ref);
+        }
         out.put("enabled", shape.enabled);
         out.put("sensor", shape.sensor);
         out.put("density", finite(shape.density));

@@ -11,10 +11,10 @@ import games.pixscape.studio.service.physics.PhysicsSelectionService;
 
 public final class AddFixtureCommand implements Command, HistoryManager.SupportsNoop {
 
+    private final FixtureCommandSupport.Selection selection;
     private final World world;
     private final HistoryIdRegistry historyIds;
     private final PhysicsSelectionService physicsSelectionService;
-    private final PhysicsService physicsService;
 
     private final long bodyHistoryId;
     private final long previousFocusedBodyHistoryId;
@@ -40,10 +40,22 @@ public final class AddFixtureCommand implements Command, HistoryManager.Supports
                              int bodyEntityId,
                              PhysicsShapeData template,
                              int insertIndex) {
+        this(world, historyIds, physicsSelectionService, physicsService,
+                bodyEntityId, template, insertIndex, FixtureCommandSupport.Selection.INSPECTOR);
+    }
+
+    public AddFixtureCommand(World world,
+                             HistoryIdRegistry historyIds,
+                             PhysicsSelectionService physicsSelectionService,
+                             PhysicsService physicsService,
+                             int bodyEntityId,
+                             PhysicsShapeData template,
+                             int insertIndex,
+                             FixtureCommandSupport.Selection selection) {
+        this.selection = selection;
         this.world = world;
         this.historyIds = historyIds;
         this.physicsSelectionService = physicsSelectionService;
-        this.physicsService = physicsService;
         this.bodyHistoryId = FixtureCommandSupport.toHistoryId(historyIds, bodyEntityId);
 
         int previousFocusedBodyEid =
@@ -98,7 +110,9 @@ public final class AddFixtureCommand implements Command, HistoryManager.Supports
             FixtureCommandSupport.prepareAndPublish(world, bodyEid, candidate);
         }
 
-        FixtureCommandSupport.focusAndSelect(physicsSelectionService, bodyEid, createdFixtureId);
+        if (selection == FixtureCommandSupport.Selection.INSPECTOR) {
+            FixtureCommandSupport.focusAndSelect(physicsSelectionService, bodyEid, createdFixtureId);
+        }
         FixtureCommandSupport.markDirty(world, bodyEid);
         FixtureCommandSupport.publishStructureChanged(bodyEid, this);
     }
@@ -118,13 +132,15 @@ public final class AddFixtureCommand implements Command, HistoryManager.Supports
             FixtureCommandSupport.prepareAndPublish(world, bodyEid, candidate);
         }
 
-        FixtureCommandSupport.restoreSelection(
-                world,
-                historyIds,
-                physicsSelectionService,
-                previousFocusedBodyHistoryId,
-                previousSelectedFixtureId
-        );
+        if (selection == FixtureCommandSupport.Selection.INSPECTOR) {
+            FixtureCommandSupport.restoreSelection(
+                    world,
+                    historyIds,
+                    physicsSelectionService,
+                    previousFocusedBodyHistoryId,
+                    previousSelectedFixtureId
+            );
+        }
         FixtureCommandSupport.markDirty(world, bodyEid);
         FixtureCommandSupport.publishStructureChanged(bodyEid, this);
     }

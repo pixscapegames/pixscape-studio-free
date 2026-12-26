@@ -11,6 +11,7 @@ import games.pixscape.studio.service.physics.PhysicsSelectionService;
 
 public final class DeleteFixtureCommand implements Command, HistoryManager.SupportsNoop, OutcomeAwareCommand {
 
+    private final FixtureCommandSupport.Selection selection;
     private final World world;
     private final HistoryIdRegistry historyIds;
     private final PhysicsSelectionService physicsSelectionService;
@@ -26,6 +27,17 @@ public final class DeleteFixtureCommand implements Command, HistoryManager.Suppo
                                 PhysicsSelectionService physicsSelectionService,
                                 int bodyEntityId,
                                 int physicsShapeId) {
+        this(world, historyIds, physicsSelectionService, bodyEntityId,
+                physicsShapeId, FixtureCommandSupport.Selection.INSPECTOR);
+    }
+
+    public DeleteFixtureCommand(World world,
+                                HistoryIdRegistry historyIds,
+                                PhysicsSelectionService physicsSelectionService,
+                                int bodyEntityId,
+                                int physicsShapeId,
+                                FixtureCommandSupport.Selection selection) {
+        this.selection = selection;
         this.world = world;
         this.historyIds = historyIds;
         this.physicsSelectionService = physicsSelectionService;
@@ -86,7 +98,8 @@ public final class DeleteFixtureCommand implements Command, HistoryManager.Suppo
         candidate.removeIndex(index);
         FixtureCommandSupport.prepareAndPublish(world, bodyEid, candidate);
 
-        if (physicsSelectionService.clearSelectedShapeIfMatches(
+        if (selection == FixtureCommandSupport.Selection.INSPECTOR
+                && physicsSelectionService.clearSelectedShapeIfMatches(
                 bodyEid, deletedPhysicsShapeId)) {
             EventFlow.i().publish(new EventFlow.FixtureSelectionCleared(
                     EventFlow.tag(physicsSelectionService)));

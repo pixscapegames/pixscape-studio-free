@@ -42,6 +42,7 @@ public final class EditFixtureCommand
         }
     }
 
+    private final FixtureCommandSupport.Selection selection;
     private final World world;
     private final HistoryIdRegistry historyIds;
     private final PhysicsSelectionService physicsSelectionService;
@@ -67,6 +68,21 @@ public final class EditFixtureCommand
                               Snapshot after,
                               int dirtyMask,
                               boolean publishStructureChanged) {
+        this(world, historyIds, physicsSelectionService, bodyEntityId,
+                physicsShapeId, before, after, dirtyMask, publishStructureChanged, FixtureCommandSupport.Selection.INSPECTOR);
+    }
+
+    public EditFixtureCommand(World world,
+                              HistoryIdRegistry historyIds,
+                              PhysicsSelectionService physicsSelectionService,
+                              int bodyEntityId,
+                              int physicsShapeId,
+                              Snapshot before,
+                              Snapshot after,
+                              int dirtyMask,
+                              boolean publishStructureChanged,
+                              FixtureCommandSupport.Selection selection) {
+        this.selection = selection;
         this.world = world;
         this.historyIds = historyIds;
         this.physicsSelectionService = physicsSelectionService;
@@ -133,9 +149,9 @@ public final class EditFixtureCommand
         candidate.set(fixtureIndex, replacement);
         FixtureCommandSupport.prepareAndPublish(world, bodyEid, candidate);
 
-        if (keepCurrentSelection) {
+        if (selection == FixtureCommandSupport.Selection.INSPECTOR && keepCurrentSelection) {
             FixtureCommandSupport.focusAndSelect(physicsSelectionService, bodyEid, physicsShapeId);
-        } else {
+        } else if (selection == FixtureCommandSupport.Selection.INSPECTOR) {
             FixtureCommandSupport.restoreSelection(
                     world,
                     historyIds,

@@ -17,6 +17,7 @@ import games.pixscape.runtime.particle.ParticleEffect;
 import games.pixscape.runtime.particle.ParticleEmitter;
 import games.pixscape.runtime.physics.PhysicsGeometryData;
 import games.pixscape.runtime.physics.PhysicsShapeData;
+import games.pixscape.studio.service.physics.PhysicsShapePropertyService;
 import games.pixscape.runtime.render.BlendMode;
 import games.pixscape.runtime.render.InternalTextures;
 import games.pixscape.runtime.service.*;
@@ -896,10 +897,13 @@ public class EditorOpsImpl implements EditorOps {
                                        float worldX, float worldY, PhysicsShapeData fixture, Vector2 scratch,
                                        float ppm) {
         if (!new ResolvedPhysicsPose(world).resolvedWorldToLocal(bodyEid, worldX, worldY, scratch)) return false;
-        if (!Float.isFinite(ppm) || ppm <= 0f) return false;
-        fixture.geometry.offsetX = scratch.x / ppm;
-        fixture.geometry.offsetY = scratch.y / ppm;
-        return true;
+        try {
+            fixture.geometry.offsetX = PhysicsShapePropertyService.meters(scratch.x, ppm);
+            fixture.geometry.offsetY = PhysicsShapePropertyService.meters(scratch.y, ppm);
+            return true;
+        } catch (IllegalArgumentException invalid) {
+            return false;
+        }
     }
 
     @Override

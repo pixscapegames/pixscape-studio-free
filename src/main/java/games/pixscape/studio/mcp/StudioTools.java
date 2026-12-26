@@ -82,6 +82,7 @@ final class StudioTools {
         registerLayerDeletion(server);
         registerScenePhysics(server);
         registerBodyEdit(server);
+        registerShapeEdit(server);
         registerSpatial(server);
         registerTiledDepth(server);
         registerVolume(server);
@@ -655,6 +656,56 @@ final class StudioTools {
                     return studio.inspectTiledSpatial(read(args), (String) args.get("entityRef"), mode,
                             (Map<?, ?>) args.get("rect"), (String) args.get("volumeRef"), page(args));
                 });
+    }
+
+    private void registerShapeEdit(McpServer.StreamableSyncSpecification server) {
+        var action = Map.of("type", "string", "enum", List.of("add", "update", "duplicate", "remove"));
+        var common = Map.of("sceneRef", REF, "entityRef", REF, "expectedRevision", INTEGER,
+                "previewOnly", merge(BOOL, Map.of("default", true)), "previewRef", REF);
+        var properties = new LinkedHashMap<String, Object>();
+        fields(properties, NUMBER, "offsetX offsetY");
+        fields(properties, Map.of("type", "number", "minimum", 0), "density friction restitution");
+        fields(properties, Map.of("type", "integer", "minimum", 0, "maximum", 65535), "categoryBits maskBits");
+        properties.put("groupIndex", Map.of("type", "integer", "minimum", -32768, "maximum", 32767));
+        properties.put("sensor", BOOL);
+        var dimension = Map.of("type", "number", "exclusiveMinimum", 0);
+        var box = Map.of("kind", Map.of("const", "BOX"), "width", dimension, "height", dimension);
+        var circle = Map.of("kind", Map.of("const", "CIRCLE"), "diameter", dimension);
+        var optional = properties.keySet().toArray(String[]::new);
+        var shape = Map.of("oneOf", List.of(object(merge(properties, box), optional),
+                object(merge(properties, circle), optional)));
+        var changes = Map.of("anyOf", List.of(patch(merge(properties, box)), patch(merge(properties, circle))));
+        var add = object(merge(common, Map.of("action", Map.of("const", "add"), "shape", shape)),
+                "previewOnly", "previewRef");
+        var update = object(merge(common, Map.of("action", Map.of("const", "update"), "shapeRef", REF, "patch", changes)),
+                "previewOnly", "previewRef");
+        var targeted = object(merge(common, Map.of("action", Map.of("enum", List.of("duplicate", "remove")),
+                "shapeRef", REF)), "previewOnly", "previewRef");
+        var input = merge(object(merge(common, Map.of("action", action, "shape", shape, "shapeRef", REF, "patch", changes)),
+                "previewOnly", "previewRef", "shape", "shapeRef", "patch"), Map.of("oneOf", List.of(add, update, targeted)));
+        var state = merge(properties, Map.of("angleDegrees", NUMBER, "enabled", BOOL, "linked", BOOL));
+        var values = Map.of("oneOf", List.of(object(Map.of("present", Map.of("const", false))),
+                object(merge(state, box)), object(merge(state, circle))));
+        var impact = object(Map.of("entityRef", REF, "pixelsPerMeter", NUMBER, "units", STRING,
+                "beforeShapeRefs", array(REF), "survivingShapeRefs", array(REF), "afterCount", INTEGER,
+                "targetShapeRef", REF, "insertAfterShapeRef", REF), "targetShapeRef", "insertAfterShapeRef");
+        var output = new LinkedHashMap<String, Object>();
+        fields(output, REF, "sceneRef entityRef shapeRef previewRef undoToken");
+        fields(output, BOOL, "previewOnly wouldChange changed");
+        output.put("before", values);
+        output.put("after", values);
+        output.put("impact", impact);
+        output.put("revision", INTEGER);
+        output.put("action", action);
+        register(server, Tool.builder("edit_physics_shape", input)
+                .description("Add, update, duplicate or remove one independent BOX or CIRCLE on an existing actor body. "
+                        + "Duplicate inserts after its source. Remove keeps the body. Neither takes a patch. "
+                        + "Use inspect_physics source refs. Full dimensions and offsets are local world units. "
+                        + "Supply all destination dimensions on type change. Minimum half size is 0.001 m. "
+                        + "Preview by default. Repeat exactly with previewOnly=false and this session's single-use "
+                        + "previewRef within two minutes. Impact uses prior references. Rediscover all shapes after "
+                        + "each change. After a lost reply or OUTCOME_UNKNOWN read get_scene and inspect_physics without retrying.")
+                .outputSchema(object(output, "shapeRef", "previewRef", "undoToken")).build(), StudioAutomation::editPhysicsShape);
     }
 
     private void registerBodyEdit(McpServer.StreamableSyncSpecification server) {
