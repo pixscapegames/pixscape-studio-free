@@ -30,7 +30,7 @@ public final class SetFootprintInheritanceCommand implements Command, HistoryMan
         delegate = new ToggleSpatialActorCommand(world, ids, entity, !inherited, true, initial, false, documentType);
     }
 
-    private static SpatialFootprintComponent convertedFootprint(World world, int owner, int target) {
+    static SpatialFootprintComponent convertedFootprint(World world, int owner, int target) {
         var hierarchy = world.getSystem(GameObjectHierarchySystem.class);
         var poses = hierarchy == null ? null : hierarchy.worldTransforms();
         var transforms = world.getMapper(TransformComponent.class);

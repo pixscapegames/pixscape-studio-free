@@ -91,7 +91,7 @@ public class StudioMcpServerTest {
                 try (var client = McpClient.sync(transport).build()) {
                     client.initialize();
                     var tools = client.listTools().tools();
-                    assertEquals(root.equals(valid) ? 36 : 30, tools.size());
+                    assertEquals(root.equals(valid) ? 37 : 31, tools.size());
                     if (!root.equals(valid)) {
                         continue;
                     }
@@ -233,13 +233,13 @@ public class StudioMcpServerTest {
                         assertEquals(Boolean.TRUE, tool.annotations().destructiveHint());
                         assertEquals(Boolean.FALSE, tool.annotations().readOnlyHint());
                     }
-                    if (!java.util.Set.of("align_entities", "apply_batch", "move_entity", "create_sprite", "create_entity_from_asset", "undo", "set_properties",
+                    if (!java.util.Set.of("align_entities", "apply_batch", "configure_spatial_actor", "move_entity", "create_sprite", "create_entity_from_asset", "undo", "set_properties",
                             "select_entities", "duplicate_entities", "duplicate_entity", "move_to_layer", "delete_entity", "transform_entities",
                             "create_layer", "set_active_layer", "set_layer_properties", "reorder_layer", "delete_layer", "set_viewport", "frame_entities").contains(tool.name())) {
                         assertEquals(Boolean.TRUE, tool.annotations().readOnlyHint());
                     }
                 }
-                assertEquals(java.util.List.of("align_entities", "apply_batch", "capture_viewport", "create_entity_from_asset", "create_layer", "create_sprite", "delete_entity", "delete_layer",
+                assertEquals(java.util.List.of("align_entities", "apply_batch", "capture_viewport", "configure_spatial_actor", "create_entity_from_asset", "create_layer", "create_sprite", "delete_entity", "delete_layer",
                                 "duplicate_entities", "duplicate_entity", "frame_entities",
                                 "get_editable_properties",
                                 "get_entity", "get_scene", "get_selection", "get_viewport", "list_assets", "list_entities",
@@ -252,6 +252,17 @@ public class StudioMcpServerTest {
                 var frame = client.listTools().tools().stream().filter(t -> t.name().equals("frame_entities"))
                         .findFirst().orElseThrow();
                 assertEquals(write.annotations(), frame.annotations());
+                var spatialRequest = Map.<String, Object>of("sceneRef", "s", "entityRef", "e",
+                        "expectedRevision", 0, "action", "enable");
+                assertEquals(Map.of("code", "NO_ACTIVE_SCENE"), client.callTool(
+                        new CallToolRequest("configure_spatial_actor", spatialRequest, null)).structuredContent());
+                for (String invalidKey : java.util.List.of("action", "extra", "previewOnly")) {
+                    var malformed = new java.util.HashMap<>(spatialRequest);
+                    malformed.put(invalidKey, "remove");
+                    var rejected = client.callTool(new CallToolRequest("configure_spatial_actor", malformed, null));
+                    assertTrue(rejected.isError());
+                    assertNotEquals(Map.of("code", "NO_ACTIVE_SCENE"), rejected.structuredContent());
+                }
                 var input = new java.util.HashMap<String, Object>();
                 input.put("sceneRef", "s");
                 input.put("expectedRevision", 0);

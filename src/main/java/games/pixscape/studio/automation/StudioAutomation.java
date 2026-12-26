@@ -18,6 +18,8 @@ import games.pixscape.studio.document.EditorDocumentManager;
 import games.pixscape.studio.document.SceneEditorDocument;
 import games.pixscape.studio.history.HistoryManager;
 import games.pixscape.studio.history.commands.AtomicCommand;
+import games.pixscape.studio.history.commands.SpatialActorTransition;
+import games.pixscape.studio.history.commands.SpatialActorTransition.Action;
 import games.pixscape.studio.history.commands.Command;
 import games.pixscape.studio.history.commands.CreateEntityCommand;
 import games.pixscape.studio.history.commands.GizmoTransformCommand;
@@ -158,7 +160,13 @@ public final class StudioAutomation {
         }
     }
     private record Undo(String token, long revision, int cursor, WeakReference<Command> head,
-                        String ref, EditProof edit) {}
+                        String ref, EditProof edit, SceneSpatial.Proof spatial) {
+        Undo {
+            if ((edit == null) == (spatial == null)) {
+                throw new IllegalArgumentException("Exactly one undo proof is required.");
+            }
+        }
+    }
 
     private final EditorDocumentManager documents;
     private final Predicate<SceneEditorContext> ready;
@@ -190,6 +198,7 @@ public final class StudioAutomation {
     private Undo last;
     private SceneStructure.Preview preview;
     private SceneLayerDeletion.Preview layerPreview;
+    private SceneSpatial.Preview spatialPreview;
 
     public StudioAutomation(EditorDocumentManager documents, Predicate<SceneEditorContext> ready,
                             Supplier<EditorOps> ops, BooleanSupplier undoActive, SceneService scenes) {
@@ -236,6 +245,7 @@ public final class StudioAutomation {
             last = null;
             preview = null;
             layerPreview = null;
+            spatialPreview = null;
             entityRefs = new SceneReferences(context, ref -> {
                 created.remove(ref);
                 propertiesCodec.forget(ref);
@@ -255,6 +265,7 @@ public final class StudioAutomation {
             last = null;
             preview = null;
             layerPreview = null;
+            spatialPreview = null;
         }
         return document;
     }
@@ -605,6 +616,103 @@ public final class StudioAutomation {
 
     public Map<String, Object> moveToLayer(String scene, String ref, long revision, String layer) {
         return structure(scene, revision, edit -> edit.move(ref, layer));
+    }
+
+    private SceneSpatial.State inspectSpatial(SceneEditorContext context, int id, String action) {
+        int layer = SceneProperties.writableLayer(context, id);
+        require(context.layerService().admitsSpatialActor(id), "INCOMPATIBLE_LAYER");
+        Action request = switch (action) {
+            case "enable" -> Action.ENABLE;
+            case "make_own" -> Action.MAKE_OWN;
+            case "inherit" -> Action.INHERIT;
+            default -> throw new Failure("INVALID_ACTION");
+        };
+        SpatialActorTransition plan;
+        try {
+            plan = SpatialActorTransition.inspect(context.world(), context.layerService(), id, request);
+        } catch (IllegalStateException pending) {
+            throw new Failure("BUSY");
+        } catch (IllegalArgumentException invalid) {
+            throw new Failure(SpatialActorTransition.USE_MAKE_OWN.equals(invalid.getMessage())
+                    ? "USE_MAKE_OWN" : "UNREPRESENTABLE_IMPACT");
+        }
+        require(plan.dependencies().size() <= SceneStructure.IMPACT_LIMIT && plan.withinBudget(65536), "IMPACT_LIMIT");
+        var bindings = new HashMap<Integer, SceneSpatial.Binding>();
+        var ids = context.historyManager().historyIds();
+        plan.dependencies().forEach((key, dep) -> bindings.put(key,
+                new SceneSpatial.Binding(entityRefs.issue(key), ids.historyIdOfEntity(dep.entity()))));
+        return new SceneSpatial.State(plan, layerRefs.issueLayer(context, SceneReferences.stable(context, layer)), Map.copyOf(bindings));
+    }
+
+    private SceneSpatial.Preview previewSpatial(SceneSpatial.State state, long revision, long deadline) {
+        var refs = state.plan().effects().keySet().stream().sorted().map(key -> state.bindings().get(key).ref()).toList();
+        return new SceneSpatial.Preview(refs.isEmpty() ? null : reference(), revision, deadline, state, refs);
+    }
+
+    private static void confirmSpatial(SceneSpatial.Preview previous, String ref, long revision, List<?> expected) {
+        require(previous != null && ref != null && ref.equals(previous.ref())
+                && System.nanoTime() - previous.deadline() < 0 && expected != null, "PREVIEW_REQUIRED");
+        require(previous.revision() == revision && expected.size() == previous.affected().size()
+                && new HashSet<>(expected).equals(new HashSet<>(previous.affected())), "IMPACT_MISMATCH");
+    }
+
+    private SceneSpatial.Proof applySpatial(SceneEditorContext context, SceneSpatial.State state, long revision) {
+        var history = context.historyManager();
+        var plan = state.plan();
+        int cursor = history.getCursor();
+        var command = plan.command(context.world(), context.layerService(), history);
+        try {
+            history.execute(command);
+            require(history.undoHead() == command && history.getCursor() == cursor + 1
+                    && history.getMutationRevision() == revision + 1, "OUTCOME_UNKNOWN");
+            var result = inspectSpatial(context, plan.dependencies().get(plan.target()).entity(), SceneSpatial.action(plan));
+            require(state.layer().equals(result.layer()) && plan.applied(result.plan()), "OUTCOME_UNKNOWN");
+            return new SceneSpatial.Proof(plan, result);
+        } catch (RuntimeException uncertain) {
+            throw new Failure("OUTCOME_UNKNOWN");
+        }
+    }
+
+    private void verifySpatial(SceneEditorContext context, SceneSpatial.Proof proof, boolean restored) {
+        var plan = proof.before();
+        try {
+            var current = inspectSpatial(context, plan.dependencies().get(plan.target()).entity(), SceneSpatial.action(plan));
+            if (restored ? current.plan().equals(plan) : current.equals(proof.after())) {
+                return;
+            }
+        } catch (RuntimeException unavailable) {
+            // An invalidated dependency can no longer prove the head.
+        }
+        throw new Failure(restored ? "OUTCOME_UNKNOWN" : "UNDO_CONFLICT");
+    }
+
+    public Map<String, Object> configureSpatialActor(String scene, String ref, long revision, String action,
+                                                     boolean previewOnly, String confirmation, List<?> expected) {
+        var context = active(scene);
+        var previous = spatialPreview;
+        spatialPreview = null;
+        checkInteraction(context, revision);
+        require(!panning.getAsBoolean(), "BUSY");
+        if (previewOnly) {
+            require(confirmation == null && expected == null, "INVALID_CONFIRMATION");
+        } else {
+            confirmSpatial(previous, confirmation, revision, expected);
+        }
+        int id = inspection(context).resolveEntity(ref);
+        var state = inspectSpatial(context, id, action);
+        if (!previewOnly) {
+            require(state.equals(previous.state()), "IMPACT_MISMATCH");
+        }
+        var preview = previewOnly ? previewSpatial(state, revision, System.nanoTime() + IMPORT_TTL) : previous;
+        var response = SceneSpatial.response(scene, preview, previewOnly);
+        if (previewOnly) {
+            spatialPreview = preview.ref() == null ? null : preview;
+        } else {
+            var proof = applySpatial(context, state, revision);
+            remember(context.historyManager(), ref, null, proof);
+            response.put("undoToken", last.token);
+        }
+        return Map.copyOf(response);
     }
 
     public Map<String, Object> deleteLayer(String scene, String ref, long revision,
@@ -1006,10 +1114,15 @@ public final class StudioAutomation {
     }
 
     private void remember(HistoryManager history, String ref, EditProof edit) {
+        remember(history, ref, edit, null);
+    }
+
+    private void remember(HistoryManager history, String ref, EditProof edit, SceneSpatial.Proof spatial) {
         preview = null;
         layerPreview = null;
+        spatialPreview = null;
         last = new Undo(reference(), history.getMutationRevision(), history.getCursor(),
-                new WeakReference<>(history.undoHead()), ref, edit);
+                new WeakReference<>(history.undoHead()), ref, edit, spatial);
     }
 
     public UndoResult undo(String scene, long revision, String token) {
@@ -1019,6 +1132,14 @@ public final class StudioAutomation {
         require(proof != null && proof.token.equals(token) && proof.revision == history.getMutationRevision()
                 && proof.cursor == history.getCursor() && history.undoHead() != null
                 && proof.head.get() == history.undoHead(), "UNDO_CONFLICT");
+        if (proof.spatial != null) {
+            checkInteraction(context, revision);
+            require(!panning.getAsBoolean(), "BUSY");
+            verifySpatial(context, proof.spatial, false);
+            undoHead(history, proof);
+            verifySpatial(context, proof.spatial, true);
+            return new Undone(proof.ref, true, null, history.getMutationRevision());
+        }
         if (proof.edit instanceof SceneLayerDeletion.Proof deleted) {
             checkInteraction(context, revision);
             var deletion = new SceneLayerDeletion(context, layerRefs, entityRefs);

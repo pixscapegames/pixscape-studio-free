@@ -33,6 +33,17 @@ final class SpatialRepresentationInitialization {
     }
 
     /** One cold hierarchy-index construction, then O(affected subtree), with no frame polling. */
+    void prepareActivation(int root) {
+        var entities = activationBranch(world, root);
+        for (int i = 0; i < entities.size; i++) {
+            prepareEntity(entities.get(i));
+        }
+    }
+
+    static IntArray activationBranch(World world, int root) {
+        return subtrees(world, IntArray.with(root), root);
+    }
+
     void prepareSubtree(int root) {
         prepareSubtrees(IntArray.with(root));
     }
@@ -49,6 +60,10 @@ final class SpatialRepresentationInitialization {
     }
 
     private static IntArray subtrees(World world, IntArray roots) {
+        return subtrees(world, roots, -1);
+    }
+
+    private static IntArray subtrees(World world, IntArray roots, int activation) {
         var identities = IdentityRegistry.boundTo(world);
         var children = identities == null ? null
                 : CurrentGameObjectRelations.collectCurrentChildrenByParentStableId(world, identities);
@@ -59,6 +74,10 @@ final class SpatialRepresentationInitialization {
         while (pending.size > 0) {
             int entity = pending.pop();
             if (!visited.add(entity)) continue;
+            if (activation >= 0 && entity != activation
+                    && world.getMapper(games.pixscape.runtime.component.spatial.SpatialFootprintComponent.class).has(entity)) {
+                continue;
+            }
             result.add(entity);
             var identity = world.getMapper(PixscapeIdentityComponent.class).getSafe(entity, null);
             var descendants = children == null || identity == null ? null : children.get(identity.stableId);

@@ -337,6 +337,290 @@ public class StudioAutomationTest {
                 values, (String) source.get("binding"));
     }
 
+    private Map<String, Object> previewActor(String ref, String action) {
+        return studio.configureSpatialActor(edit.sceneRef(), ref, context.historyManager().getMutationRevision(),
+                action, true, null, null);
+    }
+
+    private Map<String, Object> confirmActor(Map<String, Object> preview) {
+        return studio.configureSpatialActor(edit.sceneRef(), (String) preview.get("entityRef"),
+                (long) preview.get("revision"), (String) preview.get("action"), false,
+                (String) preview.get("previewRef"), (List<?>) preview.get("affectedRefs"));
+    }
+
+    private void attachActor(int parent, int child) {
+        var world = context.world();
+        world.getMapper(GameObjectComponent.class).create(parent);
+        world.getMapper(SpatialFootprintComponent.class).remove(child);
+        world.getMapper(GameObjectMemberComponent.class).create(child).parentStableId =
+                context.identityRegistry().getStableId(parent);
+    }
+
+    @Test
+    public void inheritedCircleAndPivotUseDifferentOriginsAndRestoreEditedOverride() {
+        var world = context.world();
+        int mage = spatialActor("Mage");
+        int staff = spatialActor("Staff");
+        attachActor(mage, staff);
+        var poses = world.getMapper(TransformComponent.class);
+        poses.get(mage).x = poses.get(mage).y = 100;
+        poses.get(staff).x = 30;
+        poses.get(staff).y = 10;
+        var shapes = world.getMapper(SpatialFootprintComponent.class);
+        var source = shapes.get(mage);
+        source.localOffsetXPx = 10;
+        source.localOffsetYPx = -5;
+        source.altitude = 7;
+        var rect = world.getMapper(SpatialRepresentationComponent.class).get(staff).rectangles.staticRectangle;
+        rect.pivotX = 8;
+        rect.pivotY = -6;
+        var child = reference("Staff");
+        var owner = reference("Mage");
+        var history = context.historyManager();
+        var binding = history.historyIds().historyIdOfEntity(staff);
+        assertEquals("USE_MAKE_OWN", assertThrows(Failure.class, () -> previewActor(child, "enable")).getMessage());
+        assertThrows(Failure.class, () -> previewActor(owner, "inherit"));
+        assertThrows(Failure.class, () -> previewActor(owner, "make_own"));
+        for (int i = 0; i < 100; i++) {
+            previewActor(child, "make_own");
+        }
+        var preview = previewActor(child, "make_own");
+        assertEquals(binding, history.historyIds().historyIdOfEntity(staff));
+        assertEquals(0, history.getMutationRevision());
+        assertFalse(shapes.has(staff));
+        assertEquals(List.of(child), preview.get("affectedRefs"));
+        assertEquals(List.of(owner), preview.get("dependencyRefs"));
+        var effect = first(preview, "effects");
+        assertEquals(Map.of("x", 8f, "y", -6f, "projectedX", 108f, "projectedY", 94f), effect.get("pivotBefore"));
+        assertEquals(Map.of("x", 8f, "y", -6f, "projectedX", 138f, "projectedY", 104f), effect.get("pivotAfter"));
+        var after = (Map<?, ?>) preview.get("after");
+        assertEquals(110f, after.get("worldX"));
+        assertEquals(95f, after.get("worldY"));
+        assertEquals(-20f, after.get("offsetX"));
+        assertEquals(-15f, after.get("offsetY"));
+        confirmActor(preview);
+        world.process();
+        assertEquals(7, shapes.get(staff).altitude, 0);
+        assertEquals(40, shapes.get(staff).radiusPx, 0);
+        assertEquals(false, previewActor(child, "make_own").get("wouldChange"));
+        spatialEdit(child, spatial(child), Map.of(SpatialActorProperties.RADIUS, 32));
+        world.process();
+        var inherit = previewActor(child, "inherit");
+        assertEquals(true, first(inherit, "effects").get("discardOverride"));
+        assertEquals(32f, ((Map<?, ?>) inherit.get("before")).get("radius"));
+        var applied = confirmActor(inherit);
+        world.process();
+        assertFalse(shapes.has(staff));
+        assertEquals(40, source.radiusPx, 0);
+        studio.undo(edit.sceneRef(), 3, (String) applied.get("undoToken"));
+        world.process();
+        assertEquals(32, shapes.get(staff).radiusPx, 0);
+        history.undo();
+        world.process();
+        history.undo();
+        world.process();
+        assertFalse(shapes.has(staff));
+        assertFalse(previewActor(child, "inherit").containsKey("previewRef"));
+        for (int i = 0; i < 100; i++) {
+            history.redo();
+            world.process();
+            assertEquals(-20, shapes.get(staff).localOffsetXPx, 0);
+            history.undo();
+            world.process();
+            assertFalse(shapes.has(staff));
+            assertEquals(8, rect.pivotX, 0);
+        }
+    }
+
+    @Test
+    public void activationDefaultsAreNativeAndConfirmationIsBoundToTheWholeImpact() {
+        var world = context.world();
+        int id = spatialActor("Tree");
+        var shapes = world.getMapper(SpatialFootprintComponent.class);
+        shapes.remove(id);
+        var transform = world.getMapper(TransformComponent.class).get(id);
+        transform.originX = 80;
+        transform.originY = 48;
+        var ref = reference("Tree");
+        var plan = previewActor(ref, "enable");
+        var after = (Map<?, ?>) plan.get("after");
+        assertEquals(40f, after.get("radius"));
+        assertEquals(-8f, after.get("offsetY"));
+        assertEquals(0f, after.get("offsetX"));
+        var size = world.getMapper(DimensionsComponent.class).get(id);
+        size.width = 164;
+        assertEquals("IMPACT_MISMATCH", assertThrows(Failure.class, () -> confirmActor(plan)).getMessage());
+        size.width = 160;
+        assertEquals("PREVIEW_REQUIRED", assertThrows(Failure.class, () -> confirmActor(plan)).getMessage());
+        for (var refs : List.of(List.of(), List.of(ref, ref), List.of(ref, "another"))) {
+            var next = previewActor(ref, "enable");
+            assertEquals("IMPACT_MISMATCH", assertThrows(Failure.class, () -> studio.configureSpatialActor(
+                    edit.sceneRef(), ref, 0, "enable", false, (String) next.get("previewRef"), refs)).getMessage());
+        }
+        var latest = previewActor(ref, "enable");
+        var result = confirmActor(latest);
+        assertEquals(40, shapes.get(id).radiusPx, 0);
+        world.process();
+        assertFalse(previewActor(ref, "enable").containsKey("undoToken"));
+        assertEquals("STALE_REVISION", assertThrows(Failure.class, () -> confirmActor(latest)).getMessage());
+        var token = (String) result.get("undoToken");
+        shapes.get(id).radiusPx = 42;
+        assertEquals("UNDO_CONFLICT", assertThrows(Failure.class, () -> studio.undo(edit.sceneRef(), 1, token)).getMessage());
+        assertEquals(42, shapes.get(id).radiusPx, 0);
+        shapes.get(id).radiusPx = 40;
+        studio.undo(edit.sceneRef(), 1, token);
+        world.process();
+        assertFalse(shapes.has(id));
+        world.getMapper(TextureRegionComponent.class).remove(id);
+        world.getMapper(DimensionsComponent.class).remove(id);
+        world.process();
+        var fallback = previewActor(ref, "enable");
+        assertEquals("component_default", fallback.get("source"));
+        assertEquals(new SpatialFootprintComponent().radiusPx, ((Map<?, ?>) fallback.get("after")).get("radius"));
+    }
+
+    @Test
+    public void transformedBranchKeepsWorldCircleAndRejectsAnUnpublishedReparent() {
+        var world = context.world();
+        int mage = spatialActor("Mage");
+        int staff = spatialActor("Staff");
+        int orb = spatialActor("Orb");
+        int separate = spatialActor("Independent");
+        attachActor(mage, staff);
+        attachActor(staff, orb);
+        world.getMapper(GameObjectMemberComponent.class).create(separate).parentStableId =
+                context.identityRegistry().getStableId(staff);
+        var poses = world.getMapper(TransformComponent.class);
+        poses.get(mage).x = 100;
+        poses.get(mage).y = 100;
+        poses.get(mage).scaleX = 2;
+        poses.get(orb).scaleX = -1;
+        poses.get(mage).scaleY = 2;
+        poses.get(staff).x = 30;
+        poses.get(staff).y = 10;
+        poses.get(staff).rotationRad = .73f;
+        var shapes = world.getMapper(SpatialFootprintComponent.class);
+        shapes.get(mage).altitude = 2;
+        shapes.get(mage).localOffsetXPx = 10;
+        var ref = reference("Staff");
+        var plan = previewActor(ref, "make_own");
+        assertEquals(2, ((List<?>) plan.get("affectedRefs")).size());
+        var after = (Map<?, ?>) plan.get("after");
+        assertEquals(110, (float) after.get("worldX"), .0001f);
+        assertEquals(100, (float) after.get("worldY"), .0001f);
+        shapes.get(mage).radiusPx++;
+        assertEquals("IMPACT_MISMATCH", assertThrows(Failure.class, () -> confirmActor(plan)).getMessage());
+        var latest = previewActor(ref, "make_own");
+        confirmActor(latest);
+        world.process();
+        assertEquals(41, shapes.get(staff).radiusPx, 0);
+        assertEquals(2, shapes.get(staff).altitude, 0);
+        assertEquals(40, shapes.get(separate).radiusPx, 0);
+        assertEquals(staff, SpatialActorProperties.owner(world, orb));
+        assertEquals(separate, SpatialActorProperties.owner(world, separate));
+        var pending = previewActor(ref, "inherit");
+        world.getMapper(GameObjectMemberComponent.class).get(orb).parentStableId = context.identityRegistry().getStableId(mage);
+        assertEquals("BUSY", assertThrows(Failure.class, () -> confirmActor(pending)).getMessage());
+        assertTrue(shapes.has(staff));
+    }
+
+    @Test
+    public void hiddenGroundHomonymsAreSeparateAndIndependentVisualsRemainUntouched() {
+        var world = context.world();
+        int root = spatialActor("Root");
+        var shapes = world.getMapper(SpatialFootprintComponent.class);
+        shapes.remove(root);
+        int hidden = spatialActor("Leaf");
+        int other = spatialActor("Leaf");
+        attachActor(root, hidden);
+        attachActor(root, other);
+        world.getMapper(VisibilityComponent.class).get(hidden).visible = false;
+        int independent = spatialActor("Other");
+        world.getMapper(GameObjectMemberComponent.class).create(independent).parentStableId =
+                context.identityRegistry().getStableId(root);
+        var visuals = world.getMapper(SpatialRepresentationComponent.class);
+        visuals.remove(hidden);
+        var untouched = visuals.get(independent).rectangles;
+        var surfaces = world.getMapper(SurfaceLightingComponent.class);
+        for (int id : new int[]{hidden, other}) {
+            world.getMapper(RenderMaterialComponent.class).create(id);
+            surfaces.create(id).surface = SurfaceLightingComponent.Surface.GROUND;
+        }
+        var ref = reference("Root");
+        var first = previewActor(ref, "enable");
+        assertEquals(3, ((List<?>) first.get("affectedRefs")).size());
+        assertEquals(2, ((List<?>) first.get("effects")).stream()
+                .filter(row -> Boolean.TRUE.equals(((Map<?, ?>) row).get("groundToSprite"))).count());
+        surfaces.get(other).surface = SurfaceLightingComponent.Surface.SPRITE;
+        assertEquals("IMPACT_MISMATCH", assertThrows(Failure.class, () -> confirmActor(first)).getMessage());
+        surfaces.get(other).surface = SurfaceLightingComponent.Surface.GROUND;
+        var result = confirmActor(previewActor(ref, "enable"));
+        world.process();
+        assertTrue(visuals.has(hidden));
+        assertSame(untouched, visuals.get(independent).rectangles);
+        assertEquals(SurfaceLightingComponent.Surface.SPRITE, surfaces.get(other).surface);
+        assertFalse(world.getMapper(games.pixscape.runtime.component.physics.PhysicsBodyComponent.class).has(root));
+        studio.undo(edit.sceneRef(), 1, (String) result.get("undoToken"));
+        world.process();
+        assertFalse(visuals.has(hidden));
+        assertSame(untouched, visuals.get(independent).rectangles);
+        assertEquals(SurfaceLightingComponent.Surface.GROUND, surfaces.get(other).surface);
+        assertEquals(SurfaceLightingComponent.Surface.GROUND, surfaces.get(hidden).surface);
+    }
+
+    @Test
+    public void spatialApprovalsCannotCrossSessionAttachmentOrInteractionBoundaries() {
+        var world = context.world();
+        int id = spatialActor("Tree");
+        world.getMapper(SpatialFootprintComponent.class).remove(id);
+        var ref = reference("Tree");
+        var first = previewActor(ref, "enable");
+        var next = previewActor(ref, "enable");
+        assertEquals("PREVIEW_REQUIRED", assertThrows(Failure.class, () -> confirmActor(first)).getMessage());
+        assertEquals("PREVIEW_REQUIRED", assertThrows(Failure.class, () -> confirmActor(next)).getMessage());
+        assertEquals("INVALID_CONFIRMATION", assertThrows(Failure.class, () -> studio.configureSpatialActor(
+                edit.sceneRef(), ref, 0, "enable", true, "not-consent", List.of(ref))).getMessage());
+        var other = client(canvas());
+        var scene = other.scene(page).sceneRef();
+        var key = (String) first(other.entities(new Read(scene, null), new Filter(null, null, "Tree"), page),
+                "entities").get("entityRef");
+        var preview = previewActor(ref, "enable");
+        assertEquals("PREVIEW_REQUIRED", assertThrows(Failure.class, () -> other.configureSpatialActor(
+                scene, key, 0, "enable", false, (String) preview.get("previewRef"), List.of(key))).getMessage());
+        for (int i = 0; i < 3; i++) {
+            var pending = other.configureSpatialActor(scene, key, 0, "enable", true, null, null);
+            panning = i == 0;
+            normal = i != 1;
+            idle = i != 2;
+            assertEquals("BUSY", assertThrows(Failure.class, () -> other.configureSpatialActor(
+                    scene, key, 0, "enable", false, (String) pending.get("previewRef"), List.of(key))).getMessage());
+            panning = false;
+            normal = idle = true;
+        }
+        int layer = context.layerService().getFirstLayerEntity();
+        context.layerService().setLayerLocked(layer, true);
+        assertEquals("LAYER_LOCKED", assertThrows(Failure.class, () -> confirmActor(preview)).getMessage());
+        context.layerService().setLayerLocked(layer, false);
+        var stale = previewActor(ref, "enable");
+        context.detached();
+        context.attached();
+        assertEquals("INVALID_REFERENCE", assertThrows(Failure.class, () -> confirmActor(stale)).getMessage());
+        assertFalse(world.getMapper(SpatialFootprintComponent.class).has(id));
+        assertEquals(0, context.historyManager().getMutationRevision());
+    }
+
+    @Test
+    public void excessiveSpatialImpactNeverIssuesAPartialApproval() {
+        int root = spatialActor("Root");
+        context.world().getMapper(SpatialFootprintComponent.class).remove(root);
+        for (int i = 0; i < 100; i++) {
+            attachActor(root, spatialActor("Child " + i));
+        }
+        var ref = reference("Root");
+        assertEquals("IMPACT_LIMIT", assertThrows(Failure.class, () -> previewActor(ref, "enable")).getMessage());
+        assertFalse(context.historyManager().canUndo());
+    }
+
     private int spatialActor(String name) {
         int id = item(name, EntityKind.SPRITE, 0);
         var world = context.world();

@@ -12,6 +12,7 @@ import games.pixscape.runtime.component.spatial.SpatialFootprintComponent;
 import games.pixscape.studio.history.HistoryManager;
 import games.pixscape.studio.history.commands.Command;
 import games.pixscape.studio.history.commands.SpatialLightingTransaction;
+import games.pixscape.studio.history.commands.SpatialActorTransition;
 import games.pixscape.studio.ui.modal.LightingConversionDialog;
 import games.pixscape.studio.service.SpatialActorShapeSupport;
 import games.pixscape.studio.ui.config.CommonLayout;
@@ -63,8 +64,16 @@ public final class SpatialActorPanel extends CollapsibleWidget {
                 if (refreshingInheritance) {
                     return;
                 }
-                executeCommand(new games.pixscape.studio.history.commands.SetFootprintInheritanceCommand(
-                        ctx.world, ctx.history.historyIds(), entityId, inheritedToggle.isChecked(), ctx.layerService.documentType()));
+                try {
+                    var action = inheritedToggle.isChecked() ? SpatialActorTransition.Action.INHERIT
+                            : SpatialActorTransition.Action.MAKE_OWN;
+                    var plan = SpatialActorTransition.inspect(ctx.world, ctx.layerService, entityId, action);
+                    if (plan.changed()) {
+                        executeCommand(plan.command(ctx.world, ctx.layerService, ctx.history));
+                    }
+                } catch (IllegalArgumentException | IllegalStateException failure) {
+                    showValidation(failure.getMessage());
+                }
                 refreshFromModel(entityId);
                 event.stop();
             }
@@ -241,13 +250,15 @@ public final class SpatialActorPanel extends CollapsibleWidget {
         int stable = ctx.identityRegistry.getStableId(entityId);
         var selection = ctx.selectionService.getSelectionSnapshot();
         try {
-            var change = SpatialLightingTransaction.enable(ctx.world, ctx.history, entityId,
-                    createDefaultFootprint(entityId), ctx.layerService.documentType());
+            var plan = SpatialActorTransition.inspect(ctx.world, ctx.layerService, entityId,
+                    SpatialActorTransition.Action.ENABLE);
+            var change = (SpatialLightingTransaction) plan.command(ctx.world, ctx.layerService, ctx.history);
             LightingConversionDialog.execute(stage, change, "enable Spatial", ctx.history,
                     () -> getStage() == stage && (document == null || document.isActive()
                             && document.attachCount() == attachment && document.world() == ctx.world)
                             && ctx.identityRegistry.findByStableId(stable) == entityId
-                            && selection.equals(ctx.selectionService.getSelectionSnapshot()));
+                            && selection.equals(ctx.selectionService.getSelectionSnapshot())
+                            && plan.current(ctx.world, ctx.layerService));
             refreshFromModel(entityId);
         } catch (IllegalArgumentException | IllegalStateException failure) {
             if (stage == null) {
@@ -258,62 +269,8 @@ public final class SpatialActorPanel extends CollapsibleWidget {
         }
     }
 
-    private SpatialFootprintComponent createDefaultFootprint(int eid) {
-        DimensionsComponent dimensions = ctx.mDimensions.getSafe(eid, null);
-        TransformComponent transform = ctx.mTransform.getSafe(eid, null);
-        if (transform == null) {
-            return null;
-        }
-        SpatialFootprintComponent suggested = createDefaultFootprint(dimensions, transform);
-        return suggested != null ? suggested : new SpatialFootprintComponent();
-    }
-
-    static SpatialFootprintComponent createDefaultFootprint(
-            DimensionsComponent dimensions,
-            TransformComponent transform) {
-        if (dimensions == null || transform == null
-                || !finite(dimensions.width) || !finite(dimensions.height)
-                || !finite(transform.originX) || !finite(transform.originY)
-                || !finite(transform.scaleX) || !finite(transform.scaleY)) {
-            return null;
-        }
-
-        float x0 = -transform.originX * transform.scaleX;
-        float x1 = (dimensions.width - transform.originX) * transform.scaleX;
-        float y0 = -transform.originY * transform.scaleY;
-        float y1 = (dimensions.height - transform.originY) * transform.scaleY;
-        if (!finite(x0) || !finite(x1) || !finite(y0) || !finite(y1)) {
-            return null;
-        }
-
-        float minX = Math.min(x0, x1);
-        float maxX = Math.max(x0, x1);
-        float minY = Math.min(y0, y1);
-        float visualWidthPx = maxX - minX;
-        float diameterPx = visualWidthPx * 0.5f;
-        float radiusPx = diameterPx * 0.5f;
-        if (!finitePositive(visualWidthPx) || !finitePositive(radiusPx)) {
-            return null;
-        }
-        float centerXPx = (minX + maxX) * 0.5f;
-        float centerYPx = minY + radiusPx;
-        if (!finite(centerXPx) || !finite(centerYPx)) {
-            return null;
-        }
-
-        SpatialFootprintComponent shape = new SpatialFootprintComponent();
-        shape.radiusPx = radiusPx;
-        shape.localOffsetXPx = centerXPx;
-        shape.localOffsetYPx = centerYPx;
-        return shape;
-    }
-
-    private static boolean finitePositive(float value) {
-        return finite(value) && value > 0f;
-    }
-
-    private static boolean finite(float value) {
-        return !Float.isNaN(value) && !Float.isInfinite(value);
+    static SpatialFootprintComponent createDefaultFootprint(DimensionsComponent dimensions, TransformComponent transform) {
+        return SpatialActorTransition.createDefaultFootprint(dimensions, transform);
     }
 
     private void executeCommand(Command command) {

@@ -55,7 +55,7 @@ public final class ToggleSpatialActorCommand implements Command, HistoryManager.
         }
         representations = new SpatialRepresentationInitialization(world, ids);
         if (enable && !noop && initializeVisuals) {
-            representations.prepareSubtree(entity);
+            representations.prepareActivation(entity);
         }
     }
 

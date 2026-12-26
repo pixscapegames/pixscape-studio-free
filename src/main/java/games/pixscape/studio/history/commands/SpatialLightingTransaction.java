@@ -28,10 +28,17 @@ import java.util.function.Supplier;
 /** A single accepted structural edit. No entity or history ID is allocated during inspection. */
 public final class SpatialLightingTransaction implements Command, OutcomeAwareCommand {
     private record Light(SurfaceLightingComponent.Surface mode, boolean receive, boolean cast,
-                         float altitude, float threshold, float u, float v, float dx, float dy, boolean custom) {
+                         float altitude, float threshold, float u, float v, float dx, float dy, String custom) {
         static Light read(SurfaceLightingComponent s) {
             return s == null ? null : new Light(s.surface, s.receiveLight, s.shadowCaster, s.altitude,
-                    s.alphaThreshold, s.anchorU, s.anchorV, s.directionX, s.directionY, s.description != null);
+                    s.alphaThreshold, s.anchorU, s.anchorV, s.directionX, s.directionY,
+                    s.description == null ? null : description(s.description));
+        }
+
+        private static String description(games.pixscape.runtime.render.lighting.LocalSurfaceDescription data) {
+            return data.receiveLight + "/" + data.shadowCaster + "/" + data.twoSided
+                    + java.util.Arrays.toString(data.xyz) + java.util.Arrays.toString(data.uv)
+                    + java.util.Arrays.toString(data.normals) + java.util.Arrays.toString(data.triangles);
         }
     }
 
@@ -53,6 +60,14 @@ public final class SpatialLightingTransaction implements Command, OutcomeAwareCo
 
     record Representation(boolean initialized, int referenceAsset, String referenceClip,
                           Map<String, Rectangle> rectangles) {
+        long storageCost() {
+            long cost = length(referenceClip);
+            for (String key : rectangles.keySet()) {
+                cost += 64L + key.length();
+            }
+            return cost;
+        }
+
         static Representation read(SpatialRepresentationComponent value) {
             if (value == null) return null;
             return snapshot(value.rectangles);
@@ -66,12 +81,30 @@ public final class SpatialLightingTransaction implements Command, OutcomeAwareCo
             for (var asset : data.clips) {
                 for (var clip : asset.value) result.put(asset.key + "/" + clip.key, Rectangle.read(clip.value));
             }
-            return new Representation(true, data.referenceAssetId, data.referenceClip, result);
+            return new Representation(true, data.referenceAssetId, data.referenceClip, Map.copyOf(result));
         }
     }
 
     record Node(int parent, int layer, int z, ItemMovePreparation.Pose pose, Foot foot, Light light,
                 boolean group, int asset, String clip, String animations, Representation represented) {
+        long storageCost() {
+            return length(clip) + length(animations) + (light == null ? 0 : length(light.custom))
+                    + (represented == null ? 0 : represented.storageCost());
+        }
+
+        Node withSpatial(EditSpatialFootprintCommand.Snapshot local, boolean target, boolean convert,
+                         Representation initialized) {
+            var next = !target ? foot : local == null ? null
+                    : new Foot(local.offsetX(), local.offsetY(), local.radius(), local.altitude());
+            var surface = convert ? new Light(SurfaceLightingComponent.Surface.SPRITE, light.receive, light.cast,
+                    light.altitude, light.threshold, light.u, light.v, light.dx, light.dy, light.custom) : light;
+            return new Node(parent, layer, z, pose, next, surface, group, asset, clip, animations,
+                    initialized == null ? represented : initialized);
+        }
+    }
+
+    private static long length(String value) {
+        return value == null ? 0 : value.length();
     }
 
     private final World world;
@@ -191,6 +224,25 @@ public final class SpatialLightingTransaction implements Command, OutcomeAwareCo
                 Representation.read(representation));
     }
 
+    static boolean conversionRequired(World world, int entity, int current, int future) {
+        var light = world.getMapper(SurfaceLightingComponent.class).getSafe(entity, null);
+        if (light == null) {
+            return false;
+        }
+        String error = light.incompatibility(current);
+        if (error != null) {
+            throw new IllegalArgumentException("Invalid lighting. " + error);
+        }
+        if (light.incompatibility(future) == null) {
+            return false;
+        }
+        if (light.surface != SurfaceLightingComponent.Surface.GROUND
+                || !EditLightingSurfaceCommand.supportsSelection(world, entity)) {
+            throw new IllegalArgumentException("Cannot convert lighting on this visual.");
+        }
+        return true;
+    }
+
     /** Source roots are normalized by Items. All roots share one final parent, outside their subtrees. */
     private Map<Integer, Node> inspect(boolean prepare) {
         Map<Integer, Node> nodes = new HashMap<>();
@@ -216,22 +268,11 @@ public final class SpatialLightingTransaction implements Command, OutcomeAwareCo
             current = GameObjectCompositionState.resolveSpatialOwner(entity, node.foot != null, current);
             future = GameObjectCompositionState.resolveSpatialOwner(entity, node.foot != null
                     || activating && stable == roots.getFirst(), future);
-            var light = world.getMapper(SurfaceLightingComponent.class).getSafe(entity, null);
-            if (light != null) {
-                String error = light.incompatibility(current);
-                if (error != null) {
-                    throw new IllegalArgumentException("Invalid lighting on #" + stable + ". " + error);
-                }
-                if (prepare && light.incompatibility(future) != null) {
-                    if (light.surface != SurfaceLightingComponent.Surface.GROUND
-                            || !EditLightingSurfaceCommand.supportsSelection(world, entity)) {
-                        throw new IllegalArgumentException("Cannot convert lighting on #" + stable + ".");
-                    }
-                    String name = world.getMapper(PixscapeIdentityComponent.class).get(entity).name;
-                    conversions.put(stable, (name == null || name.isBlank() ? "Visual" : name) + " (#" + stable + ")");
-                }
+            if (conversionRequired(world, entity, current, prepare ? future : current)) {
+                String name = world.getMapper(PixscapeIdentityComponent.class).get(entity).name;
+                conversions.put(stable, (name == null || name.isBlank() ? "Visual" : name) + " (#" + stable + ")");
             }
-            if (prepare && future >= 0) {
+            if (prepare && future >= 0 && (!activating || future == ids.findByStableId(roots.getFirst()))) {
                 var candidate = SpatialRepresentationAuthoring.prepare(world, entity);
                 if (node.animations != null) animatedCandidates.put(stable, Representation.snapshot(candidate));
             }

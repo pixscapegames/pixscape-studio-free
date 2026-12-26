@@ -101,7 +101,10 @@ public record SpatialActorProperties(int ownerStable, int asset, String clip, fl
 
     /** Borrowed effective data. A reference clip is never edited on behalf of another clip. */
     public static ActorSpatialRectangleData visual(World world, int id) {
-        var table = table(world, id);
+        return visual(world, id, table(world, id));
+    }
+
+    public static ActorSpatialRectangleData visual(World world, int id, ActorSpatialRectangles table) {
         var size = world.getMapper(DimensionsComponent.class).getSafe(id, null);
         if (table == null || size == null || !(size.width > 0 && size.height > 0)
                 || !Float.isFinite(size.width) || !Float.isFinite(size.height)

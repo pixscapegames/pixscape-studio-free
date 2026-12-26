@@ -80,6 +80,7 @@ final class StudioTools {
         registerViewport(server);
         registerLayers(server);
         registerLayerDeletion(server);
+        registerSpatialActor(server);
         registerStructure(server);
         registerBatch(server);
         register(server, Tool.builder("get_scene", object(pagination, "offset", "limit"))
@@ -137,6 +138,40 @@ final class StudioTools {
 
     private static Map<String, Object> patch(Map<String, ?> fields) {
         return merge(object(fields, fields.keySet().toArray(String[]::new)), Map.of("minProperties", 1));
+    }
+
+    private void registerSpatialActor(McpServer.StreamableSyncSpecification server) {
+        var action = Map.of("type", "string", "enum", List.of("enable", "make_own", "inherit"));
+        var input = object(Map.of("sceneRef", REF, "entityRef", REF, "action", action,
+                "expectedRevision", INTEGER, "previewOnly", merge(BOOL, Map.of("default", true)),
+                "previewRef", REF, "expectedAffectedRefs", merge(array(REF), Map.of("uniqueItems", true))),
+                "previewOnly", "previewRef", "expectedAffectedRefs");
+        var circle = object(Map.of("mode", STRING, "ownerRef", REF, "offsetX", NUMBER, "offsetY", NUMBER,
+                "radius", NUMBER, "altitude", NUMBER, "worldX", NUMBER, "worldY", NUMBER),
+                "ownerRef", "offsetX", "offsetY", "radius", "altitude", "worldX", "worldY");
+        var pivot = object(Map.of("x", NUMBER, "y", NUMBER, "projectedX", NUMBER, "projectedY", NUMBER));
+        var effect = object(Map.of("entityRef", REF, "ownerBefore", REF, "ownerAfter", REF, "groundToSprite", BOOL,
+                "initializeVisual", BOOL, "discardOverride", BOOL, "pivotBefore", pivot, "pivotAfter", pivot),
+                "ownerBefore", "pivotBefore", "pivotAfter");
+        var result = merge(Map.of("sceneRef", REF, "entityRef", REF, "layerRef", REF, "revision", INTEGER,
+                "previewOnly", BOOL, "changed", BOOL, "wouldChange", BOOL, "action", action, "source", STRING),
+                Map.of("before", circle, "after", circle, "effects", array(effect), "affectedRefs", array(REF),
+                        "dependencyRefs", array(REF), "previewRef", REF, "undoToken", REF));
+        register(server, Tool.builder("configure_spatial_actor", input)
+                .annotations(ToolAnnotations.builder().readOnlyHint(false).destructiveHint(true)
+                        .idempotentHint(false).openWorldHint(false).build())
+                .description("Preview a footprint transition on an unlocked Spatial layer. Enable an unowned actor, "
+                        + "use make_own for inherited circles or inherit to discard the local override. "
+                        + "Present Ground to Sprite conversions, discarded values and projected pivot moves to the "
+                        + "user for approval unless already clearly authorized. A preview is not consent. "
+                        + "If wouldChange, repeat with previewOnly=false, the latest single-use previewRef (2 minutes) "
+                        + "and all affectedRefs as expectedAffectedRefs. Exclude dependencyRefs. Maximum 100 objects. "
+                        + "Inspect again after a mismatch. Never retry an uncertain edit. Success returns one undoToken.")
+                .outputSchema(object(result, "previewRef", "undoToken")).build(),
+                (studio, args) -> studio.configureSpatialActor((String) args.get("sceneRef"),
+                        (String) args.get("entityRef"), revision(args), (String) args.get("action"),
+                        !Boolean.FALSE.equals(args.get("previewOnly")), (String) args.get("previewRef"),
+                        (List<?>) args.get("expectedAffectedRefs")));
     }
 
     private void registerLayerDeletion(McpServer.StreamableSyncSpecification server) {

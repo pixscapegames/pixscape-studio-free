@@ -120,6 +120,7 @@ public class SpatialLightingTransactionTest {
         assertEquals(0, SpatialActorAdmission.authoredOwner(world, child));
         assertEquals(other, SpatialActorAdmission.authoredOwner(world, other));
         assertNotNull(representations.get(child).rectangles.get(12, "walk"));
+        assertFalse(representations.has(other));
         assertFalse(world.getMapper(SurfaceLightingComponent.class).has(middle));
         history.undo();
         assertFalse(history.isDirty());

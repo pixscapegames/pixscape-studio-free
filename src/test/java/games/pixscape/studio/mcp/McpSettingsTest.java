@@ -260,7 +260,7 @@ public class McpSettingsTest {
             try (var client = McpClient.sync(transport).build()) {
                 client.initialize();
                 assertEquals(10, client.listTools().tools().size());
-                for (String tool : List.of("frame_entities", "undo", "apply_batch", "delete_layer",
+                for (String tool : List.of("frame_entities", "configure_spatial_actor", "undo", "apply_batch", "delete_layer",
                         "select_entities", "preview_image_import", "set_viewport")) {
                     var request = new CallToolRequest(tool, Map.of(), null);
                     try {
