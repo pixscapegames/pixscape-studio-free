@@ -69,7 +69,7 @@ public final class PhysicsJointEditService {
     public Plan edit(Action action, int target, Map<String, ?> patch) {
         var j = target < 0 ? null : world.getMapper(PhysicsJointComponent.class).getSafe(target, null);
         check(j != null && (action == Action.UPDATE || action == Action.REMOVE), "INVALID_REFERENCE");
-        check((action == Action.UPDATE) == !patch.isEmpty() && patch.size() <= 9, "INVALID_PATCH");
+        check((action == Action.UPDATE) == !patch.isEmpty() && patch.size() <= PhysicsJointPropertyService.MAX_PATCH_FIELDS, "INVALID_PATCH");
         var copy = new LinkedHashMap<String, Object>();
         patch.forEach((key, value) -> {
             if (value instanceof Map<?, ?> pair) {
@@ -85,7 +85,9 @@ public final class PhysicsJointEditService {
     }
 
     private Plan prepare(Action action, int target, int type, int a, int b, Point pivot, Map<String, ?> patch) {
-        check(type == TYPE_DISTANCE || type == TYPE_REVOLUTE, "UNSUPPORTED_JOINT");
+        check(type == TYPE_DISTANCE || type == TYPE_REVOLUTE
+                || type == PhysicsJointComponent.TYPE_PRISMATIC || type == PhysicsJointComponent.TYPE_WHEEL
+                || type == PhysicsJointComponent.TYPE_WELD, "UNSUPPORTED_JOINT");
         check(a != b, "INVALID_ACTOR");
         var left = bodies.prepareShapeOwner(a);
         var right = bodies.prepareShapeOwner(b);
@@ -233,8 +235,14 @@ public final class PhysicsJointEditService {
             state.base().apply(world.getMapper(PhysicsJointComponent.class).get(id));
             if (state.distance() != null) {
                 state.distance().apply(world.getMapper(PhysicsDistanceJointComponent.class).get(id));
-            } else {
+            } else if (state.revolute() != null) {
                 state.revolute().apply(world.getMapper(PhysicsRevoluteJointComponent.class).get(id));
+            } else if (state.prismatic() != null) {
+                state.prismatic().apply(world.getMapper(PhysicsPrismaticJointComponent.class).get(id));
+            } else if (state.wheel() != null) {
+                state.wheel().apply(world.getMapper(PhysicsWheelJointComponent.class).get(id));
+            } else {
+                state.weld().apply(world.getMapper(PhysicsWeldJointComponent.class).get(id));
             }
             world.getSystem(DirtyTrackerSystem.class).joint(id, JointDirtyBits.ALL);
             EventFlow.i().publish(new EventFlow.JointParametersChanged(id, EventFlow.tag(this)));

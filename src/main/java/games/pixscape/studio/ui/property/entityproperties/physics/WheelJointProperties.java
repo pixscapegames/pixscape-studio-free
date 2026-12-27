@@ -2,13 +2,13 @@ package games.pixscape.studio.ui.property.entityproperties.physics;
 
 import com.artemis.ComponentMapper;
 import com.artemis.World;
-import com.kotcrab.vis.ui.util.InputValidator;
+import java.util.Map;
 import com.kotcrab.vis.ui.widget.VisCheckBox;
 import com.kotcrab.vis.ui.widget.VisLabel;
 import com.kotcrab.vis.ui.widget.VisTable;
 import games.pixscape.runtime.component.physics.PhysicsWheelJointComponent;
 import games.pixscape.studio.history.HistoryManager;
-import games.pixscape.studio.history.commands.Command;
+import games.pixscape.studio.service.physics.PhysicsJointPropertyService;
 import games.pixscape.studio.history.commands.EditWheelJointCommand;
 import games.pixscape.studio.ui.widget.FloatField;
 import games.pixscape.studio.ui.widget.UiBinders;
@@ -33,20 +33,17 @@ public final class WheelJointProperties extends JointTypeProperties {
         this.mWheel = world.getMapper(PhysicsWheelJointComponent.class);
         this.history = history;
 
-        axisXField = new FloatField(world, this::readAxisX, this::isWheelJoint).setDisplayDecimals(3);
-        axisXField.setApplier((jid, v) -> setWheel(jid, w -> w.axisX = v));
+        axisXField = new JointFloatField(world, this::readAxisX, this::isWheelJoint).setDisplayDecimals(3);
+        axisXField.setApplier((jid, v) -> setWheel(jid, "axis", Map.of("x", v, "y", readAxisY(jid))));
 
-        axisYField = new FloatField(world, this::readAxisY, this::isWheelJoint).setDisplayDecimals(3);
-        axisYField.setApplier((jid, v) -> setWheel(jid, w -> w.axisY = v));
+        axisYField = new JointFloatField(world, this::readAxisY, this::isWheelJoint).setDisplayDecimals(3);
+        axisYField.setApplier((jid, v) -> setWheel(jid, "axis", Map.of("x", readAxisX(jid), "y", v)));
 
-        axisXField.setValidator(axisNonZeroValidator(axisXField::getText, axisYField::getText));
-        axisYField.setValidator(axisNonZeroValidator(axisYField::getText, axisXField::getText));
+        frequencyField = new JointFloatField(world, this::readFrequency, this::isWheelJoint).setDisplayDecimals(3);
+        frequencyField.setApplier((jid, v) -> setWheel(jid, "frequencyHz", v));
 
-        frequencyField = new FloatField(world, this::readFrequency, this::isWheelJoint).setDisplayDecimals(3);
-        frequencyField.setApplier((jid, v) -> setWheel(jid, w -> w.frequencyHz = v));
-
-        dampingField = new FloatField(world, this::readDampingRatio, this::isWheelJoint).setDisplayDecimals(3);
-        dampingField.setApplier((jid, v) -> setWheel(jid, w -> w.dampingRatio = v));
+        dampingField = new JointFloatField(world, this::readDampingRatio, this::isWheelJoint).setDisplayDecimals(3);
+        dampingField.setApplier((jid, v) -> setWheel(jid, "dampingRatio", v));
 
         motorEnabledBox = new VisCheckBox("Enable motor");
         motorEnabledBinder = new UiBinders.CheckBoxBinder(
@@ -57,14 +54,14 @@ public final class WheelJointProperties extends JointTypeProperties {
                     PhysicsWheelJointComponent w = mWheel.getSafe(eid, null);
                     return w != null && w.enableMotor;
                 },
-                (eid, v) -> setWheel(eid, w -> w.enableMotor = v)
+                (eid, v) -> setWheel(eid, "enableMotor", v)
         );
 
-        motorSpeedField = new FloatField(world, this::readMotorSpeed, this::isWheelJoint).setDisplayDecimals(3);
-        motorSpeedField.setApplier((jid, v) -> setWheel(jid, w -> w.motorSpeedRad = v));
+        motorSpeedField = new JointFloatField(world, this::readMotorSpeed, this::isWheelJoint).setDisplayDecimals(3);
+        motorSpeedField.setApplier((jid, v) -> setWheel(jid, "motorSpeedRad", PhysicsJointPropertyService.radians(v)));
 
-        maxTorqueField = new FloatField(world, this::readMaxTorque, this::isWheelJoint).setDisplayDecimals(3);
-        maxTorqueField.setApplier((jid, v) -> setWheel(jid, w -> w.maxMotorTorque = v));
+        maxTorqueField = new JointFloatField(world, this::readMaxTorque, this::isWheelJoint).setDisplayDecimals(3);
+        maxTorqueField.setApplier((jid, v) -> setWheel(jid, "maxMotorTorque", v));
 
         VisTable content = root.content();
         content.left().top();
@@ -78,7 +75,7 @@ public final class WheelJointProperties extends JointTypeProperties {
         content.add(new VisLabel("Damping ratio:")).left();
         content.add(dampingField).width(120).left().row();
         content.add(motorEnabledBox).left().colspan(2).row();
-        content.add(new VisLabel("Motor speed (rad/s):")).left();
+        content.add(new VisLabel("Speed (deg/s):")).left();
         content.add(motorSpeedField).width(120).left().row();
         content.add(new VisLabel("Max motor torque:")).left();
         content.add(maxTorqueField).width(120).left().row();
@@ -101,37 +98,22 @@ public final class WheelJointProperties extends JointTypeProperties {
         return jointEid >= 0 && mWheel.has(jointEid);
     }
 
-    private interface WheelMutator {
-        void apply(PhysicsWheelJointComponent wheel);
-    }
-
-    private void setWheel(int jointEid, WheelMutator mutator) {
-        if (!isWheelJoint(jointEid) || mutator == null || history == null) return;
-        PhysicsWheelJointComponent wheel = mWheel.getSafe(jointEid, null);
-        if (wheel == null) return;
-
-        EditWheelJointCommand.Snapshot before = EditWheelJointCommand.Snapshot.capture(wheel);
-        EditWheelJointCommand.Snapshot after = EditWheelJointCommand.Snapshot.capture(wheel);
-        if (before == null || after == null) return;
-
-        PhysicsWheelJointComponent temp = new PhysicsWheelJointComponent();
-        after.apply(temp);
-        mutator.apply(temp);
-        after = EditWheelJointCommand.Snapshot.capture(temp);
-
-        executeIfMeaningful(new EditWheelJointCommand(
-                world,
-                history.historyIds(),
-                jointEid,
-                before,
-                after
-        ));
-    }
-
-    private void executeIfMeaningful(Command command) {
-        if (command == null) return;
-        if (command instanceof HistoryManager.SupportsNoop supportsNoop && supportsNoop.isNoop()) return;
-        history.execute(command);
+    private void setWheel(int id, String key, Object value) {
+        if (history == null || !isWheelJoint(id)) {
+            return;
+        }
+        var before = EditWheelJointCommand.Snapshot.capture(mWheel.get(id));
+        EditWheelJointCommand.Snapshot after;
+        try {
+            after = PhysicsJointPropertyService.wheel(before, key, value,
+                    PhysicsJointPropertyService.Policy.INSPECTOR);
+        } catch (IllegalArgumentException invalid) {
+            refreshFromModel();
+            return;
+        }
+        if (!before.sameAs(after)) {
+            history.execute(new EditWheelJointCommand(world, history.historyIds(), id, before, after));
+        }
         refreshFromModel();
     }
 
@@ -157,44 +139,11 @@ public final class WheelJointProperties extends JointTypeProperties {
 
     private float readMotorSpeed(int jointEid) {
         PhysicsWheelJointComponent wheel = mWheel.getSafe(jointEid, null);
-        return wheel != null ? wheel.motorSpeedRad : 0f;
+        return wheel != null ? PhysicsJointPropertyService.clockwise(wheel.motorSpeedRad) : 0f;
     }
 
     private float readMaxTorque(int jointEid) {
         PhysicsWheelJointComponent wheel = mWheel.getSafe(jointEid, null);
         return wheel != null ? wheel.maxMotorTorque : 0f;
-    }
-
-
-    private static final float AXIS_EPS2 = 1e-6f; // eps^2
-
-    private static Float tryParseFloatLoose(String s) {
-        if (s == null) return null;
-        String t = s.trim();
-        if (t.isEmpty() || "-".equals(t) || ".".equals(t)) return null;
-        try {
-            return Float.parseFloat(t);
-        } catch (Exception e) {
-            return null;
-        }
-    }
-
-    private static InputValidator axisNonZeroValidator(
-            java.util.function.Supplier<String> thisText,
-            java.util.function.Supplier<String> otherText
-    ) {
-        return input -> {
-            // "input" = current field text (the one being edited)
-            Float x = tryParseFloatLoose(input);
-            Float y = tryParseFloatLoose(otherText.get());
-
-            // tant que l’un des deux est incomplet, on laisse passer
-            // (this avoids blocking typing)
-            if (x == null || y == null) return true;
-
-            float x2 = x * x;
-            float y2 = y * y;
-            return (x2 + y2) > AXIS_EPS2;
-        };
     }
 }

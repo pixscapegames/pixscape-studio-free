@@ -29,15 +29,14 @@ public final class EditPrismaticJointCommand implements Command, HistoryManager.
                         boolean enableMotor,
                         float motorSpeedMps,
                         float maxMotorForce) {
-            float[] normalizedAxis = normalizeAxis(axisX, axisY);
-            this.axisX = normalizedAxis[0];
-            this.axisY = normalizedAxis[1];
+            this.axisX = axisX;
+            this.axisY = axisY;
             this.enableLimit = enableLimit;
             this.lowerTranslationM = lowerTranslationM;
             this.upperTranslationM = upperTranslationM;
             this.enableMotor = enableMotor;
             this.motorSpeedMps = motorSpeedMps;
-            this.maxMotorForce = Math.max(0f, maxMotorForce);
+            this.maxMotorForce = maxMotorForce;
         }
 
         public static Snapshot capture(PhysicsPrismaticJointComponent prismatic) {
@@ -55,7 +54,12 @@ public final class EditPrismaticJointCommand implements Command, HistoryManager.
         }
 
         public Snapshot withAxis(float x, float y) {
-            return new Snapshot(x, y, enableLimit, lowerTranslationM, upperTranslationM, enableMotor, motorSpeedMps, maxMotorForce);
+            double length = Math.hypot(x, y);
+            if (!Double.isFinite(length) || length < 1e-6f) {
+                throw new IllegalArgumentException("Invalid axis");
+            }
+            return new Snapshot((float) (x / length), (float) (y / length), enableLimit, lowerTranslationM,
+                    upperTranslationM, enableMotor, motorSpeedMps, maxMotorForce);
         }
 
         public Snapshot withEnableLimit(boolean value) {
@@ -105,12 +109,8 @@ public final class EditPrismaticJointCommand implements Command, HistoryManager.
                     && Float.compare(maxMotorForce, other.maxMotorForce) == 0;
         }
 
-        private static float[] normalizeAxis(float x, float y) {
-            float len = (float) Math.sqrt(x * x + y * y);
-            if (len < 1e-6f) {
-                return new float[]{1f, 0f};
-            }
-            return new float[]{x / len, y / len};
+        public boolean ordered() {
+            return lowerTranslationM <= upperTranslationM;
         }
     }
 

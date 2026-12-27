@@ -7,6 +7,9 @@ import games.pixscape.runtime.component.physics.PhysicsBodyComponent;
 import games.pixscape.runtime.component.physics.PhysicsDistanceJointComponent;
 import games.pixscape.runtime.component.physics.PhysicsRevoluteJointComponent;
 import games.pixscape.runtime.component.physics.PhysicsJointComponent;
+import games.pixscape.runtime.component.physics.PhysicsPrismaticJointComponent;
+import games.pixscape.runtime.component.physics.PhysicsWheelJointComponent;
+import games.pixscape.runtime.component.physics.PhysicsWeldJointComponent;
 import games.pixscape.runtime.component.physics.PhysicsShapesComponent;
 import games.pixscape.runtime.service.IdentityRegistry;
 import games.pixscape.runtime.service.PhysicsService;
@@ -133,6 +136,12 @@ public final class CreateJointCommand implements Command, OutcomeAwareCommand {
                     || world.getMapper(PhysicsDistanceJointComponent.class).has(current))
                 && (jointType != PhysicsJointComponent.TYPE_REVOLUTE
                     || world.getMapper(PhysicsRevoluteJointComponent.class).has(current))
+                && (jointType != PhysicsJointComponent.TYPE_PRISMATIC
+                    || world.getMapper(PhysicsPrismaticJointComponent.class).has(current))
+                && (jointType != PhysicsJointComponent.TYPE_WHEEL
+                    || world.getMapper(PhysicsWheelJointComponent.class).has(current))
+                && (jointType != PhysicsJointComponent.TYPE_WELD
+                    || world.getMapper(PhysicsWeldJointComponent.class).has(current))
                 && joint.aEid >= 0 && joint.bEid >= 0
                 && joint.aEid == resolveBody(aHistoryId) && joint.bEid == resolveBody(bHistoryId) ? current : -1;
     }

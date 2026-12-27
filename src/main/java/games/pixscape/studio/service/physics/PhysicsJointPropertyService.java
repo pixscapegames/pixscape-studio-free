@@ -6,6 +6,12 @@ import com.badlogic.gdx.math.Vector2;
 import games.pixscape.runtime.component.physics.PhysicsDistanceJointComponent;
 import games.pixscape.runtime.component.physics.PhysicsJointComponent;
 import games.pixscape.runtime.component.physics.PhysicsRevoluteJointComponent;
+import games.pixscape.runtime.component.physics.PhysicsPrismaticJointComponent;
+import games.pixscape.runtime.component.physics.PhysicsWheelJointComponent;
+import games.pixscape.runtime.component.physics.PhysicsWeldJointComponent;
+import games.pixscape.studio.history.commands.EditWeldJointCommand;
+import games.pixscape.studio.history.commands.EditPrismaticJointCommand;
+import games.pixscape.studio.history.commands.EditWheelJointCommand;
 import games.pixscape.studio.helper.GeometryHelper;
 import games.pixscape.studio.history.commands.EditDistanceJointCommand;
 import games.pixscape.studio.history.commands.EditJointBaseCommand;
@@ -16,9 +22,14 @@ import java.util.Map;
 
 import static games.pixscape.runtime.component.physics.PhysicsJointComponent.TYPE_DISTANCE;
 import static games.pixscape.runtime.component.physics.PhysicsJointComponent.TYPE_REVOLUTE;
+import static games.pixscape.runtime.component.physics.PhysicsJointComponent.TYPE_PRISMATIC;
+import static games.pixscape.runtime.component.physics.PhysicsJointComponent.TYPE_WHEEL;
+import static games.pixscape.runtime.component.physics.PhysicsJointComponent.TYPE_WELD;
 
 /** Detached projections. Local anchors are stored in metres, all angular quantities in radians. */
 public final class PhysicsJointPropertyService {
+    public static final int MAX_PATCH_FIELDS = 10;
+
     private PhysicsJointPropertyService() {
     }
 
@@ -35,10 +46,19 @@ public final class PhysicsJointPropertyService {
     }
 
     public record State(EditJointBaseCommand.Snapshot base, EditDistanceJointCommand.Snapshot distance,
-                        EditRevoluteJointCommand.Snapshot revolute) {
+                        EditRevoluteJointCommand.Snapshot revolute, EditPrismaticJointCommand.Snapshot prismatic,
+                        EditWheelJointCommand.Snapshot wheel, EditWeldJointCommand.Snapshot weld) {
+        public State {
+            require(base != null && (distance != null ? 1 : 0) + (revolute != null ? 1 : 0)
+                    + (prismatic != null ? 1 : 0) + (wheel != null ? 1 : 0) + (weld != null ? 1 : 0) == 1);
+        }
+
         public boolean same(State other) {
             return other != null && base.sameAs(other.base)
-                    && (distance != null ? distance.sameAs(other.distance) : revolute.sameAs(other.revolute));
+                    && (distance != null ? distance.sameAs(other.distance)
+                    : revolute != null ? revolute.sameAs(other.revolute)
+                    : prismatic != null ? prismatic.sameAs(other.prismatic)
+                    : wheel != null ? wheel.sameAs(other.wheel) : weld.sameAs(other.weld));
         }
 
         public Map<String, Object> values(float ppm) {
@@ -46,12 +66,21 @@ public final class PhysicsJointPropertyService {
             base.apply(j);
             var d = distance == null ? null : new PhysicsDistanceJointComponent();
             var r = revolute == null ? null : new PhysicsRevoluteJointComponent();
+            var p = prismatic == null ? null : new PhysicsPrismaticJointComponent();
+            var w = wheel == null ? null : new PhysicsWheelJointComponent();
+            var weldData = weld == null ? null : new PhysicsWeldJointComponent();
             if (d != null) {
                 distance.apply(d);
-            } else {
+            } else if (r != null) {
                 revolute.apply(r);
+            } else if (p != null) {
+                prismatic.apply(p);
+            } else if (w != null) {
+                wheel.apply(w);
+            } else {
+                weld.apply(weldData);
             }
-            return PhysicsJointState.editable(j, d, r, ppm);
+            return PhysicsJointState.editable(j, d, r, p, w, weldData, ppm);
         }
     }
 
@@ -122,14 +151,71 @@ public final class PhysicsJointPropertyService {
         return policy == Policy.INSPECTOR && !result.ordered() ? source : result;
     }
 
+    private static Point axis(Object value) {
+        var p = Point.read(value);
+        // Check the actual float intermediates as well as the robust authoring norm.
+        float squared = p.x * p.x + p.y * p.y;
+        require(Math.hypot(p.x, p.y) >= 1e-6f && Float.isFinite(squared) && squared >= 1e-12f);
+        return p;
+    }
+
+    public static EditPrismaticJointCommand.Snapshot prismatic(EditPrismaticJointCommand.Snapshot source,
+                                                               String key, Object v, Policy policy) {
+        var result = switch (key) {
+            case "axis" -> {
+                var point = axis(v);
+                yield source.withAxis(point.x, point.y);
+            }
+            case "enableLimit" -> source.withEnableLimit(flag(v));
+            case "lowerTranslationM" -> source.withLowerTranslationM(number(v));
+            case "upperTranslationM" -> source.withUpperTranslationM(number(v));
+            case "enableMotor" -> source.withEnableMotor(flag(v));
+            case "motorSpeedMps" -> source.withMotorSpeedMps(number(v));
+            case "maxMotorForce" -> source.withMaxMotorForce(bounded(v, 0, Float.MAX_VALUE, policy));
+            default -> throw new IllegalArgumentException("Unknown prismatic field");
+        };
+        return policy == Policy.INSPECTOR && !result.ordered() ? source : result;
+    }
+
+    public static EditWheelJointCommand.Snapshot wheel(EditWheelJointCommand.Snapshot source,
+                                                      String key, Object v, Policy policy) {
+        return switch (key) {
+            case "axis" -> {
+                var point = axis(v);
+                yield source.withAxisX(point.x).withAxisY(point.y);
+            }
+            case "frequencyHz" -> source.withFrequencyHz(bounded(v, 0, Float.MAX_VALUE, policy));
+            case "dampingRatio" -> source.withDampingRatio(bounded(v, 0, Float.MAX_VALUE, policy));
+            case "enableMotor" -> source.withEnableMotor(flag(v));
+            case "motorSpeedRad" -> source.withMotorSpeedRad(number(v));
+            case "maxMotorTorque" -> source.withMaxMotorTorque(bounded(v, 0, Float.MAX_VALUE, policy));
+            default -> throw new IllegalArgumentException("Unknown wheel field");
+        };
+    }
+
+    public static EditWeldJointCommand.Snapshot weld(EditWeldJointCommand.Snapshot source,
+                                                    String key, Object v, Policy policy) {
+        return switch (key) {
+            case "referenceAngleRad" -> source.withReferenceAngleRad(number(v));
+            case "frequencyHz" -> source.withFrequencyHz(bounded(v, 0, Float.MAX_VALUE, policy));
+            case "dampingRatio" -> source.withDampingRatio(bounded(v, 0, 1, policy));
+            default -> throw new IllegalArgumentException("Unknown weld field");
+        };
+    }
+
     static State capture(World world, int id) {
         var j = world.getMapper(PhysicsJointComponent.class).get(id);
-        require(j.type == TYPE_DISTANCE || j.type == TYPE_REVOLUTE);
         var d = world.getMapper(PhysicsDistanceJointComponent.class).getSafe(id, null);
         var r = world.getMapper(PhysicsRevoluteJointComponent.class).getSafe(id, null);
-        require((d != null) == (j.type == TYPE_DISTANCE) && (r != null) == (j.type == TYPE_REVOLUTE));
+        var p = world.getMapper(PhysicsPrismaticJointComponent.class).getSafe(id, null);
+        var w = world.getMapper(PhysicsWheelJointComponent.class).getSafe(id, null);
+        var weld = world.getMapper(PhysicsWeldJointComponent.class).getSafe(id, null);
+        require((d != null) == (j.type == TYPE_DISTANCE) && (r != null) == (j.type == TYPE_REVOLUTE)
+                && (p != null) == (j.type == TYPE_PRISMATIC) && (w != null) == (j.type == TYPE_WHEEL)
+                && (weld != null) == (j.type == TYPE_WELD));
         return new State(EditJointBaseCommand.Snapshot.capture(j), EditDistanceJointCommand.Snapshot.capture(d),
-                EditRevoluteJointCommand.Snapshot.capture(r));
+                EditRevoluteJointCommand.Snapshot.capture(r), EditPrismaticJointCommand.Snapshot.capture(p),
+                EditWheelJointCommand.Snapshot.capture(w), EditWeldJointCommand.Snapshot.capture(weld));
     }
 
     static State initial(int type, Point pivot, ResolvedPhysicsPose.Pose a, ResolvedPhysicsPose.Pose b, float ppm) {
@@ -138,11 +224,21 @@ public final class PhysicsJointPropertyService {
             require(pivot == null);
             float length = Vector2.dst(a.x, a.y, b.x, b.y);
             return new State(base, new EditDistanceJointCommand.Snapshot(
-                    Math.max(.001f, PhysicsShapePropertyService.meters(length, ppm)), 0, 0), null);
+                    Math.max(.001f, PhysicsShapePropertyService.meters(length, ppm)), 0, 0), null, null, null, null);
         }
-        require(type == TYPE_REVOLUTE && pivot != null);
-        return new State(pivot(base, pivot, a, b, ppm), null,
-                EditRevoluteJointCommand.Snapshot.capture(new PhysicsRevoluteJointComponent()));
+        require(pivot != null);
+        var anchors = pivot(base, pivot, a, b, ppm);
+        return switch (type) {
+            case TYPE_REVOLUTE -> new State(anchors, null,
+                    EditRevoluteJointCommand.Snapshot.capture(new PhysicsRevoluteJointComponent()), null, null, null);
+            case TYPE_PRISMATIC -> new State(anchors, null, null,
+                    EditPrismaticJointCommand.Snapshot.capture(new PhysicsPrismaticJointComponent()), null, null);
+            case TYPE_WHEEL -> new State(anchors, null, null, null,
+                    EditWheelJointCommand.Snapshot.capture(new PhysicsWheelJointComponent()), null);
+            case TYPE_WELD -> new State(anchors, null, null, null, null,
+                    new EditWeldJointCommand.Snapshot(number(b.rotationRad - a.rotationRad), 0, 0));
+            default -> throw new IllegalArgumentException("Unsupported joint type");
+        };
     }
 
     static State project(State before, Map<String, ?> patch, ResolvedPhysicsPose.Pose a,
@@ -150,7 +246,10 @@ public final class PhysicsJointPropertyService {
         var common = before.base;
         var d = before.distance;
         var r = before.revolute;
-        require(!patch.isEmpty() && patch.size() <= 9);
+        var prism = before.prismatic;
+        var w = before.wheel;
+        var weld = before.weld;
+        require(!patch.isEmpty() && patch.size() <= MAX_PATCH_FIELDS);
         for (var field : patch.entrySet()) {
             var key = field.getKey();
             var value = field.getValue();
@@ -162,20 +261,27 @@ public final class PhysicsJointPropertyService {
                 }
                 case "collideConnected" -> common = base(common, key, value);
                 case "pivotWorld" -> {
-                    require(r != null && !patch.containsKey("anchorA") && !patch.containsKey("anchorB"));
+                    require(d == null && !patch.containsKey("anchorA") && !patch.containsKey("anchorB"));
                     common = pivot(common, Point.read(value), a, b, ppm);
                 }
                 default -> {
                     if (d != null) {
                         d = distance(d, key, value, Policy.STRICT);
-                    } else {
+                    } else if (r != null) {
                         r = revolute(r, key, value, Policy.STRICT);
+                    } else if (prism != null) {
+                        prism = prismatic(prism, key, value, Policy.STRICT);
+                    } else if (w != null) {
+                        w = wheel(w, key, value, Policy.STRICT);
+                    } else {
+                        weld = weld(weld, key, value, Policy.STRICT);
                     }
                 }
             }
         }
         require(r == null || r.ordered());
-        return new State(common, d, r);
+        require(prism == null || prism.ordered());
+        return new State(common, d, r, prism, w, weld);
     }
 
     private static EditJointBaseCommand.Snapshot pivot(EditJointBaseCommand.Snapshot base, Point pivot,

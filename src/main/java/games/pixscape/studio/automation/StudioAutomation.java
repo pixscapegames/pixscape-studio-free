@@ -647,10 +647,13 @@ public final class StudioAutomation {
             int type = switch (shapeArgument(args, "type")) {
                 case "DISTANCE" -> PhysicsJointComponent.TYPE_DISTANCE;
                 case "REVOLUTE" -> PhysicsJointComponent.TYPE_REVOLUTE;
+                case "PRISMATIC" -> PhysicsJointComponent.TYPE_PRISMATIC;
+                case "WHEEL" -> PhysicsJointComponent.TYPE_WHEEL;
+                case "WELD" -> PhysicsJointComponent.TYPE_WELD;
                 default -> throw new Failure("UNSUPPORTED_JOINT");
             };
             PhysicsJointPropertyService.Point pivot = null;
-            if (type == PhysicsJointComponent.TYPE_REVOLUTE) {
+            if (type != PhysicsJointComponent.TYPE_DISTANCE) {
                 allowed.add("pivotWorld");
                 pivot = PhysicsJointPropertyService.Point.read(args.get("pivotWorld"));
             }
@@ -664,9 +667,10 @@ public final class StudioAutomation {
         boolean update = "update".equals(action);
         if (update) {
             allowed.add("patch");
-            require(args.get("patch") instanceof Map<?, ?> map && !map.isEmpty() && map.size() <= 9, "INVALID_PATCH");
+            require(args.get("patch") instanceof Map<?, ?> map && !map.isEmpty()
+                    && map.size() <= PhysicsJointPropertyService.MAX_PATCH_FIELDS, "INVALID_PATCH");
             for (var entry : ((Map<?, ?>) args.get("patch")).entrySet()) {
-                require(entry.getKey() instanceof String key && key.length() <= 16, "INVALID_PATCH");
+                require(entry.getKey() instanceof String, "INVALID_PATCH");
                 fields.put((String) entry.getKey(), entry.getValue());
             }
         }
@@ -722,8 +726,7 @@ public final class StudioAutomation {
         result.put("bodyBRef", entityRefs.issue(SceneReferences.stable(context, plan.b().entity())));
         var impact = new LinkedHashMap<String, Object>();
         impact.put("pixelsPerMeter", ppm);
-        impact.put("units", Map.of("anchors", "localWorldUnits", "pivot", "worldUnits", "length", "m",
-                "angles", "rad", "motorSpeed", "rad/s", "maxMotorTorque", "N*m", "frequency", "Hz"));
+        impact.put("units", jointUnits(plan.type()));
         impact.put("removedJointRefs", plan.after() == null ? List.of(args.get("jointRef")) : List.of());
         impact.put("jointCountDelta", plan.before() == null ? 1 : plan.after() == null ? -1 : 0);
         if (plan.before() != null) {
@@ -759,6 +762,21 @@ public final class StudioAutomation {
         result.put("changed", !preview);
         result.put("revision", context.historyManager().getMutationRevision());
         return Map.copyOf(result);
+    }
+
+    public static Map<String, String> jointUnits(int type) {
+        return switch (type) {
+            case PhysicsJointComponent.TYPE_PRISMATIC -> Map.of("anchors", "localWorldUnits", "pivot", "worldUnits",
+                    "axis", "unitless", "translation", "m", "motorSpeed", "m/s", "maxMotorForce", "N");
+            case PhysicsJointComponent.TYPE_WHEEL -> Map.of("anchors", "localWorldUnits", "pivot", "worldUnits",
+                    "axis", "unitless", "frequency", "Hz", "motorSpeed", "rad/s", "maxMotorTorque", "N*m");
+            case PhysicsJointComponent.TYPE_WELD -> Map.of("anchors", "localWorldUnits", "pivot", "worldUnits",
+                    "angles", "rad", "frequency", "Hz");
+            case PhysicsJointComponent.TYPE_DISTANCE, PhysicsJointComponent.TYPE_REVOLUTE ->
+                    Map.of("anchors", "localWorldUnits", "pivot", "worldUnits", "length", "m",
+                            "angles", "rad", "motorSpeed", "rad/s", "maxMotorTorque", "N*m", "frequency", "Hz");
+            default -> throw new Failure("UNSUPPORTED_JOINT");
+        };
     }
 
     private record BodyProof() implements EditProof {}

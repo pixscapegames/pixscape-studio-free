@@ -5,9 +5,8 @@ import com.artemis.World;
 import com.kotcrab.vis.ui.widget.VisLabel;
 import com.kotcrab.vis.ui.widget.VisTable;
 import games.pixscape.runtime.component.physics.PhysicsWeldJointComponent;
-import games.pixscape.studio.helper.GeometryHelper;
+import games.pixscape.studio.service.physics.PhysicsJointPropertyService;
 import games.pixscape.studio.history.HistoryManager;
-import games.pixscape.studio.history.commands.Command;
 import games.pixscape.studio.history.commands.EditWeldJointCommand;
 import games.pixscape.studio.ui.widget.FloatField;
 
@@ -26,20 +25,20 @@ public final class WeldJointPropertiesPanel extends JointTypeProperties {
         this.mWeld = world.getMapper(PhysicsWeldJointComponent.class);
         this.history = history;
 
-        referenceAngleField = new FloatField(world, this::readReferenceAngleDeg, this::isWeldJoint).setDisplayDecimals(3);
-        referenceAngleField.setApplier((jid, v) -> setWeld(jid, w -> w.referenceAngleRad = GeometryHelper.editorDegToRotationRad(v)));
+        referenceAngleField = new JointFloatField(world, this::readReferenceAngleDeg, this::isWeldJoint).setDisplayDecimals(3);
+        referenceAngleField.setApplier((jid, v) -> setWeld(jid, "referenceAngleRad", PhysicsJointPropertyService.radians(v)));
 
-        frequencyField = new FloatField(world, this::readFrequency, this::isWeldJoint).setDisplayDecimals(3);
-        frequencyField.setApplier((jid, v) -> setWeld(jid, w -> w.frequencyHz = v));
+        frequencyField = new JointFloatField(world, this::readFrequency, this::isWeldJoint).setDisplayDecimals(3);
+        frequencyField.setApplier((jid, v) -> setWeld(jid, "frequencyHz", v));
 
-        dampingField = new FloatField(world, this::readDampingRatio, this::isWeldJoint).setDisplayDecimals(3);
-        dampingField.setApplier((jid, v) -> setWeld(jid, w -> w.dampingRatio = v));
+        dampingField = new JointFloatField(world, this::readDampingRatio, this::isWeldJoint).setDisplayDecimals(3);
+        dampingField.setApplier((jid, v) -> setWeld(jid, "dampingRatio", v));
 
         VisTable content = root.content();
         content.left().top();
         content.defaults().left().top().pad(1);
 
-        content.add(new VisLabel("Reference angle (deg):")).left();
+        content.add(new VisLabel("Relative (deg):")).left();
         content.add(referenceAngleField).width(120).left().row();
 
         content.add(new VisLabel("Frequency (Hz):")).left();
@@ -63,44 +62,28 @@ public final class WeldJointPropertiesPanel extends JointTypeProperties {
         return jointEid >= 0 && mWeld.has(jointEid);
     }
 
-    private interface WeldMutator {
-        void apply(PhysicsWeldJointComponent weld);
-    }
-
-    private void setWeld(int jointEid, WeldMutator mutator) {
-        if (!isWeldJoint(jointEid) || mutator == null || history == null) return;
-
-        PhysicsWeldJointComponent weld = mWeld.getSafe(jointEid, null);
-        if (weld == null) return;
-
-        EditWeldJointCommand.Snapshot before = EditWeldJointCommand.Snapshot.capture(weld);
-        EditWeldJointCommand.Snapshot after = EditWeldJointCommand.Snapshot.capture(weld);
-        if (before == null || after == null) return;
-
-        PhysicsWeldJointComponent temp = new PhysicsWeldJointComponent();
-        after.apply(temp);
-        mutator.apply(temp);
-        after = EditWeldJointCommand.Snapshot.capture(temp);
-
-        executeIfMeaningful(new EditWeldJointCommand(
-                world,
-                history.historyIds(),
-                jointEid,
-                before,
-                after
-        ));
-    }
-
-    private void executeIfMeaningful(Command command) {
-        if (command == null) return;
-        if (command instanceof HistoryManager.SupportsNoop supportsNoop && supportsNoop.isNoop()) return;
-        history.execute(command);
+    private void setWeld(int id, String key, Object value) {
+        if (history == null || !isWeldJoint(id)) {
+            return;
+        }
+        var before = EditWeldJointCommand.Snapshot.capture(mWeld.get(id));
+        EditWeldJointCommand.Snapshot after;
+        try {
+            after = PhysicsJointPropertyService.weld(before, key, value,
+                    PhysicsJointPropertyService.Policy.INSPECTOR);
+        } catch (IllegalArgumentException invalid) {
+            refreshFromModel();
+            return;
+        }
+        if (!before.sameAs(after)) {
+            history.execute(new EditWeldJointCommand(world, history.historyIds(), id, before, after));
+        }
         refreshFromModel();
     }
 
     private float readReferenceAngleDeg(int jointEid) {
         PhysicsWeldJointComponent weld = mWeld.getSafe(jointEid, null);
-        return weld != null ? GeometryHelper.rotationRadToEditorDeg(weld.referenceAngleRad) : 0f;
+        return weld != null ? PhysicsJointPropertyService.clockwise(weld.referenceAngleRad) : 0f;
     }
 
     private float readFrequency(int jointEid) {

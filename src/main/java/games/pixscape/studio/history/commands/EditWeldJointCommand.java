@@ -18,12 +18,14 @@ public final class EditWeldJointCommand implements Command, HistoryManager.Suppo
 
         public Snapshot(float referenceAngleRad, float frequencyHz, float dampingRatio) {
             this.referenceAngleRad = referenceAngleRad;
-            this.frequencyHz = Math.max(0f, frequencyHz);
-            this.dampingRatio = Math.max(0f, Math.min(1f, dampingRatio));
+            this.frequencyHz = frequencyHz;
+            this.dampingRatio = dampingRatio;
         }
 
         public static Snapshot capture(PhysicsWeldJointComponent weld) {
-            if (weld == null) return null;
+            if (weld == null) {
+                return null;
+            }
             return new Snapshot(
                     weld.referenceAngleRad,
                     weld.frequencyHz,

@@ -1,5 +1,6 @@
 package games.pixscape.studio.mcp;
 
+import games.pixscape.runtime.component.physics.PhysicsJointComponent;
 import games.pixscape.studio.automation.SceneProperties;
 import games.pixscape.studio.automation.StudioAutomation;
 import games.pixscape.studio.service.CanvasView;
@@ -666,7 +667,9 @@ final class StudioTools {
         var distance = Map.of("const", "DISTANCE");
         var revolute = Map.of("const", "REVOLUTE");
         var addDistance = object(merge(add, Map.of("type", distance)), "previewOnly", "previewRef");
-        var addRevolute = object(merge(add, Map.of("type", revolute, "pivotWorld", POSITION)), "previewOnly", "previewRef");
+        var pivotTypes = List.of("REVOLUTE", "PRISMATIC", "WHEEL", "WELD");
+        var addPivot = object(merge(add, Map.of("type", Map.of("enum", pivotTypes), "pivotWorld", POSITION)),
+                "previewOnly", "previewRef");
         var local = Map.of("collideConnected", BOOL, "anchorA", POSITION, "anchorB", POSITION);
         var nonnegative = Map.of("type", "number", "minimum", 0);
         var spring = merge(local, Map.of("lengthM", Map.of("type", "number", "minimum", .001),
@@ -674,21 +677,33 @@ final class StudioTools {
         var motor = Map.of("enableLimit", BOOL, "lowerAngleRad", NUMBER, "upperAngleRad", NUMBER,
                 "enableMotor", BOOL, "motorSpeedRad", NUMBER, "maxMotorTorque", nonnegative);
         var hinge = merge(local, motor);
-        var changes = Map.of("anyOf", List.of(patch(spring), patch(hinge),
-                patch(merge(motor, Map.of("collideConnected", BOOL, "pivotWorld", POSITION)))));
+        var slider = Map.of("axis", POSITION, "enableLimit", BOOL, "lowerTranslationM", NUMBER,
+                "upperTranslationM", NUMBER, "enableMotor", BOOL, "motorSpeedMps", NUMBER, "maxMotorForce", nonnegative);
+        var wheel = Map.of("axis", POSITION, "frequencyHz", nonnegative, "dampingRatio", nonnegative,
+                "enableMotor", BOOL, "motorSpeedRad", NUMBER, "maxMotorTorque", nonnegative);
+        var weld = Map.of("referenceAngleRad", NUMBER, "frequencyHz", nonnegative,
+                "dampingRatio", Map.of("type", "number", "minimum", 0, "maximum", 1));
+        var pivot = Map.of("collideConnected", BOOL, "pivotWorld", POSITION);
+        var changes = Map.of("anyOf", List.of(patch(spring), patch(hinge), patch(merge(motor, pivot)),
+                patch(merge(slider, local)), patch(merge(slider, pivot)), patch(merge(wheel, local)), patch(merge(wheel, pivot)),
+                patch(merge(weld, local)), patch(merge(weld, pivot))));
         var update = object(merge(common, Map.of("action", Map.of("const", "update"), "jointRef", REF, "patch", changes)),
                 "previewOnly", "previewRef");
         var remove = object(merge(common, Map.of("action", Map.of("const", "remove"), "jointRef", REF)),
                 "previewOnly", "previewRef");
         var action = Map.of("type", "string", "enum", List.of("add", "update", "remove"));
-        var fields = merge(common, Map.of("action", action, "type", Map.of("enum", List.of("DISTANCE", "REVOLUTE")),
+        var fields = merge(common, Map.of("action", action, "type", Map.of("enum", List.of("DISTANCE", "REVOLUTE", "PRISMATIC", "WHEEL", "WELD")),
                 "jointRef", REF, "bodyARef", REF, "bodyBRef", REF, "pivotWorld", POSITION, "patch", changes));
         var input = merge(object(fields, "previewOnly", "previewRef", "type", "jointRef", "bodyARef", "bodyBRef",
-                "pivotWorld", "patch"), Map.of("oneOf", List.of(addDistance, addRevolute, update, remove)));
+                "pivotWorld", "patch"), Map.of("oneOf", List.of(addDistance, addPivot, update, remove)));
         var state = Map.of("oneOf", List.of(object(Map.of("present", Map.of("const", false))),
-                object(merge(spring, Map.of("type", distance))), object(merge(hinge, Map.of("type", revolute)))));
-        var units = object(Map.of("anchors", STRING, "pivot", STRING, "length", STRING, "angles", STRING,
-                "motorSpeed", STRING, "maxMotorTorque", STRING, "frequency", STRING));
+                object(merge(spring, Map.of("type", distance))), object(merge(hinge, Map.of("type", revolute))),
+                object(merge(merge(slider, local), Map.of("type", Map.of("const", "PRISMATIC")))),
+                object(merge(merge(wheel, local), Map.of("type", Map.of("const", "WHEEL")))),
+                object(merge(merge(weld, local), Map.of("type", Map.of("const", "WELD"))))));
+        var units = Map.of("oneOf", List.of(jointUnitSchema(PhysicsJointComponent.TYPE_DISTANCE),
+                jointUnitSchema(PhysicsJointComponent.TYPE_PRISMATIC), jointUnitSchema(PhysicsJointComponent.TYPE_WHEEL),
+                jointUnitSchema(PhysicsJointComponent.TYPE_WELD)));
         var output = new LinkedHashMap<String, Object>();
         fields(output, REF, "sceneRef bodyARef bodyBRef jointRef previewRef undoToken");
         fields(output, BOOL, "previewOnly wouldChange changed");
@@ -700,14 +715,23 @@ final class StudioTools {
                 "removedJointRefs", array(REF), "jointCountDelta", Map.of("type", "integer",
                         "enum", List.of(-1, 0, 1))), "targetJointRef"));
         register(server, Tool.builder("edit_physics_joint", input)
-                .description("Add one native DISTANCE between body centers or REVOLUTE at pivotWorld. "
+                .description("Add one native DISTANCE between body centers or REVOLUTE, PRISMATIC, WHEEL or WELD at pivotWorld. "
                         + "Use ordered entity refs from inspect_physics. Update one joint by jointRef in a separate edit. "
-                        + "Use local world units for anchors or a single world pivot for REVOLUTE. "
-                        + "Length in meters, angles in radians, signed speed in rad/s. Remove keeps both bodies. "
+                        + "Use local world units for anchors or a single world pivot except for DISTANCE. "
+                        + "For PRISMATIC and WHEEL use a nonzero local axis on body A. PRISMATIC normalizes the supplied axis. WHEEL keeps raw coordinates. "
+                        + "WELD takes a signed referenceAngleRad (body B minus A) without wrapping. "
+                        + "Lengths in meters, angles in radians. PRISMATIC speed in m/s and force in N. "
+                        + "Angular speed in rad/s and torque in N*m. Remove keeps both bodies. "
                         + "Gear sources are protected. Preview by default, then repeat exactly with previewOnly=false "
                         + "and the single-use previewRef within two minutes. Rediscover joints after every edit or undo. "
                         + "After a lost reply or OUTCOME_UNKNOWN inspect the scene without retrying.")
                 .outputSchema(object(output, "jointRef", "previewRef", "undoToken")).build(), StudioAutomation::editPhysicsJoint);
+    }
+
+    private static Map<String, Object> jointUnitSchema(int type) {
+        var constants = new LinkedHashMap<String, Object>();
+        StudioAutomation.jointUnits(type).forEach((key, unit) -> constants.put(key, Map.of("const", unit)));
+        return object(constants);
     }
 
     private void registerShapeEdit(McpServer.StreamableSyncSpecification server) {

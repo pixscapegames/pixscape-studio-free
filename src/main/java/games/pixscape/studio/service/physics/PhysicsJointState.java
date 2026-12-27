@@ -54,14 +54,49 @@ public final class PhysicsJointState {
         out.put("maxMotorTorque", j.maxMotorTorque);
     }
 
+    private static void prismatic(Map<String, Object> out, PhysicsPrismaticJointComponent j) {
+        out.put("type", "PRISMATIC");
+        out.put("axis", point(j.axisX, j.axisY, 1));
+        out.put("enableLimit", j.enableLimit);
+        out.put("lowerTranslationM", j.lowerTranslationM);
+        out.put("upperTranslationM", j.upperTranslationM);
+        out.put("enableMotor", j.enableMotor);
+        out.put("motorSpeedMps", j.motorSpeedMps);
+        out.put("maxMotorForce", j.maxMotorForce);
+    }
+
+    private static void wheel(Map<String, Object> out, PhysicsWheelJointComponent j) {
+        out.put("type", "WHEEL");
+        out.put("axis", point(j.axisX, j.axisY, 1));
+        out.put("frequencyHz", j.frequencyHz);
+        out.put("dampingRatio", j.dampingRatio);
+        out.put("enableMotor", j.enableMotor);
+        out.put("motorSpeedRad", j.motorSpeedRad);
+        out.put("maxMotorTorque", j.maxMotorTorque);
+    }
+
+    private static void weld(Map<String, Object> out, PhysicsWeldJointComponent j) {
+        out.put("type", "WELD");
+        out.put("referenceAngleRad", j.referenceAngleRad);
+        out.put("frequencyHz", j.frequencyHz);
+        out.put("dampingRatio", j.dampingRatio);
+    }
+
     static Map<String, Object> editable(PhysicsJointComponent base, PhysicsDistanceJointComponent d,
-                                        PhysicsRevoluteJointComponent r, float ppm) {
+                                        PhysicsRevoluteJointComponent r, PhysicsPrismaticJointComponent p,
+                                        PhysicsWheelJointComponent w, PhysicsWeldJointComponent weld, float ppm) {
         var out = new LinkedHashMap<String, Object>();
         common(out, base, ppm);
         if (d != null) {
             distance(out, d);
-        } else {
+        } else if (r != null) {
             revolute(out, r);
+        } else if (p != null) {
+            prismatic(out, p);
+        } else if (w != null) {
+            wheel(out, w);
+        } else {
+            weld(out, weld);
         }
         return validated(out);
     }
@@ -79,34 +114,12 @@ public final class PhysicsJointState {
                     required(world, PhysicsDistanceJointComponent.class, id));
             case PhysicsJointComponent.TYPE_REVOLUTE -> revolute(out,
                     required(world, PhysicsRevoluteJointComponent.class, id));
-            case PhysicsJointComponent.TYPE_PRISMATIC -> {
-                var j = required(world, PhysicsPrismaticJointComponent.class, id);
-                out.put("type", "PRISMATIC");
-                out.put("axis", point(j.axisX, j.axisY, 1));
-                out.put("enableLimit", j.enableLimit);
-                out.put("lowerTranslationM", j.lowerTranslationM);
-                out.put("upperTranslationM", j.upperTranslationM);
-                out.put("enableMotor", j.enableMotor);
-                out.put("motorSpeedMps", j.motorSpeedMps);
-                out.put("maxMotorForce", j.maxMotorForce);
-            }
-            case PhysicsJointComponent.TYPE_WHEEL -> {
-                var j = required(world, PhysicsWheelJointComponent.class, id);
-                out.put("type", "WHEEL");
-                out.put("axis", point(j.axisX, j.axisY, 1));
-                out.put("frequencyHz", j.frequencyHz);
-                out.put("dampingRatio", j.dampingRatio);
-                out.put("enableMotor", j.enableMotor);
-                out.put("motorSpeedRad", j.motorSpeedRad);
-                out.put("maxMotorTorque", j.maxMotorTorque);
-            }
-            case PhysicsJointComponent.TYPE_WELD -> {
-                var j = required(world, PhysicsWeldJointComponent.class, id);
-                out.put("type", "WELD");
-                out.put("referenceAngleRad", j.referenceAngleRad);
-                out.put("frequencyHz", j.frequencyHz);
-                out.put("dampingRatio", j.dampingRatio);
-            }
+            case PhysicsJointComponent.TYPE_PRISMATIC -> prismatic(out,
+                    required(world, PhysicsPrismaticJointComponent.class, id));
+            case PhysicsJointComponent.TYPE_WHEEL -> wheel(out,
+                    required(world, PhysicsWheelJointComponent.class, id));
+            case PhysicsJointComponent.TYPE_WELD -> weld(out,
+                    required(world, PhysicsWeldJointComponent.class, id));
             case PhysicsJointComponent.TYPE_FRICTION -> {
                 var j = required(world, PhysicsFrictionJointComponent.class, id);
                 out.put("type", "FRICTION");
