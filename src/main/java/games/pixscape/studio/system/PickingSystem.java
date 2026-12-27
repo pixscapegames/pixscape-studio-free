@@ -81,7 +81,6 @@ public final class PickingSystem extends BaseSystem {
     public games.pixscape.studio.service.tiled.TiledObjectEditor getTiledObjectEditor() {
         return tiledObjectEditor;
     }
-    private PhysicsPolygonAuthoringService polygonAuthoringService;
     private PhysicsFixturePickingService fixturePickingService;
     private ResolvedPhysicsPose resolvedPhysicsPose;
     private EntitySubscription selectableObbSubscription;
@@ -2483,7 +2482,10 @@ public final class PickingSystem extends BaseSystem {
         movingPolygonVertexFixtureId = physicsShapeId;
         movingPolygonVertexIndex = hoveredPolygonVertexIndex;
 
-        polygonDrawSession.beginDrag(fixture.geometry.polygonVertices, movingPolygonVertexIndex);
+        int length = fixture.geometry.polygonVertexCount * 2;
+        float[] vertices = fixture.geometry.polygonVertices;
+        polygonDrawSession.beginDrag(vertices.length == length ? vertices : java.util.Arrays.copyOf(vertices, length),
+                movingPolygonVertexIndex);
 
         oldDrag.set(mx, my);
         return true;
@@ -2535,9 +2537,21 @@ public final class PickingSystem extends BaseSystem {
         int base = movingPolygonVertexIndex * 2;
         if (base < 0 || base + 1 >= fixture.geometry.polygonVertices.length) return;
 
-        worldToBodyLocalPx(movingPolygonVertexBodyEid, mx, my, tmpA);
+        polygonLocalMeters(movingPolygonVertexBodyEid, fixture.geometry, mx, my, tmpA);
+        polygonDrawSession.dragTo(tmpA.x, tmpA.y);
+    }
 
-        polygonDrawSession.dragTo(physicsService.pxToM(tmpA.x), physicsService.pxToM(tmpA.y));
+    /** Invert the same body and shape transforms used to draw the source handles. */
+    private void polygonLocalMeters(int body, PhysicsGeometryData geometry, float x, float y, Vector2 out) {
+        worldToBodyLocalPx(body, x, y, out);
+        out.set(physicsService.pxToM(out.x), physicsService.pxToM(out.y));
+        if (geometry != null) {
+            out.sub(geometry.offsetX, geometry.offsetY);
+            float angle = geometry.angleDegrees * MathUtils.degreesToRadians;
+            float cos = MathUtils.cos(angle);
+            float sin = MathUtils.sin(angle);
+            out.set(out.x * cos + out.y * sin, out.y * cos - out.x * sin);
+        }
     }
 
     private static float[] copyVerts(float[] verts, int count) {
@@ -2567,7 +2581,8 @@ public final class PickingSystem extends BaseSystem {
         }
 
         float[] candidate = polygonDrawSession.dragCandidate();
-        PolygonBuildResult validation = polygonAuthoringService().buildFromSource(candidate, candidate.length / 2);
+        PolygonBuildResult validation = PhysicsPolygonAuthoringService.buildFromSource(
+                candidate, candidate.length / 2, fixture.geometry);
         if (validation != null && validation.isValid()) {
             ReplacePolygonVerticesCommand cmd = new ReplacePolygonVerticesCommand(world, historyIds,
                     physicsSelectionService, movingPolygonVertexBodyEid, movingPolygonVertexFixtureId,
@@ -2613,16 +2628,16 @@ public final class PickingSystem extends BaseSystem {
             return;
         }
 
-        float[] localVertsM = polygonSessionToBodyLocalMeters(bodyEid);
+        int physicsShapeId = (int) polygonDrawSession.getFixtureId();
+        PhysicsShapeData existing = getSelectedFixture(bodyEid, physicsShapeId);
+        var pose = existing == null ? null : existing.geometry;
+        float[] localVertsM = polygonSessionToBodyLocalMeters(bodyEid, pose);
         if (localVertsM == null || localVertsM.length < vertexCount * 2) {
             polygonDrawSession.cancel();
             return;
         }
 
-        PolygonBuildResult build = polygonAuthoringService().buildFromSource(
-                localVertsM,
-                vertexCount
-        );
+        PolygonBuildResult build = PhysicsPolygonAuthoringService.buildFromSource(localVertsM, vertexCount, pose);
 
         if (build == null || !build.isValid()) {
             String message = build != null ? build.message() : "Invalid polygon.";
@@ -2634,8 +2649,6 @@ public final class PickingSystem extends BaseSystem {
             return;
         }
 
-        int physicsShapeId = (int) polygonDrawSession.getFixtureId();
-        PhysicsShapeData existing = getSelectedFixture(bodyEid, physicsShapeId);
         if (existing != null) {
             ReplacePolygonVerticesCommand command = new ReplacePolygonVerticesCommand(
                     world,
@@ -2691,7 +2704,7 @@ public final class PickingSystem extends BaseSystem {
         return fallback;
     }
 
-    private float[] polygonSessionToBodyLocalMeters(int bodyEid) {
+    private float[] polygonSessionToBodyLocalMeters(int bodyEid, PhysicsGeometryData pose) {
         if (polygonDrawSession == null || polygonDrawSession.pointCount() < 3) {
             return new float[0];
         }
@@ -2710,20 +2723,12 @@ public final class PickingSystem extends BaseSystem {
                 return new float[0];
             }
 
-            worldToBodyLocalPx(bodyEid, p.x, p.y, tmpPolygonLocalPx);
-
-            out[i * 2] = physicsService.pxToM(tmpPolygonLocalPx.x);
-            out[i * 2 + 1] = physicsService.pxToM(tmpPolygonLocalPx.y);
+            polygonLocalMeters(bodyEid, pose, p.x, p.y, tmpPolygonLocalPx);
+            out[i * 2] = tmpPolygonLocalPx.x;
+            out[i * 2 + 1] = tmpPolygonLocalPx.y;
         }
 
         return out;
-    }
-
-    private PhysicsPolygonAuthoringService polygonAuthoringService() {
-        if (polygonAuthoringService == null) {
-            polygonAuthoringService = new PhysicsPolygonAuthoringService(world);
-        }
-        return polygonAuthoringService;
     }
 
     private boolean processPolygonDrawMode(float mx, float my, boolean leftPressed) {

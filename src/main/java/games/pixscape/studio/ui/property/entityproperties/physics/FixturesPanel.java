@@ -706,12 +706,15 @@ public final class FixturesPanel extends CollapsibleWidget {
         DimensionsComponent d = ctx.mDimensions.get(eid);
         if (t == null || d == null) return;
 
-        float width = Math.abs(d.width * t.scaleX);
-        float height = Math.abs(d.height * t.scaleY);
-        if (isBox(f)) {
-            project(eid, Map.of("width", width, "height", height));
-        } else if (isCircle(f)) {
-            project(eid, Map.of("diameter", Math.min(width, height)));
+        if (isBox(f) || isCircle(f)) {
+            var size = PhysicsShapePropertyService.SpriteSize.read(d, t);
+            Map<String, Float> patch;
+            try {
+                patch = size.patch(f, PhysicsShapePropertyService.Policy.INSPECTOR);
+            } catch (IllegalArgumentException invalid) {
+                return;
+            }
+            project(eid, patch);
         }
     }
 

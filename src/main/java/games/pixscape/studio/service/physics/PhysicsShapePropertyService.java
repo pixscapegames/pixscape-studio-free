@@ -1,10 +1,16 @@
 package games.pixscape.studio.service.physics;
 
+import games.pixscape.runtime.component.DimensionsComponent;
+import games.pixscape.runtime.component.TransformComponent;
 import games.pixscape.runtime.physics.PhysicsGeometryData;
+import games.pixscape.runtime.physics.PolygonValidator;
 import games.pixscape.runtime.physics.PhysicsShapeData;
 import games.pixscape.runtime.render.PhysicsDirtyBits;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /** Project Inspector or automation values onto one detached source, never onto compiled pieces. */
@@ -32,6 +38,71 @@ public final class PhysicsShapePropertyService {
         return (float) value;
     }
 
+    public record SpriteSize(float width, float height, float scaleX, float scaleY) {
+        public static SpriteSize read(DimensionsComponent dimensions, TransformComponent transform) {
+            require(dimensions != null && transform != null);
+            return new SpriteSize(dimensions.width, dimensions.height, transform.scaleX, transform.scaleY);
+        }
+
+        public Map<String, Float> patch(PhysicsShapeData source, Policy policy) {
+            require(source != null && source.geometry != null);
+            float w = Math.abs(width * scaleX);
+            float h = Math.abs(height * scaleY);
+            require(Float.isFinite(w) && Float.isFinite(h));
+            require(policy == Policy.INSPECTOR || width > 0 && height > 0 && w > 0 && h > 0);
+            return switch (source.geometry.shapeType) {
+                case PhysicsGeometryData.SHAPE_BOX -> Map.of("width", w, "height", h);
+                case PhysicsGeometryData.SHAPE_CIRCLE -> Map.of("diameter", Math.min(w, h));
+                default -> throw new IllegalArgumentException("Only boxes and circles support auto size");
+            };
+        }
+    }
+
+    /** Freeze coordinates by numeric value, retaining their order and precision for confirmation. */
+    public static Map<String, ?> freeze(Map<String, ?> patch) {
+        require(patch != null && patch.size() <= 13);
+        if (!patch.containsKey("vertices")) {
+            return Map.copyOf(patch);
+        }
+        var copy = new LinkedHashMap<String, Object>(patch);
+        var points = points(patch.get("vertices"));
+        var result = new ArrayList<Map<String, BigDecimal>>(points.size());
+        for (var point : points) {
+            require(point instanceof Map<?, ?>);
+            var pair = (Map<?, ?>) point;
+            require(pair.size() == 2);
+            result.add(Map.of("x", coordinate(pair.get("x")), "y", coordinate(pair.get("y"))));
+        }
+        copy.put("vertices", List.copyOf(result));
+        return Map.copyOf(copy);
+    }
+
+    private static BigDecimal coordinate(Object value) {
+        require(value instanceof Number && value.toString().length() <= 64);
+        var decimal = new BigDecimal(value.toString()).stripTrailingZeros();
+        number(decimal);
+        return decimal;
+    }
+
+    private static List<?> points(Object value) {
+        require(value instanceof List<?> list && list.size() >= 3 && list.size() <= BodyDependencies.MAX_ITEMS);
+        return (List<?>) value;
+    }
+
+    private static void contour(PhysicsGeometryData geometry, Object value, float ppm) {
+        var points = points(value);
+        float[] vertices = new float[points.size() * 2];
+        int i = 0;
+        for (var point : points) {
+            require(point instanceof Map<?, ?> pair && pair.size() == 2);
+            var pair = (Map<?, ?>) point;
+            vertices[i++] = meters(number(pair.get("x")), ppm);
+            vertices[i++] = meters(number(pair.get("y")), ppm);
+        }
+        geometry.polygonVertices = vertices;
+        geometry.polygonVertexCount = points.size();
+    }
+
     public static Projection project(PhysicsShapeData source, float ppm, Map<String, ?> patch, Policy policy) {
         require(source != null && !patch.isEmpty() && Float.isFinite(ppm) && ppm > 0);
         boolean strict = policy == Policy.STRICT;
@@ -39,7 +110,7 @@ public final class PhysicsShapePropertyService {
         var g = shape.geometry;
         int original = g == null ? -1 : g.shapeType;
         require(!strict || source.spatialBlockId == 0 && (original == PhysicsGeometryData.SHAPE_BOX
-                || original == PhysicsGeometryData.SHAPE_CIRCLE));
+                || original == PhysicsGeometryData.SHAPE_CIRCLE || original == PhysicsGeometryData.SHAPE_POLYGON));
         if (patch.containsKey("kind")) {
             require(g != null);
             g.shapeType = kind(patch.get("kind"));
@@ -56,6 +127,10 @@ public final class PhysicsShapePropertyService {
             String key = entry.getKey();
             switch (key) {
                 case "kind" -> { /* resolved before dimensions */ }
+                case "vertices" -> {
+                    require(g != null && g.shapeType == PhysicsGeometryData.SHAPE_POLYGON);
+                    contour(g, v, ppm);
+                }
                 case "width" -> {
                     require(box);
                     g.halfWidth = half(v, ppm, strict);
@@ -102,7 +177,16 @@ public final class PhysicsShapePropertyService {
             dirty |= PhysicsDirtyBits.FIXTURE;
         }
         shape.validateStructure();
-        if (strict) {
+        if (g != null && g.shapeType == PhysicsGeometryData.SHAPE_POLYGON) {
+            var build = PhysicsPolygonAuthoringService.buildFromSource(g.polygonVertices, g.polygonVertexCount, g);
+            require(build.isValid());
+            if (patch.containsKey("vertices")) {
+                g.polygonVertices = build.sourceVertices();
+            }
+            if (strict) {
+                validatePolygon(shape, ppm);
+            }
+        } else if (strict) {
             float x = box ? g.halfWidth : g.radius;
             float y = box ? g.halfHeight : g.radius;
             require(x >= MIN_SHAPE_HALF_M && y >= MIN_SHAPE_HALF_M);
@@ -120,14 +204,39 @@ public final class PhysicsShapePropertyService {
         return new Projection(shape, dirty, changed);
     }
 
+    private static void validatePolygon(PhysicsShapeData shape, float ppm) {
+        var g = shape.geometry;
+        worldUnits(g.offsetX, ppm);
+        worldUnits(g.offsetY, ppm);
+        double extent = 0;
+        for (int i = 0; i < g.polygonVertexCount * 2; i++) {
+            worldUnits(g.polygonVertices[i], ppm);
+            extent = Math.max(extent, Math.abs(g.polygonVertices[i]));
+        }
+        extent = extent * 2 + Math.max(Math.abs(g.offsetX), Math.abs(g.offsetY));
+        double area = Math.abs(PolygonValidator.signedArea(g.polygonVertices, g.polygonVertexCount));
+        require(area > PolygonValidator.EPS && Float.isFinite((float) area)
+                && Float.isFinite((float) (extent * extent))
+                && Float.isFinite((float) (area * shape.density))
+                && Float.isFinite((float) (area * shape.density * extent * extent)));
+    }
+
     static void requireDimensions(Map<String, ?> patch) {
-        require(kind(patch.get("kind")) == PhysicsGeometryData.SHAPE_BOX
-                ? patch.containsKey("width") && patch.containsKey("height") : patch.containsKey("diameter"));
+        require(switch (kind(patch.get("kind"))) {
+            case PhysicsGeometryData.SHAPE_BOX -> patch.containsKey("width") && patch.containsKey("height");
+            case PhysicsGeometryData.SHAPE_CIRCLE -> patch.containsKey("diameter");
+            default -> patch.containsKey("vertices");
+        });
     }
 
     private static int kind(Object value) {
-        require("BOX".equals(value) || "CIRCLE".equals(value));
-        return "BOX".equals(value) ? PhysicsGeometryData.SHAPE_BOX : PhysicsGeometryData.SHAPE_CIRCLE;
+        require(value instanceof String);
+        return switch ((String) value) {
+            case "BOX" -> PhysicsGeometryData.SHAPE_BOX;
+            case "CIRCLE" -> PhysicsGeometryData.SHAPE_CIRCLE;
+            case "POLYGON" -> PhysicsGeometryData.SHAPE_POLYGON;
+            default -> throw new IllegalArgumentException("Unsupported shape kind");
+        };
     }
 
     private static float half(Object value, float ppm, boolean strict) {

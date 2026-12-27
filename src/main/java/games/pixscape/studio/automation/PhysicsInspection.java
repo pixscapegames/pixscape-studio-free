@@ -8,6 +8,7 @@ import games.pixscape.studio.service.physics.PhysicsBodyPropertyService;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.function.IntFunction;
 
@@ -81,7 +82,7 @@ final class PhysicsInspection {
                     for (int i = 0; i < g.polygonVertexCount; i++) {
                         points.add(point(g.polygonVertices[2 * i], g.polygonVertices[2 * i + 1], ppm));
                     }
-                    out.put("vertices", points);
+                    out.put("vertices", List.copyOf(points));
                 }
                 default -> throw new IllegalStateException("Unknown shape.");
             }

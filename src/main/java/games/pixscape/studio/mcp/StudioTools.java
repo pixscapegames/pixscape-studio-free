@@ -659,7 +659,7 @@ final class StudioTools {
     }
 
     private void registerShapeEdit(McpServer.StreamableSyncSpecification server) {
-        var action = Map.of("type", "string", "enum", List.of("add", "update", "duplicate", "remove"));
+        var action = Map.of("type", "string", "enum", List.of("add", "update", "duplicate", "remove", "auto_size"));
         var common = Map.of("sceneRef", REF, "entityRef", REF, "expectedRevision", INTEGER,
                 "previewOnly", merge(BOOL, Map.of("default", true)), "previewRef", REF);
         var properties = new LinkedHashMap<String, Object>();
@@ -671,24 +671,28 @@ final class StudioTools {
         var dimension = Map.of("type", "number", "exclusiveMinimum", 0);
         var box = Map.of("kind", Map.of("const", "BOX"), "width", dimension, "height", dimension);
         var circle = Map.of("kind", Map.of("const", "CIRCLE"), "diameter", dimension);
+        var polygon = Map.of("kind", Map.of("const", "POLYGON"), "vertices",
+                Map.of("type", "array", "items", POSITION, "minItems", 3, "maxItems", 100));
         var optional = properties.keySet().toArray(String[]::new);
         var shape = Map.of("oneOf", List.of(object(merge(properties, box), optional),
-                object(merge(properties, circle), optional)));
-        var changes = Map.of("anyOf", List.of(patch(merge(properties, box)), patch(merge(properties, circle))));
+                object(merge(properties, circle), optional), object(merge(properties, polygon), optional)));
+        var changes = Map.of("anyOf", List.of(patch(merge(properties, box)), patch(merge(properties, circle)),
+                patch(merge(properties, polygon))));
         var add = object(merge(common, Map.of("action", Map.of("const", "add"), "shape", shape)),
                 "previewOnly", "previewRef");
         var update = object(merge(common, Map.of("action", Map.of("const", "update"), "shapeRef", REF, "patch", changes)),
                 "previewOnly", "previewRef");
-        var targeted = object(merge(common, Map.of("action", Map.of("enum", List.of("duplicate", "remove")),
+        var targeted = object(merge(common, Map.of("action", Map.of("enum", List.of("duplicate", "remove", "auto_size")),
                 "shapeRef", REF)), "previewOnly", "previewRef");
         var input = merge(object(merge(common, Map.of("action", action, "shape", shape, "shapeRef", REF, "patch", changes)),
                 "previewOnly", "previewRef", "shape", "shapeRef", "patch"), Map.of("oneOf", List.of(add, update, targeted)));
         var state = merge(properties, Map.of("angleDegrees", NUMBER, "enabled", BOOL, "linked", BOOL));
         var values = Map.of("oneOf", List.of(object(Map.of("present", Map.of("const", false))),
-                object(merge(state, box)), object(merge(state, circle))));
-        var impact = object(Map.of("entityRef", REF, "pixelsPerMeter", NUMBER, "units", STRING,
+                object(merge(state, box)), object(merge(state, circle)), object(merge(state, polygon))));
+        var sprite = object(Map.of("width", NUMBER, "height", NUMBER, "scaleX", NUMBER, "scaleY", NUMBER));
+        var impact = object(Map.of("entityRef", REF, "pixelsPerMeter", NUMBER, "units", STRING, "sprite", sprite,
                 "beforeShapeRefs", array(REF), "survivingShapeRefs", array(REF), "afterCount", INTEGER,
-                "targetShapeRef", REF, "insertAfterShapeRef", REF), "targetShapeRef", "insertAfterShapeRef");
+                "targetShapeRef", REF, "insertAfterShapeRef", REF), "targetShapeRef", "insertAfterShapeRef", "sprite");
         var output = new LinkedHashMap<String, Object>();
         fields(output, REF, "sceneRef entityRef shapeRef previewRef undoToken");
         fields(output, BOOL, "previewOnly wouldChange changed");
@@ -698,8 +702,12 @@ final class StudioTools {
         output.put("revision", INTEGER);
         output.put("action", action);
         register(server, Tool.builder("edit_physics_shape", input)
-                .description("Add, update, duplicate or remove one independent BOX or CIRCLE on an existing actor body. "
-                        + "Duplicate inserts after its source. Remove keeps the body. Neither takes a patch. "
+                .description("Add, update, duplicate or remove one independent BOX, CIRCLE or POLYGON on an actor body. "
+                        + "For polygons supply 3-100 ordered local vertices, implicitly closed, without holes. "
+                        + "Replace the entire contour. Output shows effective winding. Convex pieces are never targets. "
+                        + "Duplicate inserts after its source. Remove keeps the body. "
+                        + "Use auto_size once on BOX or CIRCLE from absolute scaled sprite dimensions, "
+                        + "using the smaller dimension for diameter. Only update takes a patch. "
                         + "Use inspect_physics source refs. Full dimensions and offsets are local world units. "
                         + "Supply all destination dimensions on type change. Minimum half size is 0.001 m. "
                         + "Preview by default. Repeat exactly with previewOnly=false and this session's single-use "

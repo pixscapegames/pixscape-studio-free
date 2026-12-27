@@ -219,7 +219,12 @@ public class PropertiesPanel extends DockablePanel {
         });
 
         EventFlow.i().subscribe(EventFlow.FixtureParametersChanged.class, evt -> {
-            if (evt.sourceTag() == MY_TAG) return;
+            // A parameter edit refreshes the selected shape. It must never select the Inspector view.
+            if (evt.sourceTag() == MY_TAG || physicsSelectionService == null
+                    || !physicsSelectionService.isFocusedBody(evt.bodyEntityId())
+                    || physicsSelectionService.getSelectedPhysicsShapeId() != evt.physicsShapeId()) {
+                return;
+            }
             pendingFixtureBody = evt.bodyEntityId();
             pendingFixtureId = evt.physicsShapeId();
             pendingView = PendingView.FIXTURE;

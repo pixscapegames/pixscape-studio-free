@@ -2,6 +2,7 @@ package games.pixscape.studio.automation;
 
 import games.pixscape.studio.service.physics.PhysicsBodyLifecycleService;
 import games.pixscape.studio.service.physics.PhysicsShapeEditService;
+import games.pixscape.studio.service.physics.PhysicsShapePropertyService;
 import games.pixscape.studio.service.physics.PhysicsBodyPropertyService;
 import games.pixscape.studio.service.physics.ScenePhysicsSettingsService;
 import games.pixscape.studio.history.commands.EditSpatialFootprintCommand;
@@ -476,7 +477,8 @@ public final class StudioAutomation {
         boolean update = "update".equals(action);
         boolean duplicate = "duplicate".equals(action);
         boolean remove = "remove".equals(action);
-        require((add || update || duplicate || remove) && args.get("expectedRevision") instanceof Number
+        boolean autoSize = "auto_size".equals(action);
+        require((add || update || duplicate || remove || autoSize) && args.get("expectedRevision") instanceof Number
                 && args.getOrDefault("previewOnly", true) instanceof Boolean, "INVALID_REQUEST");
         long revision;
         try {
@@ -505,7 +507,9 @@ public final class StudioAutomation {
             for (var entry : fields.entrySet()) {
                 var value = entry.getValue();
                 require(entry.getKey() instanceof String name && name.length() <= 16
-                        && (value instanceof Boolean || value instanceof String text && text.length() <= 6
+                        && (value instanceof Boolean || "kind".equals(name)
+                        && ("BOX".equals(value) || "CIRCLE".equals(value) || "POLYGON".equals(value))
+                        || "vertices".equals(name) && value instanceof List<?>
                         || value instanceof Number number && number.toString().length() <= 64), "INVALID_PATCH");
                 patch.put((String) entry.getKey(), value);
             }
@@ -514,8 +518,14 @@ public final class StudioAutomation {
         var request = new HashMap<>(args);
         request.remove("previewRef");
         request.remove("previewOnly");
+        Map<String, ?> frozen = Map.of();
         if (!patch.isEmpty()) {
-            request.put(key, Map.copyOf(patch));
+            try {
+                frozen = PhysicsShapePropertyService.freeze(patch);
+                request.put(key, frozen);
+            } catch (IllegalArgumentException invalid) {
+                throw new Failure("INVALID_PATCH");
+            }
         }
         if (preview) {
             require(!args.containsKey("previewRef"), "INVALID_CONFIRMATION");
@@ -537,15 +547,22 @@ public final class StudioAutomation {
         }
         PhysicsShapeEditService.Plan plan;
         try {
-            plan = service.prepare(entity, PhysicsShapeEditService.Action.valueOf(action.toUpperCase(java.util.Locale.ROOT)), id, patch);
+            plan = service.prepare(entity, PhysicsShapeEditService.Action.valueOf(action.toUpperCase(java.util.Locale.ROOT)), id, frozen);
         } catch (IllegalArgumentException rejected) {
             throw new Failure("INVALID_PATCH");
         } catch (IllegalStateException rejected) {
             String message = rejected.getMessage();
             throw new Failure(message != null && message.matches("[A-Z_]+") ? message : "INVALID_PHYSICS");
         }
-        // Two orders of at most 100 UUIDs, two fixed-size simple shapes and no polygon payload.
+        // Budget compact JSON before publication. Reserve the envelope, scalars and undo references,
+        // two UUID orders, up to 64 characters per input number and float pairs in both states.
         var order = inspection(context).shapeRefs(entity, ref, physicsShapes);
+        var before = plan.before();
+        var after = plan.after();
+        int submitted = frozen.get("vertices") instanceof List<?> points ? points.size() : 0;
+        int returned = (before == null ? 0 : before.geometry.polygonVertexCount)
+                + (after == null ? 0 : after.geometry.polygonVertexCount);
+        require(8192L + 80L * order.size() + 144L * submitted + 64L * returned <= 65536, "DATA_LIMIT");
         var surviving = new ArrayList<>(order);
         if (remove) {
             surviving.remove(plan.index());
@@ -554,6 +571,11 @@ public final class StudioAutomation {
         impact.put("entityRef", ref);
         impact.put("pixelsPerMeter", plan.ppm());
         impact.put("units", "localWorldUnits");
+        if (plan.sprite() != null) {
+            var sprite = plan.sprite();
+            impact.put("sprite", Map.of("width", sprite.width(), "height", sprite.height(),
+                    "scaleX", sprite.scaleX(), "scaleY", sprite.scaleY()));
+        }
         impact.put("beforeShapeRefs", order);
         impact.put("survivingShapeRefs", List.copyOf(surviving));
         impact.put("afterCount", surviving.size() + (add || duplicate ? 1 : 0));
@@ -569,8 +591,8 @@ public final class StudioAutomation {
         result.put("entityRef", ref);
         result.put("previewOnly", preview);
         result.put("wouldChange", plan.changed());
-        result.put("before", shapeValues(plan.before(), plan.ppm()));
-        result.put("after", shapeValues(plan.after(), plan.ppm()));
+        result.put("before", shapeValues(before, plan.ppm()));
+        result.put("after", shapeValues(after, plan.ppm()));
         result.put("impact", Map.copyOf(impact));
         if (preview) {
             if (plan.changed()) {

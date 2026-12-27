@@ -1,9 +1,11 @@
 package games.pixscape.studio.service.physics;
 
+import games.pixscape.runtime.physics.PolygonValidator;
 import games.pixscape.runtime.render.PhysicsDirtyBits;
 import games.pixscape.runtime.service.PhysicsService;
 import org.junit.Test;
 
+import java.util.List;
 import java.util.Map;
 
 import static games.pixscape.studio.service.physics.PhysicsShapePropertyService.Policy.*;
@@ -62,5 +64,101 @@ public class PhysicsShapePropertyServiceTest {
         }
         assertEquals(.001f, project(box, 64, Map.of("width", .128), STRICT).data().geometry.halfWidth, 0);
         assertThrows(IllegalArgumentException.class, () -> project(box, 0, Map.of("width", 5), STRICT));
+    }
+
+    private static List<Map<String, Number>> ring(int count) {
+        var points = new java.util.ArrayList<Map<String, Number>>();
+        for (int i = 0; i < count; i++) {
+            double a = 2 * Math.PI * i / count;
+            points.add(Map.of("x", 128 * Math.cos(a), "y", 128 * Math.sin(a)));
+        }
+        return points;
+    }
+
+    @Test
+    public void contoursAreBoundedValidatedAndNormalizedWithoutFragmentingTheirSource() {
+        var box = PhysicsService.createDefaultShape(3);
+        for (int count : new int[]{3, 8, 9, 100}) {
+            var points = ring(count);
+            var result = project(box, 64, Map.of("kind", "POLYGON", "vertices", points.reversed()), STRICT);
+            var g = result.data().geometry;
+            assertEquals(count, g.polygonVertexCount);
+            assertEquals(2f, g.polygonVertices[0], 0);
+            var build = games.pixscape.runtime.physics.PolygonDecomposer.build(g.polygonVertices, count);
+            assertTrue(build.isValid());
+            assertEquals(count <= 8 ? 1 : count - 2, build.parts().size);
+            for (var part : build.parts()) {
+                assertTrue(part.vertexCount <= 8);
+                assertTrue(PolygonValidator.isConvex(part.vertices, part.vertexCount));
+            }
+        }
+        for (int count : new int[]{2, 101}) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> project(box, 64, Map.of("kind", "POLYGON", "vertices", ring(count)), STRICT));
+        }
+    }
+
+    @Test
+    public void contourCannotBeChangedThroughTheOriginalRequestOrInactiveFields() {
+        var points = ring(4);
+        var patch = PhysicsShapePropertyService.freeze(Map.of("kind", "POLYGON", "vertices", points));
+        points.clear();
+        var box = PhysicsService.createDefaultShape(4);
+        var polygon = project(box, 64, patch, STRICT).data();
+        var dormant = project(polygon, 64, Map.of("kind", "BOX", "width", 12, "height", 6), STRICT).data();
+        assertArrayEquals(polygon.geometry.polygonVertices, dormant.geometry.polygonVertices, 0);
+        assertNotSame(polygon.geometry.polygonVertices, dormant.geometry.polygonVertices);
+        assertThrows(IllegalArgumentException.class, () -> project(dormant, 64, Map.of("kind", "POLYGON"), STRICT));
+        var restored = project(dormant, 64, patch, STRICT).data();
+        assertArrayEquals(polygon.geometry.polygonVertices, restored.geometry.polygonVertices, 0);
+        assertThrows(IllegalArgumentException.class, () -> project(restored, 64, Map.of("diameter", 64), STRICT));
+        assertThrows(IllegalArgumentException.class, () -> project(box, 64, Map.of("vertices", ring(3)), STRICT));
+    }
+
+    @Test
+    public void rejectDegenerateAndUnrepresentableContoursBeforePublication() {
+        var box = PhysicsService.createDefaultShape(5);
+        var a = Map.of("x", 0, "y", 0);
+        var b = Map.of("x", 128, "y", 0);
+        var c = Map.of("x", 0, "y", 128);
+        for (var contour : List.of(List.of(a, b, c, a), List.of(a, b, b, c),
+                List.of(a, b, Map.of("x", 1, "y", 0)),
+                List.of(a, b, c, Map.of("x", 128, "y", 128)),
+                List.of(a, b, Map.of("x", 128.00000001, "y", 0), c),
+                List.of(a, b, Map.of("x", Double.NaN, "y", 1)),
+                List.of(a, b, Map.of("x", Float.MIN_VALUE, "y", 1)),
+                List.of(a, b, Map.of("x", Double.MAX_VALUE, "y", 1)))) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> project(box, 64, Map.of("kind", "POLYGON", "vertices", contour), STRICT));
+        }
+    }
+
+    @Test
+    public void rejectNativeVertexWeldingAndOffsetPrecisionLoss() {
+        var box = PhysicsService.createDefaultShape(6);
+        var triangle = List.of(Map.of("x", 0, "y", 0), Map.of("x", .1, "y", 0), Map.of("x", 0, "y", .1));
+        assertThrows(IllegalArgumentException.class,
+                () -> project(box, 64, Map.of("kind", "POLYGON", "vertices", triangle), STRICT));
+        assertThrows(IllegalArgumentException.class,
+                () -> project(box, 64, Map.of("kind", "POLYGON", "vertices", ring(4), "offsetX", 1e15), STRICT));
+    }
+
+    @Test
+    public void autoSizeUsesOnlyLocalDimensionsAndAbsoluteVisualScale() {
+        var size = new PhysicsShapePropertyService.SpriteSize(160, 208, -1.25f, .75f);
+        var box = PhysicsService.createDefaultShape(1);
+        box.geometry.angleDegrees = 37;
+        box.geometry.offsetX = .5f;
+        var patch = size.patch(box, STRICT);
+        var result = project(box, 64, patch, STRICT).data();
+        assertTrue(result.contentEquals(project(box, 64, size.patch(box, INSPECTOR), INSPECTOR).data()));
+        assertEquals(1.5625f, result.geometry.halfWidth, 0);
+        assertEquals(1.21875f, result.geometry.halfHeight, 0);
+        assertEquals(37f, result.geometry.angleDegrees, 0);
+        assertEquals(.5f, result.geometry.offsetX, 0);
+        var circle = project(box, 64, Map.of("kind", "CIRCLE", "diameter", 1), STRICT).data();
+        assertEquals(1.21875f, project(circle, 64, size.patch(circle, STRICT), STRICT).data().geometry.radius, 0);
+        assertThrows(IllegalArgumentException.class,
+                () -> new PhysicsShapePropertyService.SpriteSize(0, 208, 1, 1).patch(box, STRICT));
     }
 }
