@@ -91,7 +91,7 @@ public class StudioMcpServerTest {
                 try (var client = McpClient.sync(transport).build()) {
                     client.initialize();
                     var tools = client.listTools().tools();
-                    assertEquals(root.equals(valid) ? 46 : 40, tools.size());
+                    assertEquals(root.equals(valid) ? 47 : 41, tools.size());
                     if (!root.equals(valid)) {
                         continue;
                     }
@@ -277,7 +277,7 @@ public class StudioMcpServerTest {
                 assertEquals(java.util.List.of("align_entities", "apply_batch", "capture_viewport", "configure_scene_physics", "configure_spatial_actor", "configure_spatial_layer", "configure_tiled_depth", "create_entity_from_asset", "create_layer", "create_sprite", "delete_entity", "delete_layer",
                                 "duplicate_entities", "duplicate_entity", "edit_physics_body", "edit_physics_joint", "edit_physics_shape", "edit_spatial_volume", "frame_entities",
                                 "get_editable_properties",
-                                "get_entity", "get_scene", "get_selection", "get_viewport", "inspect_physics", "inspect_tiled_spatial", "list_assets", "list_entities",
+                                "get_entity", "get_scene", "get_selection", "get_viewport", "inspect_game_object", "inspect_physics", "inspect_tiled_spatial", "list_assets", "list_entities",
                                 "list_layers", "list_placeable_assets", "move_entity", "move_to_layer", "reorder_layer", "select_entities", "set_active_layer",
                                 "set_layer_properties", "set_properties", "set_viewport", "transform_entities", "undo"),
                         client.listTools().tools().stream().map(Tool::name).sorted().toList());

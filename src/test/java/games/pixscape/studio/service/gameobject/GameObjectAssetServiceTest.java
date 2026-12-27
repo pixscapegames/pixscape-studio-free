@@ -1414,6 +1414,61 @@ public class GameObjectAssetServiceTest {
         Assert.assertEquals(1, parent(world, member));
     }
 
+    @Test
+    public void catalogSeparatesAuthoredLinksFromMissingResourcesWithoutInstantiating() throws Exception {
+        var project = temp.newFolder().toPath();
+        var catalog = new GameObjectCatalog(project);
+        Assert.assertTrue(catalog.scan().isEmpty());
+        var directory = project.resolve("gameobjects");
+        Assert.assertFalse(java.nio.file.Files.exists(directory));
+        var file = new FileHandle(directory.resolve("Mage.gameobject").toFile());
+        var source = hierarchyAsset();
+        source.entities.first().entityIndex = null;
+        source.entities.first().physicsShapes = null;
+        new GameObjectAssetLoader().save(file, source);
+        file.sibling("Broken.gameobject").writeString("{bad", false);
+        var entries = catalog.scan();
+        Assert.assertEquals("Broken", entries.getFirst().name());
+        Assert.assertThrows(IllegalArgumentException.class, () -> catalog.detail(entries.getFirst()));
+        var model = catalog.detail(entries.getLast());
+        Assert.assertEquals(java.util.List.of(100, 200, 300, 400),
+                model.items().stream().map(GameObjectModel.Item::key).toList());
+        Assert.assertTrue(model.items().getFirst().objects().containsAll(java.util.List.of(100, 200)));
+        Assert.assertTrue(model.items().get(2).role().member());
+        Assert.assertTrue(model.items().get(2).role().composition());
+        Assert.assertEquals("ANIMATION", model.items().get(1).role().visual());
+        Assert.assertFalse(catalog.available(model.resources(new games.pixscape.studio.asset.AssetMetaDatabase()).get(42)));
+        Assert.assertFalse(catalog.available(new GameObjectModel.Resource("IMAGE", "orig/images/missing.png")));
+        Assert.assertEquals("RESOLVED", catalog.source("gameobjects/Mage.gameobject").status());
+        Assert.assertEquals("MISSING", catalog.source("Missing").status());
+        Assert.assertEquals("UNREADABLE", catalog.source("Broken").status());
+        Assert.assertEquals("UNREADABLE", catalog.source("../Mage").status());
+        Assert.assertEquals(2, directory.toFile().list().length);
+    }
+
+    @Test
+    public void catalogDetectsSameSizeReplacementEvenWithOriginalTimestamp() throws Exception {
+        var dir = temp.newFolder().toPath();
+        var file = dir.resolve("gameobjects/Car.gameobject");
+        var loader = new GameObjectAssetLoader();
+        var source = physicalHierarchyAsset();
+        loader.save(new FileHandle(file.toFile()), source);
+        var catalog = new GameObjectCatalog(dir);
+        var before = catalog.scan().getFirst();
+        var model = catalog.detail(before);
+        Assert.assertEquals("DYNAMIC", model.items().getFirst().body());
+        Assert.assertEquals(java.util.List.of("BOX"), model.items().getFirst().shapes());
+        var time = java.nio.file.Files.getLastModifiedTime(file);
+        long size = java.nio.file.Files.size(file);
+        source.entities.first().identity.name = "Entity 2";
+        loader.save(new FileHandle(file.toFile()), source);
+        java.nio.file.Files.setLastModifiedTime(file, time);
+        Assert.assertEquals(size, java.nio.file.Files.size(file));
+        Assert.assertThrows(java.io.IOException.class, () -> catalog.detail(before));
+        Assert.assertNotEquals(before, catalog.scan().getFirst());
+        Assert.assertEquals("Entity 1", model.items().getFirst().name());
+    }
+
     private static GameObjectAsset hierarchyAsset() {
         GameObjectAsset asset = new GameObjectAsset();
         asset.rootSourceEntityId = 100;

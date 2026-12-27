@@ -42,6 +42,8 @@ import games.pixscape.studio.service.CanvasView;
 import games.pixscape.studio.service.EntityEditMode;
 import games.pixscape.studio.service.LayerService;
 import games.pixscape.studio.service.SceneService;
+import games.pixscape.studio.service.gameobject.GameObjectInspection;
+import games.pixscape.studio.service.gameobject.GameObjectModel;
 import games.pixscape.studio.service.asset.AnimationImportService;
 import games.pixscape.studio.service.asset.ImageImportService;
 import games.pixscape.studio.service.asset.ImageImportSource;
@@ -200,6 +202,7 @@ public final class StudioAutomation {
     private final CanvasView canvas;
     private final BooleanSupplier panning;
     private final SceneProperties propertiesCodec = new SceneProperties();
+    private GameObjectReads gameObjects = new GameObjectReads();
     private SceneReferences entityRefs;
     private SceneReferences layerRefs;
     private final Map<String, Created> created = new HashMap<>();
@@ -277,6 +280,7 @@ public final class StudioAutomation {
             tiledPages.clear();
             physicsShapes.clear();
             physicsPages.clear();
+            gameObjects = new GameObjectReads();
             entityRefs = new SceneReferences(context, ref -> {
                 tiledVolumes.remove(ref);
                 physicsShapes.remove(ref);
@@ -987,6 +991,77 @@ public final class StudioAutomation {
         result.put("revision", context.historyManager().getMutationRevision());
         result.put("after", physicsValues(previewOnly ? after : settings.current()));
         return Map.copyOf(result);
+    }
+
+    private static String gameObjectProject() {
+        var path = ProjectConfig.getInstance().projectDirectoryPath;
+        require(path != null && !path.isBlank(), "NO_ACTIVE_SCENE");
+        return path;
+    }
+
+    private List<GameObjectInspection.Node> hierarchy(SceneEditorContext context, String target) {
+        int entity = target == null ? -1 : entityRefs.resolve(context, target);
+        try {
+            var rows = GameObjectInspection.snapshot(context, entity);
+            require(rows.size() <= 4096, "DATA_LIMIT");
+            return rows;
+        } catch (GameObjectInspection.Limit exceeded) {
+            throw new Failure("DATA_LIMIT");
+        } catch (IllegalStateException unavailable) {
+            throw new Failure("BUSY");
+        } catch (IllegalArgumentException unsupported) {
+            throw new Failure("INVALID_REFERENCE");
+        }
+    }
+
+    public GameObjectReads.Request beginGameObjectRead(Read read, String view, String entity, String asset, Page page) {
+        require(switch (view) {
+            case "hierarchy" -> asset == null;
+            case "asset" -> entity == null && asset != null;
+            case "catalog" -> entity == null && asset == null;
+            default -> false;
+        }, "INVALID_QUERY");
+        var context = checked(read);
+        String project = gameObjectProject();
+        var entry = gameObjects.resolve(project, asset);
+        require(asset == null || entry != null, "INVALID_REFERENCE");
+        List<GameObjectInspection.Node> nodes = view.equals("hierarchy") ? hierarchy(context, entity) : List.of();
+        require(page.offset < 8192 && (page.offset == 0 || read.expectedRevision != null)
+                && (!view.equals("hierarchy") || page.offset == 0 || page.offset < nodes.size()), "RESTART_PAGINATION");
+        return new GameObjectReads.Request(sceneRef, context.historyManager().getMutationRevision(), project, view,
+                entity != null ? entity : asset, page.offset, page.limit, nodes, entry);
+    }
+
+    private SceneEditorContext recheck(GameObjectReads.Request request) {
+        var context = checked(new Read(request.scene(), request.revision()));
+        require(request.project().equals(gameObjectProject()), "INVALID_REFERENCE");
+        return context;
+    }
+
+    public Map<Integer, GameObjectModel.Resource> gameObjectResources(GameObjectReads.Request request,
+                                                                    GameObjectModel model) {
+        recheck(request);
+        var resources = model.resources(scenes == null ? null : scenes.getAssetMetaDatabase());
+        require(resources.size() <= 4096, "DATA_LIMIT");
+        return resources;
+    }
+
+    public Map<String, Object> finishGameObjectRead(GameObjectReads.Request request, GameObjectReads.FilesRead data,
+                                                    Map<Integer, GameObjectModel.Resource> resources,
+                                                    Map<Integer, Boolean> available) {
+        var context = recheck(request);
+        if (request.view().equals("hierarchy")) {
+            require(request.nodes().equals(hierarchy(context, request.target())), "BUSY");
+        }
+        if (data.model() != null) {
+            require(resources.equals(gameObjectResources(request, data.model())), "BUSY");
+        }
+        try {
+            return gameObjects.page(request, data, resources, available, entityRefs::issue,
+                    key -> layerRefs.issueLayer(context, key), StudioAutomation::reference);
+        } catch (GameObjectReads.Rejected rejected) {
+            throw new Failure(rejected.getMessage());
+        }
     }
 
     public Map<String, Object> inspectPhysics(Read read, String view, String entityRef, String shapeRef,

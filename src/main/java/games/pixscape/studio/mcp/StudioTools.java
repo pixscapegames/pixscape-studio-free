@@ -2,6 +2,9 @@ package games.pixscape.studio.mcp;
 
 import games.pixscape.runtime.component.physics.PhysicsJointComponent;
 import games.pixscape.studio.automation.SceneProperties;
+import games.pixscape.studio.automation.GameObjectReads;
+import games.pixscape.studio.service.gameobject.GameObjectInspection;
+import games.pixscape.studio.service.gameobject.GameObjectModel;
 import games.pixscape.studio.automation.StudioAutomation;
 import games.pixscape.studio.service.CanvasView;
 import games.pixscape.studio.automation.StudioAutomation.Edit;
@@ -78,6 +81,7 @@ final class StudioTools {
                 "cursor", INTEGER, "dirty", BOOL), Map.of("entityTotal", INTEGER, "layerTotal", INTEGER,
                         "editingMode", STRING, "viewportAvailable", BOOL)), "activeLayer");
         registerInspection(server, pagination, layer);
+        registerGameObjects(server, pagination);
         registerViewport(server);
         registerLayers(server);
         registerLayerDeletion(server);
@@ -944,6 +948,92 @@ final class StudioTools {
                     return studio.inspectPhysics(read(args), mode, (String) args.get("entityRef"),
                             (String) args.get("shapeRef"), (String) args.get("jointRef"), page(args));
                 });
+    }
+
+    private void registerGameObjects(McpServer.StreamableSyncSpecification server, Map<String, ?> pagination) {
+        var views = Map.of("type", "string", "enum", List.of("hierarchy", "catalog", "asset"));
+        var input = object(merge(pagination, Map.of("sceneRef", REF, "expectedRevision", INTEGER, "view", views,
+                "entityRef", REF, "assetRef", REF)), "expectedRevision", "offset", "limit", "entityRef", "assetRef");
+        var pose = object(Map.of("x", NUMBER, "y", NUMBER, "originX", NUMBER, "originY", NUMBER,
+                "scaleX", NUMBER, "scaleY", NUMBER, "rotationRad", NUMBER));
+        var name = Map.of("type", "string", "maxLength", 256);
+        var common = new LinkedHashMap<String, Object>();
+        fields(common, STRING, "kind visual");
+        fields(common, BOOL, "composition member visible");
+        fields(common, INTEGER, "depth rank childCount");
+        common.put("name", name);
+        common.put("zIndex", Map.of("type", "integer"));
+        common.put("local", pose);
+        var scene = new LinkedHashMap<>(common);
+        fields(scene, REF, "entityRef rootRef queryRootRef parentRef layerRef");
+        fields(scene, BOOL, "layerVisible editorVisible");
+        scene.put("layerIndex", INTEGER);
+        scene.put("layerName", name);
+        scene.put("world", pose);
+        scene.put("source", Map.of("type", "string", "enum", List.of("SCENE_ONLY", "RESOLVED", "MISSING", "UNREADABLE")));
+        scene.put("sourceName", name);
+        var node = new LinkedHashMap<>(common);
+        fields(node, REF, "key parent");
+        fields(node, BOOL, "footprint representation");
+        node.put("record", Map.of("const", "node"));
+        node.put("body", STRING);
+        node.put("objects", array(REF));
+        node.put("shapes", array(STRING));
+        node.put("resources", array(object(Map.of("type", STRING, "available", BOOL))));
+        var joint = object(Map.of("record", Map.of("const", "joint"), "key", REF, "type", STRING, "bodyA", REF,
+                "bodyB", REF, "sources", array(REF)));
+        var rows = array(Map.of("oneOf", List.of(object(scene, "parentRef", "sourceName"),
+                object(Map.of("assetRef", REF, "name", name)), object(node, "parent"), joint)));
+        var output = object(Map.of("sceneRef", REF, "revision", INTEGER, "view", views,
+                "rows", rows, "offset", INTEGER, "limit", INTEGER, "total", INTEGER, "nextOffset", INTEGER), "nextOffset");
+        expose(server, Tool.builder("inspect_game_object", input).annotations(READ)
+                .description("Read compositions in the active scene from get_scene. hierarchy without a target lists "
+                        + "top-level compositions. With entityRef it returns that item and descendants in Items preorder, "
+                        + "including hidden members. Depth starts at zero at queryRootRef. rank is zero-based among "
+                        + "all siblings. rootRef is the top ancestor. parentRef is absent at the top. layer is inherited. "
+                        + "local and world x/y are pivots in world units, origin is local, scale is unitless, rotationRad "
+                        + "is in radians. A source is provenance only. catalog takes no target. asset requires a catalog "
+                        + "assetRef and returns local nodes in preorder then internal joints. n keys, OBJECT targets and "
+                        + "j joint keys (including Gear sources) are file-local only. Never pass them as entity references. "
+                        + "Default 50, limit 1..100. Continue with nextOffset as offset, the same limit and expectedRevision. "
+                        + "Restart at zero on RESTART_PAGINATION. Rediscover after replacement or a document switch.")
+                .outputSchema(output).build(), (exchange, request) -> readGameObjects(exchange.sessionId(), request.arguments()));
+    }
+
+    private static final tools.jackson.databind.ObjectMapper GAME_OBJECT_JSON = new tools.jackson.databind.ObjectMapper();
+
+    private CallToolResult readGameObjects(String id, Map<String, Object> args) {
+        try {
+            var query = (GameObjectReads.Request) queue.call(id, () -> session(id).beginGameObjectRead(
+                    read(args), (String) args.get("view"), (String) args.get("entityRef"),
+                    (String) args.get("assetRef"), page(args)));
+            var files = query.load();
+            Map<Integer, GameObjectModel.Resource> resources = files.model() == null ? Map.of()
+                    : readResources(id, query, files.model());
+            var available = query.availability(resources);
+            Object result = queue.call(id, () -> session(id).finishGameObjectRead(query, files, resources, available));
+            // A file can be replaced while the final Studio callback waits for a frame.
+            if (!files.equals(query.load()) || !available.equals(query.availability(resources))) {
+                throw new Failure("RESTART_PAGINATION");
+            }
+            if (GAME_OBJECT_JSON.writeValueAsBytes(result).length > 512 * 1024) {
+                throw new Failure("DATA_LIMIT");
+            }
+            return CallToolResult.builder().structuredContent(result).build();
+        } catch (Failure failure) {
+            return error(failure);
+        } catch (GameObjectInspection.Limit exceeded) {
+            return error(new Failure("DATA_LIMIT"));
+        } catch (IllegalArgumentException invalid) {
+            return error(new Failure("INVALID_ASSET"));
+        } catch (java.io.IOException | java.io.UncheckedIOException | java.nio.file.DirectoryIteratorException changed) {
+            return error(new Failure("asset".equals(args.get("view")) ? "INVALID_REFERENCE" : "RESTART_PAGINATION"));
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<Integer, GameObjectModel.Resource> readResources(String id, GameObjectReads.Request query, GameObjectModel model) {
+        return (Map<Integer, GameObjectModel.Resource>) queue.call(id, () -> session(id).gameObjectResources(query, model));
     }
 
     private void registerInspection(McpServer.StreamableSyncSpecification server, Map<String, ?> pagination,

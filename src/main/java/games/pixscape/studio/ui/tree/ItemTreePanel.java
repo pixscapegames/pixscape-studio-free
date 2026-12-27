@@ -38,6 +38,7 @@ import games.pixscape.studio.ops.EditorOps;
 import games.pixscape.studio.scene.SceneEditorContext;
 import games.pixscape.studio.service.IconResolver;
 import games.pixscape.studio.service.LayerService;
+import games.pixscape.studio.service.gameobject.GameObjectRole;
 import games.pixscape.studio.service.SelectionService;
 import games.pixscape.studio.service.SpatialActorShapeSupport;
 import games.pixscape.studio.service.StudioEditingModeService;
@@ -681,16 +682,10 @@ public class ItemTreePanel extends DockablePanel {
                 || entityId >= composition.orderedFirstChildEntityId.length) {
             return node;
         }
-        int child = composition.orderedFirstChildEntityId[entityId];
-        IntArray children = new IntArray();
-        while (child >= 0) {
-            children.add(child);
-            child = child < composition.orderedNextSiblingEntityId.length
-                    ? composition.orderedNextSiblingEntityId[child] : -1;
-        }
-        // Runtime publishes back-to-front; Items presents frontmost first, like its root order.
-        for (int i = children.size - 1; i >= 0; i--)
+        IntArray children = GameObjectRole.children(composition, entityId);
+        for (int i = 0; i < children.size; i++) {
             node.add(createGameObjectHierarchyNode(children.get(i), layerLocked, topology, composition));
+        }
         return node;
     }
 

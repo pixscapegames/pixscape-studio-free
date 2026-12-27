@@ -199,6 +199,121 @@ public class StudioAutomationTest {
         assertNotEquals(original.viewId(), client.viewport(scene).viewId());
     }
 
+    @Test
+    public void gameObjectReadsKeepOpaqueReferencesAcrossPagesAndRejectRecycledTargets() throws Exception {
+        var config = games.pixscape.studio.configuration.ProjectConfig.getInstance();
+        String previous = config.projectDirectoryPath;
+        try {
+            config.projectDirectoryPath = java.nio.file.Path.of(".").toAbsolutePath().normalize().toString();
+            int root = item("Mage", EntityKind.ANIMATION, 0);
+            var world = context.world();
+            world.getMapper(GameObjectComponent.class).create(root);
+            world.getMapper(AnimationComponent.class).create(root);
+            var ids = context.identityRegistry();
+            int leaf = -1;
+            for (int i = 0; i < 101; i++) {
+                leaf = item("Twin", EntityKind.SPRITE, 0);
+                world.getMapper(GameObjectMemberComponent.class).create(leaf).parentStableId = ids.getStableId(root);
+                world.getMapper(EntityIndexComponent.class).get(leaf).zIndex = 27;
+            }
+            world.process();
+            context.recordProcessedFrame();
+            var scene = studio.scene(page);
+            var read = new Read(scene.sceneRef(), scene.revision());
+            int next = context.sceneMeta().nextEntityStableId;
+            var roots = gameObjects(read, null, page);
+            assertEquals(1, roots.get("total"));
+            var mage = first(roots, "rows");
+            assertEquals("ANIMATION", mage.get("visual"));
+            String ref = (String) mage.get("entityRef");
+            var first = gameObjects(read, ref, new Page(0, 100));
+            assertEquals(102, first.get("total"));
+            assertEquals(100, first.get("nextOffset"));
+            var second = gameObjects(read, ref, new Page(100, 100));
+            assertEquals(2, ((List<?>) second.get("rows")).size());
+            assertThrows(Failure.class, () -> gameObjects(read, ref, new Page(100, 100)));
+            assertThrows(Failure.class, () -> new Page(0, 101));
+            assertEquals(next, context.sceneMeta().nextEntityStableId);
+            assertEquals(scene, studio.scene(page));
+            var top = (Map<?, ?>) ((List<?>) first.get("rows")).get(1);
+            String leafRef = (String) top.get("entityRef");
+            assertEquals(ref, first(gameObjects(read, leafRef, page), "rows").get("rootRef"));
+            world.delete(leaf);
+            world.process();
+            assertEquals(leaf, item("Twin", EntityKind.SPRITE, 0));
+            world.process();
+            context.recordProcessedFrame();
+            assertThrows(Failure.class, () -> gameObjects(read, leafRef, page));
+        } finally {
+            config.projectDirectoryPath = previous;
+        }
+    }
+
+    private Map<String, Object> gameObjects(Read read, String ref, Page requested) throws Exception {
+        var request = studio.beginGameObjectRead(read, "hierarchy", ref, null, requested);
+        return studio.finishGameObjectRead(request, request.load(), Map.of(), Map.of());
+    }
+
+    @Test
+    public void gameObjectInspectionChecksDeepAncestryAndRejectsChangedRelations() throws Exception {
+        var config = games.pixscape.studio.configuration.ProjectConfig.getInstance();
+        String previous = config.projectDirectoryPath;
+        try {
+            config.projectDirectoryPath = java.nio.file.Path.of(".").toAbsolutePath().normalize().toString();
+            var world = context.world();
+            int parent = -1;
+            for (int i = 0; i < 100; i++) {
+                int id = item("Group", EntityKind.GAME_OBJECT, 0);
+                world.getMapper(GameObjectComponent.class).create(id);
+                if (parent >= 0) {
+                    world.getMapper(GameObjectMemberComponent.class).create(id).parentStableId =
+                            context.identityRegistry().getStableId(parent);
+                }
+                parent = id;
+            }
+            world.process();
+            context.recordProcessedFrame();
+            var read = new Read(edit.sceneRef(), null);
+            String ref = (String) first(gameObjects(read, null, page), "rows").get("entityRef");
+            var nodes = (List<?>) gameObjects(read, ref, new Page(0, 100)).get("rows");
+            assertEquals(99, ((Map<?, ?>) nodes.getLast()).get("depth"));
+            var pending = studio.beginGameObjectRead(read, "hierarchy", ref, null, page);
+            world.getMapper(GameObjectMemberComponent.class).get(parent).parentStableId = Integer.MAX_VALUE;
+            assertEquals("BUSY", assertThrows(Failure.class, () ->
+                    studio.finishGameObjectRead(pending, pending.load(), Map.of(), Map.of())).getMessage());
+        } finally {
+            config.projectDirectoryPath = previous;
+        }
+    }
+
+    @Test
+    public void pendingCatalogCannotCrossProjectSessionOrScene() {
+        var config = games.pixscape.studio.configuration.ProjectConfig.getInstance();
+        String previous = config.projectDirectoryPath;
+        try {
+            config.projectDirectoryPath = "first";
+            var read = new Read(edit.sceneRef(), null);
+            var request = studio.beginGameObjectRead(read, "catalog", null, null, page);
+            var empty = new GameObjectReads.FilesRead(List.of(), null, Map.of());
+            assertThrows(Failure.class, () -> studio.beginGameObjectRead(read, "asset", null, null, page));
+            assertThrows(Failure.class, () -> studio.beginGameObjectRead(read, "catalog", "foreign", null, page));
+            assertThrows(Failure.class, () -> studio.beginGameObjectRead(read, "hierarchy", null, "foreign", page));
+            config.projectDirectoryPath = "second";
+            assertThrows(Failure.class, () -> studio.finishGameObjectRead(request, empty, Map.of(), Map.of()));
+            config.projectDirectoryPath = "first";
+            var other = new StudioAutomation(documents, ctx -> true, () -> null, () -> false, null);
+            assertThrows(Failure.class, () -> other.finishGameObjectRead(request, empty, Map.of(), Map.of()));
+            context.detached();
+            context.attached();
+            assertThrows(Failure.class, () -> studio.finishGameObjectRead(request, empty, Map.of(), Map.of()));
+            documents.closeNow(documents.activeKey());
+            assertEquals("NO_ACTIVE_SCENE", assertThrows(Failure.class, () ->
+                    studio.finishGameObjectRead(request, empty, Map.of(), Map.of())).getMessage());
+        } finally {
+            config.projectDirectoryPath = previous;
+        }
+    }
+
     private int item(String name, EntityKind kind, int layer) {
         var world = context.world();
         int id = world.create();
@@ -1775,6 +1890,8 @@ public class StudioAutomationTest {
             documents.openGameObject(new games.pixscape.studio.document.GameObjectEditorDocument(
                     "enemy", "Scene", new com.badlogic.gdx.files.FileHandle("enemy.json"), asset, 1));
             assertEquals("NO_ACTIVE_SCENE", assertThrows(Failure.class, () -> configure(0, 64f, preview)).getMessage());
+            assertEquals("NO_ACTIVE_SCENE", assertThrows(Failure.class, () -> studio.beginGameObjectRead(
+                    new Read(edit.sceneRef(), null), "hierarchy", null, null, page)).getMessage());
             documents.activate(original.key());
             context.attached();
             assertThrows(Failure.class, () -> configure(0, 64f, preview));
@@ -2787,6 +2904,8 @@ public class StudioAutomationTest {
     @Test
     public void hudDoesNotActivateAnExistingScene() {
         var hud = documents.openHudScreen("hud", "HUD");
+        assertEquals("NO_ACTIVE_SCENE", assertThrows(Failure.class, () -> studio.beginGameObjectRead(
+                new Read(edit.sceneRef(), null), "catalog", null, null, page)).getMessage());
         refused("NO_ACTIVE_SCENE", edit);
         assertSame(hud, documents.activeDocument());
     }

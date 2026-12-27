@@ -10,6 +10,7 @@ import com.kotcrab.vis.ui.widget.*;
 import games.pixscape.runtime.component.*;
 import games.pixscape.studio.asset.AssetMeta;
 import games.pixscape.studio.component.EntityMetaComponent;
+import games.pixscape.studio.service.gameobject.GameObjectRole;
 import games.pixscape.studio.configuration.SceneMeta;
 import games.pixscape.studio.event.EventFlow;
 import games.pixscape.studio.helper.MetaTagsHelper;
@@ -297,20 +298,16 @@ public class EntityProperties extends VisTable {
         properties.bind(entityId);
 
         EntityIndexComponent entityIndex = mEntityIndex.getSafe(entityId, null);
-        boolean member = ctx.world.getMapper(GameObjectMemberComponent.class).has(entityId);
-        GameObjectComponent gameObject = ctx.world.getMapper(GameObjectComponent.class)
-                .getSafe(entityId, null);
+        var role = GameObjectRole.of(ctx.world, entityId);
 
         refreshZIndex();
 
         refreshLayerInfo();
-        if (member) {
+        if (role.member()) {
             zIndexValueLabel.setText("Local: " + (entityIndex != null ? entityIndex.zIndex : 0));
         }
         visibleCheckBox.setVisible(properties.target().describe(VISIBLE).editable());
-        String sourceAssetId = gameObject != null ? gameObject.sourceAssetId : null;
-        sourceAssetValue.setText(sourceAssetId == null || sourceAssetId.isBlank()
-                ? "Scene-only" : sourceAssetId);
+        sourceAssetValue.setText(role.source() == null ? "Scene-only" : role.source());
 
         visibleBinder.setEntityId(entityId);
 
@@ -387,14 +384,13 @@ public class EntityProperties extends VisTable {
         EntityKind kind = (meta != null && meta.kind != null) ? meta.kind : EntityKind.UNKNOWN;
 
         boolean isParticle = kind == EntityKind.PARTICLE;
-        boolean isAnim = ctx.world.getMapper(AnimationComponent.class).has(currentEntityId);
-        GameObjectComponent composition = ctx.world.getMapper(GameObjectComponent.class).getSafe(currentEntityId, null);
+        var role = GameObjectRole.of(ctx.world, currentEntityId);
+        boolean isAnim = role.visual().equals("ANIMATION");
         boolean tiledStructure = TiledEntityRole.of(ctx.world, currentEntityId)
                 != TiledEntityRole.NONE;
 
         transformSection.setApplicable(true);
-        gameObjectSection.setApplicable(composition != null && composition.sourceAssetId != null
-                && !composition.sourceAssetId.isBlank() && !tiledStructure);
+        gameObjectSection.setApplicable(role.source() != null);
         addComponent.setVisible(!tiledStructure);
         materialSection.setApplicable(isMaterialApplicable(kind, ctx.mMat.has(currentEntityId)));
         animationSection.setApplicable(isAnim);

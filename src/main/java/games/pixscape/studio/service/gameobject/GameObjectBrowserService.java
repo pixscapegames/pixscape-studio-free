@@ -26,7 +26,7 @@ public final class GameObjectBrowserService {
             out.add(new GameObjectAssetItem(baseName, file, preview));
         }
 
-        out.sort((a, b) -> a.name().compareToIgnoreCase(b.name()));
+        out.sort((a, b) -> GameObjectCatalog.ORDER.compare(a.name(), b.name()));
         return out;
     }
 
