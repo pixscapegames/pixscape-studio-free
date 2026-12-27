@@ -74,7 +74,7 @@ public class HudShellContractTest {
                 "src/main/java/games/pixscape/studio/ui/main/StudioApplicationAdapter.java"));
         int act = source.indexOf("uiStage.act(dt)");
         int resolve = source.indexOf("resolveCenterBoundsLogical(", act);
-        int hudDraw = source.indexOf("hudEditorSession.draw(centerBoundsLogical)");
+        int hudDraw = source.indexOf("hudEditorSession.draw(centerBoundsLogical, capture == null ? null : capture.hud())");
         int uiViewport = source.indexOf("uiStage.getViewport().apply(false)", hudDraw);
         int uiDraw = source.indexOf("uiStage.draw()", uiViewport);
 
@@ -91,7 +91,13 @@ public class HudShellContractTest {
         String source = Files.readString(Path.of(
                 "src/main/java/games/pixscape/studio/service/hud/HudEditorSession.java"));
         Assert.assertTrue(source.contains("authoringSession.configure(asset, x, y, width, height)"));
-        Assert.assertTrue(source.contains("authoringSession.draw()"));
+        Assert.assertTrue(source.contains("authoringSession.draw(observer)"));
+        String session = Files.readString(Path.of(
+                "src/main/java/games/pixscape/studio/service/hud/HudAuthoringSession.java"));
+        int stage = session.indexOf("stage.draw();");
+        int observed = session.indexOf("observer.accept(this);");
+        int overlay = session.indexOf("selectionOverlay.draw(batch");
+        Assert.assertTrue(stage >= 0 && observed > stage && overlay > observed);
         Assert.assertFalse(source.contains("glViewport"));
         Assert.assertFalse(source.contains("glScissor"));
         Assert.assertFalse(source.contains("HudPreviewGeometry"));

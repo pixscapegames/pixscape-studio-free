@@ -1050,59 +1050,61 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
         }
         boolean centerResolved = !previewActive && resolveCenterBoundsLogical(
                 isWorldDocument(activeDocument));
-        boolean capture = mcpServer != null && mcpServer.capturePending();
+        var capture = mcpServer == null ? null : mcpServer.pendingCapture();
         SceneEditorContext drawn = null;
-        // IMPORTANT: disable the editor scene during preview.
-        if (centerResolved) {
-            if (activeDocument instanceof HudScreenEditorDocument) {
-                hudCanvasInputHost.coverStageBounds(centerBoundsLogical);
-                hudEditorSession.act(dt);
-                hudEditorSession.draw(centerBoundsLogical);
-                EventFlow.i().flush();
-            } else if (isWorldDocument(activeDocument) && sceneReady) {
-                canvas.resize(
-                        Math.round(centerBoundsLogical.x),
-                        Math.round(centerBoundsLogical.y),
-                        Math.round(centerBoundsLogical.width),
-                        Math.round(centerBoundsLogical.height));
-                canvas.view.layoutChanged(sceneCenter());
-                canvas.getGridStage().getViewport().apply(false);
-                canvas.act(dt);
-                long drawStarted = sceneService.isOpeningProject()
-                        ? games.pixscape.studio.service.StartupDiagnostics.start() : 0L;
-                var target = capture && activeDocument instanceof SceneEditorDocument doc ? doc.context() : null;
-                long before = target == null ? 0 : target.processedFrameCount();
-                try {
-                    canvas.draw();
+        try {
+            // IMPORTANT: disable the editor scene during preview.
+            if (centerResolved) {
+                if (activeDocument instanceof HudScreenEditorDocument) {
+                    hudCanvasInputHost.coverStageBounds(centerBoundsLogical);
+                    hudEditorSession.act(dt);
+                    hudEditorSession.draw(centerBoundsLogical, capture == null ? null : capture.hud());
+                    EventFlow.i().flush();
+                } else if (isWorldDocument(activeDocument) && sceneReady) {
+                    canvas.resize(
+                            Math.round(centerBoundsLogical.x),
+                            Math.round(centerBoundsLogical.y),
+                            Math.round(centerBoundsLogical.width),
+                            Math.round(centerBoundsLogical.height));
+                    canvas.view.layoutChanged(sceneCenter());
+                    canvas.getGridStage().getViewport().apply(false);
+                    canvas.act(dt);
+                    long drawStarted = sceneService.isOpeningProject()
+                            ? games.pixscape.studio.service.StartupDiagnostics.start() : 0L;
+                    var target = capture != null && activeDocument instanceof SceneEditorDocument doc ? doc.context() : null;
+                    long before = target == null ? 0 : target.processedFrameCount();
+                    try {
+                        canvas.draw();
+                    } catch (RuntimeException failure) {
+                        if (sceneService.isOpeningProject()) {
+                            sceneService.failProjectRendering(failure);
+                            return;
+                        }
+                        throw failure;
+                    }
+                    games.pixscape.studio.service.StartupDiagnostics.record("opening-canvas-draw", drawStarted);
+                    if (activeDocument instanceof SceneEditorDocument
+                            && sceneHudCompositionRenderer != null) {
+                        try {
+                            sceneHudCompositionRenderer.render(
+                                    activeDocument.key().domainId(),
+                                    sceneCenter(),
+                                    dt);
+                        } finally {
+                            canvas.getGridStage().getViewport().apply(false);
+                        }
+                    }
                     // Both render paths process the attached world. A skipped or blocked draw is not a frame.
                     if (target != null && target == canvas.getAttachedSceneContext()
                             && target.processedFrameCount() > before && canvas.canCaptureScene()) {
                         drawn = target;
                     }
-                } catch (RuntimeException failure) {
-                    if (sceneService.isOpeningProject()) {
-                        sceneService.failProjectRendering(failure);
-                        return;
-                    }
-                    throw failure;
-                }
-                games.pixscape.studio.service.StartupDiagnostics.record("opening-canvas-draw", drawStarted);
-                if (activeDocument instanceof SceneEditorDocument
-                        && sceneHudCompositionRenderer != null) {
-                    try {
-                        sceneHudCompositionRenderer.render(
-                                activeDocument.key().domainId(),
-                                sceneCenter(),
-                                dt);
-                    } finally {
-                        canvas.getGridStage().getViewport().apply(false);
-                    }
                 }
             }
-        }
-
-        if (capture) {
-            mcpServer.sceneRendered(drawn, drawn == null ? null : canvas.getGridStage().getViewport());
+        } finally {
+            if (capture != null) {
+                capture.finish(drawn, drawn == null ? null : canvas.getGridStage().getViewport());
+            }
         }
 
         if (!isWorldDocument(activeDocument)) {

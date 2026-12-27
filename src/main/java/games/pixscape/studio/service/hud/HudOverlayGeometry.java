@@ -6,6 +6,9 @@ import com.badlogic.gdx.scenes.scene2d.Actor;
 import com.badlogic.gdx.scenes.scene2d.ui.*;
 import com.badlogic.gdx.utils.Align;
 
+import java.util.IdentityHashMap;
+import java.util.Map;
+
 /**
  * Scene2D-only geometry used by editor overlays.
  */
@@ -44,6 +47,10 @@ public final class HudOverlayGeometry {
         }
         pane.validate();
         pane.layout(); // Applies the native visual scroll amount to the widget before reading its viewport.
+        return drawnScrollBounds(pane, out);
+    }
+
+    private static Rectangle drawnScrollBounds(ScrollPane pane, Rectangle out) {
         Actor widget = pane.getActor();
         float x;
         float y;
@@ -168,6 +175,11 @@ public final class HudOverlayGeometry {
         Table table = cell.getTable();
         if (table == null) throw new IllegalArgumentException("Cell must belong to a Table.");
         table.validate();
+        return drawnCellBounds(cell, overlay, out);
+    }
+
+    private static Rectangle drawnCellBounds(Cell<?> cell, Actor overlay, Rectangle out) {
+        Table table = cell.getTable();
 
         float contentWidth = 0f;
         float contentHeight = 0f;
@@ -178,14 +190,9 @@ public final class HudOverlayGeometry {
             contentHeight += table.getRowHeight(row);
         }
 
-        float x = table.getPadLeft();
-        float y = table.getPadBottom();
-        float availableWidth = table.getWidth() - table.getPadLeft() - table.getPadRight();
-        float availableHeight = table.getHeight() - table.getPadTop() - table.getPadBottom();
-        if ((table.getAlign() & Align.right) != 0) x += availableWidth - contentWidth;
-        else if ((table.getAlign() & Align.left) == 0) x += (availableWidth - contentWidth) * 0.5f;
-        if ((table.getAlign() & Align.top) != 0) y += availableHeight - contentHeight;
-        else if ((table.getAlign() & Align.bottom) == 0) y += (availableHeight - contentHeight) * 0.5f;
+        gridOrigin(table, contentWidth, contentHeight, out);
+        float x = out.x;
+        float y = out.y;
 
         for (int column = 0; column < cell.getColumn(); column++) {
             x += table.getColumnWidth(column);
@@ -202,6 +209,126 @@ public final class HudOverlayGeometry {
         }
         return transformedAabb(table, x, y, cellWidth,
                 table.getRowHeight(cell.getRow()), overlay, out);
+    }
+
+    /** Values detached from the already drawn stage, in the untransformed author's surface. */
+    public record Box(double x, double y, double width, double height) {
+        private static Box of(Rectangle r) {
+            if (!Float.isFinite(r.x + r.width) || !Float.isFinite(r.y + r.height)
+                    || !Float.isFinite(r.x) || !Float.isFinite(r.y)) {
+                throw new IllegalArgumentException("Invalid HUD geometry.");
+            }
+            return new Box(r.x, r.y, r.width, r.height);
+        }
+    }
+
+    public record Bounds(String state, Box full, Box visible) {}
+
+    /** Short lived, shared by every requested target of one draw. Never validates a layout. */
+    public static final class Drawn {
+        private final Actor host;
+        private final Map<Table, Grid> grids = new IdentityHashMap<>();
+
+        public Drawn(Actor host) {
+            this.host = host;
+        }
+
+        public Bounds measure(Actor actor, Cell<?> cell) {
+            Actor owner = cell == null ? actor : cell.getTable();
+            if (owner == null || !owner.isDescendantOf(host)) {
+                return new Bounds("detached", null, null);
+            }
+            if (!isEffectivelyVisible(owner)) {
+                return new Bounds("hidden", null, null);
+            }
+            for (Actor ancestor = owner; ancestor != host; ancestor = ancestor.getParent()) {
+                if (ancestor instanceof WidgetGroup group && group.needsLayout()) {
+                    return new Bounds("layoutPending", null, null);
+                }
+            }
+            try {
+                var rect = new Rectangle();
+                if (cell == null) {
+                    actorBoundsInOverlay(actor, host, rect);
+                } else {
+                    grids.computeIfAbsent(cell.getTable(), Grid::new).bounds(cell, host, rect);
+                }
+                Box full = Box.of(rect);
+                if (rect.width <= 0 || rect.height <= 0) {
+                    return new Bounds("zeroArea", full, null);
+                }
+                intersect(rect, new Rectangle(0, 0, host.getWidth(), host.getHeight()));
+                if (rect.width <= 0 || rect.height <= 0) {
+                    return new Bounds("outside", full, null);
+                }
+                var clip = new Rectangle();
+                for (Actor parent = cell == null ? owner.getParent() : owner; parent != host; parent = parent.getParent()) {
+                    if (parent instanceof ScrollPane pane) {
+                        drawnScrollBounds(pane, clip);
+                    } else if (parent instanceof Table table && table.getClip()) {
+                        clip.set(table.getPadLeft(), table.getPadBottom(),
+                                table.getWidth() - table.getPadLeft() - table.getPadRight(),
+                                table.getHeight() - table.getPadTop() - table.getPadBottom());
+                    } else if (parent instanceof Container<?> container && container.getClip()) {
+                        clip.set(container.getPadLeft(), container.getPadBottom(),
+                                container.getWidth() - container.getPadLeft() - container.getPadRight(),
+                                container.getHeight() - container.getPadTop() - container.getPadBottom());
+                    } else {
+                        continue;
+                    }
+                    if (clip.width <= 0 || clip.height <= 0) {
+                        return new Bounds("clipped", full, null);
+                    }
+                    transformedAabb(parent, clip.x, clip.y, clip.width, clip.height, host, clip);
+                    intersect(rect, clip);
+                    if (rect.width <= 0 || rect.height <= 0) {
+                        return new Bounds("clipped", full, null);
+                    }
+                }
+                Box visible = Box.of(rect);
+                return new Bounds(full.equals(visible) ? "visible" : "partial", full, visible);
+            } catch (IllegalArgumentException | IndexOutOfBoundsException invalid) {
+                return new Bounds("invalidGeometry", null, null);
+            }
+        }
+    }
+
+    /** Prefix sums avoid rescanning long rows and columns for each empty or occupied slot. */
+    private static final class Grid {
+        final float[] columns;
+        final float[] rows;
+        final Rectangle origin;
+
+        Grid(Table table) {
+            columns = new float[table.getColumns() + 1];
+            rows = new float[table.getRows() + 1];
+            for (int i = 0; i < table.getColumns(); i++) {
+                columns[i + 1] = columns[i] + table.getColumnWidth(i);
+            }
+            for (int i = table.getRows() - 1; i >= 0; i--) {
+                rows[i] = rows[i + 1] + table.getRowHeight(i);
+            }
+            origin = gridOrigin(table, columns[table.getColumns()], rows[0], new Rectangle());
+        }
+
+        void bounds(Cell<?> cell, Actor host, Rectangle out) {
+            int c = cell.getColumn();
+            int r = cell.getRow();
+            transformedAabb(cell.getTable(), origin.x + columns[c], origin.y + rows[r + 1],
+                    columns[c + cell.getColspan()] - columns[c], cell.getTable().getRowHeight(r), host, out);
+        }
+    }
+
+    private static Rectangle gridOrigin(Table table, float contentWidth, float contentHeight, Rectangle out) {
+        float x = table.getPadLeft();
+        float y = table.getPadBottom();
+        float availableWidth = table.getWidth() - table.getPadLeft() - table.getPadRight();
+        float availableHeight = table.getHeight() - table.getPadTop() - table.getPadBottom();
+        if ((table.getAlign() & Align.right) != 0) x += availableWidth - contentWidth;
+        else if ((table.getAlign() & Align.left) == 0) x += (availableWidth - contentWidth) * 0.5f;
+        if ((table.getAlign() & Align.top) != 0) y += availableHeight - contentHeight;
+        else if ((table.getAlign() & Align.bottom) == 0) y += (availableHeight - contentHeight) * 0.5f;
+        return out.set(x, y, contentWidth, contentHeight);
     }
 
     private static Rectangle transformedAabb(Actor coordinateSpace, float x, float y,

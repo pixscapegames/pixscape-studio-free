@@ -99,6 +99,60 @@ final class HudSchema {
         throw new IllegalArgumentException("Invalid HUD arguments.");
     }
 
+    static Map<String, Object> captureInput(Map<String, ?> dimensions) {
+        var refs = Map.of("type", "array", "items", REF, "maxItems", 100, "uniqueItems", true,
+                "description", "References from inspect_hud, in response order. At most 100 nodes and cells combined.");
+        return object("hudRef expectedRevision", "hudRef", REF,
+                "expectedRevision", Map.of("type", "integer", "minimum", 0, "maximum", Long.MAX_VALUE),
+                "nodeRefs cellRefs", refs, "maxWidth", dimensions.get("maxWidth"), "maxHeight", dimensions.get("maxHeight"));
+    }
+
+    record CaptureRequest(HudReads.Capture query, int width, int height) {}
+
+    static CaptureRequest parseCapture(Map<String, Object> args) {
+        if (!Set.of("hudRef", "expectedRevision", "nodeRefs", "cellRefs", "maxWidth", "maxHeight")
+                .containsAll(args.keySet())) {
+            throw new IllegalArgumentException("Invalid HUD arguments.");
+        }
+        var query = new HudReads.Capture(reference(args.get("hudRef")),
+                integer(args.get("expectedRevision"), 0, Long.MAX_VALUE),
+                references(args.getOrDefault("nodeRefs", List.of())), references(args.getOrDefault("cellRefs", List.of())));
+        return new CaptureRequest(query, (int) integer(args.getOrDefault("maxWidth", 1280), 1, 2048),
+                (int) integer(args.getOrDefault("maxHeight", 720), 1, 2048));
+    }
+
+    private static String reference(Object raw) {
+        if (raw instanceof String ref && ref.matches("[a-zA-Z0-9-]{1,64}")) {
+            return ref;
+        }
+        throw new IllegalArgumentException("Invalid HUD reference.");
+    }
+
+    private static List<String> references(Object raw) {
+        if (raw instanceof List<?> list && list.size() <= 100) {
+            return list.stream().map(HudSchema::reference).toList();
+        }
+        throw new IllegalArgumentException("Invalid HUD references.");
+    }
+
+    private static Map<String, Object> region(String ref) {
+        var box = Map.of("oneOf", List.of(object("*", "x y width height", NUM), Map.of("type", "null")));
+        var state = Map.of("type", "string", "enum", List.of("visible", "partial", "outside", "clipped",
+                        "zeroArea", "hidden", "detached", "layoutPending", "invalidGeometry"),
+                "description", "full is the allocation in HUD units. visible intersects it with the surface and native "
+                        + "clips. png is that intersection in continuous top-left PNG coordinates. Empty intersections "
+                        + "have no visible or png box. Hidden, detached, pending or invalid layouts have no boxes. "
+                        + "Missing or null boxes are unavailable. Geometry ignores occlusion by siblings and alpha.");
+        return object(ref + " state", ref, REF, "state", state, "full visible png", box);
+    }
+
+    static Map<String, Object> captureOutput(Map<String, Object> viewport, Map<String, Object> matrix) {
+        return object("*", "hudRef", REF, "revision frameId sourceWidth sourceHeight pngWidth pngHeight readMicros", INT,
+                "mode", Map.of("type", "string", "enum", List.of("author")), "layoutDebug", BOOL,
+                "logicalWidth logicalHeight hdpiX hdpiY", NUM, "viewport", viewport, "hudToPng", matrix,
+                "nodes", array(region("nodeRef")), "cells", array(region("cellRef")));
+    }
+
     static Map<String, Object> output() {
         var constraints = object("*", "minWidth minHeight prefWidth prefHeight maxWidth maxHeight", NATURAL,
                 "padTop padRight padBottom padLeft", NUM, "fillX fillY expandX expandY uniformX uniformY", BOOL,

@@ -1,9 +1,15 @@
 package games.pixscape.studio.automation;
 
+import com.badlogic.gdx.scenes.scene2d.ui.TextField;
+import games.pixscape.runtime.hud.MaterializedHud;
 import games.pixscape.studio.configuration.ProjectConfig;
 import games.pixscape.studio.document.EditorDocumentManager;
 import games.pixscape.studio.document.HudScreenEditorDocument;
+import games.pixscape.studio.service.hud.HudAuthoringSession;
 import games.pixscape.studio.service.hud.HudEditorSession;
+import games.pixscape.studio.service.hud.HudOverlayGeometry;
+import games.pixscape.studio.service.hud.HudOverlayGeometry.Bounds;
+import games.pixscape.studio.ui.asset.dnd.DragContext;
 import games.pixscape.studio.service.hud.HudEditorSession.ImageCandidate;
 import games.pixscape.studio.service.hud.HudInspection;
 import games.pixscape.studio.service.hud.HudInspection.Cell;
@@ -13,6 +19,7 @@ import games.pixscape.studio.service.hud.HudInspection.Row;
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -113,6 +120,90 @@ public final class HudReads {
             throw reject.apply("INVALID_REFERENCE");
         }
         return key.substring(kind.length() + 1);
+    }
+
+    public record Capture(String hudRef, long revision, List<String> nodeRefs, List<String> cellRefs) {
+        public Capture {
+            nodeRefs = List.copyOf(nodeRefs);
+            cellRefs = List.copyOf(cellRefs);
+            if (nodeRefs.size() + cellRefs.size() > 100 || revision < 0
+                    || new HashSet<>(nodeRefs).size() != nodeRefs.size()
+                    || new HashSet<>(cellRefs).size() != cellRefs.size()) {
+                throw new IllegalArgumentException("Invalid HUD targets.");
+            }
+        }
+    }
+
+    /** Studio-thread identity only. Resizing the same graph does not invalidate this observation. */
+    public record Source(HudEditorSession session, MaterializedHud graph, long generation) {}
+
+    public Source captureSource(Capture query, HudAuthoringSession drawn) {
+        var session = preview.get();
+        verify(new Query("hierarchy", query.hudRef, query.revision, null, null, null, 0, 1), session);
+        if (session.isTestMode()) {
+            throw reject.apply("HUD_TEST_MODE");
+        }
+        available(session);
+        if (session.hasPreviewGesture() || DragContext.get().peek() != null) {
+            throw reject.apply("BUSY");
+        }
+        if (!session.authoringReady(drawn)) {
+            throw reject.apply("VIEWPORT_UNAVAILABLE");
+        }
+        for (String ref : query.nodeRefs) {
+            target("node", ref);
+        }
+        for (String ref : query.cellRefs) {
+            target("cell", ref);
+        }
+        if (drawn != null && !masked(session)) {
+            throw reject.apply("HUD_MASK_UNAVAILABLE");
+        }
+        return new Source(session, session.materializedHud(), session.resourceGeneration());
+    }
+
+    // The pinned Scene2D TextField can fall back to clear text if its mask glyph is absent.
+    // Check the actual display sequence, even for image-only requests. Never copy or log the text.
+    private static boolean masked(HudEditorSession session) {
+        for (var node : session.validation().validatedDocument().nodeIndex().values()) {
+            if (node.textField != null && node.textField.passwordMode) {
+                var field = session.materializedHud().textField(node.id);
+                if (field == null || field.getClass() != TextField.class || !field.isPasswordMode()) {
+                    return false;
+                }
+                try {
+                    var display = TextField.class.getDeclaredField("displayText");
+                    var mask = TextField.class.getDeclaredField("passwordBuffer");
+                    if (!display.trySetAccessible() || !mask.trySetAccessible()) {
+                        return false;
+                    }
+                    var text = (CharSequence) display.get(field);
+                    if (text == null || text.length() != field.getText().length()
+                            || text.length() > 0 && text != mask.get(field)) {
+                        return false;
+                    }
+                    for (int i = 0; i < text.length(); i++) {
+                        if (text.charAt(i) != '\u2022') {
+                            return false;
+                        }
+                    }
+                } catch (ReflectiveOperationException | RuntimeException unavailable) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    public record Geometry(List<Bounds> nodes, List<Bounds> cells) {}
+
+    public Geometry geometry(Capture query, Source source, HudAuthoringSession drawn) {
+        var measure = new HudOverlayGeometry.Drawn(drawn.authoredHost());
+        var graph = source.graph;
+        return new Geometry(query.nodeRefs.stream()
+                .map(ref -> measure.measure(graph.actor(target("node", ref)), null)).toList(),
+                query.cellRefs.stream()
+                        .map(ref -> measure.measure(null, graph.cell(target("cell", ref)))).toList());
     }
 
     public Images images(Query q) {

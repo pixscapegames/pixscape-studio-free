@@ -1,7 +1,9 @@
 package games.pixscape.studio.mcp;
 
 import com.badlogic.gdx.utils.viewport.Viewport;
+import games.pixscape.studio.automation.HudReads;
 import games.pixscape.studio.automation.StudioAutomation.Failure;
+import games.pixscape.studio.service.hud.HudAuthoringSession;
 import games.pixscape.studio.scene.SceneEditorContext;
 import io.modelcontextprotocol.json.McpJsonDefaults;
 import io.modelcontextprotocol.spec.McpSchema.CallToolResult;
@@ -23,6 +25,9 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.function.ToLongFunction;
 
 /** One slot covers dispatch, render, compression and encoding. Only the SDK worker waits. */
@@ -36,21 +41,21 @@ final class ViewportCapture implements AutoCloseable {
         this.timeout = timeout.toNanos();
     }
 
-    private final class Request {
+    private abstract class Request implements RenderCapture {
         final long deadline = System.nanoTime() + timeout;
         final CompletableFuture<CanvasFrame> frame = new CompletableFuture<>();
-        final String scene;
-        final java.util.function.BooleanSupplier active;
+        final BooleanSupplier active;
         final int width;
         final int height;
-        volatile ToLongFunction<SceneEditorContext> armed;
+        volatile boolean armed;
 
-        Request(String scene, int width, int height, java.util.function.BooleanSupplier active) {
+        Request(int width, int height, BooleanSupplier active) {
             this.active = active;
-            this.scene = scene;
             this.width = width;
             this.height = height;
         }
+
+        abstract void prepare();
 
         void check() {
             if (closed || !active.getAsBoolean() || slot.get() != this || frame.isCancelled()) {
@@ -58,6 +63,18 @@ final class ViewportCapture implements AutoCloseable {
             }
             if (System.nanoTime() - deadline >= 0) {
                 throw new Failure("CAPTURE_TIMEOUT");
+            }
+        }
+
+        final void produce(Supplier<CanvasFrame> read) {
+            if (frame.isDone()) {
+                return;
+            }
+            try {
+                check();
+                frame.complete(read.get());
+            } catch (RuntimeException failed) {
+                frame.completeExceptionally(failed);
             }
         }
     }
@@ -68,8 +85,63 @@ final class ViewportCapture implements AutoCloseable {
     }
 
     CallToolResult capture(StudioQueue queue, String scene, int width, int height,
-                           ToLongFunction<SceneEditorContext> validate, java.util.function.BooleanSupplier active) {
-        var request = new Request(scene, width, height, active);
+                           ToLongFunction<SceneEditorContext> validate, BooleanSupplier active) {
+        return await(queue, new Request(width, height, active) {
+            @Override
+            void prepare() {
+                validate.applyAsLong(null);
+            }
+
+            @Override
+            public void finish(SceneEditorContext context, Viewport viewport) {
+                produce(() -> {
+                    long revision = validate.applyAsLong(context);
+                    if (context == null || viewport == null) {
+                        throw new Failure("VIEWPORT_UNAVAILABLE");
+                    }
+                    return CanvasFrame.read(viewport, scene, revision, width, height, this::check);
+                });
+            }
+        });
+    }
+
+    CallToolResult captureHud(StudioQueue queue, HudReads.Capture query, int width, int height,
+                              Supplier<HudReads> client, BooleanSupplier live) {
+        return await(queue, new Request(width, height, live) {
+            private HudReads.Source armedSource;
+
+            @Override
+            void prepare() {
+                armedSource = client.get().captureSource(query, null);
+            }
+
+            @Override
+            public Consumer<HudAuthoringSession> hud() {
+                return drawn -> produce(() -> {
+                    var reads = client.get();
+                    var source = reads.captureSource(query, drawn);
+                    if (!armedSource.equals(source)) {
+                        throw new Failure("HUD_RESOURCES_UNAVAILABLE");
+                    }
+                    var geometry = reads.geometry(query, source, drawn);
+                    return CanvasFrame.readHud(drawn, query, geometry, width, height, this::check);
+                });
+            }
+
+            @Override
+            public void finish(SceneEditorContext context, Viewport viewport) {
+                if (!frame.isDone()) {
+                    // A skipped author pass can also mean a tab switch, Test, or a stale reference.
+                    produce(() -> {
+                        client.get().captureSource(query, null);
+                        throw new Failure("VIEWPORT_UNAVAILABLE");
+                    });
+                }
+            }
+        });
+    }
+
+    private CallToolResult await(StudioQueue queue, Request request) {
         if (!slot.compareAndSet(null, request)) {
             throw new Failure("BUSY");
         }
@@ -77,8 +149,9 @@ final class ViewportCapture implements AutoCloseable {
             request.check();
             queue.call(() -> {
                 request.check();
-                validate.applyAsLong(null);
-                request.armed = validate;
+                request.prepare();
+                request.check();
+                request.armed = true;
                 return null;
             });
             var frame = request.frame.get(request.deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
@@ -102,27 +175,9 @@ final class ViewportCapture implements AutoCloseable {
         }
     }
 
-    boolean pending() {
+    RenderCapture pending() {
         var request = slot.get();
-        return request != null && request.armed != null && !request.frame.isDone();
-    }
-
-    void rendered(SceneEditorContext context, Viewport viewport) {
-        var request = slot.get();
-        if (request == null || request.armed == null || request.frame.isDone()) {
-            return;
-        }
-        try {
-            request.check();
-            long revision = request.armed.applyAsLong(context);
-            if (context == null || viewport == null) {
-                throw new Failure("VIEWPORT_UNAVAILABLE");
-            }
-            request.frame.complete(CanvasFrame.read(viewport, request.scene, revision,
-                    request.width, request.height, request::check));
-        } catch (RuntimeException failed) {
-            request.frame.completeExceptionally(failed);
-        }
+        return request != null && request.armed && !request.frame.isDone() ? request : null;
     }
 
     void cancelExpired() {
@@ -168,6 +223,9 @@ final class ViewportCapture implements AutoCloseable {
                 throw new Failure("CAPTURE_TOO_LARGE");
             }
             String text = McpJsonDefaults.getMapper().writeValueAsString(m);
+            if (m instanceof CanvasFrame.Hud && text.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 512 * 1024) {
+                throw new Failure("DATA_LIMIT");
+            }
             return CallToolResult.builder().structuredContent(m).addTextContent(text)
                     .addContent(ImageContent.builder(Base64.getEncoder().encodeToString(bytes.toByteArray()),
                             "image/png").build()).build();

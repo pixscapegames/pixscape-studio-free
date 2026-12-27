@@ -1,7 +1,5 @@
 package games.pixscape.studio.mcp;
 
-import com.badlogic.gdx.utils.viewport.Viewport;
-import games.pixscape.studio.scene.SceneEditorContext;
 import games.pixscape.studio.service.asset.ImageImportSource;
 import io.modelcontextprotocol.client.McpClient;
 import io.modelcontextprotocol.client.transport.HttpClientStreamableHttpTransport;
@@ -426,16 +424,9 @@ public final class McpController implements AutoCloseable {
         }
     }
 
-    public boolean capturePending() {
+    public RenderCapture pendingCapture() {
         var current = server;
-        return current != null && current.capturePending();
-    }
-
-    public void sceneRendered(SceneEditorContext context, Viewport viewport) {
-        var current = server;
-        if (current != null) {
-            current.sceneRendered(context, viewport);
-        }
+        return current == null ? null : current.pendingCapture();
     }
 
     CompletableFuture<Void> finished() {

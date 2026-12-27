@@ -55,6 +55,34 @@ public class HudAuthoringSessionLayoutBoundsTest {
     }
 
     @Test
+    public void failedDrawAndEmptyScissorCannotNotifyAnObserver() {
+        HudAuthoringSession session = new HudAuthoringSession(inertBatch());
+        var overlay = session.selectionOverlayHost();
+        try {
+            session.configure(new games.pixscape.runtime.hud.HudScreenAsset(), 1, 2, 100, 80);
+            overlay.setVisible(true);
+            var expected = new IllegalStateException();
+            session.stage().addActor(new Group() {
+                @Override
+                public void draw(Batch batch, float alpha) {
+                    assertFalse(overlay.isVisible());
+                    throw expected;
+                }
+            });
+            var failure = assertThrows(IllegalStateException.class, () -> session.draw(drawn -> fail()));
+            assertSame(expected, failure);
+            assertTrue(overlay.isVisible());
+            assertFalse(overlay.getDebug());
+            overlay.setVisible(false);
+            session.viewport().setScreenSize(0, 0);
+            session.draw(drawn -> fail());
+            assertFalse(overlay.isVisible());
+        } finally {
+            session.dispose();
+        }
+    }
+
+    @Test
     public void nativeDebugAllCoversNestedTablesAndSurvivesRootReplacement() {
         Batch borrowed = inertBatch();
         HudAuthoringSession session = new HudAuthoringSession(borrowed);
@@ -124,6 +152,9 @@ public class HudAuthoringSessionLayoutBoundsTest {
         return (Batch) Proxy.newProxyInstance(Batch.class.getClassLoader(),
                 new Class<?>[]{Batch.class}, (proxy, method, args) -> {
                     Class<?> type = method.getReturnType();
+                    if (type == com.badlogic.gdx.math.Matrix4.class) {
+                        return new com.badlogic.gdx.math.Matrix4();
+                    }
                     if (type == boolean.class) return false;
                     if (type == int.class) return 0;
                     if (type == float.class) return 0f;

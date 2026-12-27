@@ -1,9 +1,7 @@
 package games.pixscape.studio.mcp;
 
-import com.badlogic.gdx.utils.viewport.Viewport;
 import games.pixscape.studio.configuration.ProjectConfig;
 import games.pixscape.studio.event.EventFlow;
-import games.pixscape.studio.scene.SceneEditorContext;
 import games.pixscape.studio.service.asset.ImageImportSource;
 import games.pixscape.studio.automation.StudioAutomation;
 import io.modelcontextprotocol.server.McpServer;
@@ -207,12 +205,8 @@ public final class StudioMcpServer implements McpEndpoint {
         return ((ServerConnector) jetty.getConnectors()[0]).getLocalPort();
     }
 
-    public boolean capturePending() {
+    public RenderCapture pendingCapture() {
         return tools.capture.pending();
-    }
-
-    public void sceneRendered(SceneEditorContext context, Viewport viewport) {
-        tools.capture.rendered(context, viewport);
     }
 
     @Override

@@ -1533,6 +1533,50 @@ final class StudioTools {
                 return error(failure);
             }
         });
+        expose(server, Tool.builder("capture_hud", HudSchema.captureInput(dimensions)).annotations(READ)
+                .description("Capture the active authored HUD, including unsaved edits, background, grid and layout "
+                        + "debug as drawn, before editor overlays. One RGB PNG, no Test mode. Start with inspect_hud "
+                        + "{} and hierarchy. Up to 100 nodeRefs and cellRefs combined, omit both for just the image. "
+                        + "Fits 1280x720 by default, never upscales. Physical GL viewport starts at bottom left. "
+                        + "HUD units (bottom left, right/up) to PNG (top left, right/down) use u=a*x+b*y+c, v=d*x+e*y+f. "
+                        + "For nonempty boxes floor minima and ceil exclusive maxima. Recapture after scrolling or "
+                        + "resizing even at the same revision. Never mix rectangles from different frames.")
+                .outputSchema(HudSchema.captureOutput(rect, matrix)).build(), (exchange, request) -> {
+            String id = exchange.sessionId();
+            try {
+                var shot = HudSchema.parseCapture(request.arguments() == null ? Map.of() : request.arguments());
+                return capture.captureHud(queue, shot.query(), shot.width(), shot.height(),
+                        () -> session(id).hud(), () -> access.live(id));
+            } catch (Failure failed) {
+                return captureError("OUTCOME_UNKNOWN".equals(failed.getMessage()) ? "HUD_READ_FAILED" : failed.getMessage());
+            } catch (IllegalArgumentException invalid) {
+                return captureError("INVALID_HUD_QUERY");
+            } catch (RuntimeException failed) {
+                return captureError("HUD_READ_FAILED");
+            }
+        });
+    }
+
+    private static CallToolResult captureError(String code) {
+        String reason = switch (code) {
+            case "BUSY" -> "Wait for the current capture or editor gesture to finish, then retry.";
+            case "INVALID_HUD_QUERY" -> "Use hudRef and expectedRevision, dimensions 1..2048 and up to 100 distinct targets.";
+            case "INVALID_REFERENCE" -> "Use the same client and rediscover the active HUD, nodes and cells via inspect_hud.";
+            case "STALE_REVISION" -> "Read the current HUD revision and hierarchy again before capturing.";
+            case "HUD_TEST_MODE" -> "Leave interactive Test in Studio before capturing the authored HUD.";
+            case "HUD_RESOURCES_UNAVAILABLE" -> "Check resources and wait for a stable READY preview, then retry.";
+            case "HUD_MASK_UNAVAILABLE" -> "Check native password masking and font support before retrying.";
+            case "VIEWPORT_UNAVAILABLE" -> "Restore a visible, stable HUD preview in Studio and retry.";
+            case "CAPTURE_TIMEOUT" -> "Wait for Studio to render normally and request a new frame.";
+            case "CAPTURE_TOO_LARGE" -> "Reduce the HUD surface or the requested PNG dimensions and retry.";
+            case "DATA_LIMIT" -> "Request fewer targets.";
+            default -> null;
+        };
+        if (reason == null) {
+            return hudError(code);
+        }
+        return CallToolResult.builder().isError(true).addTextContent(code + ". " + reason)
+                .structuredContent(Map.of("code", code, "reason", reason)).build();
     }
 
     private void registerViewport(McpServer.StreamableSyncSpecification server) {

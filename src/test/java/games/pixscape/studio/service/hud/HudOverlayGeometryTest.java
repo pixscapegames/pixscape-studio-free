@@ -156,6 +156,68 @@ public class HudOverlayGeometryTest {
                 -10f, 20f, 20f, 10f);
     }
 
+    @Test
+    public void observationNeverValidatesOrReusesAStaleCell() {
+        var table = new Table() {
+            int calls;
+
+            @Override
+            public void layout() {
+                calls++;
+                super.layout();
+            }
+        };
+        Group host = new Group();
+        host.setSize(300, 240);
+        table.setSize(100, 60);
+        table.setRound(false);
+        host.addActor(table);
+        var hidden = actor();
+        hidden.setVisible(false);
+        var occupied = table.add(hidden).size(10.25f, 20).colspan(2);
+        var vacant = table.add().size(17.5f, 20);
+        table.validate();
+        int calls = table.calls;
+        var drawn = new HudOverlayGeometry.Drawn(host);
+        assertEquals("hidden", drawn.measure(hidden, null).state());
+        assertEquals(10.25, drawn.measure(null, occupied).full().width(), .001);
+        assertEquals(17.5, drawn.measure(null, vacant).full().width(), .001);
+        table.invalidate();
+        assertEquals("layoutPending", drawn.measure(null, vacant).state());
+        assertEquals(calls, table.calls);
+    }
+
+    @Test
+    public void drawnGeometryClipsPaddedAncestorsAndKeepsEmptyIntersectionsEmpty() {
+        Group host = new Group();
+        host.setSize(80, 60);
+        Table parent = new Table();
+        parent.setClip(true);
+        parent.pad(3, 5, 7, 9);
+        parent.setSize(80, 60);
+        host.addActor(parent);
+        Actor node = actor();
+        parent.addActor(node);
+        parent.validate();
+        var drawn = new HudOverlayGeometry.Drawn(host);
+        node.setBounds(0, 0, 80, 60);
+        var result = drawn.measure(node, null);
+        assertEquals("partial", result.state());
+        assertEquals(new HudOverlayGeometry.Box(5, 7, 66, 50), result.visible());
+        node.setBounds(1, 1, 3, 3);
+        assertEquals("clipped", drawn.measure(node, null).state());
+        node.setBounds(80, 20, 1, 1);
+        assertEquals("outside", drawn.measure(node, null).state());
+        node.setBounds(20, 20, 0, 1);
+        assertEquals("zeroArea", drawn.measure(node, null).state());
+        node.setBounds(20, 20, 12, 4);
+        node.setRotation(90);
+        node.setScale(2, 1);
+        var rotated = drawn.measure(node, null);
+        assertEquals(4, rotated.full().width(), .001);
+        assertEquals(24, rotated.full().height(), .001);
+    }
+
     private Rectangle cell(Fixture fixture, Cell<?> cell) {
         return HudOverlayGeometry.cellBoundsInOverlay(cell, fixture.overlay, new Rectangle());
     }

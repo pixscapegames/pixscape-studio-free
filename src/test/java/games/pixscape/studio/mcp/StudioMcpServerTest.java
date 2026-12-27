@@ -27,6 +27,33 @@ import java.util.stream.IntStream;
 import static org.junit.Assert.*;
 
 public class StudioMcpServerTest {
+    @Test
+    public void captureHudValidatesDimensionsRevisionAndCombinedTargetsBeforeDispatch() {
+        var base = Map.<String, Object>of("hudRef", "current", "expectedRevision", 0L);
+        var defaults = HudSchema.parseCapture(base);
+        assertEquals(1280, defaults.width());
+        assertEquals(720, defaults.height());
+        assertTrue(defaults.query().cellRefs().isEmpty());
+        var ids = IntStream.range(0, 100).mapToObj(i -> "cell-" + i).toList();
+        var full = new HashMap<>(base);
+        full.put("cellRefs", ids);
+        full.put("maxWidth", 1);
+        full.put("maxHeight", 2048);
+        assertEquals(ids, HudSchema.parseCapture(full).query().cellRefs());
+        full.put("nodeRefs", List.of("another"));
+        assertThrows(IllegalArgumentException.class, () -> HudSchema.parseCapture(full));
+        for (var entry : Map.of("name", "a", "sceneRef", "s", "hudRef", "a/b", "maxWidth", 2049,
+                "maxHeight", 0, "expectedRevision", -1, "cellRefs", List.of("same", "same"),
+                "nodeRefs", List.of(1), "action", "edit", "rectangle", Map.of()).entrySet()) {
+            var args = new HashMap<>(base);
+            args.put(entry.getKey(), entry.getValue());
+            assertThrows(entry.getKey(), IllegalArgumentException.class, () -> HudSchema.parseCapture(args));
+        }
+        assertThrows(IllegalArgumentException.class, () -> HudSchema.parseCapture(Map.of("hudRef", "h")));
+        assertThrows(IllegalArgumentException.class, () ->
+                HudSchema.parseCapture(Map.of("hudRef", "h", "expectedRevision", 1.5)));
+    }
+
     private final String token = UUID.randomUUID().toString();
     private final ArrayList<String> messages = new ArrayList<>();
 
@@ -91,7 +118,7 @@ public class StudioMcpServerTest {
                 try (var client = McpClient.sync(transport).build()) {
                     client.initialize();
                     var tools = client.listTools().tools();
-                    assertEquals(root.equals(valid) ? 51 : 44, tools.size());
+                    assertEquals(root.equals(valid) ? 52 : 45, tools.size());
                     if (!root.equals(valid)) {
                         continue;
                     }
@@ -274,7 +301,7 @@ public class StudioMcpServerTest {
                         assertEquals(Boolean.TRUE, tool.annotations().readOnlyHint());
                     }
                 }
-                assertEquals(java.util.List.of("align_entities", "apply_batch", "capture_viewport", "configure_scene_physics", "configure_spatial_actor", "configure_spatial_layer", "configure_tiled_depth", "create_entity_from_asset", "create_layer", "create_sprite", "delete_entity", "delete_layer",
+                assertEquals(java.util.List.of("align_entities", "apply_batch", "capture_hud", "capture_viewport", "configure_scene_physics", "configure_spatial_actor", "configure_spatial_layer", "configure_tiled_depth", "create_entity_from_asset", "create_layer", "create_sprite", "delete_entity", "delete_layer",
                                 "duplicate_entities", "duplicate_entity", "edit_game_object", "edit_physics_body", "edit_physics_joint", "edit_physics_shape", "edit_spatial_volume", "frame_entities",
                                 "get_editable_properties",
                                 "get_entity", "get_scene", "get_selection", "get_viewport", "inspect_game_object", "inspect_hud", "inspect_physics", "inspect_tiled_spatial", "instantiate_game_object", "list_assets", "list_entities",

@@ -19,6 +19,7 @@ import games.pixscape.studio.ui.main.GridActor;
 import space.earlygrey.shapedrawer.ShapeDrawer;
 
 import java.util.List;
+import java.util.function.Consumer;
 
 /**
  * Persistent Studio HUD rendering context. The supplied Studio batch is borrowed.
@@ -208,6 +209,10 @@ public final class HudAuthoringSession implements Disposable {
      * call would allow debugAll() to overpaint the gizmo and selection outlines.
      */
     public void draw() {
+        draw(null);
+    }
+
+    void draw(Consumer<HudAuthoringSession> observer) {
         clipBounds.set(viewport.getScreenX(), viewport.getScreenY(),
                 viewport.getScreenWidth(), viewport.getScreenHeight());
         if (!ScissorStack.pushScissors(clipBounds)) return;
@@ -218,11 +223,14 @@ public final class HudAuthoringSession implements Disposable {
             try {
                 viewport.apply(false);
                 stage.draw();
+                if (observer != null) {
+                    observer.accept(this);
+                }
             } finally {
                 selectionOverlay.setVisible(overlayVisible);
+                // Stage.drawDebug invokes debugAll again, even when the overlay is hidden.
+                selectionOverlay.setDebug(false, true);
             }
-            // Stage.drawDebug() invokes debugAll() again, so restore the editor-only exclusion afterwards.
-            selectionOverlay.setDebug(false, true);
             if (!overlayVisible) return;
 
             // Reuse the Stage batch and HUD camera; this is the only editor-overlay draw for the frame.
@@ -253,7 +261,7 @@ public final class HudAuthoringSession implements Disposable {
         return stage;
     }
 
-    Group authoredHost() {
+    public Group authoredHost() {
         return host;
     }
 

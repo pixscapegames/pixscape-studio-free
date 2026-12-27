@@ -50,7 +50,7 @@ public class ViewportCaptureTest {
 
     @Test
     public void physicalViewportAndTopLeftProjectionIncludeOnlyOneDensityConversion() {
-        for (double density : new double[]{1, 1.5, 2}) {
+        for (double density : new double[]{1, 1.25, 1.5, 2}) {
             int w = (int) (800 * density);
             int h = (int) (600 * density);
             var rect = new Rect((int) (101 * density), (int) (53 * density), w, h);
@@ -82,7 +82,7 @@ public class ViewportCaptureTest {
         var view = new CanvasView(viewport, () -> new com.badlogic.gdx.math.Rectangle(130, 53, 450, 580),
                 pose -> fail());
         var bounds = view.read().canvas().world();
-        for (double density : new double[]{1, 1.5, 2}) {
+        for (double density : new double[]{1, 1.25, 1.5, 2}) {
             var png = CanvasFrame.fit(simulatedViewport(density), 411, 320);
             var matrix = CanvasFrame.projection(camera.combined.val, png);
             for (int i = 0; i < 4; i++) {
@@ -134,10 +134,42 @@ public class ViewportCaptureTest {
             var failure = assertThrows(Failure.class, () ->
                     capture.capture(queue, "s", 1, 1, ctx -> calls.incrementAndGet()));
             assertEquals("CAPTURE_TIMEOUT", failure.getMessage());
-            assertFalse(capture.pending());
-            capture.rendered(null, null);
+            assertNull(capture.pending());
             assertEquals(1, calls.get());
         }
+    }
+
+    @Test
+    public void interruptedPassCannotCompleteItsSuccessor() throws Exception {
+        try (var queue = new StudioQueue(Runnable::run, Duration.ofSeconds(2));
+             var capture = new ViewportCapture(Duration.ofSeconds(3))) {
+            var checks = new AtomicInteger();
+            Runnable attempt = () -> assertThrows(Failure.class, () ->
+                    capture.capture(queue, "s", 1, 1, ctx -> checks.incrementAndGet()));
+            var first = Thread.startVirtualThread(attempt);
+            var old = armed(capture);
+            first.interrupt();
+            first.join(1000);
+            assertFalse(first.isAlive());
+            var second = Thread.startVirtualThread(attempt);
+            var current = armed(capture);
+            old.finish(null, null);
+            assertSame(current, capture.pending());
+            assertEquals(2, checks.get());
+            current.finish(null, null);
+            second.join(1000);
+            assertFalse(second.isAlive());
+            assertEquals(3, checks.get());
+        }
+    }
+
+    private RenderCapture armed(ViewportCapture capture) throws InterruptedException {
+        long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+        while (capture.pending() == null && System.nanoTime() < end) {
+            Thread.sleep(1);
+        }
+        assertNotNull(capture.pending());
+        return capture.pending();
     }
 
     @Test
@@ -155,21 +187,21 @@ public class ViewportCaptureTest {
                             return 1;
                         })));
                 long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
-                while (!capture.pending() && System.nanoTime() < until) {
+                while (capture.pending() == null && System.nanoTime() < until) {
                     Thread.sleep(1);
                 }
-                assertTrue(capture.pending());
+                assertNotNull(capture.pending());
                 assertEquals("BUSY", assertThrows(Failure.class, () ->
                         capture.capture(queue, "s", 1, 1, ctx -> 1)).getMessage());
                 if (code.equals("VIEWPORT_UNAVAILABLE")) {
                     capture.close();
                     assertEquals(1, checks.get());
                 } else {
-                    capture.rendered(null, null);
+                    capture.pending().finish(null, null);
                     assertEquals(2, checks.get());
                 }
                 assertEquals(code, result.get(1, TimeUnit.SECONDS).getMessage());
-                assertFalse(capture.pending());
+                assertNull(capture.pending());
             }
         }
     }

@@ -6,21 +6,113 @@ import com.badlogic.gdx.graphics.glutils.HdpiUtils;
 import com.badlogic.gdx.math.Matrix4;
 import com.badlogic.gdx.utils.viewport.Viewport;
 import games.pixscape.studio.automation.StudioAutomation.Failure;
+import games.pixscape.studio.automation.HudReads;
+import games.pixscape.studio.service.hud.HudAuthoringSession;
+import games.pixscape.studio.service.hud.HudOverlayGeometry.Box;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL12;
 import org.lwjgl.opengl.GL15;
 import org.lwjgl.opengl.GL21;
 import org.lwjgl.opengl.GL30;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /** GL producer. The worker exclusively owns the returned bottom-up native ARGB words. */
-record CanvasFrame(int[] pixels, Metadata metadata) {
+record CanvasFrame(int[] pixels, Details metadata) {
     static final int MAX_PIXELS = 16 * 1024 * 1024;
     record Rect(int x, int y, int width, int height) {}
     record Camera(float x, float y, float zoom) {}
     record Affine(double a, double b, double c, double d, double e, double f) {}
+    interface Details {
+        int sourceWidth();
+        int sourceHeight();
+        int pngWidth();
+        int pngHeight();
+    }
+
+    record Surface(long frameId, Rect viewport, Rect png, double hdpiX, double hdpiY, Affine projection) {
+        Box pngBox(Box box) {
+            if (box == null) {
+                return null;
+            }
+            var m = projection;
+            double left = png.width;
+            double bottom = 0;
+            double right = 0;
+            double top = png.height;
+            for (int i = 0; i < 4; i++) {
+                double x = box.x() + ((i & 1) == 0 ? 0 : box.width());
+                double y = box.y() + ((i & 2) == 0 ? 0 : box.height());
+                double u = Math.clamp(m.a * x + m.b * y + m.c, 0, png.width);
+                double v = Math.clamp(m.d * x + m.e * y + m.f, 0, png.height);
+                left = Math.min(left, u);
+                top = Math.min(top, v);
+                right = Math.max(right, u);
+                bottom = Math.max(bottom, v);
+            }
+            return new Box(left, top, right - left, bottom - top);
+        }
+    }
+
+    @FunctionalInterface
+    interface Description {
+        Details describe(Surface surface, long readMicros);
+    }
+
     record Metadata(String sceneRef, long revision, long frameId, Rect viewport, int sourceWidth, int sourceHeight,
                     int pngWidth, int pngHeight, double hdpiX, double hdpiY, Camera camera,
-                    Affine worldToPng, long readMicros) {}
+                    Affine worldToPng, long readMicros) implements Details {}
+
+    record Node(String nodeRef, String state, Box full, Box visible, Box png) {}
+    record Cell(String cellRef, String state, Box full, Box visible, Box png) {}
+    record Hud(String hudRef, long revision, long frameId, String mode, boolean layoutDebug,
+               double logicalWidth, double logicalHeight, Rect viewport, int sourceWidth, int sourceHeight,
+               int pngWidth, int pngHeight, double hdpiX, double hdpiY, Affine hudToPng, long readMicros,
+               List<Node> nodes, List<Cell> cells) implements Details {}
+
+    static CanvasFrame readHud(HudAuthoringSession drawn, HudReads.Capture query, HudReads.Geometry geometry,
+                               int width, int height, Runnable check) {
+        var viewport = drawn.viewport();
+        var host = drawn.authoredHost();
+        int[] clip = new int[4];
+        GL11.glGetIntegerv(GL11.GL_SCISSOR_BOX, clip);
+        if (!GL11.glIsEnabled(GL11.GL_SCISSOR_TEST)
+                || !physical(viewport).equals(new Rect(clip[0], clip[1], clip[2], clip[3]))
+                || host.getParent() != drawn.stage().getRoot()
+                || host.getX() != 0 || host.getY() != 0 || host.getRotation() != 0
+                || host.getScaleX() != 1 || host.getScaleY() != 1
+                || host.getWidth() != viewport.getWorldWidth() || host.getHeight() != viewport.getWorldHeight()
+                || !(host.getWidth() > 0) || !(host.getHeight() > 0)) {
+            throw new Failure("VIEWPORT_UNAVAILABLE");
+        }
+        return read(viewport, width, height, check, (s, micros) -> {
+            var a = s.projection;
+            for (int i = 0; i < 4; i++) {
+                boolean right = (i & 1) != 0;
+                boolean top = (i & 2) != 0;
+                double x = right ? host.getWidth() : 0;
+                double y = top ? host.getHeight() : 0;
+                if (!(Math.abs(a.a * x + a.b * y + a.c - (right ? s.png.width : 0)) < .01)
+                        || !(Math.abs(a.d * x + a.e * y + a.f - (top ? 0 : s.png.height)) < .01)) {
+                    throw new Failure("VIEWPORT_UNAVAILABLE");
+                }
+            }
+            var nodes = new ArrayList<Node>();
+            var cells = new ArrayList<Cell>();
+            for (int i = 0; i < geometry.nodes().size(); i++) {
+                var b = geometry.nodes().get(i);
+                nodes.add(new Node(query.nodeRefs().get(i), b.state(), b.full(), b.visible(), s.pngBox(b.visible())));
+            }
+            for (int i = 0; i < geometry.cells().size(); i++) {
+                var b = geometry.cells().get(i);
+                cells.add(new Cell(query.cellRefs().get(i), b.state(), b.full(), b.visible(), s.pngBox(b.visible())));
+            }
+            return new Hud(query.hudRef(), query.revision(), s.frameId, "author", drawn.isShowingLayoutBounds(),
+                    host.getWidth(), host.getHeight(), s.viewport, s.viewport.width, s.viewport.height,
+                    s.png.width, s.png.height, s.hdpiX, s.hdpiY, s.projection, micros, List.copyOf(nodes), List.copyOf(cells));
+        });
+    }
 
     static Rect physical(Viewport viewport) {
         return new Rect(HdpiUtils.toBackBufferX(viewport.getScreenX()),
@@ -58,6 +150,16 @@ record CanvasFrame(int[] pixels, Metadata metadata) {
 
     static CanvasFrame read(Viewport viewport, String scene, long revision, int maxWidth, int maxHeight,
                             Runnable checkDeadline) {
+        var camera = viewport.getCamera();
+        return read(viewport, maxWidth, maxHeight, checkDeadline, (s, micros) ->
+                new Metadata(scene, revision, s.frameId, s.viewport, s.viewport.width, s.viewport.height,
+                        s.png.width, s.png.height, s.hdpiX, s.hdpiY,
+                        new Camera(camera.position.x, camera.position.y, ((OrthographicCamera) camera).zoom),
+                        s.projection, micros));
+    }
+
+    static CanvasFrame read(Viewport viewport, int maxWidth, int maxHeight, Runnable checkDeadline,
+                            Description description) {
         var graphics = Gdx.graphics;
         if (!(viewport.getCamera() instanceof OrthographicCamera camera)
                 || graphics.getWidth() <= 0 || graphics.getHeight() <= 0
@@ -70,6 +172,10 @@ record CanvasFrame(int[] pixels, Metadata metadata) {
         var rect = verify(new Rect(gl[0], gl[1], gl[2], gl[3]), physical(viewport),
                 graphics.getBackBufferWidth(), graphics.getBackBufferHeight());
         var png = fit(rect, maxWidth, maxHeight);
+        var surface = new Surface(graphics.getFrameId(), rect, png,
+                (double) graphics.getBackBufferWidth() / graphics.getWidth(),
+                (double) graphics.getBackBufferHeight() / graphics.getHeight(), projection(camera.combined.val, png));
+        checkDeadline.run();
         int[] pixels = new int[rect.width * rect.height];
         int buffer = GL11.glGetInteger(GL11.GL_READ_BUFFER);
         int pack = GL11.glGetInteger(GL21.GL_PIXEL_PACK_BUFFER_BINDING);
@@ -101,11 +207,6 @@ record CanvasFrame(int[] pixels, Metadata metadata) {
             GL11.glReadBuffer(buffer);
             GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, pack);
         }
-        return new CanvasFrame(pixels, new Metadata(scene, revision, graphics.getFrameId(), rect,
-                rect.width, rect.height, png.width, png.height,
-                (double) graphics.getBackBufferWidth() / graphics.getWidth(),
-                (double) graphics.getBackBufferHeight() / graphics.getHeight(),
-                new Camera(camera.position.x, camera.position.y, camera.zoom),
-                projection(camera.combined.val, png), micros));
+        return new CanvasFrame(pixels, description.describe(surface, micros));
     }
 }

@@ -1576,9 +1576,32 @@ public final class HudEditorSession implements Disposable {
      * Supplies logical Studio center bounds to the authoring HUD viewport and draws it.
      */
     public void draw(Rectangle centerBoundsLogical) {
+        draw(centerBoundsLogical, null);
+    }
+
+    public boolean hasPreviewGesture() {
+        return toolboxWidgetDragActive || pendingMove != null || activeTransform != null || cellContentGesture != null;
+    }
+
+    /** The identity of the installed graph matters even when its authored revision has not changed. */
+    public boolean authoringReady(HudAuthoringSession drawn) {
+        return authoringSession != null && (drawn == null || drawn == authoringSession)
+                && materialized != null && document != null && document.root != null
+                && validation != null && validation.isValid()
+                && materialized.root() == materialized.actor(document.root.id)
+                && materialized.root().getParent() == authoringSession.authoredHost()
+                && materialized.root().getStage() == authoringSession.stage()
+                && authoringSession.authoredHost().getChildren().size == 1
+                && authoringSession.stage().getRoot().isVisible()
+                && (drawn == null || drawn.viewport().getScreenX() == previewX
+                && drawn.viewport().getScreenY() == previewY && drawn.viewport().getScreenWidth() == previewWidth
+                && drawn.viewport().getScreenHeight() == previewHeight);
+    }
+
+    public void draw(Rectangle centerBoundsLogical, Consumer<HudAuthoringSession> observer) {
         if (!configurePreview(centerBoundsLogical)) return;
         if (interactiveTestSession != null) interactiveTestSession.draw();
-        else authoringSession.draw();
+        else authoringSession.draw(observer);
     }
 
     boolean configurePreview(Rectangle centerBoundsLogical) {
