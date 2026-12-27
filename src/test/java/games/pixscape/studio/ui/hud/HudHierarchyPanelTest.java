@@ -90,6 +90,10 @@ public class HudHierarchyPanelTest {
             click(stage, hierarchy.tree().findCell(cellId), 12f, Input.Buttons.LEFT, 200);
             assertEquals(cellId, session.selectedCellId());
             assertEquals(cellId, document.selectedCellId());
+            var projectedCell = document.editSession().inspect().cell(cellId);
+            assertEquals(0, projectedCell.column());
+            assertEquals("widget", projectedCell.contentId());
+            assertSame(hierarchy.tree().findCell(projectedCell.id()), hierarchy.tree().findCell(cellId));
             HudInspectorView inspector = new HudInspectorView(session);
             assertNotNull(inspector.findActor("hudPadLeftField"));
             assertTrue(session.selectionTargets().stream().anyMatch(target ->

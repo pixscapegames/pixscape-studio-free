@@ -65,6 +65,17 @@ public final class HudDocumentEditSession implements AutoCloseable {
     private int cursor;
     private long nextRevision = 1L;
     private long savedRevision;
+    private long publicationGeneration;
+
+    /** Increases on every published edit or navigation, independently of the history cursor. */
+    public long publicationGeneration() {
+        ensureOpen();
+        return publicationGeneration;
+    }
+
+    public boolean isClosed() {
+        return closed;
+    }
     private ActivePreview activePreview;
     private boolean closed;
 
@@ -90,6 +101,17 @@ public final class HudDocumentEditSession implements AutoCloseable {
      */
     public HudDocumentV1 document() {
         return copy(authoredDocument);
+    }
+
+    /** Project only the published state. The private DTO never leaves the edit session. */
+    public HudInspection inspect() {
+        ensureOpen();
+        return new HudInspection(authoredDocument);
+    }
+
+    String authoredRootId() {
+        ensureOpen();
+        return authoredDocument.root.id;
     }
 
     public boolean isDirty() {
@@ -182,6 +204,7 @@ public final class HudDocumentEditSession implements AutoCloseable {
         states.add(next);
         cursor = states.size() - 1;
         authoredDocument = candidate;
+        publicationGeneration++;
         notifyListeners();
         notifyAuthoredPublicationListeners();
     }
@@ -213,6 +236,7 @@ public final class HudDocumentEditSession implements AutoCloseable {
         cursor = states.size() - 1;
         asset.skinId = candidateAsset.skinId;
         authoredDocument = candidateDocument;
+        publicationGeneration++;
         notifyListeners();
         notifyAuthoredPublicationListeners();
     }
@@ -258,6 +282,7 @@ public final class HudDocumentEditSession implements AutoCloseable {
         cursor = nextCursor;
         asset.skinId = candidateAsset.skinId;
         authoredDocument = candidate;
+        publicationGeneration++;
         notifyListeners();
         notifyAuthoredPublicationListeners();
         notifyHistoryNavigation(new HistoryNavigationEvent(navigation, previousRevision,

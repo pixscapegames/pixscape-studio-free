@@ -15,6 +15,7 @@ import games.pixscape.runtime.hud.document.*;
 import games.pixscape.studio.document.EditorDocumentManager;
 import games.pixscape.studio.document.OpenEditorDocument;
 import games.pixscape.studio.service.hud.HudEditorSession;
+import games.pixscape.studio.service.hud.HudLayoutAuthoring;
 import games.pixscape.studio.ui.tree.StudioTreeUiSupport;
 
 import java.util.Objects;
@@ -248,18 +249,18 @@ public final class HudHierarchyPanel extends VisTable {
                 if (row == null || row.cells == null || row.cells.isEmpty()) continue;
                 HudTreeNode rowNode = HudTreeNode.row(rowIndex, row.cells.get(0).id);
                 tree.registerNode(rowNode);
-                int column = 1;
-                for (HudTableCell cell : row.cells) {
-                    if (cell == null) continue;
-                    int end = column + cell.colspan - 1;
-                    String label = "Cell " + column + (end > column ? "–" + end : "")
-                            + (cell.content == null ? " — empty" : "");
+                HudLayoutAuthoring.visitRow(authoredNode, rowIndex, (position, cell) -> {
+                    int column = position.column() + 1;
+                    int end = position.endColumn();
+                    String label = "Cell " + column + (end > column ? "\u2013" + end : "")
+                            + (cell.content == null ? " \u2014 empty" : "");
                     HudTreeNode cellNode = HudTreeNode.cell(cell.id, label);
                     tree.registerNode(cellNode);
-                    if (cell.content != null) cellNode.add(buildNode(cell.content));
+                    if (cell.content != null) {
+                        cellNode.add(buildNode(cell.content));
+                    }
                     rowNode.add(cellNode);
-                    column = end + 1;
-                }
+                });
                 projected.add(rowNode);
             }
         }

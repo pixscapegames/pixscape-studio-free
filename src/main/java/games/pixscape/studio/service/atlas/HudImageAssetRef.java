@@ -46,7 +46,7 @@ public record HudImageAssetRef(int assetId, String resourceName, String sourceRe
         return ref;
     }
 
-    private static HudImageAssetRef fromMeta(AssetMeta meta) {
+    public static HudImageAssetRef fromMeta(AssetMeta meta) {
         String sourcePath = meta.sourceRelPath();
         if (sourcePath == null || sourcePath.isBlank()) {
             throw new IllegalArgumentException("Project Image asset " + meta.id()

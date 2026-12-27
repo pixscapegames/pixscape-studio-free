@@ -162,7 +162,7 @@ public class McpSettingsTest {
         var ctl = controller(root);
         try {
             get(ctl.apply(options(port), ""));
-            assertTrue(get(ctl.test()).contains("15 tools"));
+            assertTrue(get(ctl.test()).contains("16 tools"));
             try (var occupied = reserve(0)) {
                 assertThrows(ExecutionException.class, () -> get(ctl.apply(options(occupied.getLocalPort()), "")));
                 assertTrue(ctl.running());
@@ -185,7 +185,7 @@ public class McpSettingsTest {
                 get(ctl.lifecycle("start", ""));
             }
             get(ctl.lifecycle("restart", ""));
-            assertTrue(get(ctl.test()).contains("15 tools"));
+            assertTrue(get(ctl.test()).contains("16 tools"));
             get(ctl.apply(new McpOptions(false, true, port, false, false, false, ""), ""));
             assertFalse(ctl.options().autoStart());
         } finally {
@@ -259,7 +259,7 @@ public class McpSettingsTest {
                             builder.header("Authorization", "Bearer " + token)).build();
             try (var client = McpClient.sync(transport).build()) {
                 client.initialize();
-                assertEquals(13, client.listTools().tools().size());
+                assertEquals(14, client.listTools().tools().size());
                 for (String tool : List.of("frame_entities", "configure_scene_physics", "configure_spatial_actor", "configure_spatial_layer", "configure_tiled_depth", "edit_physics_body", "edit_physics_joint", "edit_physics_shape", "edit_spatial_volume", "undo", "apply_batch", "delete_layer",
                         "select_entities", "preview_image_import", "set_viewport")) {
                     var request = new CallToolRequest(tool, Map.of(), null);

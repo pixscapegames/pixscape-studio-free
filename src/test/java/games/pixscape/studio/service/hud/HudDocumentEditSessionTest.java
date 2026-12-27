@@ -10,6 +10,28 @@ import static org.junit.Assert.*;
 
 public class HudDocumentEditSessionTest {
     @Test
+    public void inspectingPublishedDataPreservesRedoAndPreviousSnapshots() {
+        var edit = session(HudLayoutAuthoring.newScreenDocument());
+        edit.edit("Insert", candidate -> {
+            HudLayoutAuthoring.addLabel(candidate, "root", "Diamonds", null);
+            return candidate;
+        });
+        var occupied = edit.inspect();
+        assertTrue(edit.undo());
+        var read = edit.inspect();
+        assertFalse(edit.isDirty());
+        assertTrue(edit.canRedo());
+        assertEquals(2, read.hierarchy().size());
+        var cell = (HudInspection.Cell) read.hierarchy().get(1);
+        assertTrue(cell.constraints().expandX());
+        assertTrue(cell.constraints().expandY());
+        assertNull(cell.contentId());
+        assertNotNull(occupied.cell(cell.id()).contentId());
+        assertTrue(edit.redo());
+        assertEquals(occupied.hierarchy(), edit.inspect().hierarchy());
+    }
+
+    @Test
     public void cleanLoadAcceptsAtomicEditAndKeepsCallerAwayFromAuthoritativeDto() {
         HudDocumentEditSession session = session(document("root"));
         assertFalse(session.isDirty());

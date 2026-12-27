@@ -50,6 +50,13 @@ public final class EditorDocumentManager {
     private final List<EditorDocumentKey> activationHistory = new ArrayList<>();
     private final List<Listener> listeners = new ArrayList<>();
     private OpenEditorDocument activeDocument;
+    private long activationGeneration;
+
+    /** Every transition invalidates external handles, including a return to the same tab. */
+    public long activationGeneration() {
+        return activationGeneration;
+    }
+
     private DirtySceneCloseHandler dirtySceneCloseHandler;
     private DirtyHudCloseHandler dirtyHudCloseHandler;
     private DirtyGameObjectCloseHandler dirtyGameObjectCloseHandler;
@@ -179,6 +186,7 @@ public final class EditorDocumentManager {
         OpenEditorDocument previous = activeDocument;
         List<EditorDocumentKey> previousHistory = List.copyOf(activationHistory);
         activeDocument = next;
+        activationGeneration++;
         if (next != null) {
             activationHistory.remove(next.key());
             activationHistory.add(next.key());
@@ -191,6 +199,7 @@ public final class EditorDocumentManager {
             }
         } catch (RuntimeException failure) {
             activeDocument = previous;
+            activationGeneration++;
             activationHistory.clear();
             activationHistory.addAll(previousHistory);
             for (int i = attempted - 1; i >= 0; i--) {
@@ -325,6 +334,7 @@ public final class EditorDocumentManager {
         documents.clear();
         activationHistory.clear();
         activeDocument = null;
+        activationGeneration++;
         dirtySceneCloseHandler = null;
         dirtyHudCloseHandler = null;
         dirtyGameObjectCloseHandler = null;

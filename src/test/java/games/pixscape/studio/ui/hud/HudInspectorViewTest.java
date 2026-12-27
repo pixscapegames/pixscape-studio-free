@@ -57,6 +57,10 @@ public class HudInspectorViewTest {
         HudInspectorView view = new HudInspectorView(session);
         VisCheckBox fill = view.findActor("hudTableFillParent");
         assertTrue(fill.isChecked());
+        var authored = document.editSession().inspect().node(tableId);
+        assertEquals(authored.layout().fillParent(), fill.isChecked());
+        assertTrue(authored.layout().parentSized());
+        assertNull(view.findActor("hudWidthField"));
         fill.setChecked(false);
         assertFalse(document.document().root.children.get(0).node.fillParent);
         assertEquals(games.pixscape.runtime.hud.document.HudPlacementKind.FREE,

@@ -21,6 +21,20 @@ public final class HudLayoutAuthoring {
         }
     }
 
+    /** Visit each explicit cell exactly once, including empty cells. Logical coordinates start at zero. */
+    public static void visitRow(HudNode owner, int rowIndex,
+                                java.util.function.BiConsumer<CellPosition, HudTableCell> visitor) {
+        HudTableRow row = owner.table.rows.get(rowIndex);
+        int column = 0;
+        for (int index = 0; index < row.cells.size(); index++) {
+            HudTableCell cell = row.cells.get(index);
+            if (cell != null) {
+                visitor.accept(new CellPosition(owner.id, rowIndex, index, column, cell.colspan), cell);
+                column += cell.colspan;
+            }
+        }
+    }
+
     public static CellPosition cellPosition(HudDocumentV1 document, String cellId) {
         HudNode owner = tableOwner(document, cellId);
         if (owner == null || owner.table == null) return null;

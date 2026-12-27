@@ -152,6 +152,17 @@ public final class HudEditorSession implements Disposable {
     private final Supplier<ShapeDrawer> drawer;
     private HudScreenEditorDocument editorDocument;
     private FileHandle projectDir;
+    private long resourceGeneration;
+
+    public boolean projectsDirectory(String directory) {
+        return directory != null && !directory.isBlank() && projectDir != null
+                && projectDir.file().toPath().toAbsolutePath().normalize()
+                .equals(java.nio.file.Path.of(directory).toAbsolutePath().normalize());
+    }
+
+    public long resourceGeneration() {
+        return resourceGeneration;
+    }
     private HudAuthoringSession authoringSession;
     private MaterializedHud materialized;
     private String screenId;
@@ -584,6 +595,26 @@ public final class HudEditorSession implements Disposable {
     /**
      * Label styles that resolve through the active HUD's authoring Skin.
      */
+    /** Same compatibility filter for Inspector selectors and detached node reads. */
+    public List<String> styleNames(HudNodeKind kind, HudInspection.Style style) {
+        boolean override = style != null && style.fontAssetId() != null;
+        return switch (kind) {
+            case LABEL, TEXTRA_LABEL -> labelStyleNames(override);
+            case TEXT_BUTTON -> textButtonStyleNames(override);
+            case IMAGE_BUTTON -> imageButtonStyleNames();
+            case IMAGE_TEXT_BUTTON -> imageTextButtonStyleNames(override);
+            case TEXT_FIELD -> textFieldStyleNames(override);
+            case SELECT_BOX -> selectBoxStyleNames(override);
+            case LIST -> listStyleNames(override);
+            case CHECK_BOX -> checkBoxStyleNames(override);
+            case SLIDER -> sliderStyleNames();
+            case PROGRESS_BAR -> progressBarStyleNames();
+            case SCROLL_PANE -> scrollPaneStyleNames();
+            case WINDOW, DIALOG -> windowStyleNames(override);
+            default -> List.of();
+        };
+    }
+
     public List<String> labelStyleNames() {
         return labelStyleNames(false);
     }
@@ -655,6 +686,7 @@ public final class HudEditorSession implements Disposable {
      * Rebuilds resource-backed property choices without changing the HUD document or history.
      */
     public void refreshAssetOptions() {
+        resourceGeneration++;
         notifyListeners();
     }
 
@@ -809,19 +841,34 @@ public final class HudEditorSession implements Disposable {
     /**
      * Existing importable Image assets that can provide an ImageButton native state override.
      */
-    public List<ImageResourceOption> imageResourceOptions() {
+    public record ImageCandidate(ImageResourceOption option, java.nio.file.Path source) {
+        public boolean available() {
+            return java.nio.file.Files.isRegularFile(source);
+        }
+    }
+
+    /** Snapshot catalog metadata only. File checks can run on a worker without touching the project database. */
+    public List<ImageCandidate> imageCandidates() {
         AssetMetaDatabase database = assetDatabase.get();
-        if (database == null || projectDir == null) return List.of();
-        List<ImageResourceOption> options = new ArrayList<>();
+        if (database == null || projectDir == null) {
+            return List.of();
+        }
+        List<ImageCandidate> candidates = new ArrayList<>();
         for (int index = 0; index < database.size(); index++) {
             AssetMeta asset = database.assetAt(index);
-            if (asset.type() != AssetType.IMAGE) continue;
-            HudImageAssetRef reference = HudImageAssetRef.fromAssetId(asset.id(), database, projectDir);
-            if (reference != null) options.add(new ImageResourceOption(reference.resourceName(),
-                    asset.logicalPath() != null ? asset.logicalPath() : reference.resourceName()));
+            if (asset.type() == AssetType.IMAGE) {
+                var ref = HudImageAssetRef.fromMeta(asset);
+                String label = asset.logicalPath() != null ? asset.logicalPath() : ref.resourceName();
+                var option = new ImageResourceOption(ref.resourceName(), label);
+                candidates.add(new ImageCandidate(option, projectDir.child(ref.sourceRelPath()).file().toPath()));
+            }
         }
-        options.sort(java.util.Comparator.comparing(ImageResourceOption::label));
-        return List.copyOf(options);
+        return List.copyOf(candidates);
+    }
+
+    public List<ImageResourceOption> imageResourceOptions() {
+        return imageCandidates().stream().filter(ImageCandidate::available).map(ImageCandidate::option)
+                .sorted(Comparator.comparing(ImageResourceOption::label)).toList();
     }
 
     /**
@@ -2071,6 +2118,21 @@ public final class HudEditorSession implements Disposable {
         return resourcesStale;
     }
 
+    public record Screen(String name, String rootId, boolean dirty, boolean testMode, Status status,
+                         boolean resourcesStale, String skinId, String atlasId, String textureProfileId) {
+    }
+
+    /** Even if preview preparation failed, published author data has passed structural validation. */
+    public Screen inspectScreen() {
+        if (editorDocument == null || status == Status.CLOSED) {
+            throw new IllegalStateException("HUD preview is not active.");
+        }
+        var metadata = editorDocument.asset();
+        return new Screen(games.pixscape.runtime.hud.HudScreenAssetId.assetName(screenId),
+                editorDocument.editSession().authoredRootId(), isDirty(), isTestMode(), status,
+                resourcesStale, metadata.skinId, metadata.atlasId, metadata.textureProfileId);
+    }
+
     public boolean projects(HudScreenEditorDocument document) {
         return editorDocument == document;
     }
@@ -2591,6 +2653,7 @@ public final class HudEditorSession implements Disposable {
             throw failure;
         }
         currentResources = candidateResources;
+        resourceGeneration++;
         materialized = candidateProjection;
         validation = resourceValidation;
         document = candidate;
@@ -2632,6 +2695,7 @@ public final class HudEditorSession implements Disposable {
         }
         MaterializedHud previousProjection = materialized;
         currentResources = candidateResources;
+        resourceGeneration++;
         asset = candidateAsset;
         resourcesStale = false;
         materialized = candidateProjection;

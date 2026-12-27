@@ -55,6 +55,7 @@ import games.pixscape.studio.service.gameobject.InstancePlan;
 import games.pixscape.studio.service.gameobject.InstanceState;
 import games.pixscape.studio.service.gameobject.GameObjectInspection;
 import games.pixscape.studio.service.gameobject.GameObjectModel;
+import games.pixscape.studio.service.hud.HudEditorSession;
 import games.pixscape.studio.service.asset.AnimationImportService;
 import games.pixscape.studio.service.asset.ImageImportService;
 import games.pixscape.studio.service.asset.ImageImportSource;
@@ -263,6 +264,18 @@ public final class StudioAutomation {
         this.undoActive = undoActive;
         this.scenes = scenes;
         this.images = new StudioImages(scenes);
+    }
+
+    private HudReads hud;
+
+    public StudioAutomation withHud(Supplier<HudEditorSession> preview) {
+        hud = new HudReads(documents, preview, StudioAutomation::reference, Failure::new);
+        return this;
+    }
+
+    public HudReads hud() {
+        require(hud != null, "NO_ACTIVE_HUD");
+        return hud;
     }
 
     private SceneEditorDocument active(boolean inspection) {

@@ -3,6 +3,7 @@ package games.pixscape.studio.mcp;
 import games.pixscape.runtime.component.physics.PhysicsJointComponent;
 import games.pixscape.studio.automation.SceneProperties;
 import games.pixscape.studio.automation.GameObjectReads;
+import games.pixscape.studio.automation.HudReads;
 import games.pixscape.studio.service.asset.ModelResources;
 import games.pixscape.studio.service.gameobject.GameObjectCatalog;
 import games.pixscape.studio.service.gameobject.GameObjectIndex;
@@ -83,6 +84,7 @@ final class StudioTools {
             registerAnimations(server, input);
             registerParticles(server, input);
         }
+        registerHud(server);
         var pagination = Map.of("offset", Map.of("type", "integer", "minimum", 0, "maximum", Integer.MAX_VALUE),
                 "limit", Map.of("type", "integer", "minimum", 1, "maximum", 100, "default", 50));
         var layer = object(Map.of("layerRef", REF, "type", STRING, "locked", BOOL));
@@ -961,6 +963,76 @@ final class StudioTools {
                     return studio.inspectPhysics(read(args), mode, (String) args.get("entityRef"),
                             (String) args.get("shapeRef"), (String) args.get("jointRef"), page(args));
                 });
+    }
+
+    private void registerHud(McpServer.StreamableSyncSpecification server) {
+        expose(server, Tool.builder("inspect_hud", HudSchema.input()).annotations(READ)
+                .description("Read the active HUD author document including unsaved edits, even in Test. Start with {}. "
+                        + "Every other view requires hudRef and expectedRevision from screen. hierarchy lists Items "
+                        + "in preorder, optionally under nodeRef. node requires nodeRef, cell requires cellRef. "
+                        + "parentRef identifies the owning widget or table. cellRef links its explicit slot. "
+                        + "Depth, ranks, rows, columns and indices start at zero. Sizes, padding and offsets are "
+                        + "logical HUD units, pivots are fractions. Null constraints mean natural size. "
+                        + "resources requires kind image, font, skin or style. Only style also requires nodeRef. "
+                        + "Match resourceRef to fontRef or skinRef. hierarchy and resources default to 50 rows, "
+                        + "limit 1..100. Use nextOffset with unchanged filters. Rediscover after edits or tab switches.")
+                .outputSchema(HudSchema.output()).build(), (exchange, request) -> {
+            String id = exchange.sessionId();
+            try {
+                var query = HudSchema.parse(request.arguments() == null ? Map.of() : request.arguments());
+                return queue.publication(id, slot -> {
+                    HudReads.Images images = null;
+                    if ("image".equals(query.kind())) {
+                        var input = slot.studio(() -> session(id).hud().images(query));
+                        var available = input.candidates().stream().filter(candidate -> {
+                            slot.check();
+                            return candidate.available();
+                        }).sorted(java.util.Comparator.comparing(value -> value.option().label())).toList();
+                        images = new HudReads.Images(input.generation(), available);
+                    }
+                    var options = images;
+                    var result = slot.studio(() -> session(id).hud().read(query, options));
+                    slot.check();
+                    var json = GAME_OBJECT_JSON.valueToTree(result);
+                    checkHudSize(json);
+                    if (GAME_OBJECT_JSON.writeValueAsBytes(json).length > 512 * 1024) {
+                        throw new Failure("DATA_LIMIT");
+                    }
+                    slot.check();
+                    return CallToolResult.builder().structuredContent(result).build();
+                });
+            } catch (Failure failure) {
+                String code = failure.getMessage();
+                return hudError("OUTCOME_UNKNOWN".equals(code) ? "HUD_READ_FAILED" : code);
+            } catch (IllegalArgumentException invalid) {
+                return hudError("INVALID_HUD_QUERY");
+            } catch (RuntimeException failed) {
+                return hudError("HUD_READ_FAILED");
+            }
+        });
+    }
+
+    private static void checkHudSize(tools.jackson.databind.JsonNode value) {
+        if (value.isString() && value.asString().length() > 4096 || value.isArray() && value.size() > 100) {
+            throw new Failure("DATA_LIMIT");
+        }
+        for (var child : value) {
+            checkHudSize(child);
+        }
+    }
+
+    private static CallToolResult hudError(String code) {
+        String reason = switch (code) {
+            case "NO_ACTIVE_HUD" -> "Open and activate a HUD tab in Studio, then call inspect_hud with {}.";
+            case "BUSY" -> "Wait for Studio to finish switching documents and retry.";
+            case "INVALID_HUD_QUERY" -> "Check the fields for this view and use references from inspect_hud.";
+            case "RESTART_PAGINATION" -> "Restart at offset zero with the current options and the same limit.";
+            case "DATA_LIMIT" -> "Reduce the page size or inspect oversized widget values in Studio.";
+            case "HUD_RESOURCES_UNAVAILABLE" -> "Check the HUD resources in Studio before listing options again.";
+            default -> "Call inspect_hud with {} again and rediscover the current references.";
+        };
+        return CallToolResult.builder().isError(true).addTextContent(code + ". " + reason)
+                .structuredContent(Map.of("code", code, "reason", reason)).build();
     }
 
     private void registerGameObjects(McpServer.StreamableSyncSpecification server, Map<String, ?> pagination) {

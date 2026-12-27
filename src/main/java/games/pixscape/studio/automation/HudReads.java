@@ -1,0 +1,385 @@
+package games.pixscape.studio.automation;
+
+import games.pixscape.studio.configuration.ProjectConfig;
+import games.pixscape.studio.document.EditorDocumentManager;
+import games.pixscape.studio.document.HudScreenEditorDocument;
+import games.pixscape.studio.service.hud.HudEditorSession;
+import games.pixscape.studio.service.hud.HudEditorSession.ImageCandidate;
+import games.pixscape.studio.service.hud.HudInspection;
+import games.pixscape.studio.service.hud.HudInspection.Cell;
+import games.pixscape.studio.service.hud.HudInspection.Node;
+import games.pixscape.studio.service.hud.HudInspection.Row;
+
+import java.lang.ref.WeakReference;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.function.Function;
+import java.util.function.Supplier;
+
+/** Studio-thread state owned by one existing automation session. No document listeners or retained previews. */
+public final class HudReads {
+    public record Query(String view, String hudRef, long revision, String nodeRef, String cellRef,
+                        String kind, int offset, int limit) {
+    }
+
+    public record Images(long generation, List<ImageCandidate> candidates) {
+    }
+
+    private record Option(String key, String name, String role, boolean selected, boolean builtin) {
+    }
+
+    private record Cursor(String target, int offset, int limit, long generation, List<Option> options) {
+    }
+
+    private final EditorDocumentManager documents;
+    private final Supplier<HudEditorSession> preview;
+    private final Supplier<String> allocate;
+    private final Function<String, RuntimeException> reject;
+    private WeakReference<HudScreenEditorDocument> owner = new WeakReference<>(null);
+    private WeakReference<ProjectConfig> project = new WeakReference<>(null);
+    private String directory;
+    private long activation;
+    private long revision = -1;
+    private String hudRef;
+    private final Map<String, String> refs = new HashMap<>();
+    private final Map<String, String> targets = new HashMap<>();
+    private final Map<String, Cursor> cursors = new HashMap<>();
+
+    HudReads(EditorDocumentManager documents, Supplier<HudEditorSession> preview, Supplier<String> allocate,
+             Function<String, RuntimeException> reject) {
+        this.documents = documents;
+        this.preview = preview;
+        this.allocate = allocate;
+        this.reject = reject;
+    }
+
+    private HudScreenEditorDocument verify(Query q, HudEditorSession session) {
+        if (!(documents.activeDocument() instanceof HudScreenEditorDocument tab)
+                || documents.find(tab.key()) != tab || tab.editSession().isClosed()) {
+            throw reject.apply("NO_ACTIVE_HUD");
+        }
+        var config = ProjectConfig.getInstance();
+        if (session == null || !session.projects(tab) || session.status() == HudEditorSession.Status.CLOSED
+                || config == null || !session.projectsDirectory(config.projectDirectoryPath)) {
+            throw reject.apply("BUSY");
+        }
+        if (owner.get() != tab || activation != documents.activationGeneration()
+                || project.get() != config || !Objects.equals(directory, config.projectDirectoryPath)) {
+            owner = new WeakReference<>(tab);
+            project = new WeakReference<>(config);
+            directory = config.projectDirectoryPath;
+            activation = documents.activationGeneration();
+            hudRef = allocate.get();
+            revision = -1;
+        }
+        long current = tab.editSession().publicationGeneration();
+        if (current != revision) {
+            revision = current;
+            refs.clear();
+            targets.clear();
+            cursors.clear();
+        }
+        if (!q.view.equals("screen")) {
+            if (!hudRef.equals(q.hudRef)) {
+                throw reject.apply("INVALID_REFERENCE");
+            }
+            if (q.revision != revision) {
+                throw reject.apply("STALE_REVISION");
+            }
+        }
+        return tab;
+    }
+
+    private String ref(String kind, String id) {
+        return refs.computeIfAbsent(kind + "/" + id, key -> {
+            if (refs.size() >= 131072) {
+                throw reject.apply("DATA_LIMIT");
+            }
+            String value = allocate.get();
+            if (kind.equals("node") || kind.equals("cell")) {
+                targets.put(value, key);
+            }
+            return value;
+        });
+    }
+
+    private String target(String kind, String ref) {
+        String key = targets.get(ref);
+        if (key == null || !key.startsWith(kind + "/")) {
+            throw reject.apply("INVALID_REFERENCE");
+        }
+        return key.substring(kind.length() + 1);
+    }
+
+    public Images images(Query q) {
+        var session = preview.get();
+        verify(q, session);
+        available(session);
+        return new Images(session.resourceGeneration(), session.imageCandidates());
+    }
+
+    private void available(HudEditorSession session) {
+        if (session.status() != HudEditorSession.Status.READY || session.resourcesStale()) {
+            throw reject.apply("HUD_RESOURCES_UNAVAILABLE");
+        }
+    }
+
+    public Map<String, Object> read(Query q, Images images) {
+        var session = preview.get();
+        var tab = verify(q, session);
+        var screen = session.inspectScreen();
+        var out = new LinkedHashMap<String, Object>();
+        out.put("view", q.view);
+        out.put("hudRef", hudRef);
+        out.put("revision", revision);
+        out.put("name", screen.name());
+        out.put("dirty", screen.dirty());
+        out.put("mode", screen.testMode() ? "test" : "author");
+        out.put("status", screen.status().name());
+        String resources = screen.resourcesStale() ? "stale"
+                : screen.status() == HudEditorSession.Status.READY ? "available" : "unavailable";
+        out.put("resources", resources);
+        out.put("rootRef", ref("node", screen.rootId()));
+        if (q.view.equals("screen")) {
+            out.put("open", true);
+            out.put("structurallyValid", true);
+            out.put("size", "viewport");
+            if (screen.skinId() != null) {
+                out.put("skinRef", ref("skin", screen.skinId()));
+                out.put("skin", logical(screen.skinId()));
+            }
+            if (screen.atlasId() != null) {
+                out.put("atlas", logical(screen.atlasId()));
+            }
+            if (screen.textureProfileId() != null) {
+                out.put("textureProfile", logical(screen.textureProfileId()));
+            }
+            return out;
+        }
+        String id = q.nodeRef == null ? null : target("node", q.nodeRef);
+        if (q.view.equals("resources")) {
+            available(session);
+            Node node = id == null ? null : tab.editSession().inspect().node(id);
+            options(q, out, session, screen, node, images);
+            return out;
+        }
+        HudInspection model = tab.editSession().inspect();
+        switch (q.view) {
+            case "node" -> out.put("node", describe(model.node(id), resources));
+            case "cell" -> out.put("cell", row(model.cell(target("cell", q.cellRef)), true));
+            case "hierarchy" -> {
+                List<Row> rows = id == null ? model.hierarchy() : model.subtree(id);
+                int end = page(q, out, rows.size());
+                out.put("rows", rows.subList(q.offset, end).stream().map(r -> row(r, false)).toList());
+            }
+            default -> throw reject.apply("INVALID_HUD_QUERY");
+        }
+        return out;
+    }
+
+    private int page(Query q, Map<String, Object> out, int total) {
+        if (q.offset != 0 && q.offset >= total) {
+            throw reject.apply("RESTART_PAGINATION");
+        }
+        int end = Math.min(total, q.offset + q.limit);
+        out.put("offset", q.offset);
+        out.put("limit", q.limit);
+        out.put("total", total);
+        if (end < total) {
+            out.put("nextOffset", end);
+        }
+        return end;
+    }
+
+    private Map<String, Object> row(Row row, boolean detail) {
+        var data = new LinkedHashMap<String, Object>();
+        data.put("name", row.id());
+        data.put("depth", row.depth());
+        data.put("rank", row.rank());
+        if (row.parentId() != null) {
+            data.put("parentRef", ref("node", row.parentId()));
+        }
+        if (row instanceof Cell c) {
+            data.put("record", "cell");
+            data.put("cellRef", ref("cell", c.id()));
+            data.put("row", c.row());
+            data.put("column", c.column());
+            data.put("colspan", c.colspan());
+            data.put("empty", c.contentId() == null);
+            if (c.contentId() != null) {
+                data.put("contentRef", ref("node", c.contentId()));
+            }
+            if (detail) {
+                data.put("constraints", c.constraints());
+            }
+        } else if (row instanceof Node n) {
+            data.put("record", "node");
+            data.put("nodeRef", ref("node", n.id()));
+            data.put("kind", n.kind().name());
+            data.put("placement", n.layout().placement().name());
+            put(data, "visible", n.layout().visible());
+            if (n.cellId() != null) {
+                data.put("cellRef", ref("cell", n.cellId()));
+            }
+        }
+        return data;
+    }
+
+    private static void put(Map<String, Object> data, String key, Object value) {
+        if (value != null) {
+            data.put(key, value);
+        }
+    }
+
+    private Map<String, Object> describe(Node n, String resources) {
+        var data = row(n, true);
+        data.put("control", n.layout().control().name());
+        put(data, "fillParent", n.layout().fillParent());
+        put(data, "width", n.layout().width());
+        put(data, "height", n.layout().height());
+        put(data, "free", n.layout().free());
+        put(data, "constraints", n.constraints());
+        put(data, "result", n.result());
+        put(data, "rows", n.rows());
+        put(data, "columns", n.columns());
+        put(data, "text", n.text());
+        put(data, "typingEnabled", n.typingEnabled());
+        put(data, "field", n.field());
+        put(data, "choices", n.choices());
+        put(data, "checked", n.checked());
+        put(data, "disabled", n.disabled());
+        put(data, "range", n.range());
+        put(data, "clip", n.clip());
+        put(data, "scroll", n.scroll());
+        put(data, "window", n.window());
+        if (n.style() != null) {
+            data.put("style", style(n, n.style(), false, resources));
+        }
+        if (n.tooltip() != null) {
+            data.put("tooltip", Map.of("text", n.tooltip().text(),
+                    "style", style(n, n.tooltip().style(), true, resources)));
+        }
+        if (!n.images().isEmpty()) {
+            data.put("images", n.images().stream().map(i -> Map.of("state", i.state(),
+                    "source", i.source().name(), "name", logical(i.resourceName()),
+                    "resourceRef", ref("image", i.resourceName()), "status", resources)).toList());
+        }
+        if (!n.actions().isEmpty()) {
+            data.put("actions", n.actions().stream().map(a -> Map.of("action", a.action().name(),
+                    "targetRef", ref("node", a.targetId()))).toList());
+        }
+        return data;
+    }
+
+    private Map<String, Object> style(Node n, HudInspection.Style s, boolean tip, String status) {
+        boolean builtin = s.name() == null || s.name().isBlank();
+        var data = new LinkedHashMap<String, Object>();
+        data.put("name", builtin ? "Default" : s.name());
+        data.put("builtin", builtin);
+        data.put("status", status);
+        data.put("resourceRef", ref("style", styleKey(n, tip, builtin ? null : s.name())));
+        if (s.fontAssetId() != null) {
+            data.put("fontRef", ref("font", s.fontAssetId().toString()));
+            data.put("fontSource", "override");
+        } else {
+            switch (n.kind()) {
+                case SCROLL_PANE, PROGRESS_BAR, SLIDER, IMAGE_BUTTON -> {
+                    if (tip) {
+                        data.put("fontSource", "style");
+                    }
+                }
+                default -> data.put("fontSource", "style");
+            }
+        }
+        return data;
+    }
+
+    private static String styleKey(Node node, boolean tip, String name) {
+        return (tip ? "tooltip" : node.kind().name()) + (name == null ? "/builtin" : "/named/" + name);
+    }
+
+    private static String logical(String value) {
+        return value.substring(Math.max(value.lastIndexOf('/'), value.lastIndexOf('\\')) + 1);
+    }
+
+    private void styles(List<Option> options, Node node, HudInspection.Style style, boolean tip, List<String> names) {
+        String role = tip ? "tooltip" : "widget";
+        options.add(new Option(styleKey(node, tip, null), "Default", role,
+                style.name() == null || style.name().isBlank(), true));
+        for (String name : names) {
+            options.add(new Option(styleKey(node, tip, name), name, role, name.equals(style.name()), false));
+        }
+    }
+
+    private void options(Query q, Map<String, Object> out, HudEditorSession session,
+                         HudEditorSession.Screen screen, Node node, Images images) {
+        var options = new ArrayList<Option>();
+        switch (q.kind) {
+            case "image" -> {
+                if (images == null || session.resourceGeneration() != images.generation()) {
+                    throw reject.apply("RESTART_PAGINATION");
+                }
+                for (var image : images.candidates()) {
+                    var value = image.option();
+                    options.add(new Option(value.resourceName(), value.label(), null, false, false));
+                }
+            }
+            case "skin" -> {
+                for (var skin : session.skinResourceOptions()) {
+                    options.add(new Option(skin.skinId(), skin.label(), null,
+                            skin.skinId().equals(screen.skinId()), false));
+                }
+            }
+            case "font" -> {
+                for (var font : session.fontResourceOptions()) {
+                    options.add(new Option(font.assetId().toString(), font.label(), null, false, false));
+                }
+            }
+            case "style" -> {
+                if (node.style() != null) {
+                    styles(options, node, node.style(), false, session.styleNames(node.kind(), node.style()));
+                }
+                if (node.tooltip() != null) {
+                    var style = node.tooltip().style();
+                    styles(options, node, style, true, session.textTooltipStyleNames(style.fontAssetId() != null));
+                }
+            }
+            default -> throw reject.apply("INVALID_HUD_QUERY");
+        }
+        if (options.size() > 65536) {
+            throw reject.apply("DATA_LIMIT");
+        }
+        long generation = session.resourceGeneration();
+        if (q.offset != 0 && !new Cursor(q.nodeRef, q.offset, q.limit, generation, options)
+                .equals(cursors.get(q.kind))) {
+            throw reject.apply("RESTART_PAGINATION");
+        }
+        int end = page(q, out, options.size());
+        var rows = new ArrayList<Map<String, Object>>();
+        for (var option : options.subList(q.offset, end)) {
+            var data = new LinkedHashMap<String, Object>();
+            data.put("resourceRef", ref(q.kind, option.key));
+            data.put("name", option.name);
+            data.put("status", "available");
+            put(data, "role", option.role);
+            if (option.role != null || q.kind.equals("skin")) {
+                data.put("selected", option.selected);
+            }
+            if (option.role != null) {
+                data.put("builtin", option.builtin);
+            }
+            rows.add(data);
+        }
+        out.put("kind", q.kind);
+        out.put("rows", rows);
+        if (end < options.size()) {
+            cursors.put(q.kind, new Cursor(q.nodeRef, end, q.limit, generation, List.copyOf(options)));
+        } else {
+            cursors.remove(q.kind);
+        }
+    }
+}

@@ -8,6 +8,20 @@ import java.util.List;
 
 public class HudInspectorProjectionTest {
     @Test
+    public void passwordTextNeverEntersDetachedProperties() {
+        HudDocumentV1 doc = new HudDocumentV1(new HudNode("root", HudNodeKind.GROUP));
+        String id = HudLayoutAuthoring.addTextField(doc, "root", null);
+        HudNode input = HudLayoutAuthoring.node(doc, id);
+        input.textField.passwordMode = true;
+        input.textField.text = java.util.UUID.randomUUID().toString();
+        var row = new HudInspection(doc).node(id);
+        Assert.assertNull(row.text());
+        Assert.assertTrue(row.field().passwordMode());
+        Assert.assertFalse(row.toString().contains(input.textField.text));
+        assertField(HudInspectorProjection.node(doc, input), "Text", input.textField.text);
+    }
+
+    @Test
     public void projectsCommonCellAndLabelFields() {
         HudNode root = new HudNode("table", HudNodeKind.TABLE);
         HudNode label = new HudNode("score", HudNodeKind.LABEL);

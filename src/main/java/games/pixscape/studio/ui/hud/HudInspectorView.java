@@ -12,6 +12,7 @@ import com.kotcrab.vis.ui.widget.*;
 import games.pixscape.runtime.hud.document.*;
 import games.pixscape.studio.service.hud.HudEditRejectedException;
 import games.pixscape.studio.service.hud.HudEditorSession;
+import games.pixscape.studio.service.hud.HudInspection;
 import games.pixscape.studio.service.hud.HudInspectorProjection;
 import games.pixscape.studio.service.hud.HudLayoutAuthoring;
 import games.pixscape.studio.ui.config.CommonLayout;
@@ -241,37 +242,37 @@ public final class HudInspectorView extends VisTable {
         boolean root = session.validation() != null && session.validation().isValid()
                 && session.validation().validatedDocument().document().root == node;
         HudChild relation = HudLayoutAuthoring.childRelation(currentDocument, nodeId);
-        HudTableCell ownerCell = HudLayoutAuthoring.containingCell(session.document(), nodeId);
-        HudNode resultOwner = HudLayoutAuthoring.resultButtonOwner(session.document(), nodeId);
-        HudPlacementKind placement = relation != null ? relation.placementKind
-                : ownerCell != null ? HudPlacementKind.CELL
-                : resultOwner != null ? HudPlacementKind.DIRECT : null;
+        var layout = HudInspection.layout(node, relation,
+                HudLayoutAuthoring.containingCell(currentDocument, nodeId) != null,
+                HudLayoutAuthoring.resultButtonOwner(currentDocument, nodeId) != null,
+                root, relation != null && currentDocument.root.children.contains(relation));
+        var placement = layout.placement();
+        boolean resultButton = placement == HudInspection.Placement.DIALOG_RESULT;
+        boolean direct = resultButton || placement == HudInspection.Placement.DIRECT;
         addReadOnly("Node ID", nodeId);
-        addReadOnly("Placement", resultOwner != null ? "DIALOG BUTTON TABLE"
-                : placement == null ? "ROOT" : placement.name());
-        if (node.kind != HudNodeKind.DIALOG) {
-            addVisibilityProperty(session.screenId(), nodeId, node.visible);
+        addReadOnly("Placement", resultButton ? "DIALOG BUTTON TABLE" : placement.name());
+        if (layout.visible() != null) {
+            addVisibilityProperty(session.screenId(), nodeId, layout.visible());
         }
         if (root) {
             addReadOnly("Size", "Viewport");
             addSkinChoice("Default skin");
-        } else if (placement == null || placement == HudPlacementKind.FREE) {
+        } else if (!layout.parentSized()) {
             addNumber("Width", "hudWidthField", nodeId, nodeValue(nodeId, current -> current.actor.width),
                     value -> edit(nodeId, (current, ignored) -> current.actor.width = value), 1, nonNegative());
             addNumber("Height", "hudHeightField", nodeId, nodeValue(nodeId, current -> current.actor.height),
                     value -> edit(nodeId, (current, ignored) -> current.actor.height = value), 1, nonNegative());
         } else {
-            addReadOnly("Layout", "Controlled by parent " + placement.name().toLowerCase());
+            addReadOnly("Layout", "Controlled by parent " + (direct ? "direct" : "cell"));
         }
 
-        if (placement == HudPlacementKind.FREE) {
+        if (placement == HudInspection.Placement.FREE) {
             addFreeProperties(nodeId);
             if (node.kind == HudNodeKind.DIALOG) {
                 addReadOnly("Center on HUD", "Center anchors, 0.5 pivots, zero offsets");
             }
         }
-        if (node.kind == HudNodeKind.TABLE && relation != null
-                && currentDocument.root.children.contains(relation)) {
+        if (layout.fillParent() != null) {
             addCheck("Fill HUD surface", "hudTableFillParent", nodeId,
                     nodeValue(nodeId, current -> current.fillParent),
                     (current, currentRelation, value) -> {
@@ -284,9 +285,15 @@ public final class HudInspectorView extends VisTable {
                         current.actor.height = value ? 0f : CommonLayout.DEFAULT_FREE_HEIGHT;
                     });
         }
-        if (placement == HudPlacementKind.DIRECT) addReadOnly("Child layout", "Controlled by parent container");
-        if (node.kind == HudNodeKind.DIALOG) addDialogResultButtons(node);
-        if (resultOwner != null) addDialogResultProperties(nodeId);
+        if (direct) {
+            addReadOnly("Child layout", "Controlled by parent container");
+        }
+        if (node.kind == HudNodeKind.DIALOG) {
+            addDialogResultButtons(node);
+        }
+        if (resultButton) {
+            addDialogResultProperties(nodeId);
+        }
         addPayloadProperties(nodeId, node);
         addTooltipProperties(nodeId, node);
     }
@@ -711,7 +718,7 @@ public final class HudInspectorView extends VisTable {
                     value -> edit(nodeId, (current, ignored) -> current.label.text = value));
             List<LabelStyleOption> styles = new java.util.ArrayList<>();
             styles.add(new LabelStyleOption(null, "Default"));
-            for (String style : session.labelStyleNames(node.label.fontAssetId != null)) {
+            for (String style : session.styleNames(node.kind, HudInspection.style(node))) {
                 styles.add(new LabelStyleOption(style, style));
             }
             addChoice("Style", "hudLabelStyle", nodeId,
@@ -727,8 +734,7 @@ public final class HudInspectorView extends VisTable {
                             (current, ignored) -> current.textraLabel.text = value));
             List<LabelStyleOption> styles = new java.util.ArrayList<>();
             styles.add(new LabelStyleOption(null, "Default"));
-            for (String style : session.labelStyleNames(
-                    node.textraLabel.fontAssetId != null)) {
+            for (String style : session.styleNames(node.kind, HudInspection.style(node))) {
                 styles.add(new LabelStyleOption(style, style));
             }
             addChoice("Style", "hudTextraLabelStyle", nodeId,
@@ -761,8 +767,7 @@ public final class HudInspectorView extends VisTable {
                     });
             List<LabelStyleOption> styles = new java.util.ArrayList<>();
             styles.add(new LabelStyleOption(null, "Default"));
-            for (String style : session.textButtonStyleNames(
-                    node.textButton.fontAssetId != null)) {
+            for (String style : session.styleNames(node.kind, HudInspection.style(node))) {
                 styles.add(new LabelStyleOption(style, style));
             }
             addDirectChoice("Style", "hudTextButtonStyle", nodeId,
@@ -774,7 +779,7 @@ public final class HudInspectorView extends VisTable {
         if (node.imageButton != null) {
             List<LabelStyleOption> styles = new java.util.ArrayList<>();
             styles.add(new LabelStyleOption(null, "Default"));
-            for (String style : session.imageButtonStyleNames()) {
+            for (String style : session.styleNames(node.kind, HudInspection.style(node))) {
                 styles.add(new LabelStyleOption(style, style));
             }
             addDirectChoice("Style", "hudImageButtonStyle", nodeId,
@@ -808,8 +813,7 @@ public final class HudInspectorView extends VisTable {
                     });
             List<LabelStyleOption> styles = new java.util.ArrayList<>();
             styles.add(new LabelStyleOption(null, "Default"));
-            for (String style : session.imageTextButtonStyleNames(
-                    node.imageTextButton.fontAssetId != null)) {
+            for (String style : session.styleNames(node.kind, HudInspection.style(node))) {
                 styles.add(new LabelStyleOption(style, style));
             }
             addDirectChoice("Style", "hudImageTextButtonStyle", nodeId,
@@ -846,8 +850,7 @@ public final class HudInspectorView extends VisTable {
                             (current, ignored) -> current.textField.messageText = value));
             List<LabelStyleOption> styles = new java.util.ArrayList<>();
             styles.add(new LabelStyleOption(null, "Default"));
-            for (String style : session.textFieldStyleNames(
-                    node.textField.fontAssetId != null)) {
+            for (String style : session.styleNames(node.kind, HudInspection.style(node))) {
                 styles.add(new LabelStyleOption(style, style));
             }
             addDirectChoice("Style", "hudTextFieldStyle", nodeId,
@@ -888,7 +891,7 @@ public final class HudInspectorView extends VisTable {
         String screenId = session.screenId();
         List<LabelStyleOption> styles = new java.util.ArrayList<>();
         styles.add(new LabelStyleOption(null, "Default"));
-        for (String style : session.scrollPaneStyleNames()) styles.add(new LabelStyleOption(style, style));
+        for (String style : session.styleNames(node.kind, HudInspection.style(node))) styles.add(new LabelStyleOption(style, style));
         addDirectChoice("Style", "hudScrollPaneStyle", nodeId,
                 nodeValue(nodeId, current -> labelStyleOption(current.scrollPane.styleName)),
                 styles.toArray(new LabelStyleOption[0]), LabelStyleOption::label,
@@ -941,7 +944,7 @@ public final class HudInspectorView extends VisTable {
 
         List<LabelStyleOption> styles = new java.util.ArrayList<>();
         styles.add(new LabelStyleOption(null, "Default"));
-        for (String name : session.windowStyleNames(authoredWindow.fontAssetId != null)) {
+        for (String name : session.styleNames(node.kind, HudInspection.style(node))) {
             styles.add(new LabelStyleOption(name, name));
         }
         if (authoredWindow.styleName != null && !authoredWindow.styleName.isBlank()
@@ -1293,7 +1296,7 @@ public final class HudInspectorView extends VisTable {
         add(selected).growX().left().row();
         List<LabelStyleOption> styles = new java.util.ArrayList<>();
         styles.add(new LabelStyleOption(null, "Default"));
-        for (String style : session.selectBoxStyleNames(node.selectBox.fontAssetId != null)) {
+        for (String style : session.styleNames(node.kind, HudInspection.style(node))) {
             styles.add(new LabelStyleOption(style, style));
         }
         addDirectChoice("Style", "hudSelectBoxStyle", nodeId,
@@ -1444,7 +1447,7 @@ public final class HudInspectorView extends VisTable {
         add(required).colspan(2).left().row();
         java.util.List<LabelStyleOption> styles = new java.util.ArrayList<>();
         styles.add(new LabelStyleOption(null, "Default"));
-        for (String style : session.listStyleNames(node.list.fontAssetId != null))
+        for (String style : session.styleNames(node.kind, HudInspection.style(node)))
             styles.add(new LabelStyleOption(style, style));
         addDirectChoice("Style", "hudListStyle", nodeId,
                 nodeValue(nodeId, current -> labelStyleOption(current.list.styleName)),
@@ -1480,7 +1483,7 @@ public final class HudInspectorView extends VisTable {
                 });
         List<LabelStyleOption> styles = new java.util.ArrayList<>();
         styles.add(new LabelStyleOption(null, "Default"));
-        for (String style : session.checkBoxStyleNames(node.checkBox.fontAssetId != null)) {
+        for (String style : session.styleNames(node.kind, HudInspection.style(node))) {
             styles.add(new LabelStyleOption(style, style));
         }
         addDirectChoice("Style", "hudCheckBoxStyle", nodeId,
@@ -1525,7 +1528,7 @@ public final class HudInspectorView extends VisTable {
                 Float::isFinite);
         List<LabelStyleOption> styles = new java.util.ArrayList<>();
         styles.add(new LabelStyleOption(null, "Default"));
-        for (String style : session.sliderStyleNames()) {
+        for (String style : session.styleNames(node.kind, HudInspection.style(node))) {
             styles.add(new LabelStyleOption(style, style));
         }
         addDirectChoice("Style", "hudSliderStyle", nodeId,
@@ -1608,7 +1611,7 @@ public final class HudInspectorView extends VisTable {
                         () -> session.editSelectedProgressBarValue(value)), Float::isFinite);
         List<LabelStyleOption> styles = new java.util.ArrayList<>();
         styles.add(new LabelStyleOption(null, "Default"));
-        for (String style : session.progressBarStyleNames()) styles.add(new LabelStyleOption(style, style));
+        for (String style : session.styleNames(node.kind, HudInspection.style(node))) styles.add(new LabelStyleOption(style, style));
         addDirectChoice("Style", "hudProgressBarStyle", nodeId,
                 nodeValue(nodeId, current -> labelStyleOption(current.progressBar.styleName)),
                 styles.toArray(new LabelStyleOption[0]), LabelStyleOption::label,

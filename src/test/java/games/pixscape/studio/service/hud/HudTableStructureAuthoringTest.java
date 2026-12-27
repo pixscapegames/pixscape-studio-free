@@ -9,6 +9,22 @@ import static org.junit.Assert.*;
 
 public class HudTableStructureAuthoringTest {
     @Test
+    public void logicalColumnsPreserveSpansAndNaturalSizes() {
+        var doc = HudLayoutAuthoring.newScreenDocument();
+        doc.root.table = HudLayoutAuthoring.newTableLayout(doc.root, 1, 3, false);
+        var row = doc.root.table.rows.get(0);
+        row.cells.remove(1);
+        row.cells.get(0).colspan = 2;
+        row.cells.get(1).constraints.minWidth = 0f;
+        var read = new HudInspection(doc);
+        assertEquals(3, read.hierarchy().size());
+        var cell = read.cell(row.cells.get(1).id);
+        assertEquals(2, cell.column());
+        assertNull(cell.constraints().prefWidth());
+        assertEquals(Float.valueOf(0f), cell.constraints().minWidth());
+    }
+
+    @Test
     public void windowAndDialogContentTablesUseTheSameStructuralCommands() {
         for (HudNodeKind kind : new HudNodeKind[]{HudNodeKind.WINDOW, HudNodeKind.DIALOG}) {
             HudNode root = new HudNode("root", HudNodeKind.GROUP);

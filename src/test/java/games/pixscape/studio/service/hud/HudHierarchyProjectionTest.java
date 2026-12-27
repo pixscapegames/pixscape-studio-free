@@ -11,6 +11,19 @@ import java.util.List;
 
 public class HudHierarchyProjectionTest {
     @Test
+    public void explicitCellsKeepContentAndSubtreesAddressableWithoutSelection() {
+        var doc = HudLayoutAuthoring.newScreenDocument();
+        String id = HudLayoutAuthoring.addLabel(doc, "root", "Score", null);
+        var read = new HudInspection(doc);
+        Assert.assertEquals(3, read.hierarchy().size());
+        Assert.assertEquals(id, read.cell(read.node(id).cellId()).contentId());
+        Assert.assertEquals(List.of(read.node(id)), read.subtree(id));
+        Assert.assertTrue(read.subtree("absent").isEmpty());
+        Assert.assertNull(read.cell(id));
+        Assert.assertThrows(UnsupportedOperationException.class, () -> read.hierarchy().clear());
+    }
+
+    @Test
     public void preservesPreorderChildOrderAndStableIds() {
         HudNode root = new HudNode("root", HudNodeKind.GROUP);
         HudNode first = new HudNode("first", HudNodeKind.LABEL);
