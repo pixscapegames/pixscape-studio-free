@@ -45,13 +45,20 @@ public record GameObjectModel(List<Item> items, List<Joint> joints) {
         return Map.copyOf(index);
     }
 
+    public record Decoded(GameObjectModel model, GameObjectAsset asset) {}
+
     static GameObjectModel decode(byte[] bytes) {
+        return load(bytes).model();
+    }
+
+    static Decoded load(byte[] bytes) {
         try {
             String text = new String(bytes, StandardCharsets.UTF_8);
             var json = new JsonReader().parse(text);
             check(json, 0);
             limit(json.get("entities").size <= 4096 && (json.get("joints") == null || json.get("joints").size <= 4096));
-            return summarize(new GameObjectAssetLoader().fromJson(text));
+            var asset = new GameObjectAssetLoader().fromJson(text);
+            return new Decoded(summarize(asset), asset);
         } catch (GameObjectInspection.Limit exceeded) {
             throw exceeded;
         } catch (RuntimeException | StackOverflowError malformed) {
@@ -59,11 +66,29 @@ public record GameObjectModel(List<Item> items, List<Joint> joints) {
         }
     }
 
-    // Reject polymorphic type tags before passing the document to the reflective format reader.
+    // The native writer tags Map<String, Float> on lights. Only its concrete implementation
+    // at this exact field is admissible. Never accept user-specified subclasses elsewhere.
+    private static boolean nativeFloats(JsonValue value, JsonValue tag) {
+        if (!tag.isString() || !"java.util.LinkedHashMap".equals(tag.asString())
+                || !"floats".equals(value.name) || !"shaderParams".equals(value.parent.name)
+                || value.parent.parent == null || value.parent.parent.parent == null
+                || !"entities".equals(value.parent.parent.parent.name)
+                || !value.parent.parent.parent.isArray()) {
+            return false;
+        }
+        for (var entry = value.child; entry != null; entry = entry.next) {
+            if (entry != tag && (!entry.isNumber() || !Float.isFinite(entry.asFloat()))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private static void check(JsonValue value, int depth) {
         limit(depth <= 96);
         for (var child = value.child; child != null; child = child.next) {
-            if ("class".equals(child.name)) {
+            if ("class".equalsIgnoreCase(child.name)
+                    && (depth != 4 || !"class".equals(child.name) || !nativeFloats(value, child))) {
                 throw new IllegalArgumentException("Unexpected type tag.");
             }
             check(child, depth + 1);

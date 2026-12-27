@@ -165,7 +165,7 @@ public final class GameObjectCatalog {
         if (!before.isRegularFile()) {
             throw new IOException("Not a regular asset.");
         }
-        String key = String.valueOf(before.fileKey());
+        String key = identity(before);
         String time = before.lastModifiedTime().toString();
         if (before.size() > FILE_LIMIT) {
             return new Content(new Entry(name, key, time, "oversize"), null);
@@ -178,7 +178,7 @@ public final class GameObjectCatalog {
             bytes = input.readNBytes(size + 1);
         }
         var after = attributes(path);
-        if (bytes.length != size || after.size() != size || !key.equals(String.valueOf(after.fileKey()))
+        if (bytes.length != size || after.size() != size || !key.equals(identity(after))
                 || !before.lastModifiedTime().equals(after.lastModifiedTime())) {
             throw new IOException("Asset changed during inspection.");
         }
@@ -190,17 +190,30 @@ public final class GameObjectCatalog {
         }
     }
 
+    private static String identity(BasicFileAttributes attributes) {
+        return attributes.fileKey() + "/" + attributes.creationTime();
+    }
+
     public GameObjectModel detail(Entry expected) throws IOException {
+        return load(expected).model();
+    }
+
+    /** Decode only the verified bytes. Never hand a file path to the instantiator. */
+    public GameObjectModel.Decoded load(Entry expected) throws IOException {
         var content = read(expected.name);
         if (!expected.equals(content.entry)) {
             throw new IOException("Stale model.");
         }
         limit(content.bytes != null);
-        var result = GameObjectModel.decode(content.bytes);
+        var result = GameObjectModel.load(content.bytes);
+        verify(expected);
+        return result;
+    }
+
+    public void verify(Entry expected) throws IOException {
         if (!expected.equals(read(expected.name).entry)) {
             throw new IOException("Stale model.");
         }
-        return result;
     }
 
     /** File presence only. Resource metadata has already been detached on the Studio thread. */

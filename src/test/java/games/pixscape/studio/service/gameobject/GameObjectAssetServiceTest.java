@@ -454,6 +454,18 @@ public class GameObjectAssetServiceTest {
             target.process();
             identities.rebuild();
             int next = meta.nextEntityStableId;
+            var evidence = service.prepareInsertion(asset, parent, 10, 20).evidence();
+            Assert.assertTrue(evidence.inherited());
+            Assert.assertEquals(java.util.List.of(2), evidence.converted());
+            Assert.assertTrue(evidence.initialized().contains(2));
+            Assert.assertEquals(evidence, service.prepareInsertion(asset, parent, 10, 20).evidence());
+            var transform = target.getMapper(TransformComponent.class).get(parent);
+            float original = transform.x;
+            transform.x += 1;
+            transform.refreshCaches();
+            Assert.assertNotEquals(evidence, service.prepareInsertion(asset, parent, 10, 20).evidence());
+            transform.x = original;
+            transform.refreshCaches();
             var intent = service.prepareInstanceInto(file, "lighting", parent, 10, 20);
             Assert.assertEquals(1, intent.visuals().size());
             Assert.assertEquals(next, meta.nextEntityStableId);
@@ -1522,7 +1534,7 @@ public class GameObjectAssetServiceTest {
         return data;
     }
 
-    private static GameObjectAsset physicalHierarchyAsset() {
+    static GameObjectAsset physicalHierarchyAsset() {
         GameObjectAsset asset = new GameObjectAsset();
         asset.rootSourceEntityId = 1;
         GameObjectAsset.GameObjectEntityData root = authored(1, -1, true, 0f, 0f, 0);

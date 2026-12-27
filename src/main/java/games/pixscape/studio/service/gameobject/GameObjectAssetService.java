@@ -30,7 +30,9 @@ import games.pixscape.studio.history.HistoryManager;
 import games.pixscape.studio.history.commands.*;
 import games.pixscape.studio.history.initializer.GenericEntityInitializer;
 import games.pixscape.studio.model.EntityKind;
+import games.pixscape.studio.scene.SceneEditorContext;
 import games.pixscape.studio.service.SelectionService;
+import games.pixscape.studio.service.entitygraph.EntityGraphInstantiationService.PreparedCreation;
 import games.pixscape.studio.service.entitygraph.EntityGraph;
 import games.pixscape.studio.service.entitygraph.EntityGraphCaptureService;
 import games.pixscape.studio.service.entitygraph.EntityGraphEntry;
@@ -282,16 +284,45 @@ public final class GameObjectAssetService {
             throw new IllegalStateException("Game Object instantiation dependencies are not configured.");
         }
         GameObjectAsset asset = loader.load(file);
-        SpatialActorAdmission.requireAssetDestination(world, asset, destinationLayer, documentType);
-        if (!scenePhysicsEnabled.getAsBoolean() && containsAuthoredPhysics(asset)) {
-            throw new IllegalStateException(
-                    "Cannot instantiate a Game Object with authored Physics while scene Physics is disabled.");
-        }
-        int activeLights = activeLights(asset);
+        int activeLights = prepareRoot(asset, destinationLayer);
         if (!historyManager.prepareLightCreation(activeLights,
                 () -> instantiateGameObject(file, logicalAssetId, destinationLayer, rootWorldX, rootWorldY)))
             return EntityGraphInstantiationResult.empty();
-        return createInstance(asset, logicalAssetId, destinationLayer, rootWorldX, rootWorldY, null);
+        return createInstance(asset, logicalAssetId, destinationLayer, rootWorldX, rootWorldY, null, null);
+    }
+
+    /** Admission shared by manual drops and explicit scene placements. Does not reserve identities. */
+    public int prepareRoot(GameObjectAsset asset, int destinationLayer) {
+        SpatialActorAdmission.requireAssetDestination(world, asset, destinationLayer, documentType);
+        if (containsAuthoredPhysics(asset)) {
+            if (!scenePhysicsEnabled.getAsBoolean()) {
+                throw new IllegalStateException(
+                        "Cannot instantiate a Game Object with authored Physics while scene Physics is disabled.");
+            }
+        }
+        return activeLights(asset);
+    }
+
+    void checkPlacementScale(GameObjectAsset asset, float expected) {
+        if (containsAuthoredPhysics(asset) && (!Float.isFinite(expected) || expected <= 0f
+                || Math.abs(pixelsPerMeter() - expected) > Math.ulp(expected) * 2)) {
+            throw new IllegalStateException("Inconsistent scene pixelsPerMeter.");
+        }
+    }
+
+    public EntityGraphInstantiationResult place(SceneEditorContext context, GameObjectAsset asset, String name,
+                                                 int layer, float x, float y, SpatialInsertion insertion) {
+        if (context.world() != world || context.historyManager() != historyManager) {
+            throw new IllegalArgumentException("Detached scene.");
+        }
+        prepareRoot(asset, layer);
+        if (insertion != null) {
+            if (insertion.layer() != layer) {
+                throw new IllegalArgumentException("Parent layer changed.");
+            }
+            return insertion.intent(() -> createInstance(asset, name, layer, x, y, insertion, context)).accept().get();
+        }
+        return createInstance(asset, name, layer, x, y, null, context);
     }
 
     private static int activeLights(GameObjectAsset asset) {
@@ -308,8 +339,18 @@ public final class GameObjectAssetService {
         String canonical = GameObjectAssetId.normalize(logicalId);
         byte[] source = file.readBytes();
         var asset = loader.load(file);
-        boolean physics = containsAuthoredPhysics(asset);
-        if (physics && (!scenePhysicsEnabled.getAsBoolean() || physicsService == null)) {
+        var plan = prepareInsertion(asset, parent, worldX, worldY);
+        return plan.intent(() -> {
+            if (!file.exists() || !java.util.Arrays.equals(source, file.readBytes())
+                    || containsAuthoredPhysics(asset) && !scenePhysicsEnabled.getAsBoolean()) {
+                throw new IllegalArgumentException("Game Object source or scene Physics changed.");
+            }
+            return createInstance(asset, canonical, plan.layer(), worldX, worldY, plan, null);
+        });
+    }
+
+    public SpatialInsertion prepareInsertion(GameObjectAsset asset, int parent, float worldX, float worldY) {
+        if (containsAuthoredPhysics(asset) && (!scenePhysicsEnabled.getAsBoolean() || physicsService == null)) {
             throw new IllegalArgumentException("Game Object requires scene Physics.");
         }
         List<EntityGraphEntry> entries = new ArrayList<>();
@@ -325,20 +366,13 @@ public final class GameObjectAssetService {
             entries.add(new EntityGraphEntry(data.sourceEntityId, data.parentSourceEntityId,
                     data.gameObject != null, generic, data.customProperties));
         }
-        var plan = new SpatialInsertion(world, historyManager, documentType, parent, new EntityGraph(entries),
+        return new SpatialInsertion(world, historyManager, documentType, parent, new EntityGraph(entries),
                 dx, dy, activeLights(asset));
-        return plan.intent(() -> {
-            if (!file.exists() || !java.util.Arrays.equals(source, file.readBytes())
-                    || physics && !scenePhysicsEnabled.getAsBoolean()) {
-                throw new IllegalArgumentException("Game Object source or scene Physics changed.");
-            }
-            return createInstance(asset, canonical, plan.layer(), worldX, worldY, plan);
-        });
     }
 
     private EntityGraphInstantiationResult createInstance(GameObjectAsset asset, String logicalAssetId,
                                                           int destinationLayer, float rootWorldX, float rootWorldY,
-                                                          SpatialInsertion plan) {
+                                                          SpatialInsertion plan, SceneEditorContext placement) {
         String canonicalId = GameObjectAssetId.normalize(logicalAssetId);
         IntIntMap sourceToStable = new IntIntMap(asset.entities.size);
         for (GameObjectAsset.GameObjectEntityData data : asset.entities) {
@@ -391,18 +425,41 @@ public final class GameObjectAssetService {
             int slot = commands.size();
             commands.add(new CreateEntityCommand(world, historyManager.historyIds(), generic, entityId -> {
                 createdIds.set(slot, entityId);
+                identityRegistry.indexEntityImmediately(entityId);
                 jointToCreated.put(data.jointLocalId, entityId);
                 if (onCreatedEntity != null) onCreatedEntity.accept(entityId);
             }));
         }
-        if (!asset.joints.isEmpty()) {
+        if (placement != null || !asset.joints.isEmpty()) {
             commands.add(new RemapAssetJointsCommand(asset.joints, asset.rootSourceEntityId,
                     sourceToCreated, jointToCreated));
         }
-        commands.add(ReorderLogicalLayerCommand.normalizeAfterCreation(
+        var order = ReorderLogicalLayerCommand.normalizeAfterCreation(
                 world, historyManager.historyIds(), destinationLayer,
                 new LayerLogicalOrderService(world),
-                () -> currentCreatedEntityIds(sourceToCreated)));
+                () -> currentCreatedEntityIds(sourceToCreated));
+        if (placement != null) {
+            // Keep the original incarnations detached until every inverse succeeds. Link only after
+            // all body and joint identities exist, including on Redo after Artemis recycled the slots.
+            var result = new EntityGraphInstantiationResult(createdIds, sourceToCreated);
+            var prepared = new PreparedCreation(new CompositeCommand("Create hierarchy", commands), commands,
+                    result, null);
+            var graph = new GraphCreation(placement, 0, createdIds.size, () -> prepared, created -> {
+                if (created.sourceToCreated().size != asset.entities.size || jointToCreated.size != asset.joints.size) {
+                    throw new IllegalStateException("Incomplete instance.");
+                }
+            });
+            var nodes = new AtomicCommand("Create hierarchy", graph.steps(), graph);
+            var creation = new CompositeCommand("Instantiate Game Object", List.of(nodes, order));
+            if (plan != null) {
+                plan.execute(creation, commands);
+            } else {
+                historyManager.execute(historyManager.requiresLegacyCreation(activeLights(asset))
+                        ? historyManager.withLegacySwitch(creation) : creation);
+            }
+            return result;
+        }
+        commands.add(order);
         if (rootSelection != null) {
             commands.add(new Command() {
                 @Override

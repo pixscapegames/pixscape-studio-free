@@ -2595,7 +2595,7 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
         finishGameObjectDrop(asset, sceneTag, result);
     }
 
-    private void finishGameObjectDrop(GameObjectAsset asset, String sceneTag, EntityGraphInstantiationResult result) {
+    boolean finishGameObjectDrop(GameObjectAsset asset, String sceneTag, EntityGraphInstantiationResult result) {
         if (sceneTag != null && !sceneTag.isBlank()) {
             // Register derived inputs only after the history transaction accepted the hierarchy.
             boolean atlasPackRequired = !result.createdIds().isEmpty()
@@ -2612,8 +2612,9 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
             if (atlasPackRequired) {
                 atlasStudioService.requestAsyncPack(sceneTag);
             }
+            return atlasStudioService.hasAsyncPackQueuedOrRunningFor(sceneTag);
         }
-
+        return false;
     }
 
     boolean ensureGameObjectRenderAssetsInSceneAtlas(GameObjectAsset asset, String sceneTag) {

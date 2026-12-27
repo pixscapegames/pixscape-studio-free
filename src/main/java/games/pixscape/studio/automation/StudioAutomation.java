@@ -42,6 +42,14 @@ import games.pixscape.studio.service.CanvasView;
 import games.pixscape.studio.service.EntityEditMode;
 import games.pixscape.studio.service.LayerService;
 import games.pixscape.studio.service.SceneService;
+import games.pixscape.runtime.gameobject.GameObjectAsset;
+import games.pixscape.studio.service.asset.ModelResources;
+import games.pixscape.studio.service.entitygraph.EntityGraphInstantiationResult;
+import games.pixscape.studio.service.gameobject.GameObjectAssetService;
+import games.pixscape.studio.service.gameobject.GameObjectCatalog;
+import games.pixscape.studio.service.gameobject.GameObjectIndex;
+import games.pixscape.studio.service.gameobject.InstancePlan;
+import games.pixscape.studio.service.gameobject.InstanceState;
 import games.pixscape.studio.service.gameobject.GameObjectInspection;
 import games.pixscape.studio.service.gameobject.GameObjectModel;
 import games.pixscape.studio.service.asset.AnimationImportService;
@@ -157,7 +165,7 @@ public final class StudioAutomation {
     }
 
     private record Created(int stable, long historyId) {}
-    sealed interface EditProof permits JointProof, BodyProof, PhysicsProof, PlacementProof, SpriteProof, PropertyProof, SceneStructure.Proof, BatchRequest.Proof,
+    sealed interface EditProof permits InstanceProof, JointProof, BodyProof, PhysicsProof, PlacementProof, SpriteProof, PropertyProof, SceneStructure.Proof, BatchRequest.Proof,
             SceneLayers.Proof, SceneLayerDeletion.Proof {}
     private record PlacementProof(String layerRef, Created key, StudioImages.Source source,
                                   PlacementState state) implements EditProof {}
@@ -273,6 +281,7 @@ public final class StudioAutomation {
             bodyPreview = null;
             shapePreview = null;
             jointPreview = null;
+            pendingDrop = null;
             preview = null;
             layerPreview = null;
             spatialPreview = null;
@@ -304,6 +313,7 @@ public final class StudioAutomation {
             bodyPreview = null;
             shapePreview = null;
             jointPreview = null;
+            pendingDrop = null;
             preview = null;
             layerPreview = null;
             spatialPreview = null;
@@ -991,6 +1001,181 @@ public final class StudioAutomation {
         result.put("revision", context.historyManager().getMutationRevision());
         result.put("after", physicsValues(previewOnly ? after : settings.current()));
         return Map.copyOf(result);
+    }
+
+    @FunctionalInterface
+    public interface DropPublication {
+        boolean finish(GameObjectAsset asset, String scene, EntityGraphInstantiationResult result);
+    }
+
+    public StudioAutomation withGameObjectDrops(Supplier<GameObjectAssetService> service, DropPublication finish) {
+        this.drops = service;
+        this.finishDrop = finish;
+        return this;
+    }
+
+    public record Destination(String layer, String parent, float x, float y) {
+        public Destination {
+            require((layer == null) != (parent == null), "INVALID_DESTINATION");
+        }
+    }
+
+    private record PendingDrop(String ref, long expires, GameObjectReads.Request query, Destination destination,
+                               long ticket, InstancePlan plan) {}
+
+    public record DropRequest(GameObjectReads.Request query, Destination destination, long ticket,
+                              long serial, PendingDrop approved) {}
+
+    private record InstanceProof(String layer, InstanceState state) implements EditProof {}
+
+    private Supplier<GameObjectAssetService> drops;
+    private DropPublication finishDrop;
+    private PendingDrop pendingDrop;
+    private long dropSerial;
+
+    public DropRequest beginDrop(Read read, String asset, Destination destination, String previewRef,
+                                 boolean preview, GameObjectIndex models) {
+        var previous = pendingDrop;
+        pendingDrop = null;
+        long serial = ++dropSerial;
+        var context = active(read.sceneRef);
+        checkInteraction(context, read.expectedRevision);
+        require(drops != null && !panning.getAsBoolean() && !context.physicsSelectionService().hasSelectedShape(), "BUSY");
+        require(Float.isFinite(destination.x) && Float.isFinite(destination.y), "INVALID_POSITION");
+        var query = beginGameObjectRead(read, "asset", null, asset, new Page(0, 1));
+        long ticket = models.bind(query.project());
+        if (preview) {
+            require(previewRef == null, "INVALID_QUERY");
+        } else {
+            require(previous != null && previous.ref.equals(previewRef)
+                    && System.nanoTime() - previous.expires < 0, "PREVIEW_REQUIRED");
+            require(previous.query.equals(query) && previous.destination.equals(destination)
+                    && previous.ticket == ticket, "IMPACT_MISMATCH");
+        }
+        return new DropRequest(query, destination, ticket, serial, preview ? null : previous);
+    }
+
+    public ModelResources dropResources(DropRequest request, GameObjectModel model) {
+        var context = recheck(request.query);
+        require(request.serial == dropSerial, "PREVIEW_REQUIRED");
+        try {
+            return ModelResources.capture(scenes.getAssetMetaDatabase(), model, context.sceneIdentity());
+        } catch (GameObjectInspection.Limit exceeded) {
+            throw new Failure("DATA_LIMIT");
+        } catch (RuntimeException unavailable) {
+            throw new Failure("INVALID_ASSET");
+        }
+    }
+
+    private int dropLayer(SceneEditorContext context, String ref) {
+        activeLayer(context);
+        int entity = layerRefs.resolveLayer(context, ref);
+        var properties = context.layerProperties();
+        var values = properties.read(properties.target(entity));
+        require(values != null, "INVALID_REFERENCE");
+        require(!values.locked(), "LAYER_LOCKED");
+        return entity;
+    }
+
+    public Map<String, Object> finishDrop(DropRequest request, GameObjectModel.Decoded decoded,
+                                           ModelResources resources, Map<String, ModelResources.FileProof> files,
+                                           BooleanSupplier authorized) {
+        var query = request.query;
+        var context = active(query.scene());
+        checkInteraction(context, query.revision());
+        require(!panning.getAsBoolean() && !context.physicsSelectionService().hasSelectedShape(), "BUSY");
+        require(resources.equals(dropResources(request, decoded.model())), "IMPACT_MISMATCH");
+        require(query.asset().equals(gameObjects.resolve(query.project(), query.target())), "INVALID_REFERENCE");
+        var destination = request.destination;
+        int parent = -1;
+        String layerRef = destination.layer;
+        if (destination.parent != null) {
+            parent = entityRefs.resolve(context, destination.parent);
+            require(games.pixscape.studio.service.gameobject.GameObjectRole.of(context.world(), parent).composition(),
+                    "INVALID_PARENT");
+            int effective = context.layerService().getEffectiveLayerEntity(parent);
+            require(effective >= 0, "INVALID_PARENT");
+            activeLayer(context);
+            layerRef = layerRefs.issueLayer(context, SceneReferences.stable(context, effective));
+        }
+        int layer = dropLayer(context, layerRef);
+        var properties = context.layerProperties();
+        int index = context.world().getMapper(LayerComponent.class).get(layer).layerIndex;
+        var service = drops.get();
+        InstancePlan plan;
+        games.pixscape.studio.history.commands.SpatialInsertion insertion;
+        try {
+            insertion = parent < 0 ? null
+                    : service.prepareInsertion(decoded.asset(), parent, destination.x, destination.y);
+            plan = InstancePlan.prepare(context, service, decoded, query.asset(), resources, files, index,
+                    properties.read(properties.target(layer)), destination.x, destination.y, insertion);
+        } catch (GameObjectInspection.Limit exceeded) {
+            throw new Failure("DATA_LIMIT");
+        } catch (RuntimeException rejected) {
+            throw new Failure(!context.sceneMeta().physicsEnabled && decoded.model().items().stream()
+                    .anyMatch(item -> !item.body().equals("NONE")) ? "PHYSICS_DISABLED" : parent < 0 ? "INCOMPATIBLE_LAYER" : "INCOMPATIBLE_PARENT");
+        }
+        boolean preview = request.approved == null;
+        if (!preview) {
+            require(request.approved.plan.equals(plan), "IMPACT_MISMATCH");
+        }
+        // The worker has already parsed and decoded all inputs. Recheck targeted content after the
+        // queue wait, including same-size replacements with deliberately restored timestamps.
+        try {
+            var root = java.nio.file.Path.of(query.project());
+            new GameObjectCatalog(root).verify(query.asset());
+            require(resources.check(root, false).equals(files), "INVALID_REFERENCE");
+        } catch (java.io.IOException | RuntimeException changed) {
+            throw new Failure("INVALID_REFERENCE");
+        }
+        require(authorized.getAsBoolean(), "INVALID_REFERENCE");
+        var result = new LinkedHashMap<String, Object>();
+        result.put("sceneRef", query.scene());
+        result.put("assetRef", query.target());
+        result.put("layerRef", layerRef);
+        if (insertion != null) {
+            var local = plan.insertion().local();
+            result.put("parentRef", destination.parent);
+            result.put("localPose", Map.of("x", local.x(), "y", local.y(), "originX", local.originX(),
+                    "originY", local.originY(), "rotationRad", local.rotation(),
+                    "scaleX", local.scaleX(), "scaleY", local.scaleY()));
+        }
+        result.put("pose", plan.pose());
+        result.put("impact", plan.impact());
+        result.put("previewOnly", preview);
+        result.put("changed", !preview);
+        var history = context.historyManager();
+        if (preview) {
+            pendingDrop = new PendingDrop(reference(), System.nanoTime() + IMPORT_TTL, query, destination,
+                    request.ticket, plan);
+            result.put("previewRef", pendingDrop.ref);
+        } else {
+            require(System.nanoTime() - request.approved.expires < 0, "PREVIEW_REQUIRED");
+            int cursor = history.getCursor();
+            EntityGraphInstantiationResult created;
+            try {
+                created = service.place(context, decoded.asset(), query.asset().name() + GameObjectAsset.EXTENSION,
+                        index, destination.x, destination.y, insertion);
+            } catch (RuntimeException failure) {
+                throw rejectedEdit(history, query.revision(), failure, "CREATION_FAILED");
+            }
+            require(history.getMutationRevision() == query.revision() + 1 && history.getCursor() == cursor + 1
+                    && history.undoHead() != null, "OUTCOME_UNKNOWN");
+            int root = created.sourceToCreated().get(decoded.asset().rootSourceEntityId, -1);
+            String ref = entityRefs.issue(SceneReferences.stable(context, root));
+            boolean pending;
+            try {
+                pending = finishDrop.finish(decoded.asset(), resources.tag(), created);
+            } catch (RuntimeException late) {
+                pending = true;
+            }
+            remember(history, ref, new InstanceProof(layerRef, InstanceState.capture(context, created.createdIds())));
+            result.put("entityRef", ref);
+            result.put("undoToken", last.token);
+            result.put("publicationPending", pending);
+        }
+        result.put("revision", history.getMutationRevision());
+        return result;
     }
 
     private static String gameObjectProject() {
@@ -2143,6 +2328,15 @@ public final class StudioAutomation {
         require(proof != null && proof.token.equals(token) && proof.revision == history.getMutationRevision()
                 && proof.cursor == history.getCursor() && history.undoHead() != null
                 && proof.head.get() == history.undoHead(), "UNDO_CONFLICT");
+        if (proof.edit instanceof InstanceProof instance) {
+            checkInteraction(context, revision);
+            dropLayer(context, instance.layer);
+            require(instance.state.matches(context), "UNDO_CONFLICT");
+            structure(context).requireNoSurvivingReferences(instance.state.bindings().keySet());
+            undoHead(history, proof);
+            require(instance.state.removed(context), "OUTCOME_UNKNOWN");
+            return new Undone(proof.ref, false, null, history.getMutationRevision());
+        }
         if (proof.edit instanceof JointProof) {
             checkJointInteraction(context, revision);
             undoHead(history, proof);

@@ -53,6 +53,10 @@ public final class GameObjectIndex {
         return generation;
     }
 
+    public synchronized boolean current(String root, long ticket) {
+        return !closed && root.equals(project) && generation == ticket;
+    }
+
     private synchronized void check(long ticket) throws IOException {
         if (closed || project == null || generation != ticket) {
             throw new IOException("Catalog invalidated.");

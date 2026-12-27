@@ -3,6 +3,8 @@ package games.pixscape.studio.mcp;
 import games.pixscape.runtime.component.physics.PhysicsJointComponent;
 import games.pixscape.studio.automation.SceneProperties;
 import games.pixscape.studio.automation.GameObjectReads;
+import games.pixscape.studio.service.asset.ModelResources;
+import games.pixscape.studio.service.gameobject.GameObjectCatalog;
 import games.pixscape.studio.service.gameobject.GameObjectIndex;
 import games.pixscape.studio.service.gameobject.GameObjectInspection;
 import games.pixscape.studio.service.gameobject.GameObjectModel;
@@ -114,6 +116,7 @@ final class StudioTools {
                 .description("List registered images, animations and particle effects available for placement. Default 50, maximum 100.")
                 .outputSchema(object(Map.of("assets", array(placeable), "offset", INTEGER, "limit", INTEGER, "total", INTEGER)))
                 .build(), (exchange, request) -> readAssets(exchange.sessionId(), request.arguments(), false));
+        registerDrop(server);
         register(server, Tool.builder("create_entity_from_asset", editSchema("assetRef"))
                 .annotations(ToolAnnotations.builder().readOnlyHint(false).destructiveHint(false)
                         .idempotentHint(false).openWorldHint(false).build())
@@ -1012,6 +1015,63 @@ final class StudioTools {
             return CallToolResult.builder().structuredContent(result).build();
         } catch (Failure failure) {
             return error(failure);
+        }
+    }
+
+    private void registerDrop(McpServer.StreamableSyncSpecification server) {
+        var input = merge(object(Map.of("sceneRef", REF, "expectedRevision", INTEGER, "assetRef", REF,
+                "layerRef", REF, "parentRef", REF, "x", NUMBER, "y", NUMBER,
+                "previewOnly", merge(BOOL, Map.of("default", true)), "previewRef", REF),
+                "previewOnly", "previewRef", "layerRef", "parentRef"), Map.of("oneOf", List.of(
+                        Map.of("required", List.of("layerRef")), Map.of("required", List.of("parentRef")))));
+        var pose = object(Map.of("x", NUMBER, "y", NUMBER, "originX", NUMBER, "originY", NUMBER,
+                "rotationRad", NUMBER, "scaleX", NUMBER, "scaleY", NUMBER));
+        var dependency = object(Map.of("name", STRING, "type", STRING, "frames", INTEGER));
+        var impact = object(merge(Map.of("entities", INTEGER, "bodies", INTEGER, "shapes", INTEGER, "joints", INTEGER,
+                "lights", INTEGER, "legacySwitch", BOOL, "footprints", array(REF), "representations", array(REF),
+                "resources", array(dependency)), Map.of("initialized", array(REF), "groundToSprite", array(REF),
+                "inherited", BOOL)), "initialized", "groundToSprite", "inherited");
+        var output = object(merge(Map.of("sceneRef", REF, "assetRef", REF, "layerRef", REF, "pose", pose,
+                        "impact", impact, "previewOnly", BOOL, "changed", BOOL, "revision", INTEGER),
+                Map.of("entityRef", REF, "previewRef", REF, "undoToken", REF, "publicationPending", BOOL,
+                        "parentRef", REF, "localPose", pose)),
+                "entityRef", "previewRef", "undoToken", "publicationPending", "parentRef", "localPose");
+        expose(server, Tool.builder("instantiate_game_object", input)
+                .annotations(ToolAnnotations.builder().readOnlyHint(false).destructiveHint(false)
+                        .idempotentHint(false).openWorldHint(false).build())
+                .description("Place a model from inspect_game_object catalog on layerRef or under an existing "
+                        + "composition via parentRef. Supply exactly one destination. Logical world x,y are "
+                        + "the native root transform position before parallax. Preview first. Review resources, "
+                        + "Spatial keys and Legacy lighting switch. Repeat identical inputs with previewOnly=false "
+                        + "and the single-use previewRef within two minutes. Up to 100 nodes, shapes, joints and "
+                        + "resources each. One Undo removes the entire instance. Never retry an uncertain edit.")
+                .outputSchema(output).build(), (exchange, request) -> drop(exchange.sessionId(), request.arguments()));
+    }
+
+    private CallToolResult drop(String id, Map<String, Object> args) {
+        try {
+            var destination = new StudioAutomation.Destination((String) args.get("layerRef"), (String) args.get("parentRef"),
+                    ((Number) args.get("x")).floatValue(), ((Number) args.get("y")).floatValue());
+            var request = (StudioAutomation.DropRequest) queue.call(id, () -> session(id).beginDrop(
+                    read(args), (String) args.get("assetRef"), destination, (String) args.get("previewRef"),
+                    !Boolean.FALSE.equals(args.get("previewOnly")), models));
+            var query = request.query();
+            var root = java.nio.file.Path.of(query.project());
+            var decoded = new GameObjectCatalog(root).load(query.asset());
+            var resources = (ModelResources) queue.call(id, () -> session(id).dropResources(request, decoded.model()));
+            var proof = resources.check(root, true);
+            var result = queue.call(id, () -> session(id).finishDrop(request, decoded, resources, proof,
+                    () -> access.live(id) && access.allows("instantiate_game_object")
+                            && models.current(query.project(), request.ticket())));
+            return CallToolResult.builder().structuredContent(result).build();
+        } catch (Failure failure) {
+            return error(failure);
+        } catch (GameObjectInspection.Limit exceeded) {
+            return error(new Failure("DATA_LIMIT"));
+        } catch (java.io.IOException | java.io.UncheckedIOException | java.nio.file.DirectoryIteratorException changed) {
+            return error(new Failure("INVALID_REFERENCE"));
+        } catch (IllegalArgumentException | ImageImportSource.Rejected invalid) {
+            return error(new Failure("INVALID_ASSET"));
         }
     }
 

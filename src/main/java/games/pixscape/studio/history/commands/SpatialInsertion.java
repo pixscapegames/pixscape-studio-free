@@ -32,6 +32,18 @@ public final class SpatialInsertion {
     public record Intent(List<String> visuals, boolean legacy, Supplier<EntityGraphInstantiationResult> accept) {
     }
 
+    /** Detached evidence for confirmation. No world, initializer or deferred action. */
+    public record Evidence(int parent, int layerStable, Map<Integer, Long> bindings,
+                           Map<Integer, SpatialLightingTransaction.Node> ancestors,
+                           Map<Integer, SpatialLightingTransaction.Representation> representations,
+                           List<Integer> initialized, List<Integer> converted,
+                           ItemMovePreparation.Pose local, boolean inherited) {}
+
+    private final List<Integer> converted = new ArrayList<>();
+    private final List<Integer> initialized = new ArrayList<>();
+    private final Map<Integer, SpatialLightingTransaction.Representation> representations = new HashMap<>();
+    private ItemMovePreparation.Pose root;
+    private final boolean inherits;
     private final World world;
     private final HistoryManager history;
     private final IdentityRegistry ids;
@@ -64,7 +76,8 @@ public final class SpatialInsertion {
         layerStable = SpatialActorAdmission.insertionLayer(world, layer, type);
         SpatialActorAdmission.requireGraphDestination(world, source, layer, type);
         int inherited = SpatialActorAdmission.authoredOwner(world, destination);
-        spatial = inherited >= 0 || source.entries().stream().anyMatch(e -> e.initializer().hasFootprint());
+        inherits = inherited >= 0;
+        spatial = inherits || source.entries().stream().anyMatch(e -> e.initializer().hasFootprint());
         before = destinationState();
         for (int id : before.keySet()) {
             bindings.put(id, history.historyIds().historyIdOfEntity(ids.findByStableId(id)));
@@ -104,16 +117,24 @@ public final class SpatialInsertion {
                 pose.refreshCaches();
                 local = GameObjectTransformMath.worldToLocal(parentWorld, pose, entry.gameObjectRoot(),
                         new TransformComponent());
-                ItemMovePreparation.Pose.read(local);
+                root = ItemMovePreparation.Pose.read(local);
             }
             boolean convert = copy.lightingIncompatibility(owner) != null;
             var representation = owner >= 0 ? rectangles(data) : null;
+            if (representation != null) {
+                var value = SpatialLightingTransaction.Representation.snapshot(representation);
+                representations.put(id, value);
+                if (!value.equals(SpatialLightingTransaction.Representation.snapshot(data.actorSpatialRectangles))) {
+                    initialized.add(id);
+                }
+            }
             copy.prepareObjectInsertion(local, convert, representation);
             if (representation != null && data.hasAnimation) animated.add(copy.toSnapshotData(id));
             if (copy.lightingIncompatibility(owner) != null) {
                 throw new IllegalArgumentException("Incompatible lighting on object #" + id + ".");
             }
             if (convert) {
+                converted.add(id);
                 String name = data.identityName;
                 visuals.add((name == null || name.isBlank() ? "Visual" : name) + " (#" + id + ")");
             }
@@ -159,6 +180,11 @@ public final class SpatialInsertion {
 
     private static IllegalArgumentException stale() {
         return new IllegalArgumentException("The Game Object destination is unavailable or has changed.");
+    }
+
+    public Evidence evidence() {
+        return new Evidence(parent, layerStable, Map.copyOf(bindings), Map.copyOf(before),
+                Map.copyOf(representations), List.copyOf(initialized), List.copyOf(converted), root, inherits);
     }
 
     public int parentStableId() {

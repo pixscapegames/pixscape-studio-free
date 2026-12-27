@@ -61,6 +61,14 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class StudioAutomationTest {
+    @Test
+    public void instanceDestinationIsExplicitAndExclusive() {
+        assertThrows(StudioAutomation.Failure.class, () -> new StudioAutomation.Destination(null, null, 1, 2));
+        assertThrows(StudioAutomation.Failure.class, () -> new StudioAutomation.Destination("L", "P", 1, 2));
+        assertNull(new StudioAutomation.Destination("L", null, 1, 2).parent());
+        assertNull(new StudioAutomation.Destination(null, "P", 1, 2).layer());
+    }
+
     private final EditorDocumentManager documents = new EditorDocumentManager();
     private final Page page = new Page(0, 50);
     private SceneEditorContext context;
