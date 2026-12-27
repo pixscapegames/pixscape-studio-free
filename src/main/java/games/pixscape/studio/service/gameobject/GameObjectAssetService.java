@@ -138,7 +138,7 @@ public final class GameObjectAssetService {
         if (graph == null || graph.isEmpty()) {
             throw new IllegalArgumentException("Game Object hierarchy is required.");
         }
-        GameObjectAsset asset = createAsset(graph);
+        GameObjectAsset asset = createAsset(graph, Integer.MAX_VALUE);
         loader.save(file, asset);
         notifySaved(file);
     }
@@ -210,11 +210,11 @@ public final class GameObjectAssetService {
             throw new IllegalArgumentException("A Game Object asset already exists: " + gameObjectFile.path());
         }
         String canonicalId = GameObjectAssetId.normalize(logicalAssetId);
-        SelectionClassification classification = classifySelection(selectionService.getSelectionSnapshot());
-        if (classification.mode != SelectionMode.CONVERT_SELECTION) {
-            throw unavailableOperation(classification, "converted");
+        var effective = grouping.normalizeSelection(selectionService.getSelectionSnapshot());
+        if (effective.size == 1 && world.getMapper(GameObjectComponent.class).has(effective.first())) {
+            throw new IllegalArgumentException("Select Save as Game Object Asset for an existing root.");
         }
-        GameObjectGrouping.ConversionPlan plan = grouping.prepareConversion(classification.effectiveSelection);
+        GameObjectGrouping.ConversionPlan plan = grouping.prepareConversion(effective);
         GameObjectAsset asset = createConversionAsset(plan);
         ConvertSelectionToGameObjectCommand command = new ConvertSelectionToGameObjectCommand(
                 world, historyManager.historyIds(), identityRegistry, selectionService,
@@ -248,21 +248,46 @@ public final class GameObjectAssetService {
             throw new IllegalArgumentException("A Game Object asset already exists: " + gameObjectFile.path());
         }
         GameObjectAssetId.normalize(logicalAssetId);
-        SelectionClassification classification = classifySelection(selectionService.getSelectionSnapshot());
-        if (classification.mode != SelectionMode.SAVE_EXISTING_GAME_OBJECT) {
-            throw unavailableOperation(classification, "saved");
+        var selection = grouping.normalizeSelection(selectionService.getSelectionSnapshot());
+        if (selection.size != 1) {
+            throw new IllegalArgumentException("Select a single Game Object root.");
         }
-        EntityGraph graph = new EntityGraphCaptureService(world)
-                .captureForGameObject(classification.effectiveSelection);
-        if (graph.isEmpty()) {
-            throw new IllegalStateException("Selected Game Object hierarchy is unavailable for asset publication.");
+        var asset = captureRoot(selection.first(), Integer.MAX_VALUE);
+        loader.save(gameObjectFile, asset);
+        notifySaved(gameObjectFile);
+    }
+
+    /** Returns only detached writer data. No scene selection or history state is consulted. */
+    public GameObjectAsset capturePublished(SceneEditorContext context, int root, int limit) {
+        if (context.world() != world || context.documentType() != EditorDocumentType.SCENE
+                || !context.hasCurrentGeometry()) {
+            throw new IllegalStateException("Wait for the active scene to finish processing.");
         }
-        try {
-            saveGameObject(gameObjectFile, graph);
-        } catch (RuntimeException | Error failure) {
-            if (gameObjectFile.exists()) gameObjectFile.delete();
-            throw failure;
+        grouping.requireConvertibleTopLevel(root);
+        int layer = world.getMapper(EntityIndexComponent.class).get(root).layerIndex;
+        if (layer < 0 || context.layerService().getLayerEntity(layer) < 0) {
+            throw new IllegalArgumentException("A scene layer is required.");
         }
+        return captureRoot(root, limit);
+    }
+
+    private GameObjectAsset captureRoot(int root, int limit) {
+        requireRoot(root);
+        var capture = new EntityGraphCaptureService(world);
+        IntArray hierarchy = world.getSystem(games.pixscape.runtime.system.GameObjectCompositionSystem.class) == null
+                ? grouping.collectConversionHierarchy(IntArray.with(root))
+                : GameObjectInspection.publicationOrder(world, root, limit);
+        GameObjectInspection.limit(hierarchy.size <= limit);
+        grouping.requireConvertiblePhysicsHierarchy(hierarchy);
+        return createAsset(capture.captureOrderedHierarchy(hierarchy), limit);
+    }
+
+    /** Studio thread, after durable creation and a final active-project check. */
+    public static void published(FileHandle file) {
+        notifySaved(file);
+        games.pixscape.studio.event.EventFlow.i().publish(
+                new games.pixscape.studio.event.EventFlow.GameObjectsChanged(
+                        games.pixscape.studio.event.EventFlow.tag(file), true));
     }
 
     private static void notifySaved(FileHandle file) {
@@ -585,7 +610,7 @@ public final class GameObjectAssetService {
         return new EntityGraph(entries);
     }
 
-    private GameObjectAsset createAsset(EntityGraph graph) {
+    private GameObjectAsset createAsset(EntityGraph graph, int limit) {
         IntMap<Integer> stableToSource = new IntMap<>();
         IntMap<Integer> sourceToAsset = new IntMap<>();
         int nextAssetId = 1;
@@ -607,6 +632,7 @@ public final class GameObjectAssetService {
             nextAssetId++;
         }
         IntArray capturedJoints = grouping.requireInternalJointClosure(sourceToAsset);
+        GameObjectInspection.limit(capturedJoints.size <= limit - sourceToAsset.size);
 
         GameObjectAsset asset = new GameObjectAsset();
         for (EntityGraphEntry entry : graph.entries()) {
@@ -648,14 +674,7 @@ public final class GameObjectAssetService {
         return new SelectionClassification(SelectionMode.UNAVAILABLE, effectiveSelection, reason, actionLabel);
     }
 
-    private static IllegalArgumentException unavailableOperation(
-            SelectionClassification classification, String verb) {
-        String reason = classification.rejection;
-        return new IllegalArgumentException(reason != null && !reason.isBlank()
-                ? reason : "The selected Game Object cannot be " + verb + ".");
-    }
-
-    private void prepareExistingGameObjectSave(int root) {
+    private void requireRoot(int root) {
         grouping.requireConvertibleTopLevel(root);
         if (!world.getMapper(GameObjectComponent.class).has(root)) {
             throw new IllegalArgumentException("Select a Game Object root to save as an asset.");
@@ -663,8 +682,11 @@ public final class GameObjectAssetService {
         if (world.getMapper(GameObjectMemberComponent.class).has(root)) {
             throw new IllegalArgumentException("Nested Game Objects cannot be saved as standalone assets.");
         }
-        IntArray hierarchy = grouping.collectConversionHierarchy(new IntArray(new int[]{root}));
-        for (int i = 0; i < hierarchy.size; i++) grouping.requireSupported(hierarchy.get(i));
+    }
+
+    private void prepareExistingGameObjectSave(int root) {
+        requireRoot(root);
+        IntArray hierarchy = grouping.collectConversionHierarchy(IntArray.with(root));
         grouping.requireInternalJointClosure(GameObjectGrouping.toLocalIds(hierarchy));
         grouping.requireConvertiblePhysicsHierarchy(hierarchy);
     }
@@ -676,7 +698,6 @@ public final class GameObjectAssetService {
         int nextSource = 2;
         for (int i = 0; i < hierarchy.size; i++) {
             int entityId = hierarchy.get(i);
-            grouping.requireSupported(entityId);
             PixscapeIdentityComponent identity = world.getMapper(PixscapeIdentityComponent.class)
                     .getSafe(entityId, null);
             if (identity == null || identity.stableId <= 0 || stableToSource.containsKey(identity.stableId)) {
@@ -685,8 +706,7 @@ public final class GameObjectAssetService {
             stableToSource.put(identity.stableId, nextSource);
             entityToSource.put(entityId, nextSource++);
         }
-        IntArray capturedJoints = grouping.requireInternalJointClosure(entityToSource);
-        grouping.requireConvertiblePhysicsHierarchy(hierarchy);
+
         GameObjectAsset asset = new GameObjectAsset();
         asset.rootSourceEntityId = 1;
         asset.entities.add(newRootAssetData(plan));
@@ -713,7 +733,7 @@ public final class GameObjectAssetService {
             }
             asset.entities.add(data);
         }
-        appendCapturedJoints(asset, entityToSource, capturedJoints);
+        appendCapturedJoints(asset, entityToSource, plan.joints());
         normalizeAssetRootPosition(asset);
         loader.validate(asset, null);
         return asset;
@@ -813,11 +833,12 @@ public final class GameObjectAssetService {
 
     private void appendCapturedJoints(GameObjectAsset asset, IntMap<Integer> entityToLocal,
                                       IntArray jointEntities) {
+        var localIds = toIntIntMap(entityToLocal);
         IntIntMap jointToLocal = new IntIntMap(jointEntities.size);
         for (int i = 0; i < jointEntities.size; i++) jointToLocal.put(jointEntities.get(i), i + 1);
         for (int i = 0; i < jointEntities.size; i++) {
             GameObjectAsset.GameObjectJointData joint = jointMapper.fromScene(world, jointEntities.get(i), i + 1,
-                    toIntIntMap(entityToLocal), jointToLocal);
+                    localIds, jointToLocal);
             localizePulleyGroundAnchors(asset, joint);
             asset.joints.add(joint);
         }

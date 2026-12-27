@@ -57,7 +57,11 @@ public final class EntityGraphCaptureService {
      * Captures one complete real Game Object hierarchy for asset publication.
      */
     public EntityGraph captureForGameObject(IntArray selection) {
-        IntArray hierarchy = collectGameObjectHierarchy(selection);
+        return captureOrderedHierarchy(collectGameObjectHierarchy(selection));
+    }
+
+    /** The caller already proved the root and established native local key order. */
+    public EntityGraph captureOrderedHierarchy(IntArray hierarchy) {
         if (hierarchy.size == 0) return EntityGraph.empty();
         List<EntityGraphEntry> entries = new ArrayList<>(hierarchy.size);
         for (int i = 0; i < hierarchy.size; i++) {

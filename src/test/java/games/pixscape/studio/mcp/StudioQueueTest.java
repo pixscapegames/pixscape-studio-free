@@ -11,6 +11,38 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.Assert.*;
 
 public class StudioQueueTest {
+    @Test(timeout = 10000)
+    public void publicationKeepsItsSlotDuringPreparationAndRevokesTheSecondRead() throws Exception {
+        var tasks = new java.util.concurrent.LinkedBlockingQueue<Runnable>();
+        var reads = new AtomicInteger();
+        var live = new java.util.concurrent.atomic.AtomicBoolean(true);
+        try (var queue = new StudioQueue(tasks::add, Duration.ofSeconds(5), id -> live.get())) {
+            var result = CompletableFuture.supplyAsync(() -> assertThrows(Failure.class,
+                    () -> queue.publication("test", request -> {
+                        request.studio(reads::incrementAndGet);
+                        return request.studio(reads::incrementAndGet);
+                    })));
+            tasks.take().run();
+            var resume = tasks.take();
+            live.set(false);
+            queue.cancelExpired();
+            assertEquals("BUSY", result.get().getMessage());
+            resume.run();
+            assertEquals(1, reads.get());
+            assertTrue(tasks.isEmpty());
+        }
+    }
+
+    @Test
+    public void publicationCannotExtendItsDeadlineDuringPreparation() {
+        var reads = new AtomicInteger();
+        try (var queue = new StudioQueue(Runnable::run, Duration.ZERO)) {
+            assertThrows(Failure.class, () -> queue.publication("test",
+                    request -> request.studio(reads::incrementAndGet)));
+            assertEquals(0, reads.get());
+        }
+    }
+
     @Test
     public void expiredCallsCannotMutateLaterOrGrowTheLibGdxQueue() {
         var pending = new ArrayList<Runnable>();

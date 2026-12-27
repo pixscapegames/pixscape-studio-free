@@ -75,6 +75,26 @@ public class InstancePlanTest {
     }
 
     @Test
+    public void onlyNativeAnimatedClipRectanglesMayCarryTheirFinalClassTag() {
+        var source = GameObjectAssetServiceTest.physicalHierarchyAsset();
+        var data = new games.pixscape.runtime.gameobject.GameObjectAsset.SpatialRepresentationData();
+        data.rectangles = new games.pixscape.runtime.spatial.ActorSpatialRectangles();
+        data.rectangles.put(11, "idle", new games.pixscape.runtime.spatial.ActorSpatialRectangleData());
+        data.rectangles.bindInitial(11, "idle");
+        source.entities.first().spatialRepresentation = data;
+        var valid = new GameObjectAssetLoader().toJson(source);
+        var type = games.pixscape.runtime.spatial.ActorSpatialRectangleData.class.getName();
+        assertTrue(valid.contains(type));
+        var charset = java.nio.charset.StandardCharsets.UTF_8;
+        var restored = GameObjectModel.load(valid.getBytes(charset));
+        assertNotNull(restored.asset().entities.first().spatialRepresentation.rectangles.get(11, "idle"));
+        for (String invalid : java.util.List.of(valid.replace(type, "java.lang.Object"),
+                valid.replace("\"clips\"", "\"wrong\""), valid.replace("\"pivotX\"", "\"other\""))) {
+            assertThrows(IllegalArgumentException.class, () -> GameObjectModel.load(invalid.getBytes(charset)));
+        }
+    }
+
+    @Test
     public void polymorphicTagsCannotReachTheFullModelLoader() {
         var source = GameObjectAssetServiceTest.physicalHierarchyAsset();
         String valid = new GameObjectAssetLoader().toJson(source);

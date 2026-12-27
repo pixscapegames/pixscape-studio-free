@@ -40,6 +40,54 @@ final class NtfsModelDirectory {
 
     private NtfsModelDirectory() {}
 
+    /** Hold a directory against rename or deletion across the exclusive link. */
+    static java.io.Closeable pin(Path directory) throws IOException {
+        var handle = open(directory, 3);
+        return () -> release(handle);
+    }
+
+    /** NTFS can tunnel creation times across replacements. Compare actual file IDs as well. */
+    static String identity(Path path) throws IOException {
+        var handle = open(path, 7);
+        try (var arena = Arena.ofConfined()) {
+            var id = arena.allocate(24, 8);
+            var state = arena.allocate(STATE);
+            // FileIdInfo contains the volume serial number and the 128-bit file ID.
+            if ((int) NEXT.invokeExact(state, handle, 18, id, 24) == 0) {
+                throw new IOException("Missing file identity.");
+            }
+            return java.util.HexFormat.of().formatHex(id.toArray(JAVA_BYTE));
+        } catch (Throwable failure) {
+            throw new IOException("Cannot identify publication path.", failure);
+        } finally {
+            release(handle);
+        }
+    }
+
+    private static MemorySegment open(Path path, int sharing) throws IOException {
+        try (var arena = Arena.ofConfined()) {
+            var name = arena.allocateFrom(path.toString(), StandardCharsets.UTF_16LE);
+            var handle = (MemorySegment) OPEN.invokeExact(name, 0x80, sharing, MemorySegment.NULL, 3,
+                    BACKUP_SEMANTICS_OPEN_REPARSE_POINT, MemorySegment.NULL);
+            if (handle.address() == -1) {
+                throw new IOException("Publication path unavailable.");
+            }
+            return handle;
+        } catch (Throwable failure) {
+            throw new IOException("Cannot open publication path.", failure);
+        }
+    }
+
+    private static void release(MemorySegment handle) throws IOException {
+        try {
+            if ((int) CLOSE.invokeExact(handle) == 0) {
+                throw new IOException("Cannot close publication path.");
+            }
+        } catch (Throwable failure) {
+            throw new IOException("Cannot release publication path.", failure);
+        }
+    }
+
     static Map<String, ModelStamp> observe(Path directory) throws IOException {
         var entries = new HashMap<String, ModelStamp>();
         try (var arena = Arena.ofConfined()) {

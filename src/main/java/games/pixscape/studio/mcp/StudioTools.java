@@ -14,6 +14,7 @@ import games.pixscape.studio.automation.StudioAutomation.Edit;
 import games.pixscape.studio.automation.StudioAutomation.Failure;
 import games.pixscape.studio.automation.StudioAutomation.Page;
 import games.pixscape.studio.automation.StudioAutomation.Position;
+import games.pixscape.studio.automation.StudioAutomation.PublicationRequest;
 import games.pixscape.studio.automation.StudioAutomation.Read;
 import games.pixscape.studio.automation.StudioAutomation.Filter;
 import games.pixscape.studio.service.AlignService;
@@ -21,6 +22,7 @@ import games.pixscape.studio.service.asset.AnimationImportService;
 import games.pixscape.studio.service.asset.AnimationImportService.Clip;
 import games.pixscape.studio.service.asset.AnimationImportService.Sheet;
 import games.pixscape.studio.service.asset.AnimationImportService.Spec;
+import games.pixscape.studio.service.asset.GameObjectPublication;
 import games.pixscape.studio.service.asset.ImageImportService;
 import games.pixscape.studio.service.asset.ImageImportSource;
 import games.pixscape.studio.service.asset.ParticleImportService;
@@ -33,11 +35,16 @@ import io.modelcontextprotocol.spec.McpSchema.CallToolResult;
 import io.modelcontextprotocol.spec.McpSchema.Tool;
 import io.modelcontextprotocol.spec.McpSchema.ToolAnnotations;
 
+import java.io.IOException;
+import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.Path;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.BiFunction;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 final class StudioTools {
@@ -72,6 +79,7 @@ final class StudioTools {
     void register(McpServer.StreamableSyncSpecification server, ImageImportSource input) {
         if (input != null) {
             registerImports(server, input);
+            registerPublication(server, input);
             registerAnimations(server, input);
             registerParticles(server, input);
         }
@@ -1111,6 +1119,162 @@ final class StudioTools {
                         return error(failed);
                     }
                 });
+    }
+
+    private void registerPublication(McpServer.StreamableSyncSpecification server, ImageImportSource input) {
+        var name = Map.of("type", "string", "minLength", 1, "maxLength", 120,
+                "pattern", "^[\\p{L}\\p{N}_-](?:[\\p{L}\\p{N}_ -]*[\\p{L}\\p{N}_-])?$");
+        var common = Map.of("sceneRef", REF, "expectedRevision", INTEGER, "entityRef", REF, "name", name);
+        var preview = object(merge(common, Map.of("previewOnly", merge(BOOL, Map.of("const", true, "default", true)))),
+                "previewOnly");
+        var confirm = object(merge(common, Map.of("previewOnly", merge(BOOL, Map.of("const", false)), "previewRef", REF)));
+        var schema = Map.<String, Object>of("type", "object", "oneOf", List.of(preview, confirm));
+        var fields = merge(Map.of("sceneRef", REF, "entityRef", REF, "name", name, "revision", INTEGER,
+                        "persistent", BOOL, "published", BOOL, "previewOnly", BOOL, "thumbnail", STRING, "normalized", STRING),
+                Map.of("entities", INTEGER, "members", INTEGER, "depth", INTEGER, "shapes", INTEGER,
+                        "joints", INTEGER, "resources", INTEGER, "resourceFiles", INTEGER));
+        var output = object(merge(fields, Map.of("previewRef", REF, "assetRef", REF, "refreshPending", BOOL,
+                "guidance", STRING)), "previewRef", "assetRef", "refreshPending", "guidance");
+        expose(server, Tool.builder("publish_game_object", schema)
+                .annotations(ToolAnnotations.builder().readOnlyHint(false).destructiveHint(false)
+                        .idempotentHint(false).openWorldHint(false).build())
+                .description("Publish an existing top-level Game Object as a new persistent project model. "
+                        + "For a selection use edit_game_object group first, then discover the root. "
+                        + "Use a simple new name without an extension. Preview is the default. Confirm once with "
+                        + "previewOnly=false and previewRef within two minutes. This is not human approval. "
+                        + "No scene changes, overwrite or Undo. After a lost reply or OUTCOME_UNKNOWN inspect "
+                        + "the catalog and asset with inspect_game_object. Never retry automatically.")
+                .outputSchema(output).build(), (exchange, request) -> {
+                    String id = exchange.sessionId();
+                    if (!importing.compareAndSet(false, true)) {
+                        return error(new Failure("BUSY"));
+                    }
+                    try {
+                        var result = queue.publication(id, slot -> new PublicationJob(slot, () -> session(id),
+                                models, () -> access.live(id) && access.allows("publish_game_object"), input)
+                                .run(request.arguments()));
+                        return CallToolResult.builder().structuredContent(result).build();
+                    } catch (Failure failure) {
+                        return error(failure);
+                    } finally {
+                        importing.set(false);
+                    }
+                });
+    }
+
+    /** Runs on the SDK worker. Only the short studio() suppliers touch session or editor state. */
+    private record PublicationJob(StudioQueue.Request slot, Supplier<StudioAutomation> session, GameObjectIndex models,
+                               BooleanSupplier permitted, ImageImportSource input) {
+        Map<String, Object> run(Map<String, Object> args) {
+            try {
+                var request = slot.studio(() -> session.get().beginPublication(args, models, permitted));
+                var capture = request.capture();
+                var source = capture.source();
+                if (capture.asset() == null) {
+                    capture = slot.studio(() -> session.get().captureModel(source.scene(), source.revision(),
+                            source.entity(), request.capture(), permitted));
+                }
+                Path root = Path.of(source.project());
+                input.checkProject(root);
+                var encoded = GameObjectCatalog.encode(capture.asset());
+                var model = encoded.model();
+                var resources = slot.studio(() -> session.get().publicationResources(request, model));
+                var proof = GameObjectPublication.preview(root, request.name(), encoded, resources);
+                check(request);
+                var result = GameObjectPublisher.impact(source.scene(), source.entity(), source.revision(),
+                        request.expected() != null, encoded, proof);
+                if (request.expected() == null) {
+                    result.put("previewRef", slot.studio(() -> {
+                        check(request);
+                        return session.get().proposePublication(request, proof, model);
+                    }));
+                } else {
+                    if (!request.expected().proof().equals(proof)) {
+                        throw new Failure("IMPACT_MISMATCH");
+                    }
+                    publish(request, encoded, proof, result);
+                }
+                return result;
+            } catch (Failure failure) {
+                throw failure;
+            } catch (GameObjectInspection.Limit exceeded) {
+                throw new Failure("DATA_LIMIT");
+            } catch (FileAlreadyExistsException occupied) {
+                throw new Failure("ASSET_EXISTS");
+            } catch (ImageImportSource.Rejected invalid) {
+                throw new Failure(switch (invalid.getMessage()) {
+                    case "IMPACT_MISMATCH", "OUTCOME_UNKNOWN", "INVALID_IMPORT_DIRECTORY" -> invalid.getMessage();
+                    default -> "MISSING_DEPENDENCY";
+                });
+            } catch (IOException missing) {
+                throw new Failure("MISSING_DEPENDENCY");
+            } catch (RuntimeException | StackOverflowError invalid) {
+                throw new Failure("INVALID_ASSET");
+            }
+        }
+
+        private void check(PublicationRequest request) {
+            slot.check();
+            if (!permitted.getAsBoolean() || !models.current(request.capture().source().project(), request.ticket())) {
+                throw new Failure("BUSY");
+            }
+            if (request.expected() != null && System.nanoTime() - request.expected().expires() >= 0) {
+                throw new Failure("PREVIEW_REQUIRED");
+            }
+        }
+
+        private void authorize(PublicationRequest request, GameObjectCatalog.Encoded encoded,
+                               GameObjectPublication.Proof proof) {
+            check(request);
+            var source = request.capture().source();
+            var current = slot.studio(() -> {
+                var studio = session.get();
+                if (!proof.resources().equals(studio.publicationResources(request, encoded.model()))) {
+                    throw new Failure("IMPACT_MISMATCH");
+                }
+                return studio.captureModel(source.scene(), source.revision(), source.entity(), null, permitted);
+            });
+            if (!source.equals(current.source()) || current.asset() == null
+                    || !Arrays.equals(encoded.bytes(), GameObjectCatalog.encode(current.asset()).bytes())) {
+                throw new Failure("IMPACT_MISMATCH");
+            }
+        }
+
+        private void publish(PublicationRequest request, GameObjectCatalog.Encoded encoded,
+                             GameObjectPublication.Proof proof, Map<String, Object> result) throws IOException {
+            GameObjectCatalog.Entry entry;
+            var stage = new GameObjectPublication(proof, encoded.bytes());
+            try (stage) {
+                entry = stage.publish(() -> authorize(request, encoded, proof), () -> {
+                    var current = slot.studio(() -> session.get().publicationResources(request, encoded.model()));
+                    if (!proof.resources().equals(current)) {
+                        throw new Failure("IMPACT_MISMATCH");
+                    }
+                    check(request);
+                });
+            } catch (IOException | RuntimeException failure) {
+                if (stage.committed()) {
+                    rediscover(result);
+                    return;
+                }
+                if (failure instanceof IOException && !(failure instanceof FileAlreadyExistsException)) {
+                    throw new Failure("PUBLICATION_FAILED");
+                }
+                throw failure;
+            }
+            try {
+                String ref = slot.studio(() -> session.get().publishedModel(request.capture().source(), entry));
+                result.put("assetRef", ref);
+                result.put("refreshPending", false);
+            } catch (RuntimeException late) {
+                rediscover(result);
+            }
+        }
+
+        private static void rediscover(Map<String, Object> result) {
+            result.put("refreshPending", true);
+            result.put("guidance", "Published. Rediscover the model with inspect_game_object catalog. Do not retry.");
+        }
     }
 
     private void registerDrop(McpServer.StreamableSyncSpecification server) {

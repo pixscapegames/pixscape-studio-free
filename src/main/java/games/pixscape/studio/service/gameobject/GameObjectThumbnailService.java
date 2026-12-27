@@ -124,7 +124,11 @@ public final class GameObjectThumbnailService implements AutoCloseable {
         subscriptions = EventFlow.i().newSubscriptionScope(() -> !closed);
         subscriptions.run(() -> {
             EventFlow.i().subscribe(EventFlow.GameObjectSaved.class, event -> saved(event.file()));
-            EventFlow.i().subscribe(EventFlow.GameObjectsChanged.class, event -> recheckKnown());
+            EventFlow.i().subscribe(EventFlow.GameObjectsChanged.class, event -> {
+                if (!event.saved()) {
+                    recheckKnown();
+                }
+            });
             EventFlow.i().subscribe(EventFlow.AssetVisualsChanged.class, event -> invalidate(event.assetIds()));
         });
     }
@@ -330,7 +334,12 @@ public final class GameObjectThumbnailService implements AutoCloseable {
                 // Workers never publish. A delete, rename, save or project switch wins this final barrier.
                 if (entry.source.exists() && done.inputs.sourceStamp.equals(GameObjectThumbnailInputs.stamp(entry.source.file().toPath()))
                         && done.previewStamp.equals(GameObjectThumbnailInputs.stamp(entry.preview.file().toPath()))) {
-                    GameObjectThumbnailPng.publish(done.temporary, entry.preview.file().toPath());
+                    if ("missing".equals(done.previewStamp)) {
+                        // Never replace a custom preview arriving after the final stamp check.
+                        Files.createLink(entry.preview.file().toPath(), done.temporary);
+                    } else {
+                        GameObjectThumbnailPng.publish(done.temporary, entry.preview.file().toPath());
+                    }
                     entry.failedSignature = null;
                     entry.status = done.inspection.status();
                     published++;

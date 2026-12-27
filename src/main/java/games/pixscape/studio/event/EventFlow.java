@@ -404,9 +404,10 @@ public final class EventFlow {
     ) {
     }
 
-    public record GameObjectsChanged(
-            int sourceTag
-    ) {
+    public record GameObjectsChanged(int sourceTag, boolean saved) {
+        public GameObjectsChanged(int sourceTag) {
+            this(sourceTag, false);
+        }
     }
 
     /** A committed saved asset; derived preview work must never participate in its transaction. */

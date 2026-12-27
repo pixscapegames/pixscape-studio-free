@@ -91,7 +91,7 @@ public class StudioMcpServerTest {
                 try (var client = McpClient.sync(transport).build()) {
                     client.initialize();
                     var tools = client.listTools().tools();
-                    assertEquals(root.equals(valid) ? 49 : 43, tools.size());
+                    assertEquals(root.equals(valid) ? 50 : 43, tools.size());
                     if (!root.equals(valid)) {
                         continue;
                     }

@@ -194,6 +194,77 @@ public final class GameObjectCatalog {
         return attributes.fileKey() + "/" + attributes.creationTime();
     }
 
+    public static java.io.Closeable pinDirectory(Path path) throws IOException {
+        return java.io.File.separatorChar == '\\' ? NtfsModelDirectory.pin(path) : () -> {};
+    }
+
+    public static Object publicationKey(Path path, Object identity) throws IOException {
+        return java.io.File.separatorChar == '\\' ? List.of(identity, NtfsModelDirectory.identity(path)) : identity;
+    }
+
+    public record Encoded(byte[] bytes, GameObjectModel model) {}
+
+    /** Native writer and strict reader use fresh codecs per operation, on detached data only. */
+    public static Encoded encode(GameObjectAsset asset) {
+        var loader = new games.pixscape.runtime.gameobject.GameObjectAssetLoader();
+        String text = loader.toJson(asset);
+        byte[] bytes = text.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        limit(bytes.length <= FILE_LIMIT);
+        var decoded = GameObjectModel.load(bytes);
+        if (!text.equals(loader.toJson(decoded.asset()))) {
+            throw new IllegalArgumentException("The model cannot round-trip through the native writer.");
+        }
+        return new Encoded(bytes, decoded.model());
+    }
+
+    /** Cold creation only. Reserve space for the model and its deferred preview in the reader limits. */
+    public void requireRoom(String name, int size) throws IOException {
+        limit(size > 0 && size <= FILE_LIMIT);
+        var dir = directory();
+        if (Files.notExists(dir, LinkOption.NOFOLLOW_LINKS)) {
+            return;
+        }
+        // Reuse A3's fresh directory metadata for sizes. Still check every leaf, including
+        // orphan thumbnails and entries that arrived after the observation.
+        var stamps = observe();
+        int count = 2;
+        int models = 1;
+        long total = size;
+        var model = name + GameObjectAsset.EXTENSION;
+        var preview = name + ".preview.png";
+        try (var files = Files.newDirectoryStream(dir)) {
+            for (var file : files) {
+                limit(++count <= 8192);
+                String leaf = file.getFileName().toString();
+                String key = java.text.Normalizer.normalize(leaf, java.text.Normalizer.Form.NFKC);
+                if (model.equalsIgnoreCase(key) || preview.equalsIgnoreCase(key)) {
+                    throw new java.nio.file.FileAlreadyExistsException(name);
+                }
+                if (leaf.endsWith(GameObjectAsset.EXTENSION)) {
+                    limit(++models <= 1024 && leaf.length() <= 255 + GameObjectAsset.EXTENSION.length());
+                    String base = leaf.substring(0, leaf.length() - GameObjectAsset.EXTENSION.length());
+                    var stamp = stamps == null ? null : stamps.get(base);
+                    long bytes = stamp == null ? attributes(file).size() : stamp.size();
+                    if (bytes <= FILE_LIMIT) {
+                        total += bytes;
+                        limit(total <= TOTAL_LIMIT);
+                    }
+                }
+            }
+        }
+    }
+
+    /** Issue a real entry only after a targeted strict read of the final name. */
+    public Entry published(String name, String digest) throws IOException {
+        var content = read(name);
+        if (!digest.equals(content.entry.digest())) {
+            throw new IOException("Unexpected model content.");
+        }
+        GameObjectModel.load(content.bytes);
+        verify(content.entry);
+        return content.entry;
+    }
+
     public GameObjectModel detail(Entry expected) throws IOException {
         return load(expected).model();
     }

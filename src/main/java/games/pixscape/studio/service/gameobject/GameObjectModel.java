@@ -84,11 +84,36 @@ public record GameObjectModel(List<Item> items, List<Joint> joints) {
         return true;
     }
 
+    // ObjectMap values in animated Spatial clips carry the final native rectangle type.
+    // Accept only the exact writer location, class and six finite numeric fields.
+    private static boolean nativeClipRectangle(JsonValue value, JsonValue tag) {
+        var asset = value.parent;
+        var clips = asset.parent;
+        var rectangles = clips.parent;
+        var spatial = rectangles.parent;
+        var entities = spatial.parent.parent;
+        if (!tag.isString() || !games.pixscape.runtime.spatial.ActorSpatialRectangleData.class.getName().equals(tag.asString())
+                || !entities.isArray() || !"entities".equals(entities.name)
+                || !"spatialRepresentation".equals(spatial.name) || !"rectangles".equals(rectangles.name)
+                || !"clips".equals(clips.name) || asset.name == null || !asset.name.matches("[1-9][0-9]*")
+                || value.name == null || value.name.isBlank() || !value.isObject() || value.size != 7) {
+            return false;
+        }
+        for (String name : List.of("width", "height", "x", "y", "pivotX", "pivotY")) {
+            var field = value.get(name);
+            if (field == null || !field.isNumber() || !Float.isFinite(field.asFloat())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private static void check(JsonValue value, int depth) {
         limit(depth <= 96);
         for (var child = value.child; child != null; child = child.next) {
             if ("class".equalsIgnoreCase(child.name)
-                    && (depth != 4 || !"class".equals(child.name) || !nativeFloats(value, child))) {
+                    && !("class".equals(child.name) && (depth == 4 && nativeFloats(value, child)
+                    || depth == 7 && nativeClipRectangle(value, child)))) {
                 throw new IllegalArgumentException("Unexpected type tag.");
             }
             check(child, depth + 1);

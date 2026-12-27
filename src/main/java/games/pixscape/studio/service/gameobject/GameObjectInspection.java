@@ -1,7 +1,9 @@
 package games.pixscape.studio.service.gameobject;
 
+import com.artemis.Aspect;
 import com.artemis.World;
 import com.badlogic.gdx.utils.IntArray;
+import com.badlogic.gdx.utils.IntIntMap;
 import games.pixscape.runtime.component.EntityIndexComponent;
 import games.pixscape.runtime.component.GameObjectComponent;
 import games.pixscape.runtime.component.GameObjectMemberComponent;
@@ -141,6 +143,83 @@ public final class GameObjectInspection {
 
     private static Pose pose(TransformComponent t) {
         return new Pose(t.x, t.y, t.originX, t.originY, t.scaleX, t.scaleY, t.rotationRad);
+    }
+
+    /**
+     * Walk only this published subtree. One cold member pass proves completeness and
+     * recovers native file order. The old writer scanned the same subscription until
+     * stable. A child preceding its parent was first reachable on the next pass.
+     */
+    static IntArray publicationOrder(World world, int root, int limit) {
+        var ids = IdentityRegistry.boundTo(world);
+        var topology = world.getSystem(GameObjectHierarchySystem.class).topology();
+        var state = world.getSystem(GameObjectCompositionSystem.class).state();
+        var members = world.getMapper(GameObjectMemberComponent.class);
+        var indexes = world.getMapper(EntityIndexComponent.class);
+        var pending = new IntArray();
+        var depths = new IntIntMap();
+        var positions = new IntIntMap();
+        pending.add(root);
+        depths.put(root, 0);
+        for (int i = 0; i < pending.size; i++) {
+            int id = pending.get(i);
+            int depth = depths.get(id, -1);
+            ready(depth >= 0 && depth < 1024 && id < topology.getEntityCapacity()
+                    && id < state.getEntityCapacity() && world.getEntityManager().isActive(id)
+                    && ids.getStableId(id) > 0 && ids.findByStableId(ids.getStableId(id)) == id
+                    && indexes.has(id) && topology.parented[id] == (id != root));
+            int previous = -1;
+            int child = state.orderedFirstChildEntityId[id];
+            while (child >= 0) {
+                limit(pending.size < limit);
+                ready(child < state.getEntityCapacity() && child < topology.getEntityCapacity()
+                        && !depths.containsKey(child) && members.has(child) && indexes.has(child)
+                        && world.getMapper(GameObjectComponent.class).has(id)
+                        && members.get(child).parentStableId == ids.getStableId(id)
+                        && topology.parentEntityId[child] == id && topology.rootEntityId[child] == root);
+                if (previous >= 0) {
+                    int z = indexes.get(child).zIndex;
+                    int prior = indexes.get(previous).zIndex;
+                    ready(prior < z || prior == z && ids.getStableId(previous) < ids.getStableId(child));
+                }
+                depths.put(child, depth + 1);
+                pending.add(child);
+                previous = child;
+                child = state.orderedNextSiblingEntityId[child];
+            }
+            ready(child == -1);
+        }
+
+        var subscription = world.getAspectSubscriptionManager()
+                .get(Aspect.all(GameObjectMemberComponent.class)).getEntities();
+        for (int i = 0; i < subscription.size(); i++) {
+            int id = subscription.get(i);
+            var member = members.getSafe(id, null);
+            ready(member != null);
+            if (depths.containsKey(ids.findByStableId(member.parentStableId))) {
+                ready(depths.containsKey(id) && id != root && !positions.containsKey(id));
+                positions.put(id, i);
+            }
+        }
+        ready(positions.size == pending.size - 1);
+        var rounds = new IntIntMap();
+        var ordered = new ArrayList<Integer>(positions.size);
+        for (int i = 1; i < pending.size; i++) {
+            int id = pending.get(i);
+            int parent = topology.parentEntityId[id];
+            int round = rounds.get(parent, 0);
+            if (positions.get(id, -1) < positions.get(parent, -1)) {
+                round++;
+            }
+            rounds.put(id, round);
+            ordered.add(id);
+        }
+        ordered.sort(java.util.Comparator.<Integer>comparingInt(id -> rounds.get(id, 0))
+                .thenComparingInt(id -> positions.get(id, -1)));
+        for (int i = 0; i < ordered.size(); i++) {
+            pending.set(i + 1, ordered.get(i));
+        }
+        return pending;
     }
 
     static void limit(boolean ok) {

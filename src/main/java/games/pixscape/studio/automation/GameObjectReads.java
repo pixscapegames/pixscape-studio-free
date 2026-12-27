@@ -76,6 +76,18 @@ public final class GameObjectReads {
         return assets.get(ref);
     }
 
+    private String handle(Entry entry, Supplier<String> reference) {
+        String ref = handles.computeIfAbsent(entry, ignored -> reference.get());
+        assets.put(ref, entry);
+        return ref;
+    }
+
+    String published(String root, Entry entry, Supplier<String> reference) {
+        resolve(root, "");
+        observed = null;
+        return handle(entry, reference);
+    }
+
     static final class Rejected extends RuntimeException {
         Rejected(String code) {
             super(code);
@@ -193,8 +205,7 @@ public final class GameObjectReads {
         for (int i = start; i < end; i++) {
             if (catalog) {
                 Entry entry = data.catalog.get(i);
-                String ref = handles.computeIfAbsent(entry, ignored -> reference.get());
-                assets.put(ref, entry);
+                String ref = handle(entry, reference);
                 rows.add(Map.of("name", label(entry.name()), "assetRef", ref));
             } else if (model != null) {
                 rows.add(asset(model, i, resources, available));

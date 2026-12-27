@@ -45,6 +45,7 @@ import games.pixscape.studio.service.EntityEditMode;
 import games.pixscape.studio.service.LayerService;
 import games.pixscape.studio.service.SceneService;
 import games.pixscape.runtime.gameobject.GameObjectAsset;
+import games.pixscape.studio.service.asset.GameObjectPublication;
 import games.pixscape.studio.service.asset.ModelResources;
 import games.pixscape.studio.service.entitygraph.EntityGraphInstantiationResult;
 import games.pixscape.studio.service.gameobject.GameObjectAssetService;
@@ -284,6 +285,7 @@ public final class StudioAutomation {
             shapePreview = null;
             jointPreview = null;
             pendingDrop = null;
+            pendingPublication = null;
             pendingMove = null;
             preview = null;
             layerPreview = null;
@@ -317,6 +319,7 @@ public final class StudioAutomation {
             shapePreview = null;
             jointPreview = null;
             pendingDrop = null;
+            pendingPublication = null;
             pendingMove = null;
             preview = null;
             layerPreview = null;
@@ -1437,6 +1440,128 @@ public final class StudioAutomation {
         }
         result.put("revision", history.getMutationRevision());
         return result;
+    }
+
+    /** Bound to the session's sceneRef, which rotates on document activation and world replacement. */
+    public record ModelSource(String scene, long revision, String entity, String project, int stable, long history) {}
+
+    /** A null asset permits exactly one return through the ordinary Studio queue. */
+    public record ModelCapture(ModelSource source, long frame, GameObjectAsset asset) {}
+
+    public ModelCapture captureModel(String scene, long revision, String entity, ModelCapture waiting,
+                                     BooleanSupplier permitted) {
+        var context = active(scene);
+        checkMove(context, revision);
+        require(permitted.getAsBoolean() && drops != null, "BUSY");
+        int root = entityRefs.resolve(context, entity);
+        var world = context.world();
+        require(world.getMapper(GameObjectComponent.class).has(root)
+                && !world.getMapper(GameObjectMemberComponent.class).has(root), "INVALID_REFERENCE");
+        var source = new ModelSource(scene, revision, entity, gameObjectProject(), SceneReferences.stable(context, root),
+                context.historyManager().historyIds().historyIdOfEntity(root));
+        long frame = context.processedFrameCount();
+        if (waiting != null) {
+            require(source.equals(waiting.source), "INVALID_REFERENCE");
+            require(waiting.asset == null && frame > waiting.frame && context.hasCurrentGeometry(), "BUSY");
+        } else if (!context.hasCurrentGeometry()) {
+            return new ModelCapture(source, frame, null);
+        }
+        try {
+            return new ModelCapture(source, frame, drops.get().capturePublished(context, root, 100));
+        } catch (GameObjectInspection.Limit exceeded) {
+            throw new Failure("DATA_LIMIT");
+        } catch (IllegalStateException unavailable) {
+            throw new Failure("BUSY");
+        } catch (RuntimeException unsupported) {
+            throw new Failure("UNSUPPORTED_ENTITY");
+        }
+    }
+
+    private Publication pendingPublication;
+
+    public record Publication(String token, long expires, long ticket, ModelSource source,
+                              GameObjectPublication.Proof proof) {}
+
+    /** One admitted request. A confirmation consumes its proposal before any worker preparation. */
+    public record PublicationRequest(String name, long ticket, ModelCapture capture, Publication expected) {}
+
+    public PublicationRequest beginPublication(Map<String, Object> args, GameObjectIndex models,
+                                                BooleanSupplier permitted) {
+        String scene;
+        String entity;
+        long revision;
+        String name;
+        String token;
+        try {
+            var allowed = java.util.Set.of("sceneRef", "entityRef", "name", "expectedRevision", "previewOnly", "previewRef");
+            if (!allowed.containsAll(args.keySet()) || !(args.get("name") instanceof String value)
+                    || !(args.getOrDefault("previewOnly", true) instanceof Boolean preview)
+                    || preview == args.containsKey("previewRef")) {
+                throw new IllegalArgumentException();
+            }
+            name = value;
+            GameObjectPublication.validateName(name);
+            scene = ItemMoves.reference(args.get("sceneRef"));
+            entity = ItemMoves.reference(args.get("entityRef"));
+            revision = ItemMoves.revision(args);
+            token = preview ? null : ItemMoves.reference(args.get("previewRef"));
+        } catch (IllegalArgumentException | NullPointerException malformed) {
+            throw new Failure("INVALID_REQUEST");
+        }
+        active(scene);
+        Publication previous = pendingPublication;
+        pendingPublication = null;
+        if (token != null) {
+            require(previous != null && previous.token.equals(token) && System.nanoTime() - previous.expires < 0,
+                    "PREVIEW_REQUIRED");
+        }
+        var capture = captureModel(scene, revision, entity, null, permitted);
+        long ticket = models.bind(capture.source.project);
+        if (token != null) {
+            require(previous.ticket == ticket && previous.source.equals(capture.source)
+                    && previous.proof.name().equals(name), "IMPACT_MISMATCH");
+        }
+        return new PublicationRequest(name, ticket, capture, token == null ? null : previous);
+    }
+
+    private SceneEditorContext publicationContext(PublicationRequest request) {
+        var source = request.capture.source;
+        var context = active(source.scene);
+        checkMove(context, source.revision);
+        int root = entityRefs.resolve(context, source.entity);
+        require(source.project.equals(gameObjectProject()) && source.stable == SceneReferences.stable(context, root)
+                && source.history == context.historyManager().historyIds().historyIdOfEntity(root), "INVALID_REFERENCE");
+        require(context.hasCurrentGeometry(), "BUSY");
+        return context;
+    }
+
+    public ModelResources publicationResources(PublicationRequest request, GameObjectModel model) {
+        var context = publicationContext(request);
+        try {
+            return ModelResources.capture(scenes.getAssetMetaDatabase(), model, context.sceneIdentity());
+        } catch (GameObjectInspection.Limit exceeded) {
+            throw new Failure("DATA_LIMIT");
+        } catch (RuntimeException missing) {
+            throw new Failure("MISSING_DEPENDENCY");
+        }
+    }
+
+    public String proposePublication(PublicationRequest request, GameObjectPublication.Proof proof,
+                                     GameObjectModel model) {
+        require(proof.resources().equals(publicationResources(request, model)), "IMPACT_MISMATCH");
+        var token = reference();
+        pendingPublication = new Publication(token, System.nanoTime() + 120_000_000_000L,
+                request.ticket, request.capture.source, proof);
+        return token;
+    }
+
+    public String publishedModel(ModelSource source, GameObjectCatalog.Entry entry) {
+        active(source.scene);
+        require(source.project.equals(gameObjectProject()), "INVALID_REFERENCE");
+        var file = new com.badlogic.gdx.files.FileHandle(java.nio.file.Path.of(source.project)
+                .resolve(games.pixscape.runtime.gameobject.GameObjectAssetId.normalize(entry.name())).toFile());
+        GameObjectAssetService.published(file);
+        return gameObjects.published(source.project, entry, StudioAutomation::reference);
     }
 
     private static String gameObjectProject() {

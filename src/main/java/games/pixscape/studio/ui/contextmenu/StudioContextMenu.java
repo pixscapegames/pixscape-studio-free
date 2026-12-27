@@ -943,15 +943,6 @@ public final class StudioContextMenu extends InputListener {
             return;
         }
 
-        GameObjectAssetService.SelectionClassification classification =
-                gameObjectAssetService.classifySelection(selectionService.getSelectionSnapshot());
-        if (classification.mode() != requestedMode) {
-            String message = classification.rejection() != null
-                    ? classification.rejection() : "Selection changed; reopen the action from the current selection.";
-            Dialogs.showOKDialog(stage, title, message);
-            return;
-        }
-
         FileHandle gameObjectFile = StudioFs.requireGameObjectFile(ProjectConfig.getInstance(), name);
         FileHandle previewFile = StudioFs.requireGameObjectPreviewFile(ProjectConfig.getInstance(), name);
 

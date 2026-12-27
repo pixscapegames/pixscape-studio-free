@@ -35,7 +35,7 @@ final class StudioQueue implements AutoCloseable {
         return call(null, work);
     }
 
-    Object call(String session, Supplier<?> work) {
+    private Request reserve(String session) {
         var request = new Request(session);
         synchronized (pending) {
             if (closed || !request.active() || pending.size() >= 16) {
@@ -43,6 +43,11 @@ final class StudioQueue implements AutoCloseable {
             }
             pending.add(request);
         }
+        return request;
+    }
+
+    Object call(String session, Supplier<?> work) {
+        var request = reserve(session);
         try {
             post.accept(() -> {
                 try {
@@ -71,7 +76,82 @@ final class StudioQueue implements AutoCloseable {
         }
     }
 
-    private final class Request {
+    /** One SDK worker owns the slot across Studio reads and detached preparation. */
+    <T> T publication(String session, java.util.function.Function<Request, T> operation) {
+        var request = reserve(session);
+        try {
+            return operation.apply(request);
+        } finally {
+            synchronized (pending) {
+                request.finished = true;
+                if (!request.posted) {
+                    pending.remove(request);
+                }
+            }
+        }
+    }
+
+    final class Request {
+        private boolean posted;
+        private boolean finished;
+
+        void check() {
+            if (claimed.get() || !active() || System.nanoTime() - deadline >= 0
+                    || Thread.currentThread().isInterrupted()) {
+                throw new Failure("BUSY");
+            }
+        }
+
+        /** Called by the SDK worker only. A timeout keeps the slot until the posted task drains. */
+        <T> T studio(Supplier<T> read) {
+            var step = new CompletableFuture<T>();
+            synchronized (pending) {
+                check();
+                posted = true;
+                waiting = step;
+            }
+            try {
+                post.accept(() -> {
+                    T value;
+                    try {
+                        check();
+                        value = read.get();
+                    } catch (Throwable failure) {
+                        drained();
+                        step.completeExceptionally(failure);
+                        return;
+                    }
+                    drained();
+                    step.complete(value);
+                });
+            } catch (RuntimeException rejected) {
+                drained();
+                throw cancel();
+            }
+            try {
+                return step.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
+            } catch (TimeoutException expired) {
+                throw cancel();
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw cancel();
+            } catch (ExecutionException failed) {
+                throw failed.getCause() instanceof Failure failure ? failure : new Failure("OUTCOME_UNKNOWN");
+            }
+        }
+
+        private CompletableFuture<?> waiting;
+
+        private void drained() {
+            synchronized (pending) {
+                posted = false;
+                waiting = null;
+                if (finished) {
+                    pending.remove(this);
+                }
+            }
+        }
+
         final long deadline = System.nanoTime() + timeout;
         final AtomicBoolean claimed = new AtomicBoolean();
         final CompletableFuture<Object> result = new CompletableFuture<>();
@@ -92,6 +172,11 @@ final class StudioQueue implements AutoCloseable {
             }
             var failure = new Failure("BUSY");
             result.completeExceptionally(failure);
+            synchronized (pending) {
+                if (waiting != null) {
+                    waiting.completeExceptionally(failure);
+                }
+            }
             return failure;
         }
 

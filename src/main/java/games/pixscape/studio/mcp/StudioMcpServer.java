@@ -36,7 +36,11 @@ public final class StudioMcpServer implements McpEndpoint {
     private final StudioQueue queue;
     private final StudioTools tools;
     private final EventFlow.Listener<EventFlow.GameObjectSaved> saved = event -> invalidateModels();
-    private final EventFlow.Listener<EventFlow.GameObjectsChanged> changed = event -> invalidateModels();
+    private final EventFlow.Listener<EventFlow.GameObjectsChanged> changed = event -> {
+        if (!event.saved()) {
+            invalidateModels();
+        }
+    };
 
     private void invalidateModels() {
         tools.models.invalidate();
