@@ -4,6 +4,7 @@ import com.badlogic.gdx.files.FileHandle;
 import com.badlogic.gdx.utils.Array;
 import games.pixscape.runtime.gameobject.GameObjectAsset;
 import games.pixscape.studio.configuration.ProjectConfig;
+import games.pixscape.studio.event.EventFlow;
 import games.pixscape.studio.io.StudioFs;
 
 public final class GameObjectBrowserService {
@@ -33,8 +34,8 @@ public final class GameObjectBrowserService {
     public void deleteGameObject(GameObjectAssetItem item) {
         if (item == null) return;
 
-        if (item.gameObjectFile() != null && item.gameObjectFile().exists()) {
-            item.gameObjectFile().delete();
+        if (item.gameObjectFile() != null && item.gameObjectFile().exists() && item.gameObjectFile().delete()) {
+            EventFlow.i().publish(new EventFlow.GameObjectsChanged(EventFlow.tag(this)));
         }
 
         if (item.previewFile() != null && item.previewFile().exists()) {

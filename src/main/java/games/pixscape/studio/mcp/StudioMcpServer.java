@@ -2,6 +2,7 @@ package games.pixscape.studio.mcp;
 
 import com.badlogic.gdx.utils.viewport.Viewport;
 import games.pixscape.studio.configuration.ProjectConfig;
+import games.pixscape.studio.event.EventFlow;
 import games.pixscape.studio.scene.SceneEditorContext;
 import games.pixscape.studio.service.asset.ImageImportSource;
 import games.pixscape.studio.automation.StudioAutomation;
@@ -34,6 +35,17 @@ public final class StudioMcpServer implements McpEndpoint {
     private final McpAccess access;
     private final StudioQueue queue;
     private final StudioTools tools;
+    private final EventFlow.Listener<EventFlow.GameObjectSaved> saved = event -> invalidateModels();
+    private final EventFlow.Listener<EventFlow.GameObjectsChanged> changed = event -> invalidateModels();
+
+    private void invalidateModels() {
+        tools.models.invalidate();
+    }
+
+    @Override
+    public void releaseProject() {
+        tools.models.release();
+    }
     private McpSyncServer server;
 
     private StudioMcpServer(Consumer<Runnable> post, Supplier<StudioAutomation> factory, McpAccess access) {
@@ -148,6 +160,8 @@ public final class StudioMcpServer implements McpEndpoint {
                 .capabilities(ServerCapabilities.builder().tools(false).build());
         tools.register(spec, input);
         server = spec.build();
+        EventFlow.i().subscribe(EventFlow.GameObjectSaved.class, saved);
+        EventFlow.i().subscribe(EventFlow.GameObjectsChanged.class, changed);
         jetty.start();
     }
 
@@ -204,6 +218,9 @@ public final class StudioMcpServer implements McpEndpoint {
         access.close();
         queue.close();
         tools.capture.close();
+        tools.models.close();
+        EventFlow.i().unsubscribe(EventFlow.GameObjectSaved.class, saved);
+        EventFlow.i().unsubscribe(EventFlow.GameObjectsChanged.class, changed);
     }
 
     @Override

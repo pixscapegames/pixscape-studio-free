@@ -3,6 +3,7 @@ package games.pixscape.studio.mcp;
 import games.pixscape.runtime.component.physics.PhysicsJointComponent;
 import games.pixscape.studio.automation.SceneProperties;
 import games.pixscape.studio.automation.GameObjectReads;
+import games.pixscape.studio.service.gameobject.GameObjectIndex;
 import games.pixscape.studio.service.gameobject.GameObjectInspection;
 import games.pixscape.studio.service.gameobject.GameObjectModel;
 import games.pixscape.studio.automation.StudioAutomation;
@@ -52,6 +53,7 @@ final class StudioTools {
 
     // One bounded decode/staging job per endpoint. Studio never waits for a worker.
     private final java.util.concurrent.atomic.AtomicBoolean importing = new java.util.concurrent.atomic.AtomicBoolean();
+    final GameObjectIndex models = new GameObjectIndex();
     private final McpAccess access;
     private final StudioQueue queue;
     final ViewportCapture capture = new ViewportCapture(Duration.ofSeconds(5));
@@ -98,21 +100,20 @@ final class StudioTools {
                 .annotations(READ)
                 .description("Read the active scene and root sprite world pivots. Default 50, maximum 100.")
                 .outputSchema(scene).build(), (studio, args) -> studio.scene(page(args)));
-        register(server, Tool.builder("list_assets", object(Map.of("sceneRef", REF,
+        expose(server, Tool.builder("list_assets", object(Map.of("sceneRef", REF,
                         "offset", pagination.get("offset"), "limit", pagination.get("limit")), "offset", "limit"))
                 .annotations(READ)
                 .description("List registered standalone PNG and JPEG images. Default 50, maximum 100.")
                 .outputSchema(object(Map.of("images", array(asset), "offset", INTEGER, "limit", INTEGER, "total", INTEGER)))
-                .build(), (studio, args) -> studio.assets((String) args.get("sceneRef"), page(args)));
+                .build(), (exchange, request) -> readAssets(exchange.sessionId(), request.arguments(), true));
         var type = Map.of("type", "string", "enum", List.of("IMAGE", "ANIMATION", "PARTICLE"));
         var placeable = object(Map.of("assetRef", REF, "assetType", type, "name", STRING));
-        register(server, Tool.builder("list_placeable_assets", object(Map.of("sceneRef", REF, "assetType", type,
+        expose(server, Tool.builder("list_placeable_assets", object(Map.of("sceneRef", REF, "assetType", type,
                         "offset", pagination.get("offset"), "limit", pagination.get("limit")), "assetType", "offset", "limit"))
                 .annotations(READ)
                 .description("List registered images, animations and particle effects available for placement. Default 50, maximum 100.")
                 .outputSchema(object(Map.of("assets", array(placeable), "offset", INTEGER, "limit", INTEGER, "total", INTEGER)))
-                .build(), (studio, args) -> studio.placeableAssets((String) args.get("sceneRef"),
-                        (String) args.get("assetType"), page(args)));
+                .build(), (exchange, request) -> readAssets(exchange.sessionId(), request.arguments(), false));
         register(server, Tool.builder("create_entity_from_asset", editSchema("assetRef"))
                 .annotations(ToolAnnotations.builder().readOnlyHint(false).destructiveHint(false)
                         .idempotentHint(false).openWorldHint(false).build())
@@ -1002,18 +1003,40 @@ final class StudioTools {
 
     private static final tools.jackson.databind.ObjectMapper GAME_OBJECT_JSON = new tools.jackson.databind.ObjectMapper();
 
+    private CallToolResult readAssets(String id, Map<String, Object> args, boolean imagesOnly) {
+        try {
+            var request = (StudioAutomation.AssetRead) queue.call(id, () -> session(id).beginAssets(
+                    (String) args.get("sceneRef"), (String) args.get("assetType"), imagesOnly, page(args)));
+            var loaded = request.load();
+            Object result = queue.call(id, () -> session(id).finishAssets(loaded));
+            return CallToolResult.builder().structuredContent(result).build();
+        } catch (Failure failure) {
+            return error(failure);
+        }
+    }
+
+    private record ModelRead(GameObjectReads.Request query, long ticket) {
+        GameObjectReads.FilesRead load(GameObjectIndex index) throws java.io.IOException {
+            return query.view().equals("catalog")
+                    ? new GameObjectReads.FilesRead(index.read(ticket), null, Map.of()) : query.load();
+        }
+    }
+
     private CallToolResult readGameObjects(String id, Map<String, Object> args) {
         try {
-            var query = (GameObjectReads.Request) queue.call(id, () -> session(id).beginGameObjectRead(
-                    read(args), (String) args.get("view"), (String) args.get("entityRef"),
-                    (String) args.get("assetRef"), page(args)));
-            var files = query.load();
+            var request = (ModelRead) queue.call(id, () -> {
+                var query = session(id).beginGameObjectRead(read(args), (String) args.get("view"),
+                        (String) args.get("entityRef"), (String) args.get("assetRef"), page(args));
+                return new ModelRead(query, models.bind(query.project()));
+            });
+            var query = request.query();
+            var files = request.load(models);
             Map<Integer, GameObjectModel.Resource> resources = files.model() == null ? Map.of()
                     : readResources(id, query, files.model());
             var available = query.availability(resources);
             Object result = queue.call(id, () -> session(id).finishGameObjectRead(query, files, resources, available));
             // A file can be replaced while the final Studio callback waits for a frame.
-            if (!files.equals(query.load()) || !available.equals(query.availability(resources))) {
+            if (!files.equals(request.load(models)) || !available.equals(query.availability(resources))) {
                 throw new Failure("RESTART_PAGINATION");
             }
             if (GAME_OBJECT_JSON.writeValueAsBytes(result).length > 512 * 1024) {

@@ -11,6 +11,7 @@ interface McpEndpoint extends AutoCloseable {
     boolean capturePending();
     void sceneRendered(SceneEditorContext context, Viewport viewport);
     void clientChanged();
+    void releaseProject();
     void disarm();
 
     @Override

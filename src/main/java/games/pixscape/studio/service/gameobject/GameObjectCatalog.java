@@ -13,7 +13,9 @@ import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HexFormat;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import static games.pixscape.studio.service.gameobject.GameObjectInspection.limit;
 
@@ -53,6 +55,83 @@ public final class GameObjectCatalog {
         return attrs;
     }
 
+    // Full validation of the directory, including additions. No model content is opened.
+    Map<String, ModelStamp> observe() throws IOException {
+        Path dir = directory();
+        if (Files.notExists(dir, LinkOption.NOFOLLOW_LINKS)) {
+            return Map.of();
+        }
+        try {
+            if (java.io.File.separatorChar == '\\') {
+                if (!Files.getFileStore(dir).type().equalsIgnoreCase("NTFS") || dir.toString().startsWith("\\\\")) {
+                    return null;
+                }
+                return NtfsModelDirectory.observe(dir);
+            }
+            if (!dir.getFileSystem().supportedFileAttributeViews().contains("unix")) {
+                return null;
+            }
+            var entries = new HashMap<String, ModelStamp>();
+            int count = 0;
+            try (var stream = Files.newDirectoryStream(dir)) {
+                for (Path path : stream) {
+                    limit(++count <= 8192);
+                    var name = path.getFileName().toString();
+                    if (name.endsWith(GameObjectAsset.EXTENSION)) {
+                        var attrs = Files.readAttributes(path, "unix:fileKey,lastModifiedTime,ctime,size,isRegularFile,isDirectory",
+                                LinkOption.NOFOLLOW_LINKS);
+                        if (Boolean.TRUE.equals(attrs.get("isRegularFile"))) {
+                            ModelStamp.add(entries, name, new ModelStamp(attrs.get("fileKey"), attrs.get("lastModifiedTime"),
+                                    attrs.get("ctime"), (long) attrs.get("size"), 0));
+                        } else if (!Boolean.TRUE.equals(attrs.get("isDirectory"))) {
+                            return null;
+                        }
+                    }
+                }
+            }
+            return Map.copyOf(entries);
+        } catch (IOException | UnsupportedOperationException | IllegalArgumentException | LinkageError
+                 | IllegalCallerException | SecurityException unavailable) {
+            // No reliable change evidence. Reuse nothing, including negative observations.
+            return null;
+        }
+    }
+
+    List<Entry> refresh(Map<String, ModelStamp> current, Map<String, ModelStamp> before,
+                        List<Entry> previous) throws IOException {
+        var retained = new HashMap<String, Entry>();
+        for (var entry : previous) {
+            if (!entry.digest().isEmpty() && before.get(entry.name()).equals(current.get(entry.name()))) {
+                retained.put(entry.name(), entry);
+            }
+        }
+        var result = new ArrayList<Entry>(current.size());
+        for (var item : current.entrySet()) {
+            var name = item.getKey();
+            var cached = retained.get(name);
+            if (cached == null) {
+                result.add(inspect(name));
+            } else {
+                long size = item.getValue().size();
+                if (size <= FILE_LIMIT) {
+                    limit(size <= remaining);
+                    remaining -= (int) size;
+                }
+                result.add(cached);
+            }
+        }
+        result.sort(Comparator.comparing(Entry::name, ORDER));
+        return List.copyOf(result);
+    }
+
+    private Entry inspect(String name) {
+        try {
+            return read(name).entry;
+        } catch (IOException inaccessible) {
+            return new Entry(name, "", "", "");
+        }
+    }
+
     public List<Entry> scan() throws IOException {
         Path dir = directory();
         if (Files.notExists(dir, LinkOption.NOFOLLOW_LINKS)) {
@@ -67,11 +146,7 @@ public final class GameObjectCatalog {
                 if (leaf.endsWith(GameObjectAsset.EXTENSION) && !Files.isDirectory(file, LinkOption.NOFOLLOW_LINKS)) {
                     String name = leaf.substring(0, leaf.length() - GameObjectAsset.EXTENSION.length());
                     limit(result.size() < 1024 && name.length() <= 255);
-                    try {
-                        result.add(read(name).entry);
-                    } catch (IOException inaccessible) {
-                        result.add(new Entry(name, "", "", ""));
-                    }
+                    result.add(inspect(name));
                 }
             }
         }

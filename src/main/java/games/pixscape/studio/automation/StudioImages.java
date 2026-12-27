@@ -44,39 +44,92 @@ final class StudioImages {
     void clear() {
         issued.clear();
         refs.clear();
+        order = null;
     }
 
-    StudioAutomation.Assets list(StudioAutomation.Page page) {
-        var result = new ArrayList<StudioAutomation.Asset>();
-        int total = 0;
-        for (var meta : scenes.getImageAssetMetas()) {
-            var image = candidate(meta);
-            if (image != null && page.includes(total++)) {
-                result.add(new StudioAutomation.Asset(issue(image), image.name));
-            }
+    // Only the ordering and detached metadata survive an invocation. File availability is never cached.
+    record Item(int id, AssetType type, String logical, String source, String relative, String name) {
+        Source check(Path project) throws IOException {
+            var file = project.resolve(source);
+            var stat = checked(file, type == AssetType.ANIMATION);
+            return new Source(id, type, logical, relative, name, file, stat.fileKey(), stat.lastModifiedTime(), stat.size());
         }
-        return new StudioAutomation.Assets(List.copyOf(result), page.offset(), page.limit(), total);
     }
 
-    StudioAutomation.Catalogue catalogue(String filter, StudioAutomation.Page page) {
-        var db = scenes.getAssetMetaDatabase();
-        var sources = new ArrayList<Source>();
-        for (int i = 0; i < db.size(); i++) {
-            var meta = db.assetAt(i);
-            if (filter == null || meta.type().name().equals(filter)) {
-                var source = candidate(meta);
-                if (source != null) {
-                    sources.add(source);
+    private record Order(List<Item> items, List<Item> images, List<Item> placeable) {}
+
+    private Order order;
+
+    record Listing(String project, String filter, boolean imagesOnly, StudioAutomation.Page page, List<Item> items) {
+        Result load() {
+            if (items.isEmpty()) {
+                return new Result(List.of(), 0);
+            }
+            Path root;
+            try {
+                root = Path.of(project).toRealPath();
+            } catch (IOException | RuntimeException unavailable) {
+                return new Result(List.of(), 0);
+            }
+            var sources = new ArrayList<Source>();
+            int total = 0;
+            for (var item : items) {
+                if (filter != null && !item.type.name().equals(filter)) {
+                    continue;
+                }
+                try {
+                    var source = item.check(root);
+                    if (page.includes(total++)) {
+                        sources.add(source);
+                    }
+                } catch (IOException | RuntimeException unavailable) {
+                    // A broken source does not hide unrelated assets.
                 }
             }
+            return new Result(List.copyOf(sources), total);
         }
-        sources.sort(Comparator.comparing(Source::type).thenComparing(Source::name).thenComparingInt(Source::id));
-        var result = new ArrayList<StudioAutomation.Placeable>();
-        for (int i = page.offset(); i < sources.size() && page.includes(i); i++) {
-            var source = sources.get(i);
-            result.add(new StudioAutomation.Placeable(issue(source), source.type.name(), DisplayLabel.label(source.name)));
+    }
+
+    record Result(List<Source> sources, int total) {}
+
+    /** Full metadata validation on explicit list requests only. Mutable asset fields have no common version. */
+    Listing listing(String filter, boolean imagesOnly, StudioAutomation.Page page) {
+        var db = scenes.getAssetMetaDatabase();
+        var current = new ArrayList<Item>();
+        for (int i = 0; i < db.size(); i++) {
+            var meta = db.assetAt(i);
+            var old = order != null && current.size() < order.items.size() ? order.items.get(current.size()) : null;
+            var item = item(meta, old);
+            if (item != null) {
+                current.add(item);
+            }
         }
-        return new StudioAutomation.Catalogue(List.copyOf(result), page.offset(), page.limit(), sources.size());
+        if (order == null || !current.equals(order.items)) {
+            var images = new ArrayList<Item>();
+            for (var item : current) {
+                if (item.type == AssetType.IMAGE) {
+                    images.add(item);
+                }
+            }
+            images.sort(Comparator.comparing(Item::name, String.CASE_INSENSITIVE_ORDER).thenComparingInt(Item::id));
+            var placeable = new ArrayList<>(current);
+            placeable.sort(Comparator.comparing(Item::type).thenComparing(Item::name).thenComparingInt(Item::id));
+            order = new Order(List.copyOf(current), List.copyOf(images), List.copyOf(placeable));
+        }
+        String project = StudioFs.requireStudioProjectDir(ProjectConfig.getInstance()).file().getPath();
+        return new Listing(project, filter, imagesOnly, page,
+                imagesOnly ? order.images : order.placeable);
+    }
+
+    Object page(Listing listing, Result result) {
+        var page = listing.page;
+        if (listing.imagesOnly) {
+            var images = result.sources.stream().map(source -> new StudioAutomation.Asset(issue(source), source.name)).toList();
+            return new StudioAutomation.Assets(images, page.offset(), page.limit(), result.total);
+        }
+        var entries = result.sources.stream().map(source -> new StudioAutomation.Placeable(
+                issue(source), source.type.name(), DisplayLabel.label(source.name))).toList();
+        return new StudioAutomation.Catalogue(entries, page.offset(), page.limit(), result.total);
     }
 
     private String issue(Source source) {
@@ -156,6 +209,15 @@ final class StudioImages {
     }
 
     private Source candidate(AssetMeta meta) {
+        var item = item(meta, null);
+        try {
+            return item == null ? null : item.check(root());
+        } catch (IOException | RuntimeException unavailable) {
+            return null;
+        }
+    }
+
+    private Item item(AssetMeta meta, Item old) {
         if (meta == null || !meta.isUserVisible() || meta.id() <= 0) {
             return null;
         }
@@ -177,12 +239,13 @@ final class StudioImages {
                     || db.findUniqueBySourceRelPath(source, meta.type()) != meta) {
                 return null;
             }
-            var file = root().resolve(source);
-            var stat = checked(file, meta.type() == AssetType.ANIMATION);
-            var name = AssetDisplayInfo.from(meta).displayName();
-            return new Source(meta.id(), meta.type(), meta.logicalPath(), source.substring(base.length() + 1),
-                    name, file, stat.fileKey(), stat.lastModifiedTime(), stat.size());
-        } catch (IOException | RuntimeException unavailable) {
+            if (old != null && meta.id() == old.id && meta.type() == old.type
+                    && java.util.Objects.equals(old.logical, meta.logicalPath()) && old.source.equals(source)) {
+                return old;
+            }
+            return new Item(meta.id(), meta.type(), meta.logicalPath(), source,
+                    source.substring(base.length() + 1), AssetDisplayInfo.from(meta).displayName());
+        } catch (RuntimeException unavailable) {
             return null;
         }
     }

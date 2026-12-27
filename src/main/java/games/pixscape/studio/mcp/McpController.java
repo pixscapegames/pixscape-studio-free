@@ -419,6 +419,13 @@ public final class McpController implements AutoCloseable {
         });
     }
 
+    public void releaseProject() {
+        var current = server;
+        if (current != null) {
+            current.releaseProject();
+        }
+    }
+
     public boolean capturePending() {
         var current = server;
         return current != null && current.capturePending();

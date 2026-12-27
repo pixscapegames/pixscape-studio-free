@@ -24,6 +24,7 @@ public final class GameObjectReads {
     private final Map<String, Entry> assets = new HashMap<>();
     private final LinkedHashMap<List<String>, Continuation> pages = new LinkedHashMap<>();
     private String project;
+    private List<Entry> observed;
 
     public record Request(String scene, long revision, String project, String view, String target,
                           int offset, int limit, List<Node> nodes, Entry asset) {
@@ -68,6 +69,7 @@ public final class GameObjectReads {
         if (!root.equals(project)) {
             project = root;
             handles.clear();
+            observed = null;
             assets.clear();
             pages.clear();
         }
@@ -170,7 +172,8 @@ public final class GameObjectReads {
         boolean catalog = request.view.equals("catalog");
         var nodes = request.nodes;
         int total = catalog ? data.catalog.size() : model != null ? model.items().size() + model.joints().size() : nodes.size();
-        if (catalog) {
+        if (catalog && observed != data.catalog) {
+            observed = data.catalog;
             var current = java.util.Set.copyOf(data.catalog);
             assets.values().removeIf(entry -> !current.contains(entry));
             handles.keySet().retainAll(current);

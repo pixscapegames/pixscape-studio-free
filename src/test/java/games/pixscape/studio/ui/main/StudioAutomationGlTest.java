@@ -139,6 +139,21 @@ public class StudioAutomationGlTest {
                 assertThrows(Failure.class, () -> client.place(edit, invalid));
             }
             var live = app.getSceneService().getAssetMetaDatabase();
+            var pending = client.beginAssets(owner, null, false, PAGE);
+            live.findById(first).scope = AssetMeta.AssetScope.INTERNAL;
+            assertEquals("BUSY", assertThrows(Failure.class, () -> client.finishAssets(pending.load())).getMessage());
+            assertEquals(1, client.assets(owner, PAGE).total());
+            live.findById(first).scope = AssetMeta.AssetScope.USER;
+            assertEquals(all, client.placeableAssets(owner, null, PAGE));
+            var loaded = client.beginAssets(owner, null, true, PAGE).load();
+            live.updateLogicalPath(second, "two/alpha");
+            assertEquals("BUSY", assertThrows(Failure.class, () -> client.finishAssets(loaded)).getMessage());
+            assertEquals("alpha", client.assets(owner, PAGE).images().getFirst().name());
+            assertTrue(live.removeById(second));
+            assertEquals(1, client.assets(owner, PAGE).total());
+            live.replaceStateFrom(AssetMetaDatabase.load(root.child("assets.json")));
+            assertEquals(2, client.assets(owner, PAGE).total());
+            assertEquals("twin", client.assets(owner, PAGE).images().getLast().name());
             assertThrows(IllegalStateException.class, () -> live.updateSourceRelPath(first, "orig/images/second.png"));
             live.updateSourceRelPath(first, "orig/images/unavailable.png");
             assertEquals(1, client.placeableAssets(owner, "IMAGE", PAGE).total());
@@ -149,7 +164,9 @@ public class StudioAutomationGlTest {
             assertTrue(root.child("orig/images/first.png").delete());
             assertEquals(3, client.placeableAssets(owner, null, PAGE).total());
             assertEquals(scene, client.scene(PAGE));
+            var previous = client.beginAssets(owner, null, false, PAGE).load();
             open(app, project(app, directory.child("empty")));
+            assertThrows(Failure.class, () -> client.finishAssets(previous));
             app.render();
             var empty = client.scene(PAGE);
             assertEquals(0, client.placeableAssets(empty.sceneRef(), null, PAGE).total());
@@ -201,6 +218,11 @@ public class StudioAutomationGlTest {
             assertThrows(Failure.class, () -> client.create(next, anim));
             assertThrows(Failure.class, () -> client.create(next, effect));
             var animation = (AnimationAssetMeta) app.getSceneService().getAssetMeta(actor);
+            var frame = root.child(animation.sourceRelPath()).child("frame0.png");
+            byte[] original = frame.readBytes();
+            frame.writeString("broken", false);
+            assertEquals("CREATION_FAILED", assertThrows(Failure.class, () -> client.place(next, anim)).getMessage());
+            frame.writeBytes(original, false);
             animation.clips.get("idle").start = 4;
             assertEquals("CREATION_FAILED", assertThrows(Failure.class, () -> client.place(next, anim)).getMessage());
             animation.clips.get("idle").start = 0;

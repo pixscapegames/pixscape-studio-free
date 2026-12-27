@@ -1842,9 +1842,30 @@ public final class StudioAutomation {
         return context.historyManager().getMutationRevision();
     }
 
+    public record AssetRead(String scene, long revision, StudioImages.Listing listing) {
+        public AssetPage load() {
+            return new AssetPage(this, listing.load());
+        }
+    }
+
+    public record AssetPage(AssetRead request, StudioImages.Result result) {}
+
+    public AssetRead beginAssets(String scene, String filter, boolean imagesOnly, Page page) {
+        var context = active(scene);
+        return new AssetRead(scene, context.historyManager().getMutationRevision(), images.listing(filter, imagesOnly, page));
+    }
+
+    public Object finishAssets(AssetPage loaded) {
+        var request = loaded.request;
+        var listing = request.listing;
+        var context = active(request.scene);
+        require(context.historyManager().getMutationRevision() == request.revision
+                && listing.equals(images.listing(listing.filter(), listing.imagesOnly(), listing.page())), "BUSY");
+        return images.page(listing, loaded.result);
+    }
+
     public Assets assets(String scene, Page page) {
-        active(scene);
-        return images.list(page);
+        return (Assets) finishAssets(beginAssets(scene, null, true, page).load());
     }
 
     public record AnimationRequest(ImageImportService.Snapshot snapshot, List<Integer> ids,
@@ -1970,8 +1991,7 @@ public final class StudioAutomation {
     }
 
     public Catalogue placeableAssets(String scene, String type, Page page) {
-        active(scene);
-        return images.catalogue(type, page);
+        return (Catalogue) finishAssets(beginAssets(scene, type, false, page).load());
     }
 
     public Change create(Edit edit, String assetRef) {

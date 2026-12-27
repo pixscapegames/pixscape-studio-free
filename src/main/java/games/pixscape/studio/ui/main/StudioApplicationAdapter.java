@@ -966,6 +966,9 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
     }
 
     public void clearProjectInspection() {
+        if (mcpServer != null) {
+            mcpServer.releaseProject();
+        }
         if (propertiesPanel != null) propertiesPanel.clearProject();
     }
 
