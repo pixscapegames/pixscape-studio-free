@@ -57,7 +57,11 @@ public final class ItemMove {
     }
 
     public record Dependency(int entity, long binding, int layer, int owner, Pose worldPose, Node authored,
-                             boolean body, String provenance) {}
+                             boolean body, String provenance) {
+        public int z() {
+            return authored.z();
+        }
+    }
 
     public record Layer(int entity, long binding, int index, boolean spatial, LayerPropertyService.State values) {}
 
@@ -152,7 +156,7 @@ public final class ItemMove {
         }
     }
 
-    private static Layer readLayer(SceneEditorDocument document, Current current, int key) {
+    static Layer readLayer(SceneEditorDocument document, Current current, int key) {
         var ctx = document.context();
         int id = current.ids.findByStableId(key);
         var properties = ctx.layerProperties();
@@ -161,7 +165,7 @@ public final class ItemMove {
                 current.requireLayer(key).index(), layer.spatialEnabled, properties.read(properties.target(id)));
     }
 
-    private static Dependency read(SceneEditorDocument document, Current current, int key) {
+    static Dependency read(SceneEditorDocument document, Current current, int key) {
         var world = current.world;
         int id = current.entity(key);
         int owner = SpatialActorAdmission.authoredOwner(world, id);

@@ -22,7 +22,6 @@ public final class CreateEntityCommand implements Command {
     private final HistoryIdRegistry historyIds;
 
     private long historyId = -1L;
-    private int lastEntityId = -1;
     private int createdEntityId = -1;
 
     public CreateEntityCommand(World world,
@@ -74,7 +73,7 @@ public final class CreateEntityCommand implements Command {
             }
         }
 
-        lastEntityId = world.create();
+        int lastEntityId = world.create();
         createdEntityId = lastEntityId;
         try {
             if (historyId <= 0L) {
@@ -106,12 +105,6 @@ public final class CreateEntityCommand implements Command {
                 ? historyIds.entityOfHistoryId(historyId)
                 : -1;
 
-        if (entityId < 0
-                && lastEntityId >= 0
-                && world.getEntityManager().isActive(lastEntityId)) {
-            entityId = lastEntityId;
-        }
-
         if (entityId >= 0 && world.getEntityManager().isActive(entityId)) {
             // Capture CURRENT state before deletion (modified name, rotation, etc.)
             initializer.syncFrom(entityId);
@@ -119,8 +112,6 @@ public final class CreateEntityCommand implements Command {
             IdentityRegistry.unindexEntityImmediately(world, entityId);
             world.delete(entityId);
             historyIds.unbindEntity(entityId);
-
-            lastEntityId = entityId;
         }
     }
 

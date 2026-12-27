@@ -37,6 +37,9 @@ public class ConvertSelectionToGameObjectCommandTest {
             SelectionService selection = new SelectionService(world, null);
             selection.replaceSelection(new IntArray(new int[]{first, second}),
                     SelectionService.SelectionSource.VIEWPORT);
+            var custom = world.getMapper(CustomPropertiesComponent.class);
+            custom.create(first).properties.putObjectStableId("inside", 12);
+            custom.create(after).properties.putObjectStableId("outside", 11);
             long firstHistory = history.historyIds().ensureForEntity(first);
             long secondHistory = history.historyIds().ensureForEntity(second);
             LayerLogicalOrderService.LayerOrder order = new LayerLogicalOrderService(world).derive(3);
@@ -74,12 +77,43 @@ public class ConvertSelectionToGameObjectCommandTest {
             assertTrue(selection.getSelectionSet().contains(second));
             assertEquals(first, selection.getFirstSelectedEntityId());
 
+            // Occupy the old Artemis slot in a different layer, then restore the original binding.
+            long neighbor = history.historyIds().historyIdOfEntity(before);
+            IdentityRegistry.unindexEntityImmediately(world, before);
+            history.historyIds().unbindEntity(before);
+            world.delete(before);
+            world.process();
+            int lookalike = entity(world, 88, 4, 91, 5, 0);
+            for (int i = 0; i < 5 && lookalike != before; i++) {
+                lookalike = entity(world, 89 + i, 4, 91, 5, 0);
+            }
+            assertEquals(before, lookalike);
+            int restored = entity(world, 10, 3, 8, -5, 0);
+            world.process();
+            identities.rebuild();
+            history.historyIds().bind(restored, neighbor);
+
             history.redo();
             world.process();
             int redoneRoot = history.historyIds().entityOfHistoryId(rootHistory);
             assertEquals(rootStable, world.getMapper(PixscapeIdentityComponent.class)
                     .get(redoneRoot).stableId);
             assertEquals(new IntArray(new int[]{redoneRoot}), selection.getSelectionSnapshot());
+            assertEquals(2, world.getMapper(EntityIndexComponent.class).get(restored).zIndex);
+            assertEquals(91, world.getMapper(EntityIndexComponent.class).get(lookalike).zIndex);
+            long revision = history.getMutationRevision();
+            assertEquals(12, custom.get(first).properties.getObjectStableId("inside", -1));
+            assertEquals(11, custom.get(after).properties.getObjectStableId("outside", -1));
+            custom.get(after).properties.putObjectStableId("guard", rootStable);
+            assertThrows(RuntimeException.class, history::undo);
+            custom.get(after).properties.putObjectStableId("guard", 11);
+            history.historyIds().unbindEntity(first);
+            assertThrows(RuntimeException.class, history::undo);
+            assertTrue(world.getMapper(GameObjectMemberComponent.class).has(second));
+            assertEquals(revision, history.getMutationRevision());
+            history.historyIds().bind(first, firstHistory);
+            history.undo();
+            assertEquals(8, world.getMapper(EntityIndexComponent.class).get(restored).zIndex);
         } finally {
             identities.bind(null, null);
             world.dispose();

@@ -2,7 +2,9 @@ package games.pixscape.studio.history.commands;
 
 import games.pixscape.runtime.tiled.TiledEntityRole;
 
-import com.artemis.ComponentMapper;
+import games.pixscape.runtime.render.SortKey64;
+import games.pixscape.studio.history.commands.ItemMovePreparation.Pose;
+import games.pixscape.studio.service.entitygraph.CurrentGameObjectRelations;
 import com.artemis.World;
 import com.badlogic.gdx.utils.IntArray;
 import games.pixscape.runtime.component.*;
@@ -25,215 +27,261 @@ import java.util.List;
  * One history operation that wraps existing top-level scene items in a real Game Object root.
  */
 public final class ConvertSelectionToGameObjectCommand implements Command {
-    private record IndexSnapshot(long historyId, int layer, int z) {
+    record Entry(int key, int z, int targetZ, Pose before, Pose local) {
+        boolean member() {
+            return local != null;
+        }
     }
 
-    private static final class MemberSnapshot {
-        private final long historyId;
-        private final int stableId;
-        private final TransformComponent beforeWorld;
-        private final TransformComponent afterLocal;
-        private final int layer;
-        private final int globalZ;
-        private final int localZ;
+    record Layout(Pose pose, int layer, int rank, int z, List<Entry> entries) {}
 
-        private MemberSnapshot(long historyId, int stableId, TransformComponent beforeWorld,
-                               TransformComponent afterLocal, int layer, int globalZ, int localZ) {
-            this.historyId = historyId;
-            this.stableId = stableId;
-            this.beforeWorld = beforeWorld;
-            this.afterLocal = afterLocal;
-            this.layer = layer;
-            this.globalZ = globalZ;
-            this.localZ = localZ;
+    static Layout layout(World world, LayerLogicalOrderService.LayerOrder order, IntArray selected, Pose pose) {
+        var items = order.items();
+        int rank = 0;
+        if (selected.size > 0) {
+            while (rank < items.size() && items.get(rank).entityId() != selected.first()) {
+                rank++;
+            }
         }
+        int front = items.size() - selected.size;
+        if (rank > front || Math.max(front, selected.size - 1) > SortKey64.MAX_Z) {
+            throw new IllegalArgumentException("Invalid range or exhausted layer order.");
+        }
+        var entries = new ArrayList<Entry>(items.size());
+        var root = pose.component();
+        var ids = IdentityRegistry.boundTo(world);
+        for (int i = 0; i < items.size(); i++) {
+            int id = items.get(i).entityId();
+            int key = ids.getStableId(id);
+            if (key <= 0 || ids.findByStableId(key) != id) {
+                throw new IllegalStateException("Invalid identity in layer order.");
+            }
+            int z = world.getMapper(EntityIndexComponent.class).get(id).zIndex;
+            if (i >= rank && i < rank + selected.size) {
+                if (id != selected.get(i - rank)) {
+                    throw new IllegalArgumentException("Expected contiguous items in layer order.");
+                }
+                TiledEntityRole.requireGenericMember(world, id);
+                boolean group = world.getMapper(GameObjectComponent.class).has(id);
+                var before = world.getMapper(TransformComponent.class).get(id);
+                var local = GameObjectTransformMath.worldToLocal(root, before, group, new TransformComponent());
+                var restored = GameObjectTransformMath.localToWorld(root, local, group, new TransformComponent());
+                if (!Pose.read(before).closeTo(Pose.read(restored))) {
+                    throw new IllegalArgumentException("Conversion exceeds world-pose tolerance.");
+                }
+                entries.add(new Entry(key, z, selected.size - 1 - (i - rank), Pose.read(before), Pose.read(local)));
+            } else {
+                entries.add(new Entry(key, z, i < rank ? front - i : items.size() - 1 - i, null, null));
+            }
+        }
+        return new Layout(Pose.read(root), order.layerIndex(), rank, front - rank, List.copyOf(entries));
     }
 
     private final World world;
     private final HistoryIdRegistry historyIds;
     private final IdentityRegistry identities;
     private final SelectionService selection;
-    private final int layerIndex;
-    private final String sourceAssetId;
-    private final GameObjectRootInitializer rootInitializer;
+    private final Layout layout;
+    private final long[] bindings;
+    private final GameObjectRootInitializer initializer;
     private final CreateEntityCommand createRoot;
-    private final IntArray originalSelection;
-    private final List<MemberSnapshot> members = new ArrayList<>();
-    private final List<IndexSnapshot> originalOrder = new ArrayList<>();
-    private final IntArray desiredTopToBottom = new IntArray();
+    private final IntArray previous;
     private final int sourceTag = EventFlow.tag(this);
-    private long rootHistoryId = -1L;
+
+    public static ConvertSelectionToGameObjectCommand empty(World world, HistoryIdRegistry historyIds,
+                                                            SelectionService selection, int layer, float x, float y) {
+        var order = new LayerLogicalOrderService(world).derive(layer);
+        return new ConvertSelectionToGameObjectCommand(world, historyIds, IdentityRegistry.boundTo(world),
+                selection, layout(world, order, new IntArray(), new Pose(x, y, 0, 0, 0, 1, 1)), "", "Game Object");
+    }
 
     public ConvertSelectionToGameObjectCommand(
             World world, HistoryIdRegistry historyIds, IdentityRegistry identities,
             SelectionService selection, IntArray selectedTopToBottom,
             LayerLogicalOrderService.LayerOrder order, float rootX, float rootY,
             float rootOriginX, float rootOriginY, String sourceAssetId) {
-        if (world == null || historyIds == null || identities == null || selection == null) {
-            throw new IllegalArgumentException("World, history, identity and selection services are required.");
+        this(world, historyIds, identities, selection, layout(world, order, selectedTopToBottom,
+                new Pose(rootX, rootY, rootOriginX, rootOriginY, 0, 1, 1)), sourceAssetId, "Game Object");
+        if (selectedTopToBottom.size == 0) {
+            throw new IllegalArgumentException("Expected a non-empty selection.");
         }
-        if (selectedTopToBottom == null || selectedTopToBottom.size == 0 || order == null) {
-            throw new IllegalArgumentException("A non-empty contiguous logical selection is required.");
-        }
-        for (int i = 0; i < selectedTopToBottom.size; i++) {
-            TiledEntityRole.requireGenericMember(world, selectedTopToBottom.get(i));
-        }
+    }
+
+    ConvertSelectionToGameObjectCommand(World world, HistoryIdRegistry historyIds, IdentityRegistry identities,
+                                        SelectionService selection, Layout layout, String sourceAssetId, String name) {
         this.world = world;
         this.historyIds = historyIds;
         this.identities = identities;
         this.selection = selection;
-        this.layerIndex = order.layerIndex();
-        this.sourceAssetId = sourceAssetId;
-        this.originalSelection = orderedSelection(selection);
-        rootInitializer = new GameObjectRootInitializer(world)
-                .configure(rootX, rootY, rootOriginX, rootOriginY, layerIndex);
-        rootInitializer.setSourceAssetId(sourceAssetId);
-        createRoot = new CreateEntityCommand(world, historyIds, rootInitializer, null);
+        this.layout = layout;
+        previous = selectedKeys();
+        bindings = new long[layout.entries.size()];
+        for (int i = 0; i < bindings.length; i++) {
+            bindings[i] = historyIds.ensureForEntity(identities.findByStableId(layout.entries.get(i).key));
+        }
+        var pose = layout.pose;
+        initializer = new GameObjectRootInitializer(world)
+                .configure(pose.x(), pose.y(), pose.originX(), pose.originY(), layout.layer)
+                .setSourceAssetId(sourceAssetId).setName(name);
+        initializer.overrideZIndex(layout.z);
+        createRoot = new CreateEntityCommand(world, historyIds, initializer, identities::indexEntityImmediately);
+    }
 
-        int first = indexOf(order, selectedTopToBottom.first());
-        if (first < 0) throw new IllegalArgumentException("Selection is not in its Layer logical order.");
-        for (int i = 0; i < order.items().size(); i++) {
-            LayerLogicalOrderService.LogicalItem item = order.items().get(i);
-            EntityIndexComponent index = world.getMapper(EntityIndexComponent.class).get(item.entityId());
-            originalOrder.add(new IndexSnapshot(historyIds.ensureForEntity(item.entityId()),
-                    index.layerIndex, index.zIndex));
-            if (i == first) desiredTopToBottom.add(-1); // root placeholder
-            if (!contains(selectedTopToBottom, item.entityId())) desiredTopToBottom.add(item.entityId());
-        }
-        TransformComponent rootWorld = new TransformComponent();
-        rootWorld.x = rootX;
-        rootWorld.y = rootY;
-        rootWorld.originX = rootOriginX;
-        rootWorld.originY = rootOriginY;
-        rootWorld.scaleX = 1f;
-        rootWorld.scaleY = 1f;
-        rootWorld.rotationRad = 0f;
-        rootWorld.refreshCaches();
-        ComponentMapper<TransformComponent> transforms = world.getMapper(TransformComponent.class);
-        ComponentMapper<PixscapeIdentityComponent> identityMapper = world.getMapper(PixscapeIdentityComponent.class);
-        ComponentMapper<EntityIndexComponent> indexes = world.getMapper(EntityIndexComponent.class);
-        ComponentMapper<GameObjectComponent> gameObjects = world.getMapper(GameObjectComponent.class);
-        for (int i = 0; i < selectedTopToBottom.size; i++) {
-            int entityId = selectedTopToBottom.get(i);
-            PixscapeIdentityComponent identity = identityMapper.get(entityId);
-            EntityIndexComponent index = indexes.get(entityId);
-            TransformComponent before = copy(transforms.get(entityId));
-            TransformComponent local = GameObjectTransformMath.worldToLocal(
-                    rootWorld, before, gameObjects.has(entityId), new TransformComponent());
-            members.add(new MemberSnapshot(historyIds.ensureForEntity(entityId), identity.stableId,
-                    before, local, index.layerIndex, index.zIndex,
-                    selectedTopToBottom.size - 1 - i));
-        }
+    public int getCreatedEntityId() {
+        return createRoot.liveBinding();
     }
 
     @Override
     public String label() {
-        return "Convert Selection to Game Object";
+        return layout.entries.stream().anyMatch(Entry::member) ? "Convert Selection to Game Object" : "Create Game Object";
     }
 
     @Override
     public void redo() {
-        if (rootHistoryId < 0L) {
-            rootInitializer.setIdentityStableId(identities.allocateStableId());
-        }
-        createRoot.redo();
-        int root = createRoot.getCreatedEntityId();
-        rootHistoryId = historyIds.historyIdOfEntity(root);
-        try {
-            for (MemberSnapshot snapshot : members) {
-                int entityId = resolve(snapshot.historyId);
-                if (world.getMapper(GameObjectMemberComponent.class).has(entityId)) {
-                    throw new IllegalStateException("Selected item is no longer top-level.");
-                }
-                apply(world.getMapper(TransformComponent.class).get(entityId), snapshot.afterLocal);
-                EntityIndexComponent index = world.getMapper(EntityIndexComponent.class).get(entityId);
-                index.layerIndex = layerIndex;
-                index.zIndex = snapshot.localZ;
-                world.getMapper(GameObjectMemberComponent.class).create(entityId)
-                        .parentStableId = rootInitializer.stableId();
-                dirty(entityId);
-            }
-            applyConvertedOrder(root);
-            selection.selectOnly(root);
-        } catch (RuntimeException | Error failure) {
-            rollbackRedo(root);
-            throw failure;
-        }
+        transition(false);
     }
 
     @Override
     public void undo() {
-        int root = historyIds.entityOfHistoryId(rootHistoryId);
-        for (int i = members.size() - 1; i >= 0; i--) {
-            MemberSnapshot snapshot = members.get(i);
-            int entityId = resolve(snapshot.historyId);
-            GameObjectMemberComponent member = world.getMapper(GameObjectMemberComponent.class)
-                    .getSafe(entityId, null);
-            if (member == null || member.parentStableId != rootInitializer.stableId()) {
-                throw new IllegalStateException("Game Object membership changed before conversion undo.");
+        transition(true);
+    }
+
+    private void transition(boolean undo) {
+        var entities = resolveAll(undo);
+        var selected = selectedKeys();
+        EventFlow.i().publishApplied(() -> {
+            boolean created = false;
+            try {
+                if (!undo) {
+                    if (initializer.stableId() <= 0) {
+                        initializer.setIdentityStableId(identities.allocateStableId());
+                    }
+                    createRoot.redo();
+                    created = true;
+                    dirty(getCreatedEntityId());
+                }
+                write(entities, undo);
+                if (selection != null) {
+                    if (undo) {
+                        restore(previous);
+                    } else {
+                        selection.selectOnly(getCreatedEntityId());
+                    }
+                }
+                EventFlow.i().publish(new EventFlow.EntityZOrderChanged(layout.layer, sourceTag));
+                if (undo) {
+                    createRoot.undo();
+                }
+                return CommandOutcome.APPLIED;
+            } catch (RuntimeException | Error failure) {
+                if (created || undo) {
+                    write(entities, !undo);
+                    if (created) {
+                        createRoot.undo();
+                    }
+                    restore(selected);
+                }
+                throw failure;
             }
-            world.getMapper(GameObjectMemberComponent.class).remove(entityId);
-            apply(world.getMapper(TransformComponent.class).get(entityId), snapshot.beforeWorld);
-            EntityIndexComponent index = world.getMapper(EntityIndexComponent.class).get(entityId);
-            index.layerIndex = snapshot.layer;
-            index.zIndex = snapshot.globalZ;
-            dirty(entityId);
-        }
-        if (root >= 0 && world.getEntityManager().isActive(root)) createRoot.undo();
-        restoreOriginalOrder();
-        selection.replaceSelection(originalSelection, SelectionService.SelectionSource.VIEWPORT);
+        }, CommandOutcome.APPLIED);
     }
 
-    private void applyConvertedOrder(int rootEntityId) {
-        ComponentMapper<EntityIndexComponent> indexes = world.getMapper(EntityIndexComponent.class);
-        int count = desiredTopToBottom.size;
-        for (int i = 0; i < count; i++) {
-            int entityId = desiredTopToBottom.get(i);
-            if (entityId < 0) entityId = rootEntityId;
-            EntityIndexComponent index = indexes.get(entityId);
-            index.layerIndex = layerIndex;
-            index.zIndex = count - 1 - i;
-            dirty(entityId);
+    private int[] resolveAll(boolean undo) {
+        int root = getCreatedEntityId();
+        int key = initializer.stableId();
+        var members = world.getMapper(GameObjectMemberComponent.class);
+        var indexes = world.getMapper(EntityIndexComponent.class);
+        int[] resolved = new int[bindings.length];
+        int count = 0;
+        for (int i = 0; i < bindings.length; i++) {
+            var row = layout.entries.get(i);
+            int id = historyIds.entityOfHistoryId(bindings[i]);
+            if (id < 0 || identities.findByStableId(row.key) != id || identities.getStableId(id) != row.key) {
+                throw new IllegalStateException("Layer item identity changed.");
+            }
+            var link = members.getSafe(id, null);
+            var index = indexes.getSafe(id, null);
+            if (index == null || index.layerIndex != layout.layer || index.zIndex != (undo ? row.targetZ : row.z)
+                    || (undo && row.member() ? link == null || link.parentStableId != key : link != null)) {
+                throw new IllegalStateException("Layer order or membership changed.");
+            }
+            if (row.member()) {
+                var pose = Pose.read(world.getMapper(TransformComponent.class).get(id));
+                if (!pose.closeTo(undo ? row.local : row.before)) {
+                    throw new IllegalStateException("Member pose changed.");
+                }
+                count++;
+            }
+            resolved[i] = id;
         }
-        EventFlow.i().publish(new EventFlow.EntityZOrderChanged(layerIndex, sourceTag));
+        int expected = undo ? bindings.length - count + 1 : bindings.length;
+        if (new LayerLogicalOrderService(world).derive(layout.layer).items().size() != expected) {
+            throw new IllegalStateException("Layer membership changed.");
+        }
+        if (undo) {
+            GameObjectHierarchyCommandSupport.requireUnreferenced(world, identities, key);
+            var children = CurrentGameObjectRelations.collectCurrentChildrenByParentStableId(world, identities).get(key);
+            if (root < 0 || identities.findByStableId(key) != root || identities.getStableId(root) != key
+                    || members.has(root) || !world.getMapper(GameObjectComponent.class).has(root)
+                    || indexes.get(root).layerIndex != layout.layer || indexes.get(root).zIndex != layout.z
+                    || (children == null ? 0 : children.size) != count) {
+                throw new IllegalStateException("Created group changed.");
+            }
+        } else if (key > 0 && identities.findByStableId(key) >= 0) {
+            throw new IllegalStateException("Group identity is already in use.");
+        }
+        return resolved;
     }
 
-    private void restoreOriginalOrder() {
-        ComponentMapper<EntityIndexComponent> indexes = world.getMapper(EntityIndexComponent.class);
-        for (IndexSnapshot snapshot : originalOrder) {
-            int entityId = historyIds.entityOfHistoryId(snapshot.historyId);
-            if (entityId < 0 || !world.getEntityManager().isActive(entityId)) continue;
-            EntityIndexComponent index = indexes.getSafe(entityId, null);
-            if (index == null) continue;
-            index.layerIndex = snapshot.layer;
-            index.zIndex = snapshot.z;
-            dirty(entityId);
+    private void write(int[] entities, boolean restore) {
+        var members = world.getMapper(GameObjectMemberComponent.class);
+        for (int i = 0; i < entities.length; i++) {
+            int id = entities[i];
+            var row = layout.entries.get(i);
+            if (row.member()) {
+                if (restore) {
+                    members.remove(id);
+                } else {
+                    members.create(id).parentStableId = initializer.stableId();
+                }
+                GameObjectHierarchyCommandSupport.apply(world.getMapper(TransformComponent.class).get(id),
+                        (restore ? row.before : row.local).component());
+            }
+            if (row.member() || row.z != row.targetZ) {
+                world.getMapper(EntityIndexComponent.class).get(id).zIndex = restore ? row.z : row.targetZ;
+                dirty(id);
+            }
         }
-        EventFlow.i().publish(new EventFlow.EntityZOrderChanged(layerIndex, sourceTag));
     }
 
-    private void rollbackRedo(int root) {
-        for (int i = members.size() - 1; i >= 0; i--) {
-            MemberSnapshot snapshot = members.get(i);
-            int entityId = historyIds.entityOfHistoryId(snapshot.historyId);
-            if (entityId < 0 || !world.getEntityManager().isActive(entityId)) continue;
-            world.getMapper(GameObjectMemberComponent.class).remove(entityId);
-            apply(world.getMapper(TransformComponent.class).get(entityId), snapshot.beforeWorld);
-            EntityIndexComponent index = world.getMapper(EntityIndexComponent.class).get(entityId);
-            index.layerIndex = snapshot.layer;
-            index.zIndex = snapshot.globalZ;
+    private IntArray selectedKeys() {
+        var keys = new IntArray();
+        if (selection != null) {
+            var values = selection.getSelectionSnapshot();
+            int first = selection.getFirstSelectedEntityId();
+            if (first >= 0) {
+                keys.add(identities.getStableId(first));
+            }
+            for (int i = 0; i < values.size; i++) {
+                if (values.get(i) != first) {
+                    keys.add(identities.getStableId(values.get(i)));
+                }
+            }
         }
-        if (root >= 0 && world.getEntityManager().isActive(root)) createRoot.undo();
-        restoreOriginalOrder();
-        selection.replaceSelection(originalSelection, SelectionService.SelectionSource.VIEWPORT);
+        return keys;
     }
 
-    private int resolve(long historyId) {
-        int entityId = historyIds.entityOfHistoryId(historyId);
-        if (entityId < 0 || !world.getEntityManager().isActive(entityId)) {
-            throw new IllegalStateException("Selected entity is no longer active.");
+    private void restore(IntArray keys) {
+        if (selection != null) {
+            var values = new IntArray();
+            for (int i = 0; i < keys.size; i++) {
+                int id = identities.findByStableId(keys.get(i));
+                if (id >= 0) {
+                    values.add(id);
+                }
+            }
+            selection.replaceSelection(values, SelectionService.SelectionSource.VIEWPORT);
         }
-        return entityId;
     }
 
     private void dirty(int entityId) {
@@ -246,46 +294,5 @@ public final class ConvertSelectionToGameObjectCommand implements Command {
                 dirty.physics(entityId, PhysicsDirtyBits.ALL);
             }
         }
-    }
-
-    private static int indexOf(LayerLogicalOrderService.LayerOrder order, int entityId) {
-        for (int i = 0; i < order.items().size(); i++) {
-            if (order.items().get(i).entityId() == entityId) return i;
-        }
-        return -1;
-    }
-
-    private static boolean contains(IntArray values, int value) {
-        for (int i = 0; i < values.size; i++) if (values.get(i) == value) return true;
-        return false;
-    }
-
-    private static IntArray orderedSelection(SelectionService selection) {
-        IntArray snapshot = selection.getSelectionSnapshot();
-        IntArray ordered = new IntArray(false, snapshot.size);
-        int primary = selection.getFirstSelectedEntityId();
-        if (primary >= 0) ordered.add(primary);
-        for (int i = 0; i < snapshot.size; i++) {
-            int entityId = snapshot.get(i);
-            if (entityId != primary) ordered.add(entityId);
-        }
-        return ordered;
-    }
-
-    private static TransformComponent copy(TransformComponent source) {
-        TransformComponent copy = new TransformComponent();
-        apply(copy, source);
-        return copy;
-    }
-
-    private static void apply(TransformComponent target, TransformComponent source) {
-        target.x = source.x;
-        target.y = source.y;
-        target.rotationRad = source.rotationRad;
-        target.scaleX = source.scaleX;
-        target.scaleY = source.scaleY;
-        target.originX = source.originX;
-        target.originY = source.originY;
-        target.refreshCaches();
     }
 }

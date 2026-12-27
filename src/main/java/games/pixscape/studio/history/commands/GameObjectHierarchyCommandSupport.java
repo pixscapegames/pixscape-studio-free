@@ -113,6 +113,23 @@ public final class GameObjectHierarchyCommandSupport {
         return games.pixscape.runtime.hierarchy.GameObjectHierarchyMutation.captureWorldPose(world, entityId);
     }
 
+    static void requireUnreferenced(World world, IdentityRegistry identities, int key) {
+        var all = new com.badlogic.gdx.utils.IntArray();
+        identities.collectIndexedEntityIds(all);
+        var properties = world.getMapper(games.pixscape.runtime.component.CustomPropertiesComponent.class);
+        for (int i = 0; i < all.size; i++) {
+            int id = all.get(i);
+            var custom = properties.getSafe(id, null);
+            if (custom != null && custom.properties != null && identities.getStableId(id) != key) {
+                custom.properties.visitObjectReferences(target -> {
+                    if (target == key) {
+                        throw new IllegalStateException("Created group is still referenced.");
+                    }
+                });
+            }
+        }
+    }
+
     static TransformComponent promotedParentLocal(World world, IdentityRegistry identities, int entityId) {
         TransformComponent pose = worldTransform(world, identities, entityId);
         GameObjectMemberComponent member = world.getMapper(GameObjectMemberComponent.class).getSafe(entityId, null);

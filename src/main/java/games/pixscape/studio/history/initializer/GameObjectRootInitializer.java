@@ -51,6 +51,11 @@ public final class GameObjectRootInitializer extends AbstractCommonInitializer {
         return this;
     }
 
+    public GameObjectRootInitializer setName(String name) {
+        identityName = name == null ? "Game Object" : name;
+        return this;
+    }
+
     public GameObjectRootInitializer setSourceAssetId(String value) {
         sourceAssetId = value != null ? value : "";
         return this;

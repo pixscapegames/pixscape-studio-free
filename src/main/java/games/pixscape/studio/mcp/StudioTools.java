@@ -1019,6 +1019,17 @@ final class StudioTools {
         }
     }
 
+    private static Map<String, Object> creationOutput(Map<String, String> action, Map<String, Object> impact) {
+        var fields = object(Map.of("sceneRef", REF, "action", action, "revision", INTEGER, "impact", impact,
+                "previewOnly", BOOL, "changed", Map.of("const", true), "previewRef", REF, "undoToken", REF,
+                "entityRef", REF), "previewRef", "undoToken", "entityRef");
+        return merge(fields, Map.of("if", Map.of("properties", Map.of("previewOnly", Map.of("const", true))),
+                "then", Map.of("required", List.of("previewRef"), "not", Map.of("anyOf", List.of(
+                        Map.of("required", List.of("undoToken")), Map.of("required", List.of("entityRef"))))),
+                "else", Map.of("required", List.of("undoToken", "entityRef"),
+                        "not", Map.of("required", List.of("previewRef")))));
+    }
+
     private void registerMoveItems(McpServer.StreamableSyncSpecification server) {
         var action = Map.of("type", "string", "const", "move");
         var input = merge(object(Map.of("sceneRef", REF, "expectedRevision", INTEGER, "action", action,
@@ -1046,17 +1057,51 @@ final class StudioTools {
                 "groundToSprite", array(REF), "modified", array(REF), "dependencies", array(REF), "layers", array(REF)));
         var output = object(Map.of("sceneRef", REF, "action", action, "revision", INTEGER, "impact", impact,
                 "previewOnly", BOOL, "changed", BOOL, "previewRef", REF, "undoToken", REF), "previewRef", "undoToken");
-        expose(server, Tool.builder("edit_game_object", input)
+        var emptyAction = Map.of("type", "string", "const", "create_empty");
+        var name = Map.of("type", "string", "minLength", 1, "pattern", "\\S");
+        var preview = merge(BOOL, Map.of("default", true));
+        var empty = object(Map.of("sceneRef", REF, "expectedRevision", INTEGER, "action", emptyAction,
+                "layerRef", REF, "parentRef", REF, "x", NUMBER, "y", NUMBER, "name", name,
+                "previewOnly", preview, "previewRef", REF), "name", "layerRef", "parentRef", "x", "y",
+                "previewOnly", "previewRef");
+        var confirmation = Map.of("if", input.get("if"), "then", input.get("then"), "else", input.get("else"));
+        var emptyInput = merge(merge(empty, confirmation), Map.of("oneOf", List.of(
+                Map.of("required", List.of("layerRef", "x", "y"), "not", Map.of("required", List.of("parentRef"))),
+                Map.of("required", List.of("parentRef"), "not", Map.of("anyOf", List.of(
+                        Map.of("required", List.of("layerRef")), Map.of("required", List.of("x")),
+                        Map.of("required", List.of("y"))))))));
+        var group = object(Map.of("layerRef", REF, "parentRef", REF, "name", name,
+                "rank", INTEGER, "z", z, "localPose", pose, "worldPose", pose, "promoteParent", BOOL), "parentRef");
+        var emptyImpact = object(Map.of("group", group, "renumbered", array(sibling),
+                "dependencies", array(REF), "modified", array(REF)));
+        var emptyOutput = creationOutput(emptyAction, emptyImpact);
+        var grouping = Map.of("type", "string", "const", "group");
+        var groupInput = merge(object(Map.of("sceneRef", REF, "expectedRevision", INTEGER, "action", grouping,
+                "entityRefs", merge(array(REF), Map.of("minItems", 1, "uniqueItems", true)),
+                "name", name, "previewOnly", preview, "previewRef", REF),
+                "name", "previewOnly", "previewRef"), confirmation);
+        var member = object(Map.of("entityRef", REF, "beforeZ", z, "afterZ", z, "worldPose", pose, "localPose", pose));
+        var groupImpact = object(Map.of("group", group, "worldPivot", POSITION, "members", array(member),
+                "covered", array(REF), "descendants", array(REF), "joints", array(REF),
+                "renumbered", array(sibling), "dependencies", array(REF), "modified", array(REF)));
+        var groupOutput = creationOutput(grouping, groupImpact);
+        Map<String, Object> inputs = Map.of("type", "object", "oneOf", List.of(input, emptyInput, groupInput));
+        Map<String, Object> outputs = Map.of("type", "object", "oneOf", List.of(output, emptyOutput, groupOutput));
+        expose(server, Tool.builder("edit_game_object", inputs)
                 .annotations(ToolAnnotations.builder().readOnlyHint(false).destructiveHint(false)
                         .idempotentHint(false).openWorldHint(false).build())
-                .description("Move existing scene items in Items order. Use entityRefs from the scene hierarchy. "
+                .description("Use group with distinct entityRefs for a contiguous span of roots on one layer. "
+                        + "An ancestor covers its descendants. Optional name. No model is published. "
+                        + "Use create_empty for an empty scene group with optional name (default Game Object). "
+                        + "Choose layerRef with logical world x,y or parentRef alone for local origin. "
+                        + "Use move for existing items in Items order with entityRefs from the scene hierarchy. "
                         + "Choose parentRef or layerRef. Optional beforeRef or afterRef names a direct sibling, "
                         + "otherwise insert at rank zero (front). Logical world poses stay fixed before parallax. "
                         + "Preview first. Review promotion, Z, Spatial owners and Ground to Sprite conversions. "
                         + "If changed, repeat identical arguments with previewOnly=false and the latest single-use "
                         + "previewRef within two minutes. Up to 100 entities including dependencies. One Undo. "
                         + "After an uncertain outcome inspect scene, hierarchy and physics. Never retry automatically.")
-                .outputSchema(output).build(), (exchange, request) -> {
+                .outputSchema(outputs).build(), (exchange, request) -> {
                     String id = exchange.sessionId();
                     try {
                         var result = queue.call(id, () -> session(id).moveItems(request.arguments(),

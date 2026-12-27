@@ -2,9 +2,10 @@ package games.pixscape.studio.history.commands;
 
 import games.pixscape.runtime.tiled.TiledEntityRole;
 
-import com.artemis.Aspect;
+import games.pixscape.studio.service.entitygraph.CurrentGameObjectRelations;
 import com.artemis.World;
-import com.artemis.utils.IntBag;
+import games.pixscape.studio.history.commands.ItemMovePreparation.Pose;
+import games.pixscape.studio.event.EventFlow;
 import games.pixscape.runtime.component.*;
 import games.pixscape.runtime.hierarchy.GameObjectTransformMath;
 import games.pixscape.runtime.render.GeometryDirty;
@@ -57,23 +58,15 @@ public final class CreateGameObjectChildCommand implements Command {
         this.world = world;
         this.historyIds = historyIds;
         this.identities = identities;
+        var destination = prepare(world, identities, parentEntityId);
         this.parentHistoryId = historyIds.ensureForEntity(parentEntityId);
-        this.parentStableId = world.getMapper(PixscapeIdentityComponent.class)
-                .get(parentEntityId).stableId;
-        this.parentBefore = GameObjectHierarchyCommandSupport.copy(
-                world.getMapper(TransformComponent.class).get(parentEntityId));
-        this.promoteParent = !world.getMapper(GameObjectComponent.class).has(parentEntityId);
-        this.parentAfter = promoteParent
-                ? GameObjectHierarchyCommandSupport.promotedParentLocal(world, identities, parentEntityId)
-                : parentBefore;
+        this.parentStableId = identities.getStableId(parentEntityId);
+        this.parentBefore = destination.before.component();
+        this.promoteParent = destination.promote;
+        this.parentAfter = destination.after.component();
         String label = initializer.label();
         this.childLabel = label != null && !label.isBlank() ? label : "Entity";
-
-        int root = GameObjectHierarchyCommandSupport.topLevelRoot(
-                world, identities, parentEntityId);
-        int effectiveLayer = world.getMapper(EntityIndexComponent.class).get(root).layerIndex;
-        int localZ = nextLocalZ(world, parentStableId);
-        this.childInitializer = new ChildInitializer(initializer, parentStableId, effectiveLayer, localZ);
+        this.childInitializer = new ChildInitializer(initializer, parentStableId, destination.layer, destination.z);
         this.createCommand = new CreateEntityCommand(
                 world, historyIds, childInitializer, onCreated);
     }
@@ -90,39 +83,76 @@ public final class CreateGameObjectChildCommand implements Command {
 
     @Override
     public void redo() {
-        int parent = historyIds.entityOfHistoryId(parentHistoryId);
-        requireParent(world, parent);
-        if (world.getMapper(PixscapeIdentityComponent.class).get(parent).stableId != parentStableId) {
-            throw new IllegalStateException("Game Object parent stable identity changed.");
+        int parent = resolveParent();
+        var destination = prepare(world, identities, parent);
+        if (destination.promote != promoteParent || destination.layer != childInitializer.effectiveLayer
+                || destination.z != childInitializer.localZ
+                || promoteParent && !destination.before.closeTo(Pose.read(parentBefore))) {
+            throw new IllegalStateException("Game Object destination changed.");
         }
         if (childInitializer.delegate instanceof GenericEntityInitializer candidate) {
             SpatialActorAdmission.requireChildLighting(world, parent, candidate);
         }
         childInitializer.setCurrentParent(parent);
-        if (promoteParent) {
-            world.getMapper(GameObjectComponent.class).create(parent);
-            applyTransform(parent, parentAfter);
-        }
-        try {
-            createCommand.redo();
-        } catch (RuntimeException | Error failure) {
-            if (promoteParent) {
-                world.getMapper(GameObjectComponent.class).remove(parent);
-                applyTransform(parent, parentBefore);
+        EventFlow.i().publishApplied(() -> {
+            try {
+                promote(parent, true);
+                createCommand.redo();
+                return CommandOutcome.APPLIED;
+            } catch (RuntimeException | Error failure) {
+                promote(parent, false);
+                throw failure;
             }
-            throw failure;
+        }, CommandOutcome.APPLIED);
+    }
+
+    private int resolveParent() {
+        int parent = historyIds.entityOfHistoryId(parentHistoryId);
+        requireParent(world, parent);
+        if (identities.findByStableId(parentStableId) != parent || identities.getStableId(parent) != parentStableId) {
+            throw new IllegalStateException("Game Object parent stable identity changed.");
+        }
+        return parent;
+    }
+
+    private void promote(int parent, boolean enable) {
+        if (promoteParent) {
+            var groups = world.getMapper(GameObjectComponent.class);
+            if (enable) {
+                groups.create(parent);
+            } else {
+                groups.remove(parent);
+            }
+            applyTransform(parent, enable ? parentAfter : parentBefore);
         }
     }
 
     @Override
     public void undo() {
-        createCommand.undo();
-        if (promoteParent) {
-            int parent = historyIds.entityOfHistoryId(parentHistoryId);
-            requireParent(world, parent);
-            world.getMapper(GameObjectComponent.class).remove(parent);
-            applyTransform(parent, parentBefore);
+        int parent = resolveParent();
+        int child = createCommand.liveBinding();
+        if (childInitializer.delegate instanceof games.pixscape.studio.history.initializer.GameObjectRootInitializer) {
+            GameObjectHierarchyCommandSupport.requireUnreferenced(world, identities, childInitializer.key);
         }
+        var children = CurrentGameObjectRelations.collectCurrentChildrenByParentStableId(world, identities);
+        var siblings = children.get(parentStableId);
+        if (child < 0 || identities.getStableId(child) != childInitializer.key
+                || identities.findByStableId(childInitializer.key) != child
+                || !world.getMapper(GameObjectComponent.class).has(parent)
+                || siblings == null || !siblings.contains(child) || promoteParent && siblings.size != 1
+                || children.containsKey(childInitializer.key)) {
+            throw new IllegalStateException("Game Object child or parent changed.");
+        }
+        EventFlow.i().publishApplied(() -> {
+            try {
+                promote(parent, false);
+                createCommand.undo();
+                return CommandOutcome.APPLIED;
+            } catch (RuntimeException | Error failure) {
+                promote(parent, true);
+                throw failure;
+            }
+        }, CommandOutcome.APPLIED);
     }
 
     public int getCreatedEntityId() {
@@ -152,18 +182,30 @@ public final class CreateGameObjectChildCommand implements Command {
 
     }
 
-    private static int nextLocalZ(World world, int parentStableId) {
-        IntBag members = world.getAspectSubscriptionManager()
-                .get(Aspect.all(GameObjectMemberComponent.class, EntityIndexComponent.class))
-                .getEntities();
+    record Destination(int layer, int z, boolean promote, Pose before, Pose after) {}
+
+    static Destination prepare(World world, IdentityRegistry identities, int parent) {
+        requireParent(world, parent);
+        int root = GameObjectHierarchyCommandSupport.topLevelRoot(world, identities, parent);
+        int layer = world.getMapper(EntityIndexComponent.class).get(root).layerIndex;
+        int z = nextLocalZ(world, identities, identities.getStableId(parent));
+        var before = Pose.read(world.getMapper(TransformComponent.class).get(parent));
+        boolean promote = !world.getMapper(GameObjectComponent.class).has(parent);
+        var after = promote ? Pose.read(GameObjectHierarchyCommandSupport.promotedParentLocal(
+                world, identities, parent)) : before;
+        return new Destination(layer, z, promote, before, after);
+    }
+
+    private static int nextLocalZ(World world, IdentityRegistry identities, int parentStableId) {
+        var members = CurrentGameObjectRelations.collectCurrentChildrenByParentStableId(world, identities)
+                .get(parentStableId);
+        if (members == null) {
+            return 0;
+        }
         int max = SortKey64.MIN_Z;
         boolean found = false;
-        for (int i = 0; i < members.size(); i++) {
+        for (int i = 0; i < members.size; i++) {
             int entityId = members.get(i);
-            if (world.getMapper(GameObjectMemberComponent.class)
-                    .get(entityId).parentStableId != parentStableId) {
-                continue;
-            }
             max = Math.max(max, world.getMapper(EntityIndexComponent.class).get(entityId).zIndex);
             found = true;
         }
@@ -188,6 +230,7 @@ public final class CreateGameObjectChildCommand implements Command {
         private int effectiveLayer;
         private int localZ;
         private int currentParent = -1;
+        private int key;
         private boolean captured;
 
         private ChildInitializer(
@@ -254,6 +297,8 @@ public final class CreateGameObjectChildCommand implements Command {
             index.zIndex = localZ;
             world.getMapper(GameObjectMemberComponent.class)
                     .create(targetEid).parentStableId = parentStableId;
+            identities.indexEntityImmediately(targetEid);
+            key = identities.getStableId(targetEid);
             if (!captured && SpatialRepresentationInitialization.hasFootprintOwner(world, currentParent)) {
                 var representations = new SpatialRepresentationInitialization(world, historyIds);
                 representations.prepareEntity(targetEid);

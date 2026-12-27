@@ -10,6 +10,54 @@ import java.util.stream.IntStream;
 import static org.junit.Assert.*;
 
 public class ItemMovesTest {
+    @Test
+    public void emptyCreationRequiresAnExplicitDestinationAndExactConfirmation() {
+        var request = new HashMap<String, Object>(Map.of("sceneRef", "scene", "expectedRevision", 0L,
+                "action", "create_empty", "parentRef", "parent"));
+        assertNull(GroupRequests.parse(request).gesture().name());
+        assertThrows(IllegalArgumentException.class, () -> ItemMoves.parse(request));
+        for (String field : List.of("layerRef", "entityRefs", "beforeRef", "afterRef", "previewRef", "x", "y")) {
+            request.put(field, "invalid");
+            assertThrows(IllegalArgumentException.class, () -> GroupRequests.parse(request));
+            request.remove(field);
+        }
+        request.remove("parentRef");
+        request.put("layerRef", "actors");
+        request.put("x", 352);
+        assertThrows(IllegalArgumentException.class, () -> GroupRequests.parse(request));
+        request.put("y", 157.25);
+        request.put("name", "Camp");
+        var preview = GroupRequests.parse(request);
+        assertEquals(157.25, preview.gesture().y().doubleValue(), 0);
+        request.put("previewOnly", false);
+        assertThrows(IllegalArgumentException.class, () -> GroupRequests.parse(request));
+        request.put("previewRef", "approval");
+        assertEquals(preview.gesture(), GroupRequests.parse(request).gesture());
+        for (Object bad : List.of(Double.MAX_VALUE, Float.NaN, Double.POSITIVE_INFINITY, "1")) {
+            request.put("x", bad);
+            assertThrows(IllegalArgumentException.class, () -> GroupRequests.parse(request));
+        }
+    }
+
+    @Test
+    public void groupingHasNoImplicitTargetAndDoesNotAcceptMoveFields() {
+        var request = input();
+        request.put("action", "group");
+        assertThrows(IllegalArgumentException.class, () -> GroupRequests.parse(request));
+        request.remove("parentRef");
+        assertEquals(List.of("a", "b"), GroupRequests.parse(request).gesture().sources());
+        for (String field : List.of("layerRef", "assetRef", "path", "beforeRef", "afterRef", "x", "y")) {
+            request.put(field, "invalid");
+            assertThrows(IllegalArgumentException.class, () -> GroupRequests.parse(request));
+            request.remove(field);
+        }
+        for (var values : List.of(List.of(), List.of("a", "a"), List.of(" "), List.of(1),
+                IntStream.range(0, 101).mapToObj(Integer::toString).toList())) {
+            request.put("entityRefs", values);
+            assertThrows(IllegalArgumentException.class, () -> GroupRequests.parse(request));
+        }
+    }
+
     private static Map<String, Object> input() {
         return new HashMap<>(Map.of("sceneRef", "scene", "expectedRevision", 1, "action", "move",
                 "parentRef", "mage", "entityRefs", List.of("a", "b")));

@@ -17,6 +17,35 @@ import static org.junit.Assert.*;
 
 public class CreateGameObjectChildCommandTest {
     @Test
+    public void childOrderUsesCurrentCreationsAndDeletionsBeforePublication() {
+        Fixture f = new Fixture();
+        try {
+            int parent = f.root(10, 3, 8);
+            f.process();
+            var children = new int[2];
+            for (int i = 0; i < 2; i++) {
+                var init = new games.pixscape.studio.history.initializer.GameObjectRootInitializer(f.world)
+                        .configure(0, 0, 0);
+                init.setIdentityStableId(21 + i);
+                var command = new CreateGameObjectChildCommand(f.world, f.history.historyIds(), f.identities,
+                        parent, init, null);
+                f.history.execute(command);
+                children[i] = command.getCreatedEntityId();
+                assertEquals(i, f.world.getMapper(EntityIndexComponent.class).get(children[i]).zIndex);
+            }
+            f.history.undo();
+            assertEquals(1, CreateGameObjectChildCommand.prepare(f.world, f.identities, parent).z());
+            f.world.getMapper(EntityIndexComponent.class).get(children[0]).zIndex =
+                    games.pixscape.runtime.render.SortKey64.MAX_Z;
+            assertThrows(IllegalArgumentException.class,
+                    () -> CreateGameObjectChildCommand.prepare(f.world, f.identities, parent));
+            assertTrue(f.history.canRedo());
+        } finally {
+            f.close();
+        }
+    }
+
+    @Test
     public void inheritedOverridePreservesWorldCircleAndSubtreeRemovalRestoresEveryOwner() {
         Fixture f = new Fixture();
         try {

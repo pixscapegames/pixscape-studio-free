@@ -1,22 +1,16 @@
 package games.pixscape.studio.service.gameobject;
 
-import games.pixscape.runtime.tiled.TiledEntityRole;
 
-import com.artemis.Aspect;
 import com.artemis.ComponentMapper;
 import com.artemis.World;
 import com.badlogic.gdx.files.FileHandle;
 import com.badlogic.gdx.utils.*;
 import games.pixscape.runtime.component.*;
 import games.pixscape.runtime.component.physics.*;
-import games.pixscape.runtime.component.spatial.SpatialBlocksComponent;
-import games.pixscape.runtime.component.spatial.SpatialShapesComponent;
 import games.pixscape.runtime.gameobject.GameObjectAsset;
 import games.pixscape.runtime.gameobject.GameObjectAssetId;
 import games.pixscape.runtime.gameobject.GameObjectAssetLoader;
-import games.pixscape.runtime.helper.OrientedBoundsHelper;
 import games.pixscape.runtime.hierarchy.GameObjectTransformMath;
-import games.pixscape.runtime.physics.PhysicsShapeData;
 import games.pixscape.runtime.property.PropertySet;
 import games.pixscape.runtime.render.JointDirtyBits;
 import games.pixscape.runtime.render.SortKey64;
@@ -24,8 +18,6 @@ import games.pixscape.runtime.service.IdentityRegistry;
 import games.pixscape.runtime.service.PhysicsService;
 import games.pixscape.runtime.system.DirtyTrackerSystem;
 import games.pixscape.studio.document.EditorDocumentType;
-import games.pixscape.studio.helper.AuthoredGeometryTransform;
-import games.pixscape.studio.helper.GameObjectGizmoGeometry;
 import games.pixscape.studio.history.HistoryManager;
 import games.pixscape.studio.history.commands.*;
 import games.pixscape.studio.history.initializer.GenericEntityInitializer;
@@ -74,6 +66,7 @@ public final class GameObjectAssetService {
     private static final String SAVE_ACTION_LABEL = "Save as Game Object Asset…";
 
     private final World world;
+    private final GameObjectGrouping grouping;
     private final EditorDocumentType documentType;
     private final HistoryManager historyManager;
     private final IdentityRegistry identityRegistry;
@@ -130,6 +123,7 @@ public final class GameObjectAssetService {
         this.documentType = java.util.Objects.requireNonNull(documentType, "documentType");
         if (world == null) throw new IllegalArgumentException("World is required.");
         this.world = world;
+        this.grouping = new GameObjectGrouping(world);
         this.historyManager = historyManager;
         this.identityRegistry = identityRegistry;
         this.onCreatedEntity = onCreatedEntity;
@@ -173,7 +167,7 @@ public final class GameObjectAssetService {
      * independently infer whether a selected Game Object should be wrapped or saved.
      */
     public SelectionClassification classifySelection(IntArray selection) {
-        IntArray effective = normalizeSelection(selection);
+        IntArray effective = grouping.normalizeSelection(selection);
         if (effective.size == 0) {
             return unavailable(effective, "Select one or more supported top-level entities.",
                     CONVERT_ACTION_LABEL);
@@ -193,7 +187,7 @@ public final class GameObjectAssetService {
                 return new SelectionClassification(SelectionMode.SAVE_EXISTING_GAME_OBJECT,
                         effective, null, actionLabel);
             }
-            prepareConversion(effective, "gameobjects/selection.gameobject");
+            grouping.prepareConversion(effective);
             return new SelectionClassification(SelectionMode.CONVERT_SELECTION,
                     effective, null, actionLabel);
         } catch (RuntimeException failure) {
@@ -220,17 +214,19 @@ public final class GameObjectAssetService {
         if (classification.mode != SelectionMode.CONVERT_SELECTION) {
             throw unavailableOperation(classification, "converted");
         }
-        ConversionPlan plan = prepareConversion(classification.effectiveSelection, canonicalId);
+        GameObjectGrouping.ConversionPlan plan = grouping.prepareConversion(classification.effectiveSelection);
         GameObjectAsset asset = createConversionAsset(plan);
         ConvertSelectionToGameObjectCommand command = new ConvertSelectionToGameObjectCommand(
                 world, historyManager.historyIds(), identityRegistry, selectionService,
-                plan.selectedTopToBottom, plan.order, plan.rootX, plan.rootY,
-                plan.rootOriginX, plan.rootOriginY, canonicalId);
+                plan.selectedTopToBottom(), plan.order(), plan.rootX(), plan.rootY(),
+                plan.rootOriginX(), plan.rootOriginY(), canonicalId);
         try {
             loader.save(gameObjectFile, asset);
             historyManager.execute(command);
         } catch (RuntimeException | Error failure) {
-            if (gameObjectFile.exists()) gameObjectFile.delete();
+            if (command.getCreatedEntityId() < 0 && gameObjectFile.exists()) {
+                gameObjectFile.delete();
+            }
             throw failure;
         }
         notifySaved(gameObjectFile);
@@ -595,7 +591,7 @@ public final class GameObjectAssetService {
         int nextAssetId = 1;
         for (EntityGraphEntry entry : graph.entries()) {
             int entityId = entry.sourceEntityId();
-            requireAssetSupported(entityId);
+            grouping.requireSupported(entityId);
             PixscapeIdentityComponent identity = world.getMapper(PixscapeIdentityComponent.class)
                     .getSafe(entityId, null);
             if (identity == null || identity.stableId <= 0) {
@@ -610,7 +606,7 @@ public final class GameObjectAssetService {
             sourceToAsset.put(entityId, nextAssetId);
             nextAssetId++;
         }
-        IntArray capturedJoints = requireInternalJointClosure(sourceToAsset);
+        IntArray capturedJoints = grouping.requireInternalJointClosure(sourceToAsset);
 
         GameObjectAsset asset = new GameObjectAsset();
         for (EntityGraphEntry entry : graph.entries()) {
@@ -659,132 +655,28 @@ public final class GameObjectAssetService {
                 ? reason : "The selected Game Object cannot be " + verb + ".");
     }
 
-    private IntArray normalizeSelection(IntArray selection) {
-        IntArray requested = new IntArray(false, selection != null ? selection.size : 0);
-        if (selection == null) return requested;
-        IntSet requestedIds = new IntSet(selection.size);
-        for (int i = 0; i < selection.size; i++) {
-            int entityId = selection.get(i);
-            if (requestedIds.add(entityId)) requested.add(entityId);
-        }
-
-        IntMap<Integer> entityByStableId = new IntMap<>();
-        com.artemis.utils.IntBag identities = world.getAspectSubscriptionManager().get(
-                com.artemis.Aspect.all(PixscapeIdentityComponent.class)).getEntities();
-        ComponentMapper<PixscapeIdentityComponent> identityMapper =
-                world.getMapper(PixscapeIdentityComponent.class);
-        for (int i = 0; i < identities.size(); i++) {
-            int entityId = identities.get(i);
-            PixscapeIdentityComponent identity = identityMapper.getSafe(entityId, null);
-            if (identity != null && identity.stableId > 0) {
-                entityByStableId.put(identity.stableId, entityId);
-            }
-        }
-
-        IntArray effective = new IntArray(false, requested.size);
-        ComponentMapper<GameObjectMemberComponent> members =
-                world.getMapper(GameObjectMemberComponent.class);
-        ComponentMapper<GameObjectComponent> gameObjects = world.getMapper(GameObjectComponent.class);
-        for (int i = 0; i < requested.size; i++) {
-            int entityId = requested.get(i);
-            if (!hasSelectedGameObjectAncestor(entityId, requestedIds, entityByStableId,
-                    members, gameObjects)) {
-                effective.add(entityId);
-            }
-        }
-        return effective;
-    }
-
-    private static boolean hasSelectedGameObjectAncestor(
-            int entityId, IntSet selected, IntMap<Integer> entityByStableId,
-            ComponentMapper<GameObjectMemberComponent> members,
-            ComponentMapper<GameObjectComponent> gameObjects) {
-        GameObjectMemberComponent member = members.getSafe(entityId, null);
-        IntSet visitedParents = new IntSet();
-        while (member != null && visitedParents.add(member.parentStableId)) {
-            Integer parent = entityByStableId.get(member.parentStableId);
-            if (parent == null) return false;
-            if (selected.contains(parent) && gameObjects.has(parent)) return true;
-            member = members.getSafe(parent, null);
-        }
-        return false;
-    }
-
     private void prepareExistingGameObjectSave(int root) {
-        requireConvertibleTopLevel(root);
+        grouping.requireConvertibleTopLevel(root);
         if (!world.getMapper(GameObjectComponent.class).has(root)) {
             throw new IllegalArgumentException("Select a Game Object root to save as an asset.");
         }
         if (world.getMapper(GameObjectMemberComponent.class).has(root)) {
             throw new IllegalArgumentException("Nested Game Objects cannot be saved as standalone assets.");
         }
-        IntArray hierarchy = collectConversionHierarchy(new IntArray(new int[]{root}));
-        for (int i = 0; i < hierarchy.size; i++) requireAssetSupported(hierarchy.get(i));
-        requireInternalJointClosure(toLocalIds(hierarchy));
-        requireConvertiblePhysicsHierarchy(hierarchy);
+        IntArray hierarchy = grouping.collectConversionHierarchy(new IntArray(new int[]{root}));
+        for (int i = 0; i < hierarchy.size; i++) grouping.requireSupported(hierarchy.get(i));
+        grouping.requireInternalJointClosure(GameObjectGrouping.toLocalIds(hierarchy));
+        grouping.requireConvertiblePhysicsHierarchy(hierarchy);
     }
 
-    private ConversionPlan prepareConversion(IntArray selection, String canonicalId) {
-        if (selection == null || selection.size == 0) {
-            throw new IllegalArgumentException("Select one or more supported top-level entities.");
-        }
-        ComponentMapper<GameObjectMemberComponent> members = world.getMapper(GameObjectMemberComponent.class);
-        ComponentMapper<EntityIndexComponent> indexes = world.getMapper(EntityIndexComponent.class);
-        ComponentMapper<PixscapeIdentityComponent> identities = world.getMapper(PixscapeIdentityComponent.class);
-        int layer = -1;
-        IntSet selected = new IntSet(selection.size);
-        for (int i = 0; i < selection.size; i++) {
-            int entityId = selection.get(i);
-            if (!selected.add(entityId)) continue;
-            requireConvertibleTopLevel(entityId);
-            if (members.has(entityId)) {
-                throw new IllegalArgumentException("A Game Object member cannot be converted independently.");
-            }
-            EntityIndexComponent index = indexes.get(entityId);
-            if (layer < 0) layer = index.layerIndex;
-            else if (layer != index.layerIndex) {
-                throw new IllegalArgumentException("Selected entities must belong to the same Layer.");
-            }
-            if (identities.get(entityId).stableId <= 0) {
-                throw new IllegalArgumentException("Selected entity requires a positive stable identity.");
-            }
-        }
-        LayerLogicalOrderService.LayerOrder order = new LayerLogicalOrderService(world).derive(layer);
-        IntArray selectedTopToBottom = new IntArray(false, selected.size);
-        int first = -1;
-        int last = -1;
-        for (int i = 0; i < order.items().size(); i++) {
-            int entityId = order.items().get(i).entityId();
-            if (selected.contains(entityId)) {
-                if (first < 0) first = i;
-                last = i;
-                selectedTopToBottom.add(entityId);
-            }
-        }
-        if (selectedTopToBottom.size != selected.size) {
-            throw new IllegalArgumentException("Selection contains a non-logical scene item.");
-        }
-        if (last - first + 1 != selectedTopToBottom.size) {
-            throw new IllegalArgumentException(
-                    "Selected entities must form one contiguous range in Layer order.");
-        }
-        IntArray conversionHierarchy = collectConversionHierarchy(selectedTopToBottom);
-        requireInternalJointClosure(toLocalIds(conversionHierarchy));
-        requireConvertiblePhysicsHierarchy(conversionHierarchy);
-        Bounds bounds = computeBounds(selectedTopToBottom);
-        return new ConversionPlan(order, selectedTopToBottom, bounds.minX, bounds.minY,
-                (bounds.maxX - bounds.minX) * .5f, (bounds.maxY - bounds.minY) * .5f,
-                canonicalId);
-    }
-
-    private GameObjectAsset createConversionAsset(ConversionPlan plan) {
-        IntArray hierarchy = collectConversionHierarchy(plan.selectedTopToBottom);
+    private GameObjectAsset createConversionAsset(GameObjectGrouping.ConversionPlan plan) {
+        IntArray hierarchy = plan.hierarchy();
         IntMap<Integer> stableToSource = new IntMap<>();
         IntMap<Integer> entityToSource = new IntMap<>();
         int nextSource = 2;
         for (int i = 0; i < hierarchy.size; i++) {
             int entityId = hierarchy.get(i);
-            requireConvertibleSupported(entityId);
+            grouping.requireSupported(entityId);
             PixscapeIdentityComponent identity = world.getMapper(PixscapeIdentityComponent.class)
                     .getSafe(entityId, null);
             if (identity == null || identity.stableId <= 0 || stableToSource.containsKey(identity.stableId)) {
@@ -793,8 +685,8 @@ public final class GameObjectAssetService {
             stableToSource.put(identity.stableId, nextSource);
             entityToSource.put(entityId, nextSource++);
         }
-        IntArray capturedJoints = requireInternalJointClosure(entityToSource);
-        requireConvertiblePhysicsHierarchy(hierarchy);
+        IntArray capturedJoints = grouping.requireInternalJointClosure(entityToSource);
+        grouping.requireConvertiblePhysicsHierarchy(hierarchy);
         GameObjectAsset asset = new GameObjectAsset();
         asset.rootSourceEntityId = 1;
         asset.entities.add(newRootAssetData(plan));
@@ -811,7 +703,7 @@ public final class GameObjectAssetService {
                 data.parentSourceEntityId = 1;
                 applyLocalTransform(data.transform, plan, world.getMapper(TransformComponent.class).get(entityId),
                         world.getMapper(GameObjectComponent.class).has(entityId));
-                data.entityIndex.zIndex = localZ(plan.selectedTopToBottom, entityId);
+                data.entityIndex.zIndex = localZ(plan.selectedTopToBottom(), entityId);
             } else {
                 Integer parentSource = stableToSource.get(member.parentStableId);
                 if (parentSource == null) {
@@ -827,16 +719,16 @@ public final class GameObjectAssetService {
         return asset;
     }
 
-    private static GameObjectAsset.GameObjectEntityData newRootAssetData(ConversionPlan plan) {
+    private static GameObjectAsset.GameObjectEntityData newRootAssetData(GameObjectGrouping.ConversionPlan plan) {
         GameObjectAsset.GameObjectEntityData root = new GameObjectAsset.GameObjectEntityData();
         root.sourceEntityId = 1;
         root.parentSourceEntityId = -1;
         root.gameObject = new GameObjectAsset.GameObjectData();
         root.transform = new GameObjectAsset.TransformData();
-        root.transform.x = plan.rootX;
-        root.transform.y = plan.rootY;
-        root.transform.originX = plan.rootOriginX;
-        root.transform.originY = plan.rootOriginY;
+        root.transform.x = plan.rootX();
+        root.transform.y = plan.rootY();
+        root.transform.originX = plan.rootOriginX();
+        root.transform.originY = plan.rootOriginY();
         root.transform.scaleX = 1f;
         root.transform.scaleY = 1f;
         root.entityIndex = new GameObjectAsset.EntityIndexData();
@@ -848,13 +740,13 @@ public final class GameObjectAssetService {
         return root;
     }
 
-    private static void applyLocalTransform(GameObjectAsset.TransformData target, ConversionPlan plan,
+    private static void applyLocalTransform(GameObjectAsset.TransformData target, GameObjectGrouping.ConversionPlan plan,
                                             TransformComponent worldTransform, boolean childIsRoot) {
         TransformComponent root = new TransformComponent();
-        root.x = plan.rootX;
-        root.y = plan.rootY;
-        root.originX = plan.rootOriginX;
-        root.originY = plan.rootOriginY;
+        root.x = plan.rootX();
+        root.y = plan.rootY();
+        root.originX = plan.rootOriginX();
+        root.originY = plan.rootOriginY();
         root.scaleX = root.scaleY = 1f;
         root.refreshCaches();
         TransformComponent local = GameObjectTransformMath.worldToLocal(
@@ -868,120 +760,11 @@ public final class GameObjectAssetService {
         target.originY = local.originY;
     }
 
-    private IntArray collectConversionHierarchy(IntArray selectedTopToBottom) {
-        IntArray result = new IntArray(false, selectedTopToBottom.size);
-        IntSet knownEntities = new IntSet();
-        IntSet knownStableIds = new IntSet();
-        ComponentMapper<PixscapeIdentityComponent> identities = world.getMapper(PixscapeIdentityComponent.class);
-        ComponentMapper<GameObjectMemberComponent> members = world.getMapper(GameObjectMemberComponent.class);
-        for (int i = 0; i < selectedTopToBottom.size; i++) {
-            int entityId = selectedTopToBottom.get(i);
-            if (knownEntities.add(entityId)) {
-                result.add(entityId);
-                knownStableIds.add(identities.get(entityId).stableId);
-            }
-        }
-        boolean changed;
-        do {
-            changed = false;
-            com.artemis.utils.IntBag bag = world.getAspectSubscriptionManager().get(
-                    com.artemis.Aspect.all(GameObjectMemberComponent.class)).getEntities();
-            for (int i = 0; i < bag.size(); i++) {
-                int entityId = bag.get(i);
-                if (knownEntities.contains(entityId) || !knownStableIds.contains(members.get(entityId).parentStableId))
-                    continue;
-                requireConvertibleSupported(entityId);
-                PixscapeIdentityComponent identity = identities.getSafe(entityId, null);
-                if (identity == null || identity.stableId <= 0) {
-                    throw new IllegalArgumentException("Game Object hierarchy has malformed identity data.");
-                }
-                knownEntities.add(entityId);
-                knownStableIds.add(identity.stableId);
-                result.add(entityId);
-                changed = true;
-            }
-        } while (changed);
-        return result;
-    }
-
-    private void requireConvertibleTopLevel(int entityId) {
-        if (entityId < 0 || !world.getEntityManager().isActive(entityId)
-                || world.getMapper(LayerComponent.class).has(entityId)
-                || !world.getMapper(EntityIndexComponent.class).has(entityId)
-                || !world.getMapper(TransformComponent.class).has(entityId)
-                || !world.getMapper(PixscapeIdentityComponent.class).has(entityId)) {
-            throw new IllegalArgumentException("Selection contains a non-authorable scene entity.");
-        }
-        requireConvertibleSupported(entityId);
-    }
-
-    private Bounds computeBounds(IntArray selectedTopToBottom) {
-        Bounds bounds = new Bounds();
-        GameObjectGizmoGeometry gizmo = new GameObjectGizmoGeometry(world);
-        float[] corners = new float[8];
-        for (int i = 0; i < selectedTopToBottom.size; i++) {
-            int entityId = selectedTopToBottom.get(i);
-            boolean wrote = world.getMapper(GameObjectComponent.class).has(entityId)
-                    && gizmo.writeWorldCorners(entityId, 0f, corners);
-            if (!wrote) wrote = writeEntityBounds(entityId, corners);
-            if (wrote) bounds.include(corners);
-            else {
-                TransformComponent transform = world.getMapper(TransformComponent.class).get(entityId);
-                bounds.include(transform.x, transform.y);
-            }
-        }
-        if (!bounds.found) throw new IllegalArgumentException("Selection has no authored bounds.");
-        return bounds;
-    }
-
-    private boolean writeEntityBounds(int entityId, float[] out) {
-        OrientedBoundsComponent bounds = world.getMapper(OrientedBoundsComponent.class).getSafe(entityId, null);
-        if (bounds != null) {
-            OrientedBoundsHelper.toCorners(bounds, out);
-            return true;
-        }
-        DimensionsComponent dimensions = world.getMapper(DimensionsComponent.class).getSafe(entityId, null);
-        TransformComponent transform = world.getMapper(TransformComponent.class).getSafe(entityId, null);
-        if (dimensions == null || transform == null) return false;
-        out[0] = AuthoredGeometryTransform.worldX(transform, 0f, 0f);
-        out[1] = AuthoredGeometryTransform.worldY(transform, 0f, 0f);
-        out[2] = AuthoredGeometryTransform.worldX(transform, dimensions.width, 0f);
-        out[3] = AuthoredGeometryTransform.worldY(transform, dimensions.width, 0f);
-        out[4] = AuthoredGeometryTransform.worldX(transform, dimensions.width, dimensions.height);
-        out[5] = AuthoredGeometryTransform.worldY(transform, dimensions.width, dimensions.height);
-        out[6] = AuthoredGeometryTransform.worldX(transform, 0f, dimensions.height);
-        out[7] = AuthoredGeometryTransform.worldY(transform, 0f, dimensions.height);
-        return true;
-    }
-
     private static int localZ(IntArray topToBottom, int entityId) {
         for (int i = 0; i < topToBottom.size; i++) {
             if (topToBottom.get(i) == entityId) return topToBottom.size - 1 - i;
         }
         throw new IllegalArgumentException("Converted hierarchy has an unknown top-level item.");
-    }
-
-    private record ConversionPlan(LayerLogicalOrderService.LayerOrder order, IntArray selectedTopToBottom,
-                                  float rootX, float rootY, float rootOriginX, float rootOriginY,
-                                  String canonicalId) {
-    }
-
-    private static final class Bounds {
-        private float minX = Float.POSITIVE_INFINITY, minY = Float.POSITIVE_INFINITY;
-        private float maxX = Float.NEGATIVE_INFINITY, maxY = Float.NEGATIVE_INFINITY;
-        private boolean found;
-
-        private void include(float x, float y) {
-            minX = Math.min(minX, x);
-            minY = Math.min(minY, y);
-            maxX = Math.max(maxX, x);
-            maxY = Math.max(maxY, y);
-            found = true;
-        }
-
-        private void include(float[] corners) {
-            for (int i = 0; i < 8; i += 2) include(corners[i], corners[i + 1]);
-        }
     }
 
     private static List<GameObjectAsset.GameObjectEntityData> topologicalOrder(
@@ -1025,39 +808,6 @@ public final class GameObjectAssetService {
     private static IntArray currentCreatedEntityIds(IntIntMap sourceToCreated) {
         IntArray result = new IntArray(false, sourceToCreated.size);
         for (IntIntMap.Entry entry : sourceToCreated) result.add(entry.value);
-        return result;
-    }
-
-    private void requireAssetSupported(int entityId) {
-        if (TiledEntityRole.of(world, entityId)
-                != TiledEntityRole.NONE) {
-            throw unsupported(entityId, "Tiled maps and layers");
-        }
-        if (world.getMapper(ParticleEmitterComponent.class).has(entityId)) {
-            throw unsupported(entityId, "ParticleEmitter");
-        }
-        if (world.getMapper(PhysicsJointComponent.class).has(entityId)) {
-            throw unsupported(entityId, "Physics joints");
-        }
-        requireNoSpatialLinkedPhysicsShapes(entityId);
-        if (world.getMapper(SpatialBlocksComponent.class).has(entityId)
-                || world.getMapper(SpatialShapesComponent.class).has(entityId)) {
-            throw unsupported(entityId, "Scene-local Spatial structures");
-        }
-    }
-
-    /** Classifies joints relative to this publication, leaving the source Scene untouched. */
-    private IntArray requireInternalJointClosure(IntMap<Integer> capturedEntityToLocal) {
-        IntSet captured = new IntSet(capturedEntityToLocal.size);
-        for (IntMap.Entry<Integer> entry : capturedEntityToLocal) {
-            captured.add(entry.key);
-        }
-        return games.pixscape.studio.service.entitygraph.CompositionJointScope.classify(world, captured);
-    }
-
-    private static IntMap<Integer> toLocalIds(IntArray entities) {
-        IntMap<Integer> result = new IntMap<Integer>(entities.size);
-        for (int i = 0; i < entities.size; i++) result.put(entities.get(i), i + 1);
         return result;
     }
 
@@ -1151,59 +901,4 @@ public final class GameObjectAssetService {
         return result;
     }
 
-    private void requireNoSpatialLinkedPhysicsShapes(int entityId) {
-        PhysicsShapesComponent shapes = world.getMapper(PhysicsShapesComponent.class)
-                .getSafe(entityId, null);
-        if (shapes == null || shapes.shapes == null) return;
-        for (int i = 0; i < shapes.shapes.size; i++) {
-            PhysicsShapeData shape = shapes.shapes.get(i);
-            if (shape != null && shape.spatialBlockId > 0) {
-                throw new IllegalArgumentException(
-                        "Game Object assets cannot contain Physics shapes linked to scene volumes.");
-            }
-        }
-    }
-
-    private void requireConvertiblePhysicsHierarchy(IntArray hierarchy) {
-        IntMap<Integer> entityByStableId = new IntMap<Integer>(hierarchy.size);
-        ComponentMapper<PixscapeIdentityComponent> identities =
-                world.getMapper(PixscapeIdentityComponent.class);
-        ComponentMapper<GameObjectMemberComponent> members =
-                world.getMapper(GameObjectMemberComponent.class);
-        ComponentMapper<TransformComponent> transforms =
-                world.getMapper(TransformComponent.class);
-        for (int i = 0; i < hierarchy.size; i++) {
-            int entityId = hierarchy.get(i);
-            PixscapeIdentityComponent identity = identities.getSafe(entityId, null);
-            if (identity == null || identity.stableId <= 0) {
-                throw new IllegalArgumentException("Game Object hierarchy has malformed identity data.");
-            }
-            entityByStableId.put(identity.stableId, entityId);
-        }
-        for (int i = 0; i < hierarchy.size; i++) {
-            int entityId = hierarchy.get(i);
-            if (!world.getMapper(PhysicsBodyComponent.class).has(entityId)) continue;
-            GameObjectMemberComponent member = members.getSafe(entityId, null);
-            while (member != null) {
-                Integer parentEntityId = entityByStableId.get(member.parentStableId);
-                TransformComponent parent = parentEntityId != null
-                        ? transforms.getSafe(parentEntityId, null) : null;
-                if (parent == null || Float.compare(parent.scaleX, 1f) != 0
-                        || Float.compare(parent.scaleY, 1f) != 0) {
-                    throw new IllegalArgumentException(
-                            "Physics in a Game Object hierarchy requires every ancestor scale to be (1,1).");
-                }
-                member = members.getSafe(parentEntityId, null);
-            }
-        }
-    }
-
-    private void requireConvertibleSupported(int entityId) {
-        requireAssetSupported(entityId);
-    }
-
-    private static IllegalArgumentException unsupported(int entityId, String domain) {
-        return new IllegalArgumentException("Game Object asset entity " + entityId
-                + " uses unsupported component domain " + domain + ".");
-    }
 }

@@ -515,6 +515,12 @@ public class EditorOpsImpl implements EditorOps {
 
     private int createGameObject(float worldX, float worldY, int parentEntityId) {
         int activeLayerIndex = selectionService.getActiveLayerIndex();
+        if (parentEntityId < 0) {
+            var command = ConvertSelectionToGameObjectCommand.empty(world, historyIds,
+                    selectionService, activeLayerIndex, worldX, worldY);
+            historyManager.execute(command);
+            return command.getCreatedEntityId();
+        }
         GameObjectRootInitializer init = new GameObjectRootInitializer(world)
                 .configure(worldX, worldY, activeLayerIndex);
         return executePreparedCreation(init, activeLayerIndex, parentEntityId, null);

@@ -39,28 +39,33 @@ final class ItemMoves {
                 default -> reference(entry.getValue());
             }
         }
+        long revision = revision(args);
+        var sources = list.stream().map(ItemMoves::reference).toList();
+        if (Set.copyOf(sources).size() != sources.size()) {
+            throw new IllegalArgumentException();
+        }
+        return new Request(new Gesture(reference(args.get("sceneRef")), revision, sources,
+                (String) args.get("layerRef"), (String) args.get("parentRef"),
+                (String) args.get("beforeRef"), (String) args.get("afterRef")), (String) args.get("previewRef"));
+    }
+
+    static long revision(Map<String, Object> args) {
         Object value = args.get("expectedRevision");
         if (!(value instanceof Integer || value instanceof Long || value instanceof Short || value instanceof Byte)
                 || ((Number) value).longValue() < 0) {
             throw new IllegalArgumentException();
         }
-        var sources = list.stream().map(ItemMoves::reference).toList();
-        if (Set.copyOf(sources).size() != sources.size()) {
-            throw new IllegalArgumentException();
-        }
-        return new Request(new Gesture(reference(args.get("sceneRef")), ((Number) value).longValue(), sources,
-                (String) args.get("layerRef"), (String) args.get("parentRef"),
-                (String) args.get("beforeRef"), (String) args.get("afterRef")), (String) args.get("previewRef"));
+        return ((Number) value).longValue();
     }
 
-    private static String reference(Object value) {
+    static String reference(Object value) {
         if (value instanceof String text && !text.isBlank() && text.length() <= 64) {
             return text;
         }
         throw new IllegalArgumentException();
     }
 
-    private static Map<String, Object> pose(ItemMovePreparation.Pose value) {
+    static Map<String, Object> pose(ItemMovePreparation.Pose value) {
         return Map.of("x", value.x(), "y", value.y(), "originX", value.originX(), "originY", value.originY(),
                 "rotationRad", value.rotation(), "scaleX", value.scaleX(), "scaleY", value.scaleY());
     }
