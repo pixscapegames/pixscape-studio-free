@@ -284,10 +284,11 @@ public final class GameObjectAssetService {
 
     /** Studio thread, after durable creation and a final active-project check. */
     public static void published(FileHandle file) {
-        notifySaved(file);
+        var saved = new games.pixscape.studio.event.EventFlow.GameObjectSaved(file);
+        games.pixscape.studio.event.EventFlow.i().publish(saved);
         games.pixscape.studio.event.EventFlow.i().publish(
                 new games.pixscape.studio.event.EventFlow.GameObjectsChanged(
-                        games.pixscape.studio.event.EventFlow.tag(file), true));
+                        games.pixscape.studio.event.EventFlow.tag(file), true, saved));
     }
 
     private static void notifySaved(FileHandle file) {

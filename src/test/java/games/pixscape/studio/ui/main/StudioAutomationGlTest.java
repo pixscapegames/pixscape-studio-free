@@ -18,6 +18,7 @@ import games.pixscape.studio.component.LayerMetaComponent;
 import games.pixscape.studio.history.HistoryManager;
 import games.pixscape.studio.service.asset.ImageImportService;
 import games.pixscape.studio.service.asset.ImageImportSource;
+import games.pixscape.studio.mcp.PublicationProbe;
 import org.junit.Test;
 
 import static games.pixscape.studio.ui.main.ResourceAssetInspectorGlTest.*;
@@ -26,6 +27,31 @@ import static org.junit.Assert.*;
 /** Opt-in test of the actual desktop commands and the active document router. */
 public class StudioAutomationGlTest {
     private static final Page PAGE = new Page(0, 50);
+
+    @Test
+    public void finalPublicationTurnRechecksMemberPoseWithoutRevisionChange() throws Exception {
+        withStudio(800, (app, directory) -> {
+            var file = project(app, directory.child("publication"));
+            var inbox = directory.child("inbox");
+            inbox.mkdirs();
+            open(app, file);
+            app.render();
+            var editor = app.getCanvas().getEditorOps();
+            int root = editor.createGameObject(50, 25);
+            app.render();
+            int member = editor.createGameObjectInGameObject(root);
+            app.render();
+            app.render();
+            var context = app.getSceneEditorContext();
+            var pose = context.world().getMapper(TransformComponent.class).get(member);
+            long revision = context.historyManager().getMutationRevision();
+            new PublicationProbe().check(app::automationSession, new ImageImportSource(inbox.file().toPath()),
+                    () -> pose.x += 33);
+            app.render();
+            assertEquals(revision, context.historyManager().getMutationRevision());
+            assertFalse(file.parent().child("gameobjects/Witness.gameobject").exists());
+        });
+    }
 
     @Test
     public void persistentImageImportKeepsSceneProofsAndManualHistoryAcrossRedo() throws Exception {

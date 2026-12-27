@@ -179,7 +179,11 @@ public class PropertiesPanel extends DockablePanel {
 
         bindRefresh(sceneContext);
 
-        EventFlow.i().subscribe(EventFlow.GameObjectsChanged.class, evt -> resourceAssetProperties.gameObjectsChanged());
+        EventFlow.i().subscribe(EventFlow.GameObjectsChanged.class, evt -> {
+            if (evt.appliesTo(games.pixscape.studio.configuration.ProjectConfig.getInstance().projectDirectoryPath)) {
+                resourceAssetProperties.gameObjectsChanged();
+            }
+        });
 
         EventFlow.i().subscribe(EventFlow.SelectionChanged.class, evt -> {
             if (evt.sourceTag() == MY_TAG || selectionService == null) return;

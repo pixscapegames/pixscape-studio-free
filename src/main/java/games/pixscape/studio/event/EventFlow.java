@@ -404,14 +404,27 @@ public final class EventFlow {
     ) {
     }
 
-    public record GameObjectsChanged(int sourceTag, boolean saved) {
+    public record GameObjectsChanged(int sourceTag, boolean saved, GameObjectSaved publication) {
+        public GameObjectsChanged(int sourceTag, boolean saved) {
+            this(sourceTag, saved, null);
+        }
+
         public GameObjectsChanged(int sourceTag) {
             this(sourceTag, false);
         }
+
+        public boolean appliesTo(String project) {
+            return publication == null || publication.appliesTo(project);
+        }
     }
 
-    /** A committed saved asset; derived preview work must never participate in its transaction. */
+    /** A committed saved asset. Delivery may follow a project switch. */
     public record GameObjectSaved(com.badlogic.gdx.files.FileHandle file) {
+        public boolean appliesTo(String project) {
+            return project != null && !project.isBlank() && file != null
+                    && file.parent().parent().file().toPath().toAbsolutePath().normalize()
+                    .equals(java.nio.file.Path.of(project).toAbsolutePath().normalize());
+        }
     }
 
     /** Explicit visual publication, independent of atlas repacks and Scene saves. */

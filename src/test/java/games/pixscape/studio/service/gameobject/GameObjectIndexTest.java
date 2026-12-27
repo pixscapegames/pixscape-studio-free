@@ -35,6 +35,38 @@ public class GameObjectIndexTest {
     }
 
     @Test
+    public void deferredPublicationSignalsKeepTheirOriginalProject() throws Exception {
+        Path first = project();
+        Path second = project();
+        var source = new FileHandle(model(first, "Twin").toFile());
+        model(second, "Twin");
+        var events = EventFlow.i();
+        var saves = new ArrayList<EventFlow.GameObjectSaved>();
+        var changes = new ArrayList<EventFlow.GameObjectsChanged>();
+        EventFlow.Listener<EventFlow.GameObjectSaved> saved = saves::add;
+        EventFlow.Listener<EventFlow.GameObjectsChanged> changed = changes::add;
+        events.flush();
+        events.subscribe(EventFlow.GameObjectSaved.class, saved);
+        events.subscribe(EventFlow.GameObjectsChanged.class, changed);
+        try {
+            GameObjectAssetService.published(source);
+            assertTrue(saves.isEmpty());
+            events.flush();
+            assertEquals(1, saves.size());
+            assertEquals(1, changes.size());
+            assertTrue(changes.getFirst().saved());
+            assertTrue(saves.getFirst().appliesTo(first.toString()));
+            assertTrue(changes.getFirst().appliesTo(first.toString()));
+            assertFalse(saves.getFirst().appliesTo(second.toString()));
+            assertFalse(changes.getFirst().appliesTo(second.toString()));
+            assertTrue(new EventFlow.GameObjectsChanged(0).appliesTo(second.toString()));
+        } finally {
+            events.unsubscribe(EventFlow.GameObjectSaved.class, saved);
+            events.unsubscribe(EventFlow.GameObjectsChanged.class, changed);
+        }
+    }
+
+    @Test
     public void observationDetectsExternalChangesWithoutNotificationsAndIgnoresPreviews() throws Exception {
         Path root = project();
         var index = new GameObjectIndex();

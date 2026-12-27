@@ -128,7 +128,8 @@ public final class AssetsThumbsView extends VisTable {
         add(scroll).grow();
 
         EventFlow.i().subscribe(EventFlow.GameObjectsChanged.class, evt -> {
-            if (currentFolder != null && currentFolder.root == AssetNode.Root.GAME_OBJECTS) {
+            if (currentFolder != null && currentFolder.root == AssetNode.Root.GAME_OBJECTS
+                    && evt.appliesTo(ProjectConfig.getInstance().projectDirectoryPath)) {
                 showForNode(currentFolder);
             }
         });

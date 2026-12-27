@@ -1243,15 +1243,16 @@ final class StudioTools {
         private void publish(PublicationRequest request, GameObjectCatalog.Encoded encoded,
                              GameObjectPublication.Proof proof, Map<String, Object> result) throws IOException {
             GameObjectCatalog.Entry entry;
+            // Reject stale metadata before staging. The last Studio turn must validate the
+            // complete graph, followed by the worker's content checks and final permission check.
+            var current = slot.studio(() -> session.get().publicationResources(request, encoded.model()));
+            if (!proof.resources().equals(current)) {
+                throw new Failure("IMPACT_MISMATCH");
+            }
+            check(request);
             var stage = new GameObjectPublication(proof, encoded.bytes());
             try (stage) {
-                entry = stage.publish(() -> authorize(request, encoded, proof), () -> {
-                    var current = slot.studio(() -> session.get().publicationResources(request, encoded.model()));
-                    if (!proof.resources().equals(current)) {
-                        throw new Failure("IMPACT_MISMATCH");
-                    }
-                    check(request);
-                });
+                entry = stage.publish(() -> authorize(request, encoded, proof), () -> check(request));
             } catch (IOException | RuntimeException failure) {
                 if (stage.committed()) {
                     rediscover(result);
