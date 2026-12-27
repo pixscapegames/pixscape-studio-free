@@ -69,7 +69,7 @@ final class SceneReferences {
             return world.getEntityManager().isActive(entity)
                     && world.getMapper(PhysicsJointComponent.class).has(entity)
                     && base.refersTo(world.getMapper(PhysicsJointComponent.class).get(entity))
-                    && context.historyManager().historyIds().historyIdOfEntity(entity) == history
+                    && (history <= 0 || context.historyManager().historyIds().historyIdOfEntity(entity) == history)
                     && stable(context, entity) <= 0;
         }
     }

@@ -6,6 +6,7 @@ import com.kotcrab.vis.ui.widget.VisLabel;
 import com.kotcrab.vis.ui.widget.VisTable;
 import games.pixscape.runtime.component.physics.PhysicsDistanceJointComponent;
 import games.pixscape.studio.history.HistoryManager;
+import games.pixscape.studio.service.physics.PhysicsJointPropertyService;
 import games.pixscape.studio.history.commands.Command;
 import games.pixscape.studio.history.commands.EditDistanceJointCommand;
 import games.pixscape.studio.ui.widget.FloatField;
@@ -31,14 +32,14 @@ public final class DistanceJointPropertiesPanel extends VisTable implements Join
         top().left();
         defaults().left().top().pad(1);
 
-        distanceMField = new FloatField(world, this::readJointDistanceM, this::isDistanceJoint).setDisplayDecimals(4);
-        distanceMField.setApplier((jid, v) -> setDist(jid, d -> d.lengthM = Math.max(0.001f, v)));
+        distanceMField = new JointFloatField(world, this::readJointDistanceM, this::isDistanceJoint).setDisplayDecimals(4);
+        distanceMField.setApplier((jid, v) -> setDist(jid, "lengthM", v));
 
-        freqHzField = new FloatField(world, this::readJointFreqHz, this::isDistanceJoint).setDisplayDecimals(3);
-        freqHzField.setApplier((jid, v) -> setDist(jid, d -> d.frequencyHz = Math.max(0f, v)));
+        freqHzField = new JointFloatField(world, this::readJointFreqHz, this::isDistanceJoint).setDisplayDecimals(3);
+        freqHzField.setApplier((jid, v) -> setDist(jid, "frequencyHz", v));
 
-        dampingField = new FloatField(world, this::readJointDamping, this::isDistanceJoint).setDisplayDecimals(3);
-        dampingField.setApplier((jid, v) -> setDist(jid, d -> d.dampingRatio = clamp01(v)));
+        dampingField = new JointFloatField(world, this::readJointDamping, this::isDistanceJoint).setDisplayDecimals(3);
+        dampingField.setApplier((jid, v) -> setDist(jid, "dampingRatio", v));
 
         add(new VisLabel("Distance (m):")).left();
         add(distanceMField).width(120).left().row();
@@ -68,31 +69,15 @@ public final class DistanceJointPropertiesPanel extends VisTable implements Join
         return jointEid >= 0 && mDist.has(jointEid);
     }
 
-    private interface DistMutator {
-        void apply(PhysicsDistanceJointComponent dist);
-    }
-
-    private void setDist(int jointEid, DistMutator mutator) {
-        if (!isDistanceJoint(jointEid) || mutator == null || history == null) return;
-        PhysicsDistanceJointComponent dist = mDist.getSafe(jointEid, null);
-        if (dist == null) return;
-
-        EditDistanceJointCommand.Snapshot before = EditDistanceJointCommand.Snapshot.capture(dist);
-        EditDistanceJointCommand.Snapshot after = EditDistanceJointCommand.Snapshot.capture(dist);
-        if (before == null || after == null) return;
-
-        PhysicsDistanceJointComponent temp = new PhysicsDistanceJointComponent();
-        after.apply(temp);
-        mutator.apply(temp);
-        after = EditDistanceJointCommand.Snapshot.capture(temp);
-
-        executeIfMeaningful(new EditDistanceJointCommand(
-                world,
-                history.historyIds(),
-                jointEid,
-                before,
-                after
-        ));
+    private void setDist(int jointEid, String key, Object value) {
+        if (history == null || jointEid < 0 || !mDist.has(jointEid)
+                || value instanceof Float number && !Float.isFinite(number)) {
+            return;
+        }
+        var before = EditDistanceJointCommand.Snapshot.capture(mDist.get(jointEid));
+        var after = PhysicsJointPropertyService.distance(before, key, value,
+                PhysicsJointPropertyService.Policy.INSPECTOR);
+        executeIfMeaningful(new EditDistanceJointCommand(world, history.historyIds(), jointEid, before, after));
     }
 
     private void executeIfMeaningful(Command command) {
@@ -115,9 +100,5 @@ public final class DistanceJointPropertiesPanel extends VisTable implements Join
     private float readJointDamping(int jointEid) {
         PhysicsDistanceJointComponent dist = mDist.getSafe(jointEid, null);
         return dist != null ? dist.dampingRatio : 0f;
-    }
-
-    private static float clamp01(float v) {
-        return Math.max(0f, Math.min(1f, v));
     }
 }

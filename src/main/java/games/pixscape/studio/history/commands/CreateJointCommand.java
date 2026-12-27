@@ -2,7 +2,10 @@ package games.pixscape.studio.history.commands;
 
 import com.artemis.World;
 import com.badlogic.gdx.Gdx;
+import com.badlogic.gdx.utils.IntArray;
 import games.pixscape.runtime.component.physics.PhysicsBodyComponent;
+import games.pixscape.runtime.component.physics.PhysicsDistanceJointComponent;
+import games.pixscape.runtime.component.physics.PhysicsRevoluteJointComponent;
 import games.pixscape.runtime.component.physics.PhysicsJointComponent;
 import games.pixscape.runtime.component.physics.PhysicsShapesComponent;
 import games.pixscape.runtime.service.IdentityRegistry;
@@ -13,7 +16,7 @@ import games.pixscape.studio.service.physics.ResolvedPhysicsPose;
 /**
  * History command for creating a physics joint with stable identity through HistoryIdRegistry.
  */
-public final class CreateJointCommand implements Command {
+public final class CreateJointCommand implements Command, OutcomeAwareCommand {
     private static final boolean DEBUG_WHEEL_CREATE = Boolean.getBoolean("pixscape.debug.wheelJointCreate");
 
     private final World world;
@@ -26,8 +29,6 @@ public final class CreateJointCommand implements Command {
     private final float worldY;
 
     private long historyId = -1L;
-    private int lastJointEntityId = -1;
-    private int createdJointEntityId = -1;
 
     public CreateJointCommand(World world,
                               PhysicsService physicsService,
@@ -53,33 +54,98 @@ public final class CreateJointCommand implements Command {
     }
 
     @Override
+    public CommandOutcome executeOutcome() {
+        return redoOutcome();
+    }
+
+    @Override
+    public CommandOutcome redoOutcome() {
+        if (resolveBody(aHistoryId) < 0 || resolveBody(bHistoryId) < 0
+                || aHistoryId == bHistoryId || historyIds.entityOfHistoryId(historyId) >= 0) {
+            return CommandOutcome.REJECTED;
+        }
+        int created = createJoint();
+        if (created < 0) {
+            return CommandOutcome.REJECTED;
+        }
+        try {
+            if (historyId <= 0L) {
+                historyId = historyIds.ensureForEntity(created);
+            } else {
+                historyIds.bind(created, historyId);
+            }
+            if (getCreatedJointEntityId() != created) {
+                throw new IllegalStateException("Inconsistent joint binding");
+            }
+        } catch (RuntimeException failure) {
+            historyIds.unbindEntity(created);
+            physicsService.deleteJoint(created);
+            throw failure;
+        }
+        return CommandOutcome.APPLIED;
+    }
+
+    @Override
     public void redo() {
-        int jointEntityId = createJoint();
-        if (jointEntityId < 0 || !world.getEntityManager().isActive(jointEntityId)) {
-            throw new IllegalStateException("Failed to create joint for history command.");
+        if (redoOutcome() != CommandOutcome.APPLIED) {
+            throw new IllegalStateException("Cannot create joint");
         }
+    }
 
-        if (historyId <= 0L) {
-            historyId = historyIds.ensureForEntity(jointEntityId);
-        } else {
-            historyIds.bind(jointEntityId, historyId);
+    @Override
+    public CommandOutcome undoOutcome() {
+        int current = getCreatedJointEntityId();
+        if (current < 0 || hasDependents(world, current)) {
+            return CommandOutcome.REJECTED;
         }
-
-        lastJointEntityId = jointEntityId;
-        createdJointEntityId = jointEntityId;
+        IdentityRegistry.unindexEntityImmediately(world, current);
+        physicsService.deleteJoint(current);
+        historyIds.unbindEntity(current);
+        return CommandOutcome.APPLIED;
     }
 
     @Override
     public void undo() {
-        if (lastJointEntityId >= 0 && world.getEntityManager().isActive(lastJointEntityId)) {
-            IdentityRegistry.unindexEntityImmediately(world, lastJointEntityId);
-            physicsService.deleteJoint(lastJointEntityId);
-            historyIds.unbindEntity(lastJointEntityId);
+        if (undoOutcome() != CommandOutcome.APPLIED) {
+            throw new IllegalStateException("Cannot safely undo joint creation");
         }
     }
 
+    private int resolveBody(long key) {
+        int id = historyIds.entityOfHistoryId(key);
+        return id >= 0 && historyIds.historyIdOfEntity(id) == key && world.getEntityManager().isActive(id)
+                && world.getMapper(PhysicsBodyComponent.class).has(id) ? id : -1;
+    }
+
+    public long historyId() {
+        return historyId;
+    }
+
     public int getCreatedJointEntityId() {
-        return createdJointEntityId;
+        int current = historyIds.entityOfHistoryId(historyId);
+        if (current < 0 || historyIds.historyIdOfEntity(current) != historyId
+                || !world.getEntityManager().isActive(current)) {
+            return -1;
+        }
+        var joint = world.getMapper(PhysicsJointComponent.class).getSafe(current, null);
+        return joint != null && joint.type == jointType
+                && (jointType != PhysicsJointComponent.TYPE_DISTANCE
+                    || world.getMapper(PhysicsDistanceJointComponent.class).has(current))
+                && (jointType != PhysicsJointComponent.TYPE_REVOLUTE
+                    || world.getMapper(PhysicsRevoluteJointComponent.class).has(current))
+                && joint.aEid >= 0 && joint.bEid >= 0
+                && joint.aEid == resolveBody(aHistoryId) && joint.bEid == resolveBody(bHistoryId) ? current : -1;
+    }
+
+    /** A creation inverse may remove only the created joint. Explicit deletion still owns its closure. */
+    public static boolean hasDependents(World world, int id) {
+        var closure = PhysicsService.collectJointsAffectedByEntityRemoval(world, IntArray.with(id), new IntArray());
+        for (int i = 0; i < closure.size; i++) {
+            if (closure.get(i) != id) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private int createJoint() {

@@ -12,6 +12,7 @@ import games.pixscape.runtime.component.PixscapeIdentityComponent;
 import games.pixscape.runtime.component.physics.PhysicsJointComponent;
 import games.pixscape.studio.configuration.SceneMeta;
 import games.pixscape.studio.history.HistoryManager;
+import games.pixscape.studio.service.physics.PhysicsJointPropertyService;
 import games.pixscape.studio.history.commands.Command;
 import games.pixscape.studio.history.commands.EditJointBaseCommand;
 import games.pixscape.studio.ops.EditorOps;
@@ -80,17 +81,17 @@ public final class JointProperties extends VisTable {
         bodyAValue = new VisLabel();
         bodyBValue = new VisLabel();
 
-        anchorAxField = new FloatField(world, this::readJointAnchorAx, this::isJointValid).setDisplayDecimals(3);
-        anchorAxField.setApplier((jid, v) -> setBase(jid, j -> j.anchorAx = v));
+        anchorAxField = new JointFloatField(world, this::readJointAnchorAx, this::isJointValid).setDisplayDecimals(3);
+        anchorAxField.setApplier((jid, v) -> setBase(jid, "anchorAx", v));
 
-        anchorAyField = new FloatField(world, this::readJointAnchorAy, this::isJointValid).setDisplayDecimals(3);
-        anchorAyField.setApplier((jid, v) -> setBase(jid, j -> j.anchorAy = v));
+        anchorAyField = new JointFloatField(world, this::readJointAnchorAy, this::isJointValid).setDisplayDecimals(3);
+        anchorAyField.setApplier((jid, v) -> setBase(jid, "anchorAy", v));
 
-        anchorBxField = new FloatField(world, this::readJointAnchorBx, this::isJointValid).setDisplayDecimals(3);
-        anchorBxField.setApplier((jid, v) -> setBase(jid, j -> j.anchorBx = v));
+        anchorBxField = new JointFloatField(world, this::readJointAnchorBx, this::isJointValid).setDisplayDecimals(3);
+        anchorBxField.setApplier((jid, v) -> setBase(jid, "anchorBx", v));
 
-        anchorByField = new FloatField(world, this::readJointAnchorBy, this::isJointValid).setDisplayDecimals(3);
-        anchorByField.setApplier((jid, v) -> setBase(jid, j -> j.anchorBy = v));
+        anchorByField = new JointFloatField(world, this::readJointAnchorBy, this::isJointValid).setDisplayDecimals(3);
+        anchorByField.setApplier((jid, v) -> setBase(jid, "anchorBy", v));
 
         collideConnectedBox = new VisCheckBox("Collide connected");
         collideConnectedBinder = new UiBinders.CheckBoxBinder(
@@ -101,7 +102,7 @@ public final class JointProperties extends VisTable {
                     PhysicsJointComponent j = mJointBase.getSafe(eid, null);
                     return j != null && j.collideConnected;
                 },
-                (eid, v) -> setBase(eid, j -> j.collideConnected = v)
+                (eid, v) -> setBase(eid, "collideConnected", v)
         );
 
         distancePanel = new DistanceJointPropertiesPanel(world, history);
@@ -153,9 +154,9 @@ public final class JointProperties extends VisTable {
         VisTable anchorsContent = anchorsBlock.content();
         anchorsContent.left().top();
         anchorsContent.defaults().left().pad(1);
-        anchorsContent.add(new VisLabel("Anchor A")).left();
+        anchorsContent.add(new VisLabel("Anchor A (m)")).left();
         anchorsContent.add(makeXYStack(anchorAxField, anchorAyField)).left().row();
-        anchorsContent.add(new VisLabel("Anchor B")).left();
+        anchorsContent.add(new VisLabel("Anchor B (m)")).left();
         anchorsContent.add(makeXYStack(anchorBxField, anchorByField)).left().row();
         add(anchorsBlock).growX().left().colspan(2).row();
         specificPanel = new VisTable(true);
@@ -283,32 +284,14 @@ public final class JointProperties extends VisTable {
         return mJointBase.getSafe(jointEid, null);
     }
 
-    private interface BaseMutator {
-        void apply(PhysicsJointComponent joint);
-    }
-
-    private void setBase(int jointEid, BaseMutator mutator) {
-        if (!isJointValid(jointEid) || mutator == null || history == null) return;
-        PhysicsJointComponent base = mJointBase.getSafe(jointEid, null);
-        if (base == null) return;
-
-        EditJointBaseCommand.Snapshot before = EditJointBaseCommand.Snapshot.capture(base);
-        EditJointBaseCommand.Snapshot after = EditJointBaseCommand.Snapshot.capture(base);
-        if (before == null || after == null) return;
-
-        PhysicsJointComponent temp = new PhysicsJointComponent();
-        after.apply(temp);
-        mutator.apply(temp);
-        after = EditJointBaseCommand.Snapshot.capture(temp);
-
-        EditJointBaseCommand command = new EditJointBaseCommand(
-                world,
-                history.historyIds(),
-                jointEid,
-                before,
-                after
-        );
-        executeIfMeaningful(command);
+    private void setBase(int jointEid, String key, Object value) {
+        if (history == null || jointEid < 0 || !mJointBase.has(jointEid)
+                || value instanceof Float number && !Float.isFinite(number)) {
+            return;
+        }
+        var before = EditJointBaseCommand.Snapshot.capture(mJointBase.get(jointEid));
+        var after = PhysicsJointPropertyService.base(before, key, value);
+        executeIfMeaningful(new EditJointBaseCommand(world, history.historyIds(), jointEid, before, after));
     }
 
     private void executeIfMeaningful(Command command) {

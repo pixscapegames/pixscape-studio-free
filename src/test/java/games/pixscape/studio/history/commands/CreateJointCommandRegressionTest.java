@@ -282,6 +282,32 @@ public class CreateJointCommandRegressionTest {
         Assert.assertEquals(expectedType == PhysicsJointComponent.TYPE_PULLEY, world.getMapper(PhysicsPulleyJointComponent.class).has(eid));
     }
 
+    @Test
+    public void creationInverseResolvesCurrentBindingAndRejectsAnUnprovenTarget() {
+        var world = new World(new WorldConfiguration());
+        var ids = new HistoryIdRegistry();
+        var box = new Box2dWorldService(64f, new Vector2());
+        try {
+            var service = new PhysicsService(world, box);
+            int a = createBody(world, ids, 0, 0);
+            int b = createBody(world, ids, 192, 0);
+            var command = new CreateJointCommand(world, service, ids, PhysicsJointComponent.TYPE_REVOLUTE, a, b, 64, 0);
+            command.redo();
+            int original = command.getCreatedJointEntityId();
+            long key = ids.historyIdOfEntity(original);
+            world.process();
+            ids.unbindEntity(original);
+            Assert.assertFalse(CommandOutcomeExecution.undoApplied(command));
+            ids.bind(a, key);
+            Assert.assertFalse(CommandOutcomeExecution.undoApplied(command));
+            Assert.assertTrue(world.getMapper(PhysicsBodyComponent.class).has(a));
+            Assert.assertTrue(world.getMapper(PhysicsJointComponent.class).has(original));
+        } finally {
+            world.dispose();
+            box.dispose();
+        }
+    }
+
     private static int createBody(World world, HistoryIdRegistry historyIds, float x, float y) {
         int eid = world.create();
         historyIds.ensureForEntity(eid);

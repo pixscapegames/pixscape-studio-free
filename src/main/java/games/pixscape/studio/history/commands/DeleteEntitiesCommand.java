@@ -133,10 +133,19 @@ public final class DeleteEntitiesCommand implements Command {
             }
             int e = world.create();
 
-            // Reconstruit tous les composants via l'initializer
-            init.init(e);
-            if (identities != null) identities.indexEntityImmediately(e);
-            historyIds.bind(e, historyId);
+            try {
+                init.init(e);
+                if (identities != null) {
+                    identities.indexEntityImmediately(e);
+                }
+                historyIds.bind(e, historyId);
+            } catch (RuntimeException failure) {
+                // No inverse can find a partially restored joint before its binding exists.
+                historyIds.unbindEntity(e);
+                IdentityRegistry.unindexEntityImmediately(world, e);
+                world.delete(e);
+                throw failure;
+            }
 
             if (onRestoredEntity != null) {
                 onRestoredEntity.accept(e);

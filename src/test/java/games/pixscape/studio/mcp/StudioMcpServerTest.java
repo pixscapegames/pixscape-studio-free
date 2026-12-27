@@ -91,7 +91,7 @@ public class StudioMcpServerTest {
                 try (var client = McpClient.sync(transport).build()) {
                     client.initialize();
                     var tools = client.listTools().tools();
-                    assertEquals(root.equals(valid) ? 45 : 39, tools.size());
+                    assertEquals(root.equals(valid) ? 46 : 40, tools.size());
                     if (!root.equals(valid)) {
                         continue;
                     }
@@ -221,6 +221,41 @@ public class StudioMcpServerTest {
     }
 
     @Test
+    public void jointRemovalHasSignedImpactAndRejectsAnUnrelatedPatch() {
+        try (var server = start(true, token, 0)) {
+            var transport = HttpClientStreamableHttpTransport.builder("http://127.0.0.1:" + server.port())
+                    .endpoint("/mcp").addHttpRequestCustomizer((builder, method, uri, body, context) ->
+                            builder.header("Authorization", "Bearer " + token)).build();
+            try (var client = McpClient.sync(transport).build()) {
+                client.initialize();
+                String name = "edit_physics_joint";
+                var tool = client.listTools().tools().stream().filter(t -> t.name().equals(name)).findFirst().orElseThrow();
+                var request = new java.util.HashMap<String, Object>(Map.of("sceneRef", "s", "expectedRevision", 1,
+                        "action", "remove", "jointRef", "j"));
+                assertEquals(Map.of("code", "NO_ACTIVE_SCENE"),
+                        client.callTool(new CallToolRequest(name, request, null)).structuredContent());
+                request.put("patch", Map.of("lengthM", 3));
+                var rejected = client.callTool(new CallToolRequest(name, request, null));
+                assertTrue(rejected.isError());
+                assertNotEquals(Map.of("code", "NO_ACTIVE_SCENE"), rejected.structuredContent());
+                var units = Map.of("anchors", "localWorldUnits", "pivot", "worldUnits", "length", "m",
+                        "angles", "rad", "motorSpeed", "rad/s", "maxMotorTorque", "N*m", "frequency", "Hz");
+                var reply = new java.util.HashMap<String, Object>(Map.of("sceneRef", "s", "bodyARef", "a", "bodyBRef", "b",
+                        "action", "remove", "revision", 2, "changed", true, "wouldChange", true, "previewOnly", false,
+                        "undoToken", "u", "after", Map.of("present", false)));
+                var point = Map.of("x", 0, "y", 0);
+                reply.put("before", Map.of("type", "DISTANCE", "anchorA", point, "anchorB", point,
+                        "lengthM", 3, "dampingRatio", 0, "frequencyHz", 0, "collideConnected", false));
+                reply.put("impact", Map.of("targetJointRef", "j", "removedJointRefs", java.util.List.of("j"),
+                        "pixelsPerMeter", 64, "units", units, "jointCountDelta", -1));
+                var validator = new io.modelcontextprotocol.json.schema.jackson3.JacksonJsonSchemaValidatorSupplier().get();
+                var result = validator.validate(tool.outputSchema(), reply);
+                assertTrue(result.errorMessage(), result.valid());
+            }
+        }
+    }
+
+    @Test
     public void sdkHandshakeDiscoveryStrictSchemaAndToolFailure() {
         try (var server = start(true, token, 0)) {
             var transport = HttpClientStreamableHttpTransport.builder("http://127.0.0.1:" + server.port())
@@ -233,14 +268,14 @@ public class StudioMcpServerTest {
                         assertEquals(Boolean.TRUE, tool.annotations().destructiveHint());
                         assertEquals(Boolean.FALSE, tool.annotations().readOnlyHint());
                     }
-                    if (!java.util.Set.of("align_entities", "apply_batch", "configure_scene_physics", "configure_spatial_actor", "configure_spatial_layer", "configure_tiled_depth", "edit_physics_body", "edit_physics_shape", "edit_spatial_volume", "move_entity", "create_sprite", "create_entity_from_asset", "undo", "set_properties",
+                    if (!java.util.Set.of("align_entities", "apply_batch", "configure_scene_physics", "configure_spatial_actor", "configure_spatial_layer", "configure_tiled_depth", "edit_physics_body", "edit_physics_joint", "edit_physics_shape", "edit_spatial_volume", "move_entity", "create_sprite", "create_entity_from_asset", "undo", "set_properties",
                             "select_entities", "duplicate_entities", "duplicate_entity", "move_to_layer", "delete_entity", "transform_entities",
                             "create_layer", "set_active_layer", "set_layer_properties", "reorder_layer", "delete_layer", "set_viewport", "frame_entities").contains(tool.name())) {
                         assertEquals(Boolean.TRUE, tool.annotations().readOnlyHint());
                     }
                 }
                 assertEquals(java.util.List.of("align_entities", "apply_batch", "capture_viewport", "configure_scene_physics", "configure_spatial_actor", "configure_spatial_layer", "configure_tiled_depth", "create_entity_from_asset", "create_layer", "create_sprite", "delete_entity", "delete_layer",
-                                "duplicate_entities", "duplicate_entity", "edit_physics_body", "edit_physics_shape", "edit_spatial_volume", "frame_entities",
+                                "duplicate_entities", "duplicate_entity", "edit_physics_body", "edit_physics_joint", "edit_physics_shape", "edit_spatial_volume", "frame_entities",
                                 "get_editable_properties",
                                 "get_entity", "get_scene", "get_selection", "get_viewport", "inspect_physics", "inspect_tiled_spatial", "list_assets", "list_entities",
                                 "list_layers", "list_placeable_assets", "move_entity", "move_to_layer", "reorder_layer", "select_entities", "set_active_layer",

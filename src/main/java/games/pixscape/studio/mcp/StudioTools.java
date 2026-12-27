@@ -83,6 +83,7 @@ final class StudioTools {
         registerScenePhysics(server);
         registerBodyEdit(server);
         registerShapeEdit(server);
+        registerJointEdit(server);
         registerSpatial(server);
         registerTiledDepth(server);
         registerVolume(server);
@@ -656,6 +657,57 @@ final class StudioTools {
                     return studio.inspectTiledSpatial(read(args), (String) args.get("entityRef"), mode,
                             (Map<?, ?>) args.get("rect"), (String) args.get("volumeRef"), page(args));
                 });
+    }
+
+    private void registerJointEdit(McpServer.StreamableSyncSpecification server) {
+        var common = Map.of("sceneRef", REF, "expectedRevision", INTEGER,
+                "previewOnly", merge(BOOL, Map.of("default", true)), "previewRef", REF);
+        var add = merge(common, Map.of("action", Map.of("const", "add"), "bodyARef", REF, "bodyBRef", REF));
+        var distance = Map.of("const", "DISTANCE");
+        var revolute = Map.of("const", "REVOLUTE");
+        var addDistance = object(merge(add, Map.of("type", distance)), "previewOnly", "previewRef");
+        var addRevolute = object(merge(add, Map.of("type", revolute, "pivotWorld", POSITION)), "previewOnly", "previewRef");
+        var local = Map.of("collideConnected", BOOL, "anchorA", POSITION, "anchorB", POSITION);
+        var nonnegative = Map.of("type", "number", "minimum", 0);
+        var spring = merge(local, Map.of("lengthM", Map.of("type", "number", "minimum", .001),
+                "frequencyHz", nonnegative, "dampingRatio", Map.of("type", "number", "minimum", 0, "maximum", 1)));
+        var motor = Map.of("enableLimit", BOOL, "lowerAngleRad", NUMBER, "upperAngleRad", NUMBER,
+                "enableMotor", BOOL, "motorSpeedRad", NUMBER, "maxMotorTorque", nonnegative);
+        var hinge = merge(local, motor);
+        var changes = Map.of("anyOf", List.of(patch(spring), patch(hinge),
+                patch(merge(motor, Map.of("collideConnected", BOOL, "pivotWorld", POSITION)))));
+        var update = object(merge(common, Map.of("action", Map.of("const", "update"), "jointRef", REF, "patch", changes)),
+                "previewOnly", "previewRef");
+        var remove = object(merge(common, Map.of("action", Map.of("const", "remove"), "jointRef", REF)),
+                "previewOnly", "previewRef");
+        var action = Map.of("type", "string", "enum", List.of("add", "update", "remove"));
+        var fields = merge(common, Map.of("action", action, "type", Map.of("enum", List.of("DISTANCE", "REVOLUTE")),
+                "jointRef", REF, "bodyARef", REF, "bodyBRef", REF, "pivotWorld", POSITION, "patch", changes));
+        var input = merge(object(fields, "previewOnly", "previewRef", "type", "jointRef", "bodyARef", "bodyBRef",
+                "pivotWorld", "patch"), Map.of("oneOf", List.of(addDistance, addRevolute, update, remove)));
+        var state = Map.of("oneOf", List.of(object(Map.of("present", Map.of("const", false))),
+                object(merge(spring, Map.of("type", distance))), object(merge(hinge, Map.of("type", revolute)))));
+        var units = object(Map.of("anchors", STRING, "pivot", STRING, "length", STRING, "angles", STRING,
+                "motorSpeed", STRING, "maxMotorTorque", STRING, "frequency", STRING));
+        var output = new LinkedHashMap<String, Object>();
+        fields(output, REF, "sceneRef bodyARef bodyBRef jointRef previewRef undoToken");
+        fields(output, BOOL, "previewOnly wouldChange changed");
+        output.put("before", state);
+        output.put("after", state);
+        output.put("revision", INTEGER);
+        output.put("action", action);
+        output.put("impact", object(Map.of("pixelsPerMeter", NUMBER, "units", units, "targetJointRef", REF,
+                "removedJointRefs", array(REF), "jointCountDelta", Map.of("type", "integer",
+                        "enum", List.of(-1, 0, 1))), "targetJointRef"));
+        register(server, Tool.builder("edit_physics_joint", input)
+                .description("Add one native DISTANCE between body centers or REVOLUTE at pivotWorld. "
+                        + "Use ordered entity refs from inspect_physics. Update one joint by jointRef in a separate edit. "
+                        + "Use local world units for anchors or a single world pivot for REVOLUTE. "
+                        + "Length in meters, angles in radians, signed speed in rad/s. Remove keeps both bodies. "
+                        + "Gear sources are protected. Preview by default, then repeat exactly with previewOnly=false "
+                        + "and the single-use previewRef within two minutes. Rediscover joints after every edit or undo. "
+                        + "After a lost reply or OUTCOME_UNKNOWN inspect the scene without retrying.")
+                .outputSchema(object(output, "jointRef", "previewRef", "undoToken")).build(), StudioAutomation::editPhysicsJoint);
     }
 
     private void registerShapeEdit(McpServer.StreamableSyncSpecification server) {

@@ -31,6 +31,41 @@ public final class PhysicsJointState {
         return component;
     }
 
+    private static void common(Map<String, Object> out, PhysicsJointComponent base, float ppm) {
+        out.put("collideConnected", base.collideConnected);
+        out.put("anchorA", point(base.anchorAx, base.anchorAy, ppm));
+        out.put("anchorB", point(base.anchorBx, base.anchorBy, ppm));
+    }
+
+    private static void distance(Map<String, Object> out, PhysicsDistanceJointComponent j) {
+        out.put("type", "DISTANCE");
+        out.put("lengthM", j.lengthM);
+        out.put("frequencyHz", j.frequencyHz);
+        out.put("dampingRatio", j.dampingRatio);
+    }
+
+    private static void revolute(Map<String, Object> out, PhysicsRevoluteJointComponent j) {
+        out.put("type", "REVOLUTE");
+        out.put("enableLimit", j.enableLimit);
+        out.put("lowerAngleRad", j.lowerAngleRad);
+        out.put("upperAngleRad", j.upperAngleRad);
+        out.put("enableMotor", j.enableMotor);
+        out.put("motorSpeedRad", j.motorSpeedRad);
+        out.put("maxMotorTorque", j.maxMotorTorque);
+    }
+
+    static Map<String, Object> editable(PhysicsJointComponent base, PhysicsDistanceJointComponent d,
+                                        PhysicsRevoluteJointComponent r, float ppm) {
+        var out = new LinkedHashMap<String, Object>();
+        common(out, base, ppm);
+        if (d != null) {
+            distance(out, d);
+        } else {
+            revolute(out, r);
+        }
+        return validated(out);
+    }
+
     public static Map<String, Object> joint(World world, int id, String ref, float ppm, IntFunction<String> body,
                                      IntFunction<String> source) {
         var base = required(world, PhysicsJointComponent.class, id);
@@ -38,27 +73,12 @@ public final class PhysicsJointState {
         out.put("jointRef", ref);
         out.put("bodyARef", body.apply(base.aEid));
         out.put("bodyBRef", body.apply(base.bEid));
-        out.put("collideConnected", base.collideConnected);
-        out.put("anchorA", point(base.anchorAx, base.anchorAy, ppm));
-        out.put("anchorB", point(base.anchorBx, base.anchorBy, ppm));
+        common(out, base, ppm);
         switch (base.type) {
-            case PhysicsJointComponent.TYPE_DISTANCE -> {
-                var j = required(world, PhysicsDistanceJointComponent.class, id);
-                out.put("type", "DISTANCE");
-                out.put("lengthM", j.lengthM);
-                out.put("frequencyHz", j.frequencyHz);
-                out.put("dampingRatio", j.dampingRatio);
-            }
-            case PhysicsJointComponent.TYPE_REVOLUTE -> {
-                var j = required(world, PhysicsRevoluteJointComponent.class, id);
-                out.put("type", "REVOLUTE");
-                out.put("enableLimit", j.enableLimit);
-                out.put("lowerAngleRad", j.lowerAngleRad);
-                out.put("upperAngleRad", j.upperAngleRad);
-                out.put("enableMotor", j.enableMotor);
-                out.put("motorSpeedRad", j.motorSpeedRad);
-                out.put("maxMotorTorque", j.maxMotorTorque);
-            }
+            case PhysicsJointComponent.TYPE_DISTANCE -> distance(out,
+                    required(world, PhysicsDistanceJointComponent.class, id));
+            case PhysicsJointComponent.TYPE_REVOLUTE -> revolute(out,
+                    required(world, PhysicsRevoluteJointComponent.class, id));
             case PhysicsJointComponent.TYPE_PRISMATIC -> {
                 var j = required(world, PhysicsPrismaticJointComponent.class, id);
                 out.put("type", "PRISMATIC");
@@ -120,6 +140,10 @@ public final class PhysicsJointState {
             }
             default -> throw new IllegalStateException("Unsupported authored joint.");
         }
+        return validated(out);
+    }
+
+    private static Map<String, Object> validated(Map<String, Object> out) {
         for (var value : out.values()) {
             if (value instanceof Float number) {
                 finite(number);

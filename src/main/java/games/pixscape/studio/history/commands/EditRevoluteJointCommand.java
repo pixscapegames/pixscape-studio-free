@@ -30,7 +30,7 @@ public final class EditRevoluteJointCommand implements Command, HistoryManager.S
             this.upperAngleRad = upperAngleRad;
             this.enableMotor = enableMotor;
             this.motorSpeedRad = motorSpeedRad;
-            this.maxMotorTorque = Math.max(0f, maxMotorTorque);
+            this.maxMotorTorque = maxMotorTorque;
         }
 
         public static Snapshot capture(PhysicsRevoluteJointComponent revolute) {
@@ -67,6 +67,10 @@ public final class EditRevoluteJointCommand implements Command, HistoryManager.S
 
         public Snapshot withMaxMotorTorque(float value) {
             return new Snapshot(enableLimit, lowerAngleRad, upperAngleRad, enableMotor, motorSpeedRad, value);
+        }
+
+        public boolean ordered() {
+            return lowerAngleRad <= upperAngleRad;
         }
 
         public void apply(PhysicsRevoluteJointComponent revolute) {

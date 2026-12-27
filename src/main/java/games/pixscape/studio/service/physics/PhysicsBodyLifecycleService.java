@@ -152,6 +152,15 @@ public final class PhysicsBodyLifecycleService {
         return scene.nextShapeId();
     }
 
+    // During a joint transition only the authored endpoints can be checked. The joint index
+    // and native cache may still reflect the previous publication until the next ECS step.
+    boolean matchesJointEndpoint(Plan plan, int entity) {
+        return entity >= 0 && plan.nativeWorld == scene.requireBodyWorld() && plan.ppm == scene.current().ppm()
+                && plan.ancestry.equals(ancestry(entity))
+                && plan.before.equals(Body.read(world.getMapper(PhysicsBodyComponent.class).getSafe(entity, null)))
+                && sameShapes(plan.sources, sources(entity), false);
+    }
+
     Plan prepareShapeOwner(int entity) {
         var plan = prepare(entity, false, null);
         return new Plan(entity, plan.revision, plan.nativeWorld, plan.ppm, plan.ancestry, plan.children,

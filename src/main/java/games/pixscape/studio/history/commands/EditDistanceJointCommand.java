@@ -17,9 +17,9 @@ public final class EditDistanceJointCommand implements Command, HistoryManager.S
         private final float dampingRatio;
 
         public Snapshot(float lengthM, float frequencyHz, float dampingRatio) {
-            this.lengthM = Math.max(0.001f, lengthM);
-            this.frequencyHz = Math.max(0f, frequencyHz);
-            this.dampingRatio = clamp01(dampingRatio);
+            this.lengthM = lengthM;
+            this.frequencyHz = frequencyHz;
+            this.dampingRatio = dampingRatio;
         }
 
         public static Snapshot capture(PhysicsDistanceJointComponent distance) {
@@ -50,10 +50,6 @@ public final class EditDistanceJointCommand implements Command, HistoryManager.S
             return Float.compare(lengthM, other.lengthM) == 0
                     && Float.compare(frequencyHz, other.frequencyHz) == 0
                     && Float.compare(dampingRatio, other.dampingRatio) == 0;
-        }
-
-        private static float clamp01(float value) {
-            return Math.max(0f, Math.min(1f, value));
         }
     }
 

@@ -7,6 +7,7 @@ import com.kotcrab.vis.ui.widget.VisLabel;
 import com.kotcrab.vis.ui.widget.VisTable;
 import games.pixscape.runtime.component.physics.PhysicsRevoluteJointComponent;
 import games.pixscape.studio.history.HistoryManager;
+import games.pixscape.studio.service.physics.PhysicsJointPropertyService;
 import games.pixscape.studio.history.commands.Command;
 import games.pixscape.studio.history.commands.EditRevoluteJointCommand;
 import games.pixscape.studio.ui.widget.CollapsibleVisTable;
@@ -48,14 +49,14 @@ public final class RevoluteJointPropertiesPanel extends VisTable implements Join
                     PhysicsRevoluteJointComponent r = mRev.getSafe(eid, null);
                     return r != null && r.enableLimit;
                 },
-                (eid, v) -> setRev(eid, r -> r.enableLimit = v)
+                (eid, v) -> setRev(eid, "enableLimit", v)
         );
 
-        lowerAngleField = new FloatField(world, this::readLowerAngle, this::isRevoluteJoint).setDisplayDecimals(3);
-        lowerAngleField.setApplier((jid, v) -> setRev(jid, r -> r.lowerAngleRad = v));
+        lowerAngleField = new JointFloatField(world, this::readLowerAngle, this::isRevoluteJoint).setDisplayDecimals(3);
+        lowerAngleField.setApplier((jid, v) -> setRev(jid, "upperAngleRad", PhysicsJointPropertyService.radians(v)));
 
-        upperAngleField = new FloatField(world, this::readUpperAngle, this::isRevoluteJoint).setDisplayDecimals(3);
-        upperAngleField.setApplier((jid, v) -> setRev(jid, r -> r.upperAngleRad = v));
+        upperAngleField = new JointFloatField(world, this::readUpperAngle, this::isRevoluteJoint).setDisplayDecimals(3);
+        upperAngleField.setApplier((jid, v) -> setRev(jid, "lowerAngleRad", PhysicsJointPropertyService.radians(v)));
 
         motorEnabledBox = new VisCheckBox("Enable motor");
         motorEnabledBinder = new UiBinders.CheckBoxBinder(
@@ -66,25 +67,25 @@ public final class RevoluteJointPropertiesPanel extends VisTable implements Join
                     PhysicsRevoluteJointComponent r = mRev.getSafe(eid, null);
                     return r != null && r.enableMotor;
                 },
-                (eid, v) -> setRev(eid, r -> r.enableMotor = v)
+                (eid, v) -> setRev(eid, "enableMotor", v)
         );
 
-        motorSpeedField = new FloatField(world, this::readMotorSpeed, this::isRevoluteJoint).setDisplayDecimals(3);
-        motorSpeedField.setApplier((jid, v) -> setRev(jid, r -> r.motorSpeedRad = v));
+        motorSpeedField = new JointFloatField(world, this::readMotorSpeed, this::isRevoluteJoint).setDisplayDecimals(3);
+        motorSpeedField.setApplier((jid, v) -> setRev(jid, "motorSpeedRad", PhysicsJointPropertyService.radians(v)));
 
-        maxTorqueField = new FloatField(world, this::readMaxTorque, this::isRevoluteJoint).setDisplayDecimals(3);
-        maxTorqueField.setApplier((jid, v) -> setRev(jid, r -> r.maxMotorTorque = Math.max(0f, v)));
+        maxTorqueField = new JointFloatField(world, this::readMaxTorque, this::isRevoluteJoint).setDisplayDecimals(3);
+        maxTorqueField.setApplier((jid, v) -> setRev(jid, "maxMotorTorque", v));
 
         VisTable content = root.content();
         content.left().top();
         content.defaults().left().top().pad(1);
         content.add(limitEnabledBox).left().colspan(2).row();
-        content.add(new VisLabel("Lower angle (rad):")).left();
+        content.add(new VisLabel("Min (deg)")).left();
         content.add(lowerAngleField).width(120).left().row();
-        content.add(new VisLabel("Upper angle (rad):")).left();
+        content.add(new VisLabel("Max (deg)")).left();
         content.add(upperAngleField).width(120).left().row();
         content.add(motorEnabledBox).left().colspan(2).row();
-        content.add(new VisLabel("Motor speed (rad/s):")).left();
+        content.add(new VisLabel("Speed (deg/s)")).left();
         content.add(motorSpeedField).width(120).left().row();
         content.add(new VisLabel("Max torque:")).left();
         content.add(maxTorqueField).width(120).left().row();
@@ -111,31 +112,15 @@ public final class RevoluteJointPropertiesPanel extends VisTable implements Join
         return jointEid >= 0 && mRev.has(jointEid);
     }
 
-    private interface RevMutator {
-        void apply(PhysicsRevoluteJointComponent rev);
-    }
-
-    private void setRev(int jointEid, RevMutator mutator) {
-        if (!isRevoluteJoint(jointEid) || mutator == null || history == null) return;
-        PhysicsRevoluteJointComponent rev = mRev.getSafe(jointEid, null);
-        if (rev == null) return;
-
-        EditRevoluteJointCommand.Snapshot before = EditRevoluteJointCommand.Snapshot.capture(rev);
-        EditRevoluteJointCommand.Snapshot after = EditRevoluteJointCommand.Snapshot.capture(rev);
-        if (before == null || after == null) return;
-
-        PhysicsRevoluteJointComponent temp = new PhysicsRevoluteJointComponent();
-        after.apply(temp);
-        mutator.apply(temp);
-        after = EditRevoluteJointCommand.Snapshot.capture(temp);
-
-        executeIfMeaningful(new EditRevoluteJointCommand(
-                world,
-                history.historyIds(),
-                jointEid,
-                before,
-                after
-        ));
+    private void setRev(int jointEid, String key, Object value) {
+        if (history == null || jointEid < 0 || !mRev.has(jointEid)
+                || value instanceof Float number && !Float.isFinite(number)) {
+            return;
+        }
+        var before = EditRevoluteJointCommand.Snapshot.capture(mRev.get(jointEid));
+        var after = PhysicsJointPropertyService.revolute(before, key, value,
+                PhysicsJointPropertyService.Policy.INSPECTOR);
+        executeIfMeaningful(new EditRevoluteJointCommand(world, history.historyIds(), jointEid, before, after));
     }
 
     private void executeIfMeaningful(Command command) {
@@ -147,17 +132,17 @@ public final class RevoluteJointPropertiesPanel extends VisTable implements Join
 
     private float readLowerAngle(int jointEid) {
         PhysicsRevoluteJointComponent rev = mRev.getSafe(jointEid, null);
-        return rev != null ? rev.lowerAngleRad : 0f;
+        return rev != null ? PhysicsJointPropertyService.clockwise(rev.upperAngleRad) : 0f;
     }
 
     private float readUpperAngle(int jointEid) {
         PhysicsRevoluteJointComponent rev = mRev.getSafe(jointEid, null);
-        return rev != null ? rev.upperAngleRad : 0f;
+        return rev != null ? PhysicsJointPropertyService.clockwise(rev.lowerAngleRad) : 0f;
     }
 
     private float readMotorSpeed(int jointEid) {
         PhysicsRevoluteJointComponent rev = mRev.getSafe(jointEid, null);
-        return rev != null ? rev.motorSpeedRad : 0f;
+        return rev != null ? PhysicsJointPropertyService.clockwise(rev.motorSpeedRad) : 0f;
     }
 
     private float readMaxTorque(int jointEid) {

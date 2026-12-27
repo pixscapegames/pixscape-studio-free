@@ -3,6 +3,7 @@ package games.pixscape.studio.scene;
 import games.pixscape.runtime.service.PhysicsService;
 import games.pixscape.studio.service.physics.PhysicsBodyLifecycleService;
 import games.pixscape.studio.service.physics.PhysicsShapeEditService;
+import games.pixscape.studio.service.physics.PhysicsJointEditService;
 import games.pixscape.studio.service.physics.ScenePhysicsSettingsService;
 import com.artemis.World;
 import com.badlogic.gdx.utils.Disposable;
@@ -290,6 +291,11 @@ public final class SceneEditorContext implements Disposable {
 
     private PhysicsBodyLifecycleService bodies;
     private PhysicsShapeEditService shapes;
+    private PhysicsJointEditService joints;
+
+    public PhysicsJointEditService joints() {
+        return joints;
+    }
 
     public PhysicsShapeEditService shapes() {
         return shapes;
@@ -304,6 +310,7 @@ public final class SceneEditorContext implements Disposable {
         bindScenePhysics(binding);
         if (scenePhysics != null) {
             bodies = new PhysicsBodyLifecycleService(world, historyManager, scenePhysics, physics, layerService);
+            joints = new PhysicsJointEditService(world, historyManager, bodies, physics, physicsSelectionReconciler);
             shapes = new PhysicsShapeEditService(world, historyManager, bodies, physics,
                     physicsSelectionService, physicsSelectionReconciler);
         }
