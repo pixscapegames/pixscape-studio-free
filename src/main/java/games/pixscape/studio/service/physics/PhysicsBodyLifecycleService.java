@@ -155,7 +155,10 @@ public final class PhysicsBodyLifecycleService {
     // During a joint transition only the authored endpoints can be checked. The joint index
     // and native cache may still reflect the previous publication until the next ECS step.
     boolean matchesJointEndpoint(Plan plan, int entity) {
-        return entity >= 0 && plan.nativeWorld == scene.requireBodyWorld() && plan.ppm == scene.current().ppm()
+        // Redo of scene activation replaces the native world. Only a pending preview
+        // requires the original instance, as checked by Plan.sameRequest.
+        scene.requireBodyWorld();
+        return entity >= 0 && plan.ppm == scene.current().ppm()
                 && plan.ancestry.equals(ancestry(entity))
                 && plan.before.equals(Body.read(world.getMapper(PhysicsBodyComponent.class).getSafe(entity, null)))
                 && sameShapes(plan.sources, sources(entity), false);
