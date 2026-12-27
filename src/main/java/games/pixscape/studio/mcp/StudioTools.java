@@ -85,6 +85,8 @@ final class StudioTools {
             registerParticles(server, input);
         }
         registerHud(server);
+        registerHudWrite(server, false);
+        registerHudWrite(server, true);
         var pagination = Map.of("offset", Map.of("type", "integer", "minimum", 0, "maximum", Integer.MAX_VALUE),
                 "limit", Map.of("type", "integer", "minimum", 1, "maximum", 100, "default", 50));
         var layer = object(Map.of("layerRef", REF, "type", STRING, "locked", BOOL));
@@ -965,6 +967,61 @@ final class StudioTools {
                 });
     }
 
+    private void registerHudWrite(McpServer.StreamableSyncSpecification server, boolean undo) {
+        String name = undo ? "undo_hud" : "edit_hud";
+        String description = undo
+                ? "Undo the last verified HUD update in this session. Use the hudRef, revision as expectedRevision "
+                + "and undoToken from the applied result. A native edit or history navigation invalidates the token. "
+                + "No scene undo, save or redo. On uncertainty inspect_hud again. Never retry automatically."
+                : "Update one existing node or cell of the active author HUD. Use inspect_hud first. "
+                + "Use nodeRef for visible, FREE dimensions and placement, eligible table fillParent, Label or "
+                + "TextraLabel text, TextraLabel typingEnabled or ProgressBar range and disabled. Use cellRef for "
+                + "constraints. Omit to keep, null resets only min, pref and max cell dimensions. "
+                + "Preview by default. Review authored values and derived layout changes. Materialization occurs "
+                + "only on apply. If changed and authorized, repeat the same update with previewOnly=false and "
+                + "the latest single-use previewRef within two minutes. One native undo, no save. Rediscover "
+                + "targets after publication. If uncertain, inspect_hud then capture_hud. Never retry automatically.";
+        expose(server, Tool.builder(name, HudSchema.writeInput(undo))
+                .annotations(ToolAnnotations.builder().readOnlyHint(false).destructiveHint(false)
+                        .idempotentHint(false).openWorldHint(false).build())
+                .description(description).outputSchema(HudSchema.writeOutput(undo)).build(), (exchange, request) -> {
+            String id = exchange.sessionId();
+            var args = request.arguments() == null ? Map.<String, Object>of() : request.arguments();
+            try {
+                Object result = queue.guarded(id, running -> {
+                    Runnable accessCheck = () -> {
+                        running.run();
+                        if (!access.live(id) || !access.allows(name)) {
+                            throw new Failure("ACCESS_DENIED");
+                        }
+                    };
+                    try {
+                        var hud = session(id).hud();
+                        if (undo) {
+                            return hud.undo(HudSchema.parseUndo(args), accessCheck);
+                        }
+                        boolean confirming = Boolean.FALSE.equals(args.get("previewOnly")) || args.containsKey("previewRef");
+                        return hud.update(confirming, () -> HudSchema.parseUpdate(args), accessCheck, value -> {
+                            var json = GAME_OBJECT_JSON.valueToTree(value);
+                            checkHudSize(json);
+                            if (GAME_OBJECT_JSON.writeValueAsBytes(json).length > 512 * 1024) {
+                                throw new Failure("DATA_LIMIT");
+                            }
+                        });
+                    } catch (IllegalArgumentException | games.pixscape.studio.service.hud.HudEditRejectedException invalid) {
+                        if (invalid.getCause() instanceof Failure failure) {
+                            throw failure;
+                        }
+                        throw new Failure("INVALID_HUD_EDIT");
+                    }
+                });
+                return CallToolResult.builder().structuredContent(result).build();
+            } catch (Failure failed) {
+                return hudError(failed.getMessage());
+            }
+        });
+    }
+
     private void registerHud(McpServer.StreamableSyncSpecification server) {
         expose(server, Tool.builder("inspect_hud", HudSchema.input()).annotations(READ)
                 .description("Read the active HUD author document including unsaved edits, even in Test. Start with {}. "
@@ -1025,6 +1082,10 @@ final class StudioTools {
         String reason = switch (code) {
             case "NO_ACTIVE_HUD" -> "Open and activate a HUD tab in Studio, then call inspect_hud with {}.";
             case "BUSY" -> "Wait for Studio to finish switching documents and retry.";
+            case "INVALID_HUD_EDIT" -> "Check the target, properties and final values. Start a new preview.";
+            case "INVALID_PREVIEW" -> "Inspect the active HUD again and request a new preview.";
+            case "UNDO_CONFLICT" -> "The last HUD update cannot be verified. Inspect the active HUD.";
+            case "OUTCOME_UNKNOWN" -> "Do not retry. Read inspect_hud screen, hierarchy and target, then capture_hud.";
             case "INVALID_HUD_QUERY" -> "Check the fields for this view and use references from inspect_hud.";
             case "RESTART_PAGINATION" -> "Restart at offset zero with the current options and the same limit.";
             case "DATA_LIMIT" -> "Reduce the page size or inspect oversized widget values in Studio.";

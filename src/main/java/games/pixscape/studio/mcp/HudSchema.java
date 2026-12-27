@@ -1,6 +1,12 @@
 package games.pixscape.studio.mcp;
 
+import games.pixscape.runtime.hud.document.HudHorizontalAlign;
+import games.pixscape.runtime.hud.document.HudHorizontalAnchor;
+import games.pixscape.runtime.hud.document.HudSliderOrientation;
+import games.pixscape.runtime.hud.document.HudVerticalAlign;
+import games.pixscape.runtime.hud.document.HudVerticalAnchor;
 import games.pixscape.studio.automation.HudReads;
+import games.pixscape.studio.service.hud.HudPropertyEdit;
 
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -35,6 +41,156 @@ final class HudSchema {
 
     private static Map<String, Object> array(Object item) {
         return Map.of("type", "array", "items", item, "maxItems", 100);
+    }
+
+    private static final Map<String, Object> REVISION = Map.of("type", "integer", "minimum", 0, "maximum", Long.MAX_VALUE);
+
+    private static Map<String, Object> partial(Object... groups) {
+        var schema = new LinkedHashMap<>(object("", groups));
+        schema.put("minProperties", 1);
+        return schema;
+    }
+
+    private static Map<String, Object> choices(Enum<?>[] values) {
+        return Map.of("type", "string", "enum", Arrays.stream(values).map(Enum::name).toList());
+    }
+
+    static Map<String, Object> writeInput(boolean undo) {
+        if (undo) {
+            return object("*", "hudRef undoToken", REF, "expectedRevision", REVISION);
+        }
+        var free = partial("horizontalAnchor", choices(HudHorizontalAnchor.values()),
+                "verticalAnchor", choices(HudVerticalAnchor.values()), "pivotX pivotY", Map.of(
+                        "type", "number", "minimum", 0, "maximum", 1), "offsetX offsetY", NUM);
+        var range = partial("min max value", NUM, "stepSize", Map.of("type", "number", "exclusiveMinimum", 0),
+                "orientation", choices(HudSliderOrientation.values()));
+        var constraints = partial("minWidth minHeight prefWidth prefHeight maxWidth maxHeight", NATURAL,
+                "padLeft padRight padTop padBottom", NUM, "fillX fillY uniformX uniformY expandX expandY", BOOL,
+                "horizontalAlign", choices(HudHorizontalAlign.values()), "verticalAlign", choices(HudVerticalAlign.values()));
+        var patch = partial("visible fillParent typingEnabled disabled", BOOL, "width height", NUM,
+                "text", TEXT, "free", free, "range", range, "constraints", constraints);
+        var schema = new LinkedHashMap<>(object("hudRef expectedRevision action patch",
+                "hudRef nodeRef cellRef previewRef", REF, "expectedRevision", REVISION,
+                "action", Map.of("type", "string", "const", "update"), "patch", patch,
+                "previewOnly", Map.of("type", "boolean", "default", true)));
+        schema.put("oneOf", List.of(Map.of("required", List.of("nodeRef")), Map.of("required", List.of("cellRef"))));
+        return schema;
+    }
+
+    static Map<String, Object> writeOutput(boolean undo) {
+        if (undo) {
+            return object("*", "hudRef", REF, "revision", REVISION, "dirty", BOOL, "operation",
+                    Map.of("type", "string", "const", "undone"));
+        }
+        var scalar = Map.of("type", List.of("boolean", "number", "string", "object", "null"));
+        var delta = object("*", "field", TEXT, "before after", scalar, "changed derived", BOOL);
+        return object("hudRef revision dirty operation changed layoutMayChange values",
+                "hudRef nodeRef cellRef previewRef undoToken", REF, "revision", REVISION, "dirty changed layoutMayChange", BOOL,
+                "operation", Map.of("type", "string", "enum", List.of("preview", "applied")), "values", array(delta));
+    }
+
+    static HudReads.Undo parseUndo(Map<String, Object> args) {
+        if (!args.keySet().equals(Set.of("hudRef", "expectedRevision", "undoToken"))) {
+            throw invalid();
+        }
+        return new HudReads.Undo(reference(args.get("hudRef")), integer(args.get("expectedRevision"), 0, Long.MAX_VALUE),
+                reference(args.get("undoToken")));
+    }
+
+    static HudReads.Update parseUpdate(Map<String, Object> args) {
+        if (!Set.of("hudRef", "expectedRevision", "action", "nodeRef", "cellRef", "patch", "previewOnly", "previewRef")
+                .containsAll(args.keySet()) || !"update".equals(args.get("action"))
+                || args.containsKey("nodeRef") == args.containsKey("cellRef")
+                || !(args.getOrDefault("previewOnly", true) instanceof Boolean preview)
+                || preview == args.containsKey("previewRef")) {
+            throw invalid();
+        }
+        var fields = new java.util.ArrayList<HudPropertyEdit.Assignment<?>>();
+        parseFields("", args.get("patch"), fields);
+        return new HudReads.Update(reference(args.get("hudRef")), integer(args.get("expectedRevision"), 0, Long.MAX_VALUE),
+                args.containsKey("nodeRef") ? reference(args.get("nodeRef")) : null,
+                args.containsKey("cellRef") ? reference(args.get("cellRef")) : null,
+                fields, preview ? null : reference(args.get("previewRef")));
+    }
+
+    private static void parseFields(String group, Object patch, List<HudPropertyEdit.Assignment<?>> fields) {
+        if (!(patch instanceof Map<?, ?> map) || map.isEmpty()) {
+            throw invalid();
+        }
+        for (var entry : map.entrySet()) {
+            if (!(entry.getKey() instanceof String key) || key.contains(".")) {
+                throw invalid();
+            }
+            Object value = entry.getValue();
+            if (group.isEmpty() && Set.of("range", "free", "constraints").contains(key)) {
+                parseFields(key + ".", value, fields);
+                continue;
+            }
+            fields.add(switch (group + key) {
+                case "visible" -> HudPropertyEdit.VISIBLE.set(bool(value));
+                case "fillParent" -> HudPropertyEdit.FILL_PARENT.set(bool(value));
+                case "width" -> HudPropertyEdit.WIDTH.set(number(value));
+                case "height" -> HudPropertyEdit.HEIGHT.set(number(value));
+                case "free.horizontalAnchor" -> HudPropertyEdit.HORIZONTAL_ANCHOR.set(HudHorizontalAnchor.valueOf(text(value)));
+                case "free.verticalAnchor" -> HudPropertyEdit.VERTICAL_ANCHOR.set(HudVerticalAnchor.valueOf(text(value)));
+                case "free.pivotX" -> HudPropertyEdit.PIVOT_X.set(number(value));
+                case "free.pivotY" -> HudPropertyEdit.PIVOT_Y.set(number(value));
+                case "free.offsetX" -> HudPropertyEdit.OFFSET_X.set(number(value));
+                case "free.offsetY" -> HudPropertyEdit.OFFSET_Y.set(number(value));
+                case "text" -> HudPropertyEdit.TEXT.set(text(value));
+                case "typingEnabled" -> HudPropertyEdit.TYPING_ENABLED.set(bool(value));
+                case "disabled" -> HudPropertyEdit.DISABLED.set(bool(value));
+                case "range.min" -> HudPropertyEdit.MIN.set(number(value));
+                case "range.max" -> HudPropertyEdit.MAX.set(number(value));
+                case "range.stepSize" -> HudPropertyEdit.STEP_SIZE.set(number(value));
+                case "range.value" -> HudPropertyEdit.VALUE.set(number(value));
+                case "range.orientation" -> HudPropertyEdit.ORIENTATION.set(HudSliderOrientation.valueOf(text(value)));
+                case "constraints.minWidth" -> HudPropertyEdit.MIN_WIDTH.set(value == null ? null : number(value));
+                case "constraints.minHeight" -> HudPropertyEdit.MIN_HEIGHT.set(value == null ? null : number(value));
+                case "constraints.prefWidth" -> HudPropertyEdit.PREF_WIDTH.set(value == null ? null : number(value));
+                case "constraints.prefHeight" -> HudPropertyEdit.PREF_HEIGHT.set(value == null ? null : number(value));
+                case "constraints.maxWidth" -> HudPropertyEdit.MAX_WIDTH.set(value == null ? null : number(value));
+                case "constraints.maxHeight" -> HudPropertyEdit.MAX_HEIGHT.set(value == null ? null : number(value));
+                case "constraints.padLeft" -> HudPropertyEdit.PAD_LEFT.set(number(value));
+                case "constraints.padRight" -> HudPropertyEdit.PAD_RIGHT.set(number(value));
+                case "constraints.padTop" -> HudPropertyEdit.PAD_TOP.set(number(value));
+                case "constraints.padBottom" -> HudPropertyEdit.PAD_BOTTOM.set(number(value));
+                case "constraints.fillX" -> HudPropertyEdit.FILL_X.set(bool(value));
+                case "constraints.fillY" -> HudPropertyEdit.FILL_Y.set(bool(value));
+                case "constraints.expandX" -> HudPropertyEdit.EXPAND_X.set(bool(value));
+                case "constraints.expandY" -> HudPropertyEdit.EXPAND_Y.set(bool(value));
+                case "constraints.uniformX" -> HudPropertyEdit.UNIFORM_X.set(bool(value));
+                case "constraints.uniformY" -> HudPropertyEdit.UNIFORM_Y.set(bool(value));
+                case "constraints.horizontalAlign" -> HudPropertyEdit.HORIZONTAL_ALIGN.set(HudHorizontalAlign.valueOf(text(value)));
+                case "constraints.verticalAlign" -> HudPropertyEdit.VERTICAL_ALIGN.set(HudVerticalAlign.valueOf(text(value)));
+                default -> throw invalid();
+            });
+        }
+    }
+
+    private static float number(Object raw) {
+        if (raw instanceof Number value && Float.isFinite(value.floatValue())) {
+            return value.floatValue();
+        }
+        throw invalid();
+    }
+
+    private static String text(Object raw) {
+        if (raw instanceof String value && value.length() <= 4096) {
+            return value;
+        }
+        throw invalid();
+    }
+
+    private static boolean bool(Object raw) {
+        if (raw instanceof Boolean value) {
+            return value;
+        }
+        throw invalid();
+    }
+
+    private static IllegalArgumentException invalid() {
+        return new IllegalArgumentException("Invalid HUD edit.");
     }
 
     static Map<String, Object> input() {

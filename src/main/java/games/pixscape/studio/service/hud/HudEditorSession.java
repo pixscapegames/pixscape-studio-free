@@ -582,14 +582,79 @@ public final class HudEditorSession implements Disposable {
         if (isTestMode() || status != Status.READY || editorDocument == null || nodeId == null
                 || !Objects.equals(screenId, originScreenId)
                 || !Objects.equals(selectedNodeId, nodeId)) return false;
-        long revision = editorDocument.editSession().currentRevision();
-        editorDocument.editSession().edit("Edit HUD node visibility", candidate -> {
-            HudNode node = HudLayoutAuthoring.node(candidate, nodeId);
-            if (node == null) throw new HudEditRejectedException("HUD node is no longer available.");
-            node.visible = visible;
-            return candidate;
-        });
-        return editorDocument.editSession().currentRevision() != revision;
+        // The native Dialog start state predates the Inspector's generic visibility control.
+        HudNode selected = selectedNode();
+        if (selected != null && selected.kind == HudNodeKind.DIALOG) {
+            return editSelectedNode("Edit HUD node visibility", (node, relation) -> node.visible = visible);
+        }
+        return editNodeProperty("Edit HUD node visibility", HudPropertyEdit.VISIBLE.set(visible));
+    }
+
+    /** Inspector adapters keep selection and control lifetime checks local. */
+    public boolean editNodeProperty(String label, HudPropertyEdit.Assignment<?> assignment) {
+        if (isTestMode() || status != Status.READY || editorDocument == null || selectedNodeId == null) {
+            return false;
+        }
+        return editorDocument.editSession().properties(label, HudPropertyEdit.node(selectedNodeId, assignment),
+                null, resourceGeneration, false, null, null).changed();
+    }
+
+    public boolean editCellProperties(HudPropertyEdit.Assignment<?>... assignments) {
+        if (isTestMode() || status != Status.READY || editorDocument == null || selectedCellId == null) {
+            return false;
+        }
+        return editorDocument.editSession().properties("Edit HUD cell property",
+                HudPropertyEdit.cell(selectedCellId, assignments), null, resourceGeneration, false, null, null).changed();
+    }
+
+    private java.util.function.BooleanSupplier inputAvailable = () -> true;
+
+    public void setInputAvailable(java.util.function.BooleanSupplier inputAvailable) {
+        this.inputAvailable = Objects.requireNonNull(inputAvailable);
+    }
+
+    public boolean acceptsPropertyChange() {
+        return editorDocument != null && !isTestMode() && status == Status.READY && !resourcesStale
+                && currentResources != null && authoringReady(null) && !hasPreviewGesture()
+                && inputAvailable.getAsBoolean();
+    }
+
+    private Runnable propertyGuard(Runnable context) {
+        var source = editorDocument;
+        long generation = resourceGeneration;
+        Objects.requireNonNull(context);
+        return () -> {
+            context.run();
+            if (source != editorDocument || generation != resourceGeneration || !acceptsPropertyChange()) {
+                throw new HudEditRejectedException("HUD editing unavailable.");
+            }
+        };
+    }
+
+    /** Validates against the installed catalog. Does not load or install the preview. */
+    public HudPropertyEdit.Plan previewProperties(HudPropertyEdit edit, Runnable context) {
+        Runnable guard = propertyGuard(context);
+        guard.run();
+        return editorDocument.editSession().properties("Edit HUD properties", edit, currentResources,
+                resourceGeneration, true, null, guard);
+    }
+
+    public HudPropertyEdit.Plan applyProperties(HudPropertyEdit.Plan plan, Runnable context) {
+        Runnable guard = propertyGuard(context);
+        guard.run();
+        return editorDocument.editSession().properties("Edit HUD properties", plan.edit(), currentResources,
+                resourceGeneration, false, plan, guard);
+    }
+
+    public boolean undoProperties(long generation, long revision, long previous, Runnable context) {
+        Runnable guard = propertyGuard(context);
+        guard.run();
+        var history = editorDocument.editSession();
+        if (history.publicationGeneration() != generation || history.currentRevision() != revision
+                || history.previousRevision() != previous || !history.canUndo()) {
+            return false;
+        }
+        return history.undo(guard);
     }
 
     /**
@@ -1422,24 +1487,26 @@ public final class HudEditorSession implements Disposable {
     }
 
     public boolean editSelectedProgressBarOrientation(HudSliderOrientation orientation) {
-        if (orientation == null) return false;
-        return editSelectedProgressBar("Edit HUD ProgressBar orientation", data -> data.orientation = orientation);
+        if (orientation == null) {
+            return false;
+        }
+        return editProgressProperty("Edit HUD ProgressBar orientation", HudPropertyEdit.ORIENTATION.set(orientation));
     }
 
     public boolean editSelectedProgressBarMin(float min) {
-        return editSelectedProgressBar("Edit HUD ProgressBar minimum", data -> data.min = min);
+        return editProgressProperty("Edit HUD ProgressBar minimum", HudPropertyEdit.MIN.set(min));
     }
 
     public boolean editSelectedProgressBarMax(float max) {
-        return editSelectedProgressBar("Edit HUD ProgressBar maximum", data -> data.max = max);
+        return editProgressProperty("Edit HUD ProgressBar maximum", HudPropertyEdit.MAX.set(max));
     }
 
     public boolean editSelectedProgressBarStepSize(float stepSize) {
-        return editSelectedProgressBar("Edit HUD ProgressBar step", data -> data.stepSize = stepSize);
+        return editProgressProperty("Edit HUD ProgressBar step", HudPropertyEdit.STEP_SIZE.set(stepSize));
     }
 
     public boolean editSelectedProgressBarValue(float value) {
-        return editSelectedProgressBar("Edit HUD ProgressBar value", data -> data.value = value);
+        return editProgressProperty("Edit HUD ProgressBar value", HudPropertyEdit.VALUE.set(value));
     }
 
     public boolean editSelectedProgressBarStyle(String styleName) {
@@ -1447,7 +1514,7 @@ public final class HudEditorSession implements Disposable {
     }
 
     public boolean editSelectedProgressBarDisabled(boolean disabled) {
-        return editSelectedProgressBar("Edit HUD ProgressBar disabled", data -> data.disabled = disabled);
+        return editProgressProperty("Edit HUD ProgressBar disabled", HudPropertyEdit.DISABLED.set(disabled));
     }
 
     private boolean editSelectedSlider(String label, Consumer<HudSliderData> mutation) {
@@ -1460,6 +1527,17 @@ public final class HudEditorSession implements Disposable {
                         "The selected Slider style is no longer available or usable.");
             }
         });
+    }
+
+    private boolean editProgressProperty(String label, HudPropertyEdit.Assignment<?> assignment) {
+        HudNode selected = selectedNode();
+        if (selected == null || selected.progressBar == null || currentResources == null) {
+            return false;
+        }
+        if (!currentResources.hasUsableProgressBarStyle(selected.progressBar.styleName)) {
+            throw new HudEditRejectedException("The selected ProgressBar style is no longer available or usable.");
+        }
+        return editNodeProperty(label, assignment);
     }
 
     private boolean editSelectedProgressBar(String label, Consumer<HudProgressBarData> mutation) {
@@ -2689,6 +2767,8 @@ public final class HudEditorSession implements Disposable {
     private void installCandidate(HudScreenAsset candidateAsset, HudDocumentV1 candidate,
                                   HudValidationResult structuralValidation) {
         if (editorDocument == null) throw new IllegalStateException("HUD preview is not active.");
+        var edits = editorDocument.editSession();
+        edits.checkInstall();
         cancelTransformGesture();
         cancelCellContentGesture();
         HudAuthoringResources candidateResources = null;
@@ -2711,7 +2791,8 @@ public final class HudEditorSession implements Disposable {
         HudAuthoringResources previousResources = currentResources;
         Actor previousRoot = materialized != null ? materialized.root() : null;
         try {
-            authoringSession.replace(previousRoot, candidateProjection.root());
+            edits.checkInstall();
+            authoringSession.replace(previousRoot, candidateProjection.root(), edits::checkInstall);
         } catch (RuntimeException failure) {
             disposeFailedCandidate(candidateProjection, candidateResources, failure);
             throw failure;
@@ -2726,14 +2807,20 @@ public final class HudEditorSession implements Disposable {
         document = candidate;
         status = Status.READY;
         errorMessage = null;
-        selectedCellRange = selectedCellId == null ? List.of() : List.of(selectedCellId);
-        cellRangeEndId = selectedCellId;
-        resolveSelection();
-        rebuildSelectionOverlay();
-
-        // Publication is complete. Cleanup can be reported, but can no longer roll it back.
-        disposeReplaced(previousProjection, previousResources);
-        notifyListeners();
+        boolean preserveRange = edits.propertyChange();
+        edits.afterPublication(() -> {
+            try {
+                if (!preserveRange) {
+                    selectedCellRange = selectedCellId == null ? List.of() : List.of(selectedCellId);
+                    cellRangeEndId = selectedCellId;
+                }
+                resolveSelection();
+                rebuildSelectionOverlay();
+            } finally {
+                disposeReplaced(previousProjection, previousResources);
+                notifyListeners();
+            }
+        });
     }
 
     private void resolveSelection() {

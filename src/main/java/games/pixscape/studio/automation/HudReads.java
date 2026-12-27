@@ -12,6 +12,7 @@ import games.pixscape.studio.service.hud.HudOverlayGeometry.Bounds;
 import games.pixscape.studio.ui.asset.dnd.DragContext;
 import games.pixscape.studio.service.hud.HudEditorSession.ImageCandidate;
 import games.pixscape.studio.service.hud.HudInspection;
+import games.pixscape.studio.service.hud.HudPropertyEdit;
 import games.pixscape.studio.service.hud.HudInspection.Cell;
 import games.pixscape.studio.service.hud.HudInspection.Node;
 import games.pixscape.studio.service.hud.HudInspection.Row;
@@ -86,6 +87,8 @@ public final class HudReads {
         long current = tab.editSession().publicationGeneration();
         if (current != revision) {
             revision = current;
+            proposal = null;
+            inverse = null;
             refs.clear();
             targets.clear();
             cursors.clear();
@@ -120,6 +123,187 @@ public final class HudReads {
             throw reject.apply("INVALID_REFERENCE");
         }
         return key.substring(kind.length() + 1);
+    }
+
+    public record Update(String hudRef, long revision, String nodeRef, String cellRef,
+                         List<HudPropertyEdit.Assignment<?>> fields, String previewRef) {
+        public Update {
+            fields = List.copyOf(fields);
+        }
+    }
+
+    public record Undo(String hudRef, long revision, String token) {
+    }
+
+    private record Dependency(WeakReference<HudEditorSession> editor, WeakReference<MaterializedHud> graph,
+                              long generation) {
+        Dependency(HudEditorSession editor) {
+            this(new WeakReference<>(editor), new WeakReference<>(editor.materializedHud()),
+                    editor.resourceGeneration());
+        }
+
+        boolean matches(HudEditorSession value) {
+            return editor.get() == value && graph.get() == value.materializedHud()
+                    && generation == value.resourceGeneration();
+        }
+    }
+
+    private record Proposal(String ref, long expires, Dependency dependency, HudPropertyEdit.Plan plan) {
+    }
+
+    private record Inverse(String token, Dependency dependency, long current, long previous) {
+    }
+
+    private Proposal proposal;
+    private Inverse inverse;
+
+    private HudScreenEditorDocument writable(Query query, HudEditorSession editor, Runnable access) {
+        access.run();
+        var tab = verify(query, editor);
+        if (editor.isTestMode()) {
+            throw reject.apply("HUD_TEST_MODE");
+        }
+        available(editor);
+        if (!editor.acceptsPropertyChange() || DragContext.get().peek() != null) {
+            throw reject.apply("BUSY");
+        }
+        return tab;
+    }
+
+    private Runnable guard(Query query, HudEditorSession editor, Dependency dependency, Runnable access) {
+        return () -> {
+            access.run();
+            if (preview.get() != editor || !dependency.matches(editor)) {
+                throw reject.apply("HUD_RESOURCES_UNAVAILABLE");
+            }
+            writable(query, editor, access);
+        };
+    }
+
+    private Map<String, Object> status(String operation, long generation, boolean dirty) {
+        var result = new LinkedHashMap<String, Object>();
+        result.put("operation", operation);
+        result.put("hudRef", hudRef);
+        result.put("revision", generation);
+        result.put("dirty", dirty);
+        return result;
+    }
+
+    /** Consume a confirmation before resolution. A failed or superseded confirmation cannot be replayed. */
+    public Map<String, Object> update(boolean confirming, Supplier<Update> parse, Runnable access,
+                                      java.util.function.Consumer<Map<String, Object>> bound) {
+        var pending = proposal;
+        if (confirming) {
+            proposal = null;
+        }
+        Update request = parse.get();
+        var editor = preview.get();
+        var query = new Query("node", request.hudRef, request.revision, request.nodeRef, request.cellRef, null, 0, 1);
+        var tab = writable(query, editor, access);
+        var history = tab.editSession();
+        boolean cell = request.cellRef != null;
+        String id = cell ? target("cell", request.cellRef) : target("node", request.nodeRef);
+        var edit = new HudPropertyEdit(id, cell, request.fields);
+        var dependency = new Dependency(editor);
+        var check = guard(query, editor, dependency, access);
+        HudPropertyEdit.Plan plan;
+        if (confirming) {
+            if (pending == null || !pending.ref.equals(request.previewRef)
+                    || System.nanoTime() - pending.expires >= 0 || !pending.dependency.matches(editor)
+                    || !pending.plan.edit().equals(edit)) {
+                throw reject.apply("INVALID_PREVIEW");
+            }
+            plan = pending.plan;
+        } else {
+            plan = editor.previewProperties(edit, check);
+        }
+        var result = status(confirming ? "applied" : "preview", revision, history.isDirty());
+        result.put("changed", plan.changed());
+        result.put("layoutMayChange", plan.changed());
+        var requested = new HashSet<String>();
+        for (var assignment : edit.assignments()) {
+            requested.add(assignment.field().name());
+        }
+        result.put("values", plan.values().stream().map(value -> {
+            var field = new LinkedHashMap<String, Object>();
+            field.put("field", value.field());
+            field.put("before", value.before());
+            field.put("after", value.after());
+            field.put("changed", value.changed());
+            field.put("derived", !requested.contains(value.field()));
+            return field;
+        }).toList());
+        if (!confirming) {
+            result.put(cell ? "cellRef" : "nodeRef", cell ? request.cellRef : request.nodeRef);
+            String key = plan.changed() ? allocate.get() : null;
+            if (key != null) {
+                result.put("previewRef", key);
+            }
+            bound.accept(result);
+            if (key != null) {
+                proposal = new Proposal(key, System.nanoTime() + java.time.Duration.ofMinutes(2).toNanos(),
+                        dependency, plan);
+            }
+            return result;
+        }
+
+        long previous = history.currentRevision();
+        String token = allocate.get();
+        result.put("undoToken", token);
+        result.put("revision", revision + 1);
+        result.put("dirty", true);
+        bound.accept(result);
+        bound.accept(status("undone", revision + 2, false));
+        editor.applyProperties(plan, () -> {
+            check.run();
+            if (System.nanoTime() - pending.expires >= 0) {
+                throw reject.apply("INVALID_PREVIEW");
+            }
+        });
+        verifyOutcome(editor, tab, request.revision, access);
+        if (!history.canUndo() || history.previousRevision() != previous || history.currentRevision() == previous) {
+            throw reject.apply("OUTCOME_UNKNOWN");
+        }
+        inverse = new Inverse(token, new Dependency(editor), history.currentRevision(), previous);
+        result.put("dirty", history.isDirty());
+        return result;
+    }
+
+    public Map<String, Object> undo(Undo request, Runnable access) {
+        var editor = preview.get();
+        var query = new Query("undo", request.hudRef, request.revision, null, null, null, 0, 1);
+        var tab = writable(query, editor, access);
+        var proof = inverse;
+        if (proof == null || !proof.token.equals(request.token) || !proof.dependency.matches(editor)) {
+            throw reject.apply("UNDO_CONFLICT");
+        }
+        inverse = null;
+        if (!editor.undoProperties(revision, proof.current, proof.previous,
+                guard(query, editor, proof.dependency, access))) {
+            throw reject.apply("UNDO_CONFLICT");
+        }
+        verifyOutcome(editor, tab, request.revision, access);
+        if (tab.editSession().currentRevision() != proof.previous || !tab.editSession().canRedo()) {
+            throw reject.apply("OUTCOME_UNKNOWN");
+        }
+        return status("undone", revision, tab.isDirty());
+    }
+
+    private void verifyOutcome(HudEditorSession editor, HudScreenEditorDocument tab, long generation, Runnable access) {
+        String original = hudRef;
+        inverse = null;
+        proposal = null;
+        try {
+            access.run();
+            if (preview.get() == editor && verify(new Query("screen", null, 0, null, null, null, 0, 1), editor) == tab
+                    && original.equals(hudRef) && revision == generation + 1 && editor.authoringReady(null)
+                    && !editor.resourcesStale()) {
+                return;
+            }
+        } catch (RuntimeException uncertain) {
+            // The edit may already have reached the native history.
+        }
+        throw reject.apply("OUTCOME_UNKNOWN");
     }
 
     public record Capture(String hudRef, long revision, List<String> nodeRefs, List<String> cellRefs) {

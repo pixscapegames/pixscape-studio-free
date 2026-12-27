@@ -10,6 +10,44 @@ import static org.junit.Assert.*;
 
 public class HudSchemaTest {
     @Test
+    public void updatesDistinguishAbsentNaturalAndZeroAndRequireTypedValues() {
+        var dims = new HashMap<String, Object>();
+        dims.put("prefWidth", null);
+        dims.put("padLeft", 0);
+        var args = new HashMap<String, Object>(Map.of("hudRef", "a".repeat(64), "expectedRevision", 1,
+                "cellRef", "cell", "action", "update", "patch", Map.of("constraints", dims)));
+        var update = HudSchema.parseUpdate(args);
+        assertEquals(2, update.fields().size());
+        for (var field : update.fields()) {
+            if (field.field().name().equals("constraints.prefWidth")) {
+                assertNull(field.value());
+            } else {
+                assertEquals(0f, field.value());
+            }
+        }
+        args.put("previewOnly", false);
+        assertThrows(IllegalArgumentException.class, () -> HudSchema.parseUpdate(args));
+        args.put("previewRef", "p");
+        assertEquals("p", HudSchema.parseUpdate(args).previewRef());
+        args.put("nodeRef", "n");
+        assertThrows(IllegalArgumentException.class, () -> HudSchema.parseUpdate(args));
+        args.remove("cellRef");
+        for (Object patch : List.of(Map.of(), Map.of("free", Map.of()), Map.of("free.offsetX", 0),
+                Map.of("range", Map.of("min", "5")), Map.of("width", Double.MAX_VALUE),
+                Map.of("width", Float.NaN), Map.of("visible", "true"), Map.of("style", "default"),
+                Map.of("font", "id"), Map.of("passwordMode", false), Map.of("text", "é".repeat(4097)),
+                java.util.Collections.singletonMap("text", null))) {
+            args.put("patch", patch);
+            assertThrows(IllegalArgumentException.class, () -> HudSchema.parseUpdate(args));
+        }
+        args.put("patch", Map.of("text", "é".repeat(4096)));
+        assertNotNull(HudSchema.parseUpdate(args));
+        args.put("nodeRef", "n".repeat(65));
+        assertThrows(IllegalArgumentException.class, () -> HudSchema.parseUpdate(args));
+        assertThrows(IllegalArgumentException.class, () -> HudSchema.parseUndo(args));
+    }
+
+    @Test
     public void exactBoundariesAndLogicalTargetRequirements() {
         assertEquals("screen", HudSchema.parse(Map.of()).view());
         var args = new HashMap<String, Object>(Map.of("view", "hierarchy", "hudRef", "r".repeat(64),

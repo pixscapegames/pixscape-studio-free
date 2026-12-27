@@ -15,6 +15,7 @@ import games.pixscape.studio.service.hud.HudEditorSession;
 import games.pixscape.studio.service.hud.HudInspection;
 import games.pixscape.studio.service.hud.HudInspectorProjection;
 import games.pixscape.studio.service.hud.HudLayoutAuthoring;
+import games.pixscape.studio.service.hud.HudPropertyEdit;
 import games.pixscape.studio.ui.config.CommonLayout;
 import games.pixscape.studio.ui.widget.SimpleFloatField;
 import games.pixscape.studio.ui.widget.SimpleTextArea;
@@ -259,9 +260,9 @@ public final class HudInspectorView extends VisTable {
             addSkinChoice("Default skin");
         } else if (!layout.parentSized()) {
             addNumber("Width", "hudWidthField", nodeId, nodeValue(nodeId, current -> current.actor.width),
-                    value -> edit(nodeId, (current, ignored) -> current.actor.width = value), 1, nonNegative());
+                    value -> property(nodeId, HudPropertyEdit.WIDTH.set(value)), 1, nonNegative());
             addNumber("Height", "hudHeightField", nodeId, nodeValue(nodeId, current -> current.actor.height),
-                    value -> edit(nodeId, (current, ignored) -> current.actor.height = value), 1, nonNegative());
+                    value -> property(nodeId, HudPropertyEdit.HEIGHT.set(value)), 1, nonNegative());
         } else {
             addReadOnly("Layout", "Controlled by parent " + (direct ? "direct" : "cell"));
         }
@@ -273,17 +274,9 @@ public final class HudInspectorView extends VisTable {
             }
         }
         if (layout.fillParent() != null) {
-            addCheck("Fill HUD surface", "hudTableFillParent", nodeId,
+            addDirectCheck("Fill HUD surface", "hudTableFillParent", nodeId,
                     nodeValue(nodeId, current -> current.fillParent),
-                    (current, currentRelation, value) -> {
-                        current.fillParent = value;
-                        currentRelation.placementKind = value
-                                ? HudPlacementKind.DIRECT : HudPlacementKind.FREE;
-                        currentRelation.free = value ? null
-                                : new games.pixscape.runtime.hud.document.HudFreePlacement();
-                        current.actor.width = value ? 0f : CommonLayout.DEFAULT_FREE_WIDTH;
-                        current.actor.height = value ? 0f : CommonLayout.DEFAULT_FREE_HEIGHT;
-                    });
+                    value -> property(nodeId, HudPropertyEdit.FILL_PARENT.set(value)));
         }
         if (direct) {
             addReadOnly("Child layout", "Controlled by parent container");
@@ -479,26 +472,26 @@ public final class HudInspectorView extends VisTable {
 
     private void addFreeProperties(String nodeId) {
         addPropertySeparator();
-        addChoice("Horizontal anchor", "hudHorizontalAnchor", nodeId,
+        addDirectChoice("Horizontal anchor", "hudHorizontalAnchor", nodeId,
                 relationValue(nodeId, relation -> relation.free.horizontalAnchor),
                 HudHorizontalAnchor.values(), HudInspectorView::enumLabel,
-                (node, relation, selected) -> relation.free.horizontalAnchor = selected);
-        addChoice("Vertical anchor", "hudVerticalAnchor", nodeId,
+                selected -> property(nodeId, HudPropertyEdit.HORIZONTAL_ANCHOR.set(selected)));
+        addDirectChoice("Vertical anchor", "hudVerticalAnchor", nodeId,
                 relationValue(nodeId, relation -> relation.free.verticalAnchor),
                 HudVerticalAnchor.values(), HudInspectorView::enumLabel,
-                (node, relation, selected) -> relation.free.verticalAnchor = selected);
+                selected -> property(nodeId, HudPropertyEdit.VERTICAL_ANCHOR.set(selected)));
         addNumber("Pivot X", "hudPivotXField", nodeId,
                 relationValue(nodeId, relation -> relation.free.pivotX),
-                value -> edit(nodeId, (node, relation) -> relation.free.pivotX = value), 2, within(0f, 1f));
+                value -> property(nodeId, HudPropertyEdit.PIVOT_X.set(value)), 2, within(0f, 1f));
         addNumber("Pivot Y", "hudPivotYField", nodeId,
                 relationValue(nodeId, relation -> relation.free.pivotY),
-                value -> edit(nodeId, (node, relation) -> relation.free.pivotY = value), 2, within(0f, 1f));
+                value -> property(nodeId, HudPropertyEdit.PIVOT_Y.set(value)), 2, within(0f, 1f));
         addNumber("Offset X", "hudOffsetXField", nodeId,
                 relationValue(nodeId, relation -> relation.free.offsetX),
-                value -> edit(nodeId, (node, relation) -> relation.free.offsetX = value), 0, finite());
+                value -> property(nodeId, HudPropertyEdit.OFFSET_X.set(value)), 0, finite());
         addNumber("Offset Y", "hudOffsetYField", nodeId,
                 relationValue(nodeId, relation -> relation.free.offsetY),
-                value -> edit(nodeId, (node, relation) -> relation.free.offsetY = value), 0, finite());
+                value -> property(nodeId, HudPropertyEdit.OFFSET_Y.set(value)), 0, finite());
     }
 
     /**
@@ -519,91 +512,73 @@ public final class HudInspectorView extends VisTable {
         addPropertySeparator();
         SimpleFloatField minWidth = cellNumberField("hudMinWidthField", cellId,
                 current -> current.constraints.minWidth,
-                (current, value) -> current.constraints.minWidth = value, 1, nonNegative());
+                HudPropertyEdit.MIN_WIDTH, 1, nonNegative());
         SimpleFloatField minHeight = cellNumberField("hudMinHeightField", cellId,
                 current -> current.constraints.minHeight,
-                (current, value) -> current.constraints.minHeight = value, 1, nonNegative());
+                HudPropertyEdit.MIN_HEIGHT, 1, nonNegative());
         addCellChecks("Natural minimum", "hudMinWidthAuto", "hudMinHeightAuto", cellId,
                 current -> current.constraints.minWidth == null,
                 current -> current.constraints.minHeight == null,
-                (current, widthAuto, heightAuto) -> {
-                    current.constraints.minWidth = widthAuto ? null
-                            : current.constraints.minWidth == null ? 0f : current.constraints.minWidth;
-                    current.constraints.minHeight = heightAuto ? null
-                            : current.constraints.minHeight == null ? 0f : current.constraints.minHeight;
-                });
+                (width, height) -> session.editCellProperties(
+                        HudPropertyEdit.MIN_WIDTH.set(natural(width, cell.constraints.minWidth)),
+                        HudPropertyEdit.MIN_HEIGHT.set(natural(height, cell.constraints.minHeight))));
         addPair("Minimum", "Width", minWidth, "Height", minHeight);
         SimpleFloatField prefWidth = cellNumberField("hudPrefWidthField", cellId,
                 current -> current.constraints.prefWidth,
-                (current, value) -> current.constraints.prefWidth = value, 1, nonNegative());
+                HudPropertyEdit.PREF_WIDTH, 1, nonNegative());
         SimpleFloatField prefHeight = cellNumberField("hudPrefHeightField", cellId,
                 current -> current.constraints.prefHeight,
-                (current, value) -> current.constraints.prefHeight = value, 1, nonNegative());
+                HudPropertyEdit.PREF_HEIGHT, 1, nonNegative());
         addCellChecks("Natural size", "hudPrefWidthAuto", "hudPrefHeightAuto", cellId,
                 current -> current.constraints.prefWidth == null,
                 current -> current.constraints.prefHeight == null,
-                (current, widthAuto, heightAuto) -> {
-                    current.constraints.prefWidth = widthAuto ? null
-                            : current.constraints.prefWidth == null ? 0f : current.constraints.prefWidth;
-                    current.constraints.prefHeight = heightAuto ? null
-                            : current.constraints.prefHeight == null ? 0f : current.constraints.prefHeight;
-                });
+                (width, height) -> session.editCellProperties(
+                        HudPropertyEdit.PREF_WIDTH.set(natural(width, cell.constraints.prefWidth)),
+                        HudPropertyEdit.PREF_HEIGHT.set(natural(height, cell.constraints.prefHeight))));
         addPair("Preferred", "Width", prefWidth, "Height", prefHeight);
         SimpleFloatField maxWidth = cellNumberField("hudMaxWidthField", cellId,
                 current -> current.constraints.maxWidth,
-                (current, value) -> current.constraints.maxWidth = value, 1, nonNegative());
+                HudPropertyEdit.MAX_WIDTH, 1, nonNegative());
         SimpleFloatField maxHeight = cellNumberField("hudMaxHeightField", cellId,
                 current -> current.constraints.maxHeight,
-                (current, value) -> current.constraints.maxHeight = value, 1, nonNegative());
+                HudPropertyEdit.MAX_HEIGHT, 1, nonNegative());
         addCellChecks("No maximum", "hudMaxWidthAuto", "hudMaxHeightAuto", cellId,
                 current -> current.constraints.maxWidth == null,
                 current -> current.constraints.maxHeight == null,
-                (current, widthAuto, heightAuto) -> {
-                    current.constraints.maxWidth = widthAuto ? null
-                            : current.constraints.maxWidth == null ? 0f : current.constraints.maxWidth;
-                    current.constraints.maxHeight = heightAuto ? null
-                            : current.constraints.maxHeight == null ? 0f : current.constraints.maxHeight;
-                });
+                (width, height) -> session.editCellProperties(
+                        HudPropertyEdit.MAX_WIDTH.set(natural(width, cell.constraints.maxWidth)),
+                        HudPropertyEdit.MAX_HEIGHT.set(natural(height, cell.constraints.maxHeight))));
         addPair("Maximum", "Width", maxWidth, "Height", maxHeight);
         SimpleFloatField padLeft = cellNumberField("hudPadLeftField", cellId,
                 current -> current.constraints.padLeft,
-                (current, value) -> current.constraints.padLeft = value, 1, nonNegative());
+                HudPropertyEdit.PAD_LEFT, 1, nonNegative());
         SimpleFloatField padRight = cellNumberField("hudPadRightField", cellId,
                 current -> current.constraints.padRight,
-                (current, value) -> current.constraints.padRight = value, 1, nonNegative());
+                HudPropertyEdit.PAD_RIGHT, 1, nonNegative());
         SimpleFloatField padTop = cellNumberField("hudPadTopField", cellId,
                 current -> current.constraints.padTop,
-                (current, value) -> current.constraints.padTop = value, 1, nonNegative());
+                HudPropertyEdit.PAD_TOP, 1, nonNegative());
         SimpleFloatField padBottom = cellNumberField("hudPadBottomField", cellId,
                 current -> current.constraints.padBottom,
-                (current, value) -> current.constraints.padBottom = value, 1, nonNegative());
+                HudPropertyEdit.PAD_BOTTOM, 1, nonNegative());
         addPadding(padLeft, padRight, padTop, padBottom);
         addCellChecks("Fill", "hudFillX", "hudFillY", cellId,
                 current -> current.constraints.fillX, current -> current.constraints.fillY,
-                (current, x, y) -> {
-                    current.constraints.fillX = x;
-                    current.constraints.fillY = y;
-                });
+                (x, y) -> session.editCellProperties(HudPropertyEdit.FILL_X.set(x), HudPropertyEdit.FILL_Y.set(y)));
         addCellChecks("Expand", "hudExpandX", "hudExpandY", cellId,
                 current -> current.constraints.expandX, current -> current.constraints.expandY,
-                (current, x, y) -> {
-                    current.constraints.expandX = x;
-                    current.constraints.expandY = y;
-                });
+                (x, y) -> session.editCellProperties(HudPropertyEdit.EXPAND_X.set(x), HudPropertyEdit.EXPAND_Y.set(y)));
         addCellChecks("Uniform", "hudUniformX", "hudUniformY", cellId,
                 current -> current.constraints.uniformX, current -> current.constraints.uniformY,
-                (current, x, y) -> {
-                    current.constraints.uniformX = x;
-                    current.constraints.uniformY = y;
-                });
+                (x, y) -> session.editCellProperties(HudPropertyEdit.UNIFORM_X.set(x), HudPropertyEdit.UNIFORM_Y.set(y)));
         addCellChoice("Horizontal align", "hudHorizontalAlign", cellId,
                 current -> current.constraints.horizontalAlign, HudHorizontalAlign.values(),
                 HudInspectorView::enumLabel,
-                (current, selected) -> current.constraints.horizontalAlign = selected);
+                HudPropertyEdit.HORIZONTAL_ALIGN);
         addCellChoice("Vertical align", "hudVerticalAlign", cellId,
                 current -> current.constraints.verticalAlign, HudVerticalAlign.values(),
                 HudInspectorView::enumLabel,
-                (current, selected) -> current.constraints.verticalAlign = selected);
+                HudPropertyEdit.VERTICAL_ALIGN);
     }
 
     private void addDialogResultButtons(HudNode dialog) {
@@ -715,7 +690,7 @@ public final class HudInspectorView extends VisTable {
         if (node.label != null) {
             addMultilineText("Text", "hudTextField", nodeId,
                     nodeValue(nodeId, current -> current.label.text),
-                    value -> edit(nodeId, (current, ignored) -> current.label.text = value));
+                    value -> property(nodeId, HudPropertyEdit.TEXT.set(value)));
             List<LabelStyleOption> styles = new java.util.ArrayList<>();
             styles.add(new LabelStyleOption(null, "Default"));
             for (String style : session.styleNames(node.kind, HudInspection.style(node))) {
@@ -730,8 +705,7 @@ public final class HudInspectorView extends VisTable {
         if (node.textraLabel != null) {
             addMultilineText("Text", "hudTextraLabelText", nodeId,
                     nodeValue(nodeId, current -> current.textraLabel.text),
-                    value -> edit(nodeId,
-                            (current, ignored) -> current.textraLabel.text = value));
+                    value -> property(nodeId, HudPropertyEdit.TEXT.set(value)));
             List<LabelStyleOption> styles = new java.util.ArrayList<>();
             styles.add(new LabelStyleOption(null, "Default"));
             for (String style : session.styleNames(node.kind, HudInspection.style(node))) {
@@ -744,10 +718,9 @@ public final class HudInspectorView extends VisTable {
                     (current, ignored, selected) ->
                             current.textraLabel.styleName = selected.styleName());
             addFontChoice(nodeId, "hudTextraLabelFont");
-            addCheck("Typing", "hudTextraLabelTypingEnabled", nodeId,
+            addDirectCheck("Typing", "hudTextraLabelTypingEnabled", nodeId,
                     nodeValue(nodeId, current -> current.textraLabel.typingEnabled),
-                    (current, ignored, checked) ->
-                            current.textraLabel.typingEnabled = checked);
+                    checked -> property(nodeId, HudPropertyEdit.TYPING_ENABLED.set(checked)));
             VisTextButton preview = new VisTextButton("Preview typing");
             preview.setName("hudTextraLabelPreviewTyping");
             preview.setDisabled(!node.textraLabel.typingEnabled);
@@ -1928,16 +1901,21 @@ public final class HudInspectorView extends VisTable {
         add(numberField(name, nodeId, reader, writer, digits, validator)).growX().left().row();
     }
 
+    private static Float natural(boolean auto, Float value) {
+        return auto ? null : value == null ? 0f : value;
+    }
+
     private SimpleFloatField cellNumberField(String name, String cellId,
                                              Function<HudTableCell, Float> reader,
-                                             BiConsumer<HudTableCell, Float> writer,
+                                             HudPropertyEdit.Field<Float> fieldType,
                                              int digits, Predicate<Float> validator) {
         SimpleFloatField field = new SimpleFloatField().withFractionDigits(digits);
         field.validateCommitWith(value -> value != null && validator.test(value));
         field.setName(name);
         field.bind(cellValue(cellId, reader), value -> {
-            if (isCurrentCell(cellId)) session.editSelectedCell("Edit HUD cell property",
-                    current -> writer.accept(current, value));
+            if (isCurrentCell(cellId)) {
+                session.editCellProperties(fieldType.set(value));
+            }
         });
         installNumericLifecycle(field);
         return field;
@@ -1967,8 +1945,7 @@ public final class HudInspectorView extends VisTable {
             @Override
             public void changed(ChangeEvent event, Actor actor) {
                 if (refreshing || !isCurrentCell(cellId)) return;
-                session.editSelectedCell("Edit HUD cell property",
-                        current -> writer.write(current, x.isChecked(), y.isChecked()));
+                writer.write(x.isChecked(), y.isChecked());
             }
         };
         x.addListener(listener);
@@ -1983,7 +1960,7 @@ public final class HudInspectorView extends VisTable {
 
     private <E> void addCellChoice(String label, String name, String cellId,
                                    Function<HudTableCell, E> reader, E[] values,
-                                   Function<E, String> labels, CellChoiceWriter<E> writer) {
+                                   Function<E, String> labels, HudPropertyEdit.Field<E> field) {
         VisSelectBox<Choice<E>> box = new VisSelectBox<>();
         box.setName(name);
         @SuppressWarnings("unchecked") Choice<E>[] choices = new Choice[values.length];
@@ -2002,8 +1979,9 @@ public final class HudInspectorView extends VisTable {
             public void changed(ChangeEvent event, Actor actor) {
                 if (refreshing || !isCurrentCell(cellId)) return;
                 Choice<E> selected = box.getSelected();
-                if (selected != null) session.editSelectedCell("Edit HUD cell property",
-                        cell -> writer.write(cell, selected.value));
+                if (selected != null) {
+                    session.editCellProperties(field.set(selected.value));
+                }
             }
         });
         addFormLabel(label);
@@ -2297,6 +2275,12 @@ public final class HudInspectorView extends VisTable {
         return Objects.equals(screenId, session.screenId()) && isCurrentTarget(nodeId);
     }
 
+    private void property(String nodeId, HudPropertyEdit.Assignment<?> assignment) {
+        if (isCurrentTarget(nodeId)) {
+            session.editNodeProperty("Edit HUD node property", assignment);
+        }
+    }
+
     private void edit(String nodeId, BiConsumer<HudNode, HudChild> mutation) {
         if (isCurrentTarget(nodeId)) session.editSelectedNode("Edit HUD node property", mutation);
     }
@@ -2449,11 +2433,6 @@ public final class HudInspectorView extends VisTable {
 
     @FunctionalInterface
     private interface CellPairBooleanWriter {
-        void write(HudTableCell cell, boolean x, boolean y);
-    }
-
-    @FunctionalInterface
-    private interface CellChoiceWriter<E> {
-        void write(HudTableCell cell, E selected);
+        void write(boolean x, boolean y);
     }
 }

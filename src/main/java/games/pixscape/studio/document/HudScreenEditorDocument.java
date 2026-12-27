@@ -77,11 +77,10 @@ public final class HudScreenEditorDocument extends OpenEditorDocument implements
 
 
     private void resolveSelection() {
-        HudDocumentV1 current = editSession.document();
-        if (selectedNodeId == null || current == null) {
-            selectedNodeId = null;
+        if (selectedNodeId == null) {
             return;
         }
+        HudDocumentV1 current = editSession.document();
         var validation = new HudDocumentValidator().validate(current);
         if (!validation.isValid() || validation.validatedDocument().node(selectedNodeId) == null) {
             selectedNodeId = null;

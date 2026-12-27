@@ -12,6 +12,22 @@ import static org.junit.Assert.*;
 
 public class StudioQueueTest {
     @Test(timeout = 10000)
+    public void runningGuardRejectsRevocationBeforeCommit() {
+        var live = new java.util.concurrent.atomic.AtomicBoolean(true);
+        var mutations = new AtomicInteger();
+        try (var queue = new StudioQueue(Runnable::run, Duration.ofSeconds(5), id -> live.get())) {
+            assertThrows(Failure.class, () -> queue.guarded("client", guard -> {
+                guard.run();
+                live.set(false);
+                queue.cancelExpired();
+                guard.run();
+                return mutations.incrementAndGet();
+            }));
+            assertEquals(0, mutations.get());
+        }
+    }
+
+    @Test(timeout = 10000)
     public void publicationKeepsItsSlotDuringPreparationAndRevokesTheSecondRead() throws Exception {
         var tasks = new java.util.concurrent.LinkedBlockingQueue<Runnable>();
         var reads = new AtomicInteger();

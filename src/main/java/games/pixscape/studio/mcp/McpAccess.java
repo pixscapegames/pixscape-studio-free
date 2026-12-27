@@ -32,7 +32,7 @@ final class McpAccess {
             case "get_scene", "inspect_hud", "inspect_game_object", "inspect_physics", "inspect_tiled_spatial", "list_entities", "get_entity", "get_selection", "list_layers", "list_assets",
                     "list_placeable_assets", "get_editable_properties", "get_viewport", "capture_viewport", "capture_hud" -> true;
             case "frame_entities", "set_viewport" -> view;
-            case "edit_game_object", "instantiate_game_object", "align_entities", "apply_batch", "create_entity_from_asset", "create_sprite", "create_layer",
+            case "edit_hud", "undo_hud", "edit_game_object", "instantiate_game_object", "align_entities", "apply_batch", "create_entity_from_asset", "create_sprite", "create_layer",
                     "delete_entity", "delete_layer", "duplicate_entities", "duplicate_entity", "move_entity",
                     "move_to_layer", "reorder_layer", "select_entities", "set_active_layer", "set_layer_properties",
                     "configure_scene_physics", "edit_physics_body", "edit_physics_joint", "edit_physics_shape", "configure_spatial_actor", "configure_spatial_layer", "configure_tiled_depth", "edit_spatial_volume", "set_properties", "transform_entities", "undo" -> scene;

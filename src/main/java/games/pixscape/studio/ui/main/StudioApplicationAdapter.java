@@ -208,6 +208,10 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
                 () -> sceneService != null ? sceneService.getAssetMetaDatabase() : null,
                 () -> uiStage != null ? uiStage.getBatch() : null,
                 () -> drawer);
+        hudEditorSession.setInputAvailable(() -> uiStage != null && hudCanvasActive()
+                && !WorldCanvas.isTextEditingFocus(uiStage.getKeyboardFocus()) && !Gdx.input.isTouched()
+                && !hasVisibleModalDialog(uiStage.getRoot())
+                && games.pixscape.studio.ui.asset.dnd.DragContext.get().peek() == null);
         studioEditingModeService.bindHudTestModeController(
                 new StudioEditingModeService.HudTestModeController() {
                     @Override

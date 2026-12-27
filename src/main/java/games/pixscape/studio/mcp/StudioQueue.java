@@ -47,11 +47,15 @@ final class StudioQueue implements AutoCloseable {
     }
 
     Object call(String session, Supplier<?> work) {
+        return guarded(session, check -> work.get());
+    }
+
+    Object guarded(String session, java.util.function.Function<Runnable, ?> work) {
         var request = reserve(session);
         try {
             post.accept(() -> {
                 try {
-                    request.run(work);
+                    request.run(() -> work.apply(request::checkRunning));
                 } finally {
                     synchronized (pending) {
                         pending.remove(request);
@@ -166,7 +170,17 @@ final class StudioQueue implements AutoCloseable {
             return session == null || live.test(session);
         }
 
+        private volatile boolean cancelled;
+
+        private void checkRunning() {
+            if (cancelled || !active() || System.nanoTime() - deadline >= 0
+                    || Thread.currentThread().isInterrupted()) {
+                throw new Failure("BUSY");
+            }
+        }
+
         Failure cancel() {
+            cancelled = true;
             if (!claimed.compareAndSet(false, true)) {
                 return new Failure("OUTCOME_UNKNOWN");
             }

@@ -50,7 +50,7 @@ public final class StudioSettingsWindow extends StudioModalWindow {
     private final VisCheckBox enabled = new VisCheckBox("Enable MCP server");
     private final VisCheckBox auto = new VisCheckBox("Start automatically when Studio opens");
     private final VisCheckBox view = new VisCheckBox("Control view");
-    private final VisCheckBox edit = new VisCheckBox("Edit scenes");
+    private final VisCheckBox edit = new VisCheckBox("Edit scenes and HUDs");
     private final VisCheckBox assets = new VisCheckBox("Create and import assets");
     private final VisTextField port = new VisTextField();
     private final VisTextField directory = new VisTextField();
@@ -444,7 +444,7 @@ public final class StudioSettingsWindow extends StudioModalWindow {
         field(view, "view", 0);
         help(20, "Move the camera and frame entities.");
         field(edit, "edit", 0);
-        help(20, "Select, create, edit and delete scene objects. Undo supported edits.");
+        help(20, "Edit scene objects and active HUD properties. Undo supported edits.");
         field(assets, "assets", 0);
         help(20, "Import images and create animations and particle effects, including previews.");
         if (assets.isChecked()) {

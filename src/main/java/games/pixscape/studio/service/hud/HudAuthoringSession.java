@@ -66,14 +66,27 @@ public final class HudAuthoringSession implements Disposable {
     }
 
     public void replace(Actor previous, Actor next) {
-        stage.unfocusAll();
-        if (previous != null) previous.remove();
+        replace(previous, next, () -> {});
+    }
+
+    void replace(Actor previous, Actor next, Runnable guard) {
+        var keyboard = stage.getKeyboardFocus();
+        var scroll = stage.getScrollFocus();
         try {
+            stage.unfocusAll();
+            guard.run();
+            if (previous != null) {
+                previous.remove();
+            }
             host.addActor(next);
             applyDebugState();
         } catch (RuntimeException failure) {
             next.remove();
-            if (previous != null) host.addActor(previous);
+            if (previous != null && previous.getParent() == null) {
+                host.addActor(previous);
+            }
+            stage.setKeyboardFocus(keyboard);
+            stage.setScrollFocus(scroll);
             throw failure;
         }
     }

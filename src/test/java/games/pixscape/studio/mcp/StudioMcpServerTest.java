@@ -118,7 +118,7 @@ public class StudioMcpServerTest {
                 try (var client = McpClient.sync(transport).build()) {
                     client.initialize();
                     var tools = client.listTools().tools();
-                    assertEquals(root.equals(valid) ? 52 : 45, tools.size());
+                    assertEquals(root.equals(valid) ? 54 : 47, tools.size());
                     if (!root.equals(valid)) {
                         continue;
                     }
@@ -295,18 +295,18 @@ public class StudioMcpServerTest {
                         assertEquals(Boolean.TRUE, tool.annotations().destructiveHint());
                         assertEquals(Boolean.FALSE, tool.annotations().readOnlyHint());
                     }
-                    if (!java.util.Set.of("align_entities", "apply_batch", "configure_scene_physics", "configure_spatial_actor", "configure_spatial_layer", "configure_tiled_depth", "edit_game_object", "edit_physics_body", "edit_physics_joint", "edit_physics_shape", "edit_spatial_volume", "instantiate_game_object", "move_entity", "create_sprite", "create_entity_from_asset", "undo", "set_properties",
+                    if (!java.util.Set.of("align_entities", "apply_batch", "configure_scene_physics", "configure_spatial_actor", "configure_spatial_layer", "configure_tiled_depth", "edit_game_object", "edit_physics_body", "edit_physics_joint", "edit_physics_shape", "edit_spatial_volume", "edit_hud", "undo_hud", "instantiate_game_object", "move_entity", "create_sprite", "create_entity_from_asset", "undo", "set_properties",
                             "select_entities", "duplicate_entities", "duplicate_entity", "move_to_layer", "delete_entity", "transform_entities",
                             "create_layer", "set_active_layer", "set_layer_properties", "reorder_layer", "delete_layer", "set_viewport", "frame_entities").contains(tool.name())) {
                         assertEquals(Boolean.TRUE, tool.annotations().readOnlyHint());
                     }
                 }
                 assertEquals(java.util.List.of("align_entities", "apply_batch", "capture_hud", "capture_viewport", "configure_scene_physics", "configure_spatial_actor", "configure_spatial_layer", "configure_tiled_depth", "create_entity_from_asset", "create_layer", "create_sprite", "delete_entity", "delete_layer",
-                                "duplicate_entities", "duplicate_entity", "edit_game_object", "edit_physics_body", "edit_physics_joint", "edit_physics_shape", "edit_spatial_volume", "frame_entities",
+                                "duplicate_entities", "duplicate_entity", "edit_game_object", "edit_hud", "edit_physics_body", "edit_physics_joint", "edit_physics_shape", "edit_spatial_volume", "frame_entities",
                                 "get_editable_properties",
                                 "get_entity", "get_scene", "get_selection", "get_viewport", "inspect_game_object", "inspect_hud", "inspect_physics", "inspect_tiled_spatial", "instantiate_game_object", "list_assets", "list_entities",
                                 "list_layers", "list_placeable_assets", "move_entity", "move_to_layer", "reorder_layer", "select_entities", "set_active_layer",
-                                "set_layer_properties", "set_properties", "set_viewport", "transform_entities", "undo"),
+                                "set_layer_properties", "set_properties", "set_viewport", "transform_entities", "undo", "undo_hud"),
                         client.listTools().tools().stream().map(Tool::name).sorted().toList());
                 var write = client.listTools().tools().stream().filter(t -> t.name().equals("set_viewport"))
                         .findFirst().orElseThrow();
