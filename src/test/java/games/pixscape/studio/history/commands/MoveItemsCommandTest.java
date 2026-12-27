@@ -221,6 +221,51 @@ public class MoveItemsCommandTest {
     }
 
     @Test
+    public void missingAnchorNeverAppendsButAMovingSiblingKeepsItsOriginalGap() {
+        try (F f = new F()) {
+            int a = f.sprite(0, 20), b = f.sprite(0, 10), other = f.sprite(1, 0);
+            f.publish();
+            int layer = f.stable(f.context.layerService().getLayerEntity(0));
+            var sources = List.of(f.stable(a));
+            assertFalse(ItemMovePreparation.prepareDrop(f.document, sources, layer, 0, f.stable(other), false).accepted());
+            assertFalse(ItemMovePreparation.prepareRelative(f.document, sources, layer, 0, -1, true).accepted());
+            var plan = ItemMove.prepare(f.document, sources, layer, 0, f.stable(a), true);
+            assertTrue(plan.projection().changes().isEmpty());
+            assertEquals(20, f.z(a));
+            assertEquals(10, f.z(b));
+            assertFalse(f.context.historyManager().canUndo());
+        }
+    }
+
+    @Test
+    public void explicitMoveProjectsPromotionAndRejectsAnUnpublishedAncestorChange() {
+        try (F f = new F()) {
+            int parent = f.sprite(0, 3), child = f.sprite(0, 1);
+            f.publish();
+            var plan = ItemMove.prepare(f.document, List.of(f.stable(child)), 0, f.stable(parent), 0, false);
+            var view = plan.projection();
+            assertTrue(view.matches(f.document, false));
+            assertFalse(f.world.getMapper(GameObjectComponent.class).has(parent));
+            var history = f.context.historyManager();
+            history.execute(plan.command());
+            assertTrue(view.matches(f.document, true));
+            f.publish();
+            assertTrue(view.matches(f.document, true));
+            var tr = f.world.getMapper(TransformComponent.class).get(parent);
+            float old = tr.x;
+            tr.x += 8;
+            assertFalse(view.matches(f.document, true));
+            tr.x = old;
+            history.undo();
+            assertTrue(view.matches(f.document, false));
+            assertFalse(f.world.getMapper(GameObjectComponent.class).has(parent));
+            f.publish();
+            history.redo();
+            assertTrue(view.matches(f.document, true));
+        }
+    }
+
+    @Test
     public void dropDefersConversionAndMovesOverlappingSelectionOnlyOnce() {
         try (F f = new F()) {
             int owner = f.root(0, 0), parent = f.root(1, 0), group = f.root(0, 1);
@@ -241,12 +286,25 @@ public class MoveItemsCommandTest {
                     List.of(f.stable(group), f.stable(child), f.stable(other)), f.stable(layer),
                     f.stable(parent), 0, false);
             assertTrue(hover.refusal(), hover.accepted());
-            var plan = SpatialLightingTransaction.move(hover.move());
+            var sources = List.of(f.stable(group), f.stable(child), f.stable(other));
+            assertFalse(ItemMovePreparation.prepareRelative(f.document, sources, f.stable(layer),
+                    f.stable(parent), 0, false).accepted());
+            assertFalse(hover.move().isCurrent());
+            long before = history.historyIds().allocateHistoryId();
+            var projected = ItemMove.prepare(f.document, sources, 0, f.stable(parent), 0, false).projection();
+            assertEquals(2, projected.roots().size());
+            assertEquals(3, projected.branch().size());
+            assertTrue(projected.branch().get(f.stable(child)).convert());
+            assertTrue(projected.branch().get(f.stable(other)).initializes());
+            assertTrue(projected.matches(f.document, false));
+            assertEquals(before + 1, history.historyIds().allocateHistoryId());
+            var plan = (SpatialLightingTransaction) ItemMove.finish(hover.move());
             assertEquals(2, plan.visuals().size());
             assertEquals(0, f.parent(group));
             assertEquals(z, f.z(other));
             assertFalse(history.canUndo());
             history.execute(plan);
+            assertTrue(projected.matches(f.document, true));
             assertEquals(1, history.getCursor());
             assertEquals(f.stable(parent), f.parent(group));
             assertEquals(f.stable(parent), f.parent(other));

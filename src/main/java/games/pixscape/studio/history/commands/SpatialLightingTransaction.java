@@ -92,6 +92,11 @@ public final class SpatialLightingTransaction implements Command, OutcomeAwareCo
                     + (represented == null ? 0 : represented.storageCost());
         }
 
+        Node moved(ItemMovePreparation.State state) {
+            return new Node(state.parentStableId(), state.storedLayer(), state.z(), state.pose(), foot, light,
+                    state.composition(), asset, clip, animations, represented);
+        }
+
         Node withSpatial(EditSpatialFootprintCommand.Snapshot local, boolean target, boolean convert,
                          Representation initialized) {
             var next = !target ? foot : local == null ? null

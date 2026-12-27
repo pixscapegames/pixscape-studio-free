@@ -112,7 +112,7 @@ public final class ItemMovePreparation {
         }
     }
 
-    private record Layer(int stableId, int index, boolean locked) {
+    record Layer(int stableId, int index, boolean locked) {
     }
 
     public static final class Prepared {
@@ -302,7 +302,7 @@ public final class ItemMovePreparation {
         }
     }
 
-    private static Prepared prepare(SceneEditorDocument owner, Current current, List<Integer> sourceStableIds,
+    static Prepared prepare(SceneEditorDocument owner, Current current, List<Integer> sourceStableIds,
                                     Destination destination, int anchorStableId, boolean afterAnchor) {
         Layer targetLayer = current.requireLayer(destination.layerStableId);
         int parent = destination.parentStableId;
@@ -342,6 +342,9 @@ public final class ItemMovePreparation {
         before.forEach((group, list) -> after.put(group, new ArrayList<>(list.stream().filter(id -> !moving.contains(id)).toList())));
         List<Integer> target = after.get(targetGroup);
         if (anchorStableId != 0) {
+            if (!before.get(targetGroup).contains(anchorStableId)) {
+                throw new IllegalArgumentException("The anchor must be a direct sibling at the destination.");
+            }
             int slot = 0;
             // A selected anchor still marks its original gap among the remaining siblings.
             for (int id : before.get(targetGroup)) {
@@ -445,7 +448,7 @@ public final class ItemMovePreparation {
     /**
      * One preparation-local projection, discarded after preparation/validation; never a scene cache.
      */
-    private static final class Current {
+    static final class Current {
         final World world;
         final IdentityRegistry ids;
         final Map<Integer, State> states = new HashMap<>();

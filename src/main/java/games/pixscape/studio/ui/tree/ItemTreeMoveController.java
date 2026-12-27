@@ -8,6 +8,7 @@ import com.badlogic.gdx.scenes.scene2d.utils.ClickListener;
 import com.badlogic.gdx.scenes.scene2d.utils.DragListener;
 import com.kotcrab.vis.ui.widget.VisScrollPane;
 import games.pixscape.studio.document.SceneEditorDocument;
+import games.pixscape.studio.history.commands.ItemMove;
 import games.pixscape.studio.history.commands.ItemMovePreparation;
 import games.pixscape.studio.history.commands.SpatialLightingTransaction;
 import games.pixscape.studio.ui.modal.LightingConversionDialog;
@@ -115,13 +116,11 @@ final class ItemTreeMoveController {
                     var selected = context.selectionService().getSelectionSnapshot();
                     int attachment = context.attachCount();
                     try {
-                        int parent = plan.destination().parentStableId();
-                        if (parent == 0 || !games.pixscape.studio.service.spatial.SpatialActorAdmission
-                                .hasFootprintOwner(context.world(), context.identityRegistry().findByStableId(parent))) {
-                            context.historyManager().execute(plan.command());
+                        var command = ItemMove.finish(plan);
+                        if (!(command instanceof SpatialLightingTransaction change)) {
+                            context.historyManager().execute(command);
                             return;
                         }
-                        var change = SpatialLightingTransaction.move(plan);
                         LightingConversionDialog.execute(app.getUiStage(), change, "move", context.historyManager(),
                                 () -> owner == app.getEditorDocumentManager().activeDocument()
                                         && !owner.isClosed() && context.attachCount() == attachment

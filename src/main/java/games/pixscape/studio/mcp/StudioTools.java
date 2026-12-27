@@ -117,6 +117,7 @@ final class StudioTools {
                 .outputSchema(object(Map.of("assets", array(placeable), "offset", INTEGER, "limit", INTEGER, "total", INTEGER)))
                 .build(), (exchange, request) -> readAssets(exchange.sessionId(), request.arguments(), false));
         registerDrop(server);
+        registerMoveItems(server);
         register(server, Tool.builder("create_entity_from_asset", editSchema("assetRef"))
                 .annotations(ToolAnnotations.builder().readOnlyHint(false).destructiveHint(false)
                         .idempotentHint(false).openWorldHint(false).build())
@@ -1018,6 +1019,55 @@ final class StudioTools {
         }
     }
 
+    private void registerMoveItems(McpServer.StreamableSyncSpecification server) {
+        var action = Map.of("type", "string", "const", "move");
+        var input = merge(object(Map.of("sceneRef", REF, "expectedRevision", INTEGER, "action", action,
+                "entityRefs", merge(array(REF), Map.of("minItems", 1, "uniqueItems", true)),
+                "layerRef", REF, "parentRef", REF, "beforeRef", REF, "afterRef", REF,
+                "previewOnly", merge(BOOL, Map.of("default", true)), "previewRef", REF),
+                "layerRef", "parentRef", "beforeRef", "afterRef", "previewOnly", "previewRef"),
+                Map.of("oneOf", List.of(Map.of("required", List.of("layerRef")),
+                                Map.of("required", List.of("parentRef"))),
+                        "not", Map.of("required", List.of("beforeRef", "afterRef")),
+                        "if", Map.of("required", List.of("previewOnly"),
+                                "properties", Map.of("previewOnly", Map.of("const", false))),
+                        "then", Map.of("required", List.of("previewRef")),
+                        "else", Map.of("not", Map.of("required", List.of("previewRef")))));
+        var pose = object(Map.of("x", NUMBER, "y", NUMBER, "originX", NUMBER, "originY", NUMBER,
+                "rotationRad", NUMBER, "scaleX", NUMBER, "scaleY", NUMBER));
+        var z = Map.of("type", "integer");
+        var destination = object(Map.of("layerRoot", BOOL, "layerRef", REF, "parentRef", REF,
+                "rank", INTEGER, "z", z, "localPose", pose), "parentRef");
+        var root = object(Map.of("entityRef", REF, "before", destination, "after", destination, "worldPose", pose));
+        var sibling = object(Map.of("entityRef", REF, "beforeZ", z, "afterZ", z));
+        var owner = object(Map.of("entityRef", REF, "beforeRef", REF, "afterRef", REF), "beforeRef", "afterRef");
+        var impact = object(Map.of("roots", array(root), "coveredDescendants", array(REF), "promotions", array(REF),
+                "renumbered", array(sibling), "spatialOwners", array(owner), "initialized", array(REF),
+                "groundToSprite", array(REF), "modified", array(REF), "dependencies", array(REF), "layers", array(REF)));
+        var output = object(Map.of("sceneRef", REF, "action", action, "revision", INTEGER, "impact", impact,
+                "previewOnly", BOOL, "changed", BOOL, "previewRef", REF, "undoToken", REF), "previewRef", "undoToken");
+        expose(server, Tool.builder("edit_game_object", input)
+                .annotations(ToolAnnotations.builder().readOnlyHint(false).destructiveHint(false)
+                        .idempotentHint(false).openWorldHint(false).build())
+                .description("Move existing scene items in Items order. Use entityRefs from the scene hierarchy. "
+                        + "Choose parentRef or layerRef. Optional beforeRef or afterRef names a direct sibling, "
+                        + "otherwise insert at rank zero (front). Logical world poses stay fixed before parallax. "
+                        + "Preview first. Review promotion, Z, Spatial owners and Ground to Sprite conversions. "
+                        + "If changed, repeat identical arguments with previewOnly=false and the latest single-use "
+                        + "previewRef within two minutes. Up to 100 entities including dependencies. One Undo. "
+                        + "After an uncertain outcome inspect scene, hierarchy and physics. Never retry automatically.")
+                .outputSchema(output).build(), (exchange, request) -> {
+                    String id = exchange.sessionId();
+                    try {
+                        var result = queue.call(id, () -> session(id).moveItems(request.arguments(),
+                                () -> access.live(id) && access.allows("edit_game_object")));
+                        return CallToolResult.builder().structuredContent(result).build();
+                    } catch (Failure failed) {
+                        return error(failed);
+                    }
+                });
+    }
+
     private void registerDrop(McpServer.StreamableSyncSpecification server) {
         var input = merge(object(Map.of("sceneRef", REF, "expectedRevision", INTEGER, "assetRef", REF,
                 "layerRef", REF, "parentRef", REF, "x", NUMBER, "y", NUMBER,
@@ -1678,6 +1728,8 @@ final class StudioTools {
                             "phase", batch.phase, "reason", reason)).build();
         }
         String guidance = switch (code) {
+            case "INVALID_MOVE" -> "Check the sibling, locks, hierarchy, Spatial ownership and physical ancestors.";
+            case "MOVE_FAILED" -> "Move rejected. Read the current hierarchy before preparing a new move.";
             case "PHYSICS_DATA_PRESENT" -> "Activation and scale changes require a scene without physics data.";
             case "JOINT_CONFLICT" -> "Changing this body type would invalidate a Gear dependency.";
             case "LINKED_SHAPE" -> "A shape is linked to a Spatial volume. Keep its collision body.";

@@ -30,6 +30,7 @@ import games.pixscape.studio.history.commands.SpatialActorTransition;
 import games.pixscape.studio.history.commands.SpatialLayerTransition;
 import games.pixscape.studio.history.commands.SpatialActorTransition.Action;
 import games.pixscape.studio.history.commands.Command;
+import games.pixscape.studio.history.commands.ItemMove;
 import games.pixscape.studio.history.commands.CreateEntityCommand;
 import games.pixscape.studio.history.commands.GizmoTransformCommand;
 import games.pixscape.studio.io.StudioFs;
@@ -165,7 +166,7 @@ public final class StudioAutomation {
     }
 
     private record Created(int stable, long historyId) {}
-    sealed interface EditProof permits InstanceProof, JointProof, BodyProof, PhysicsProof, PlacementProof, SpriteProof, PropertyProof, SceneStructure.Proof, BatchRequest.Proof,
+    sealed interface EditProof permits MoveProof, InstanceProof, JointProof, BodyProof, PhysicsProof, PlacementProof, SpriteProof, PropertyProof, SceneStructure.Proof, BatchRequest.Proof,
             SceneLayers.Proof, SceneLayerDeletion.Proof {}
     private record PlacementProof(String layerRef, Created key, StudioImages.Source source,
                                   PlacementState state) implements EditProof {}
@@ -282,6 +283,7 @@ public final class StudioAutomation {
             shapePreview = null;
             jointPreview = null;
             pendingDrop = null;
+            pendingMove = null;
             preview = null;
             layerPreview = null;
             spatialPreview = null;
@@ -314,6 +316,7 @@ public final class StudioAutomation {
             shapePreview = null;
             jointPreview = null;
             pendingDrop = null;
+            pendingMove = null;
             preview = null;
             layerPreview = null;
             spatialPreview = null;
@@ -1018,6 +1021,138 @@ public final class StudioAutomation {
         public Destination {
             require((layer == null) != (parent == null), "INVALID_DESTINATION");
         }
+    }
+
+    private record MoveProof(String project, ItemMove.Projection plan, Map<Integer, Long> bindings)
+            implements EditProof {}
+
+    private record PendingMove(String ref, long expires, String project, ItemMoves.Gesture gesture,
+                               ItemMove.Projection plan) {}
+
+    private PendingMove pendingMove;
+
+    private int moveKey(SceneEditorContext context, String ref) {
+        return ref == null ? 0 : SceneReferences.stable(context, entityRefs.resolve(context, ref));
+    }
+
+    private void checkMove(SceneEditorContext context, long revision) {
+        checkInteraction(context, revision);
+        require(!panning.getAsBoolean() && !context.physicsSelectionService().hasSelectedShape(), "BUSY");
+    }
+
+    private static Map<Integer, Long> moveBindings(HistoryManager history, ItemMove.Projection plan) {
+        var result = new java.util.HashMap<Integer, Long>();
+        plan.dependencies().forEach((key, dep) ->
+                result.put(key, history.historyIds().historyIdOfEntity(dep.entity())));
+        return Map.copyOf(result);
+    }
+
+    public Map<String, Object> moveItems(Map<String, Object> args, BooleanSupplier permitted) {
+        require(permitted.getAsBoolean(), "ACCESS_DENIED");
+        ItemMoves.Request request;
+        try {
+            request = ItemMoves.parse(args);
+        } catch (IllegalArgumentException | NullPointerException invalid) {
+            throw new Failure("INVALID_REQUEST");
+        }
+        var gesture = request.gesture();
+        var context = active(gesture.scene());
+        var document = owner.get();
+        var history = context.historyManager();
+        var project = gameObjectProject();
+        var previous = pendingMove;
+        pendingMove = null;
+        boolean previewOnly = request.confirmation() == null;
+        checkMove(context, gesture.revision());
+        if (!previewOnly) {
+            require(previous != null && previous.ref.equals(request.confirmation())
+                    && System.nanoTime() - previous.expires < 0, "PREVIEW_REQUIRED");
+            require(previous.gesture.equals(gesture) && previous.project.equals(project), "IMPACT_MISMATCH");
+        }
+        var sources = gesture.sources().stream().map(ref -> moveKey(context, ref)).toList();
+        int parent = moveKey(context, gesture.parent());
+        int layer = parent == 0 ? SceneReferences.stable(context, dropLayer(context, gesture.layer())) : 0;
+        int anchor = moveKey(context, gesture.before() == null ? gesture.after() : gesture.before());
+        ItemMove move;
+        try {
+            move = ItemMove.prepare(document, sources, layer, parent, anchor, gesture.after() != null);
+        } catch (IllegalArgumentException | IllegalStateException incompatible) {
+            throw new Failure(previewOnly ? "INVALID_MOVE" : "IMPACT_MISMATCH");
+        }
+        var plan = move.projection();
+        require(plan.dependencies().size() <= 100, "DATA_LIMIT");
+        require(previewOnly || previous.plan.equals(plan), "IMPACT_MISMATCH");
+        var impact = ItemMoves.impact(plan, entityRefs::issue, key -> layerRefs.issueLayer(context, key));
+        // Reserve both optional confirmation fields even in preview, so a valid proof always fits.
+        long input = ItemMoves.units(gesture.sources()) + gesture.scene().length() + 256L;
+        require(plan.withinBudget(65536L - input - ItemMoves.units(impact)), "DATA_LIMIT");
+        boolean changed = !plan.changes().isEmpty();
+        var result = new java.util.LinkedHashMap<String, Object>();
+        result.put("sceneRef", sceneRef);
+        result.put("action", "move");
+        result.put("impact", impact);
+        result.put("previewOnly", previewOnly);
+        result.put("changed", changed);
+        require(permitted.getAsBoolean(), "ACCESS_DENIED");
+        if (previewOnly) {
+            if (changed) {
+                pendingMove = new PendingMove(reference(), System.nanoTime() + IMPORT_TTL, project, gesture, plan);
+                result.put("previewRef", pendingMove.ref);
+            }
+        } else {
+            require(changed && System.nanoTime() - previous.expires < 0, "PREVIEW_REQUIRED");
+            int cursor = history.getCursor();
+            var head = history.undoHead();
+            boolean redo = history.canRedo();
+            Command command = null;
+            try {
+                command = move.command();
+                require(permitted.getAsBoolean(), "ACCESS_DENIED");
+                history.execute(command);
+            } catch (Failure denied) {
+                throw denied;
+            } catch (RuntimeException failure) {
+                // Publication listeners can throw after the native transition has committed.
+                if (history.getMutationRevision() == gesture.revision()) {
+                    require(cursor == history.getCursor() && history.undoHead() == head
+                            && history.canRedo() == redo && plan.matches(document, false), "OUTCOME_UNKNOWN");
+                    throw new Failure("MOVE_FAILED");
+                }
+            }
+            require(command != null && history.undoHead() == command && history.getCursor() == cursor + 1
+                    && history.getMutationRevision() == gesture.revision() + 1
+                    && plan.matches(document, true), "OUTCOME_UNKNOWN");
+            remember(history, entityRefs.issue(plan.roots().getFirst()),
+                    new MoveProof(project, plan, moveBindings(history, plan)));
+            result.put("undoToken", last.token);
+        }
+        result.put("revision", history.getMutationRevision());
+        return result;
+    }
+
+    private Undone undoMove(SceneEditorContext context, long revision, Undo proof, MoveProof move) {
+        checkMove(context, revision);
+        var document = owner.get();
+        var history = context.historyManager();
+        var plan = move.plan;
+        require(move.project.equals(gameObjectProject()) && plan.matches(document, true)
+                && move.bindings.equals(moveBindings(history, plan)), "UNDO_CONFLICT");
+        try {
+            undoActive.getAsBoolean();
+        } catch (RuntimeException failure) {
+            if (history.getMutationRevision() == revision) {
+                require(history.getCursor() == proof.cursor && history.undoHead() == proof.head.get()
+                        && plan.matches(document, true), "OUTCOME_UNKNOWN");
+                throw new Failure("UNDO_CONFLICT");
+            }
+        }
+        require(history.getCursor() == proof.cursor - 1 && history.getMutationRevision() == revision + 1
+                && history.canRedo() && plan.matches(document, false)
+                && move.bindings.equals(moveBindings(history, plan)), "OUTCOME_UNKNOWN");
+        last = null;
+        var state = plan.state(plan.roots().getFirst());
+        Position restored = state.parentStableId() == 0 ? new Position(state.pose().x(), state.pose().y()) : null;
+        return new Undone(proof.ref, true, restored, history.getMutationRevision());
     }
 
     private record PendingDrop(String ref, long expires, GameObjectReads.Request query, Destination destination,
@@ -2328,6 +2463,9 @@ public final class StudioAutomation {
         require(proof != null && proof.token.equals(token) && proof.revision == history.getMutationRevision()
                 && proof.cursor == history.getCursor() && history.undoHead() != null
                 && proof.head.get() == history.undoHead(), "UNDO_CONFLICT");
+        if (proof.edit instanceof MoveProof move) {
+            return undoMove(context, revision, proof, move);
+        }
         if (proof.edit instanceof InstanceProof instance) {
             checkInteraction(context, revision);
             dropLayer(context, instance.layer);
