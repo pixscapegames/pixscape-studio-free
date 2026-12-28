@@ -5,10 +5,57 @@ import games.pixscape.runtime.hud.document.*;
 import org.junit.Test;
 
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.Assert.*;
 
 public class HudDocumentEditSessionTest {
+    @Test
+    public void publishedMembershipFollowsTheCurrentRevisionAcrossSkinAndHistoryBranches() {
+        var session = session(document("root"));
+        var observed = new java.util.ArrayList<Boolean>();
+        session.addListener(() -> observed.add(session.containsPublishedNode("child")));
+        assertTrue(session.containsPublishedNode("root"));
+        assertFalse(session.containsPublishedNode("child"));
+
+        session.edit("Add child", candidate -> {
+            candidate.root.children.add(HudChild.direct(new HudNode("child", HudNodeKind.GROUP)));
+            return candidate;
+        });
+        session.document().root.children.clear();
+        session.markSaved();
+        session.editSkin("Assign skin", "orig/skins/7/game.json");
+        assertTrue(session.undo());
+        assertTrue(session.undo());
+        assertTrue(session.redo());
+        assertTrue(session.undo());
+        resize(session, 80f);
+
+        assertFalse(session.canRedo());
+        assertFalse(session.containsPublishedNode("child"));
+        assertEquals(java.util.List.of(true, true, true, true, false, true, false, false), observed);
+    }
+
+    @Test
+    public void publishedMembershipRejectsInstallationAndClosedReads() {
+        var session = session(document("root"));
+        var installs = new AtomicInteger();
+        session.bindActivePreview((asset, candidate, validation) -> {
+            installs.incrementAndGet();
+            assertThrows(IllegalStateException.class, () -> session.containsPublishedNode("root"));
+            throw new IllegalStateException("Preview unavailable");
+        });
+
+        session.edit("No change", candidate -> candidate);
+        assertEquals(0, installs.get());
+        assertThrows(HudEditRejectedException.class, () -> resize(session, 90f));
+        assertEquals(1, installs.get());
+        assertTrue(session.containsPublishedNode("root"));
+        session.close();
+        assertThrows(IllegalArgumentException.class, () -> session.containsPublishedNode("root"));
+        assertThrows(IllegalArgumentException.class, session::document);
+    }
+
     @Test
     public void inspectingPublishedDataPreservesRedoAndPreviousSnapshots() {
         var edit = session(HudLayoutAuthoring.newScreenDocument());
@@ -65,6 +112,63 @@ public class HudDocumentEditSessionTest {
         assertEquals(0, session.historySize());
         assertFalse(session.isDirty());
         assertEquals(0, previewInstalls.get());
+    }
+
+    @Test
+    public void publishedEditIsIndependentOfRetainedMutationAndPreviewInputs() {
+        var session = session(document("root"));
+        var mutation = new AtomicReference<HudDocumentV1>();
+        var preview = new AtomicReference<HudDocumentV1>();
+        var metadata = new AtomicReference<HudScreenAsset>();
+        session.bindActivePreview((asset, candidate, validation) -> {
+            metadata.set(asset);
+            preview.set(candidate);
+        });
+
+        session.edit("Resize", candidate -> {
+            mutation.set(candidate);
+            candidate.root.actor.width = 80f;
+            return candidate;
+        });
+        mutation.get().root.actor.width = 21f;
+        preview.get().root.actor.width = 22f;
+        metadata.get().documentId = "hud/other.json";
+
+        assertEquals(80f, session.document().root.actor.width, 0f);
+        assertEquals("hud/main.json", session.asset().documentId);
+        assertEquals(1, session.publicationGeneration());
+        assertTrue(session.undo());
+        assertTrue(session.redo());
+        assertEquals(80f, session.document().root.actor.width, 0f);
+        assertEquals("hud/main.json", session.asset().documentId);
+    }
+
+    @Test
+    public void rejectedPreviewCannotChangeMetadataOrConsumeRedo() {
+        var session = session(document("root"));
+        resize(session, 80f);
+        assertTrue(session.undo());
+        long generation = session.publicationGeneration();
+        var notices = new AtomicInteger();
+        session.addListener(notices::incrementAndGet);
+        HudDocumentEditSession.ActivePreview reject = (asset, candidate, validation) -> {
+            asset.documentId = "hud/other.json";
+            candidate.root.actor.width = 11f;
+            throw new IllegalStateException("Preview unavailable");
+        };
+        session.bindActivePreview(reject);
+
+        assertThrows(HudEditRejectedException.class, () -> resize(session, 95f));
+
+        assertEquals("hud/main.json", session.asset().documentId);
+        assertEquals(0f, session.document().root.actor.width, 0f);
+        assertEquals(generation, session.publicationGeneration());
+        assertEquals(0, notices.get());
+        assertFalse(session.isDirty());
+        assertTrue(session.canRedo());
+        session.unbindActivePreview(reject);
+        assertTrue(session.redo());
+        assertEquals(80f, session.document().root.actor.width, 0f);
     }
 
     @Test

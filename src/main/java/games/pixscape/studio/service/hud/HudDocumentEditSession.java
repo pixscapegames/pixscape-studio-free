@@ -30,6 +30,7 @@ public final class HudDocumentEditSession implements AutoCloseable {
     public interface ActivePreview {
         /**
          * Validates current resources, materializes, and installs before model publication.
+         * The structural validation refers to the document to publish and must stay read-only.
          */
         void installCandidate(HudScreenAsset candidateAsset, HudDocumentV1 candidate,
                               HudValidationResult structuralValidation);
@@ -71,7 +72,7 @@ public final class HudDocumentEditSession implements AutoCloseable {
     private final List<Runnable> listeners = new ArrayList<>();
     private final List<AuthoredPublicationListener> publicationListeners = new ArrayList<>();
     private final List<HistoryNavigationListener> historyNavigationListeners = new ArrayList<>();
-    private HudDocumentV1 authoredDocument;
+    private ValidatedHudDocument authoredDocument;
     private int cursor;
     private long nextRevision = 1L;
     private long savedRevision;
@@ -157,8 +158,7 @@ public final class HudDocumentEditSession implements AutoCloseable {
         this.asset = copyAsset(Objects.requireNonNull(asset, "asset"));
         this.asset.validate();
         HudDocumentV1 isolated = copy(Objects.requireNonNull(initialDocument, "initialDocument"));
-        validateStructural(isolated);
-        authoredDocument = isolated;
+        authoredDocument = validateStructural(isolated).validatedDocument();
         states.add(new State(0L, "Initial", serialize(isolated), this.asset.skinId, Selection.NATIVE));
         savedRevision = 0L;
     }
@@ -174,21 +174,29 @@ public final class HudDocumentEditSession implements AutoCloseable {
      * Returns a defensive document snapshot; all changes must use {@link #edit(String, Mutation)}.
      */
     public HudDocumentV1 document() {
-        requirePublished();
-        return copy(authoredDocument);
+        return copy(requirePublished().document());
+    }
+
+    /**
+     * Checks structural membership in this tab's published document.
+     * Uses the current validation index in O(1) average time.
+     *
+     * @throws IllegalArgumentException if the session has been closed
+     * @throws IllegalStateException while a preview is being installed
+     */
+    public boolean containsPublishedNode(String nodeId) {
+        return requirePublished().node(nodeId) != null;
     }
 
     /** Project only the published state. The private DTO never leaves the edit session. */
     public HudInspection inspect() {
         ensureOpen();
-        requirePublished();
-        return new HudInspection(authoredDocument);
+        return new HudInspection(requirePublished().document());
     }
 
     String authoredRootId() {
         ensureOpen();
-        requirePublished();
-        return authoredDocument.root.id;
+        return requirePublished().document().root.id;
     }
 
     public boolean isDirty() {
@@ -314,7 +322,7 @@ public final class HudDocumentEditSession implements AutoCloseable {
             // sole addition (checked by the image guard). Installation validates the complete new catalog.
             boolean image = edit instanceof HudStructureEdit.Create create && create.image() != null;
             if (image) {
-                validateResources(authoredDocument, catalog);
+                validateResources(authoredDocument.document(), catalog);
             }
             boolean resourcePatch = edit instanceof HudStructureEdit.DialogResult resultEdit
                     && resultEdit.patch().stream().anyMatch(a -> a.field().resource());
@@ -363,7 +371,7 @@ public final class HudDocumentEditSession implements AutoCloseable {
         Objects.requireNonNull(mutation, "mutation");
         HudDocumentV1 candidate;
         try {
-            candidate = mutation.apply(copy(authoredDocument));
+            candidate = mutation.apply(copy(authoredDocument.document()));
         } catch (HudEditRejectedException failure) {
             throw failure;
         } catch (RuntimeException failure) {
@@ -382,12 +390,12 @@ public final class HudDocumentEditSession implements AutoCloseable {
 
     private void commit(String label, Prepared prepared, Selection policy) {
         State next = new State(nextRevision, label.trim(), prepared.serialized, asset.skinId, policy);
-        installPreview(copyAsset(asset), prepared.candidate, prepared.structural, policy);
+        installPreview(asset, prepared.candidate, prepared.structural, policy);
         nextRevision++;
         while (states.size() > cursor + 1) states.remove(states.size() - 1);
         states.add(next);
         cursor = states.size() - 1;
-        authoredDocument = prepared.candidate;
+        authoredDocument = prepared.structural.validatedDocument();
         published();
     }
 
@@ -422,7 +430,7 @@ public final class HudDocumentEditSession implements AutoCloseable {
             return;
         }
 
-        HudDocumentV1 candidateDocument = copy(authoredDocument);
+        HudDocumentV1 candidateDocument = copy(authoredDocument.document());
         HudValidationResult structural = validateStructural(candidateDocument);
         if (preview != null) {
             preview.accept(candidateDocument, structural);
@@ -439,7 +447,7 @@ public final class HudDocumentEditSession implements AutoCloseable {
         states.add(next);
         cursor = states.size() - 1;
         asset.skinId = candidateAsset.skinId;
-        authoredDocument = candidateDocument;
+        authoredDocument = structural.validatedDocument();
         published();
     }
 
@@ -485,7 +493,7 @@ public final class HudDocumentEditSession implements AutoCloseable {
                 navigation == HistoryNavigation.UNDO ? currentState().selection.inverse() : nextState.selection);
         cursor = nextCursor;
         asset.skinId = candidateAsset.skinId;
-        authoredDocument = candidate;
+        authoredDocument = structural.validatedDocument();
         published();
         notifyHistoryNavigation(new HistoryNavigationEvent(navigation, previousRevision,
                 currentState().revision()));
@@ -598,10 +606,15 @@ public final class HudDocumentEditSession implements AutoCloseable {
         }
     }
 
-    private void requirePublished() {
+    private ValidatedHudDocument requirePublished() {
         if (installing) {
             throw new IllegalStateException("HUD preview installation in progress.");
         }
+        if (authoredDocument == null) {
+            // Preserve the codec's rejection of snapshot reads after close.
+            throw new IllegalArgumentException("HUD document is required.");
+        }
+        return authoredDocument;
     }
 
     private void ensureOpen() {

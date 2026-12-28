@@ -3,7 +3,6 @@ package games.pixscape.studio.document;
 import games.pixscape.runtime.hud.HudScreenAsset;
 import games.pixscape.runtime.hud.HudScreenAssetId;
 import games.pixscape.runtime.hud.document.HudDocumentV1;
-import games.pixscape.runtime.hud.document.HudDocumentValidator;
 import games.pixscape.studio.service.hud.HudDocumentEditSession;
 import games.pixscape.studio.service.hud.HudEditorSession;
 import games.pixscape.studio.service.hud.HudLayoutAuthoring;
@@ -80,9 +79,7 @@ public final class HudScreenEditorDocument extends OpenEditorDocument implements
         if (selectedNodeId == null) {
             return;
         }
-        HudDocumentV1 current = editSession.document();
-        var validation = new HudDocumentValidator().validate(current);
-        if (!validation.isValid() || validation.validatedDocument().node(selectedNodeId) == null) {
+        if (!editSession.containsPublishedNode(selectedNodeId)) {
             selectedNodeId = null;
         }
     }
