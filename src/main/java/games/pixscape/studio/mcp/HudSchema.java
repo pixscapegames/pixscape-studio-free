@@ -3,6 +3,7 @@ package games.pixscape.studio.mcp;
 import games.pixscape.runtime.hud.document.HudHorizontalAlign;
 import games.pixscape.runtime.hud.document.HudHorizontalAnchor;
 import games.pixscape.runtime.hud.document.HudSliderOrientation;
+import games.pixscape.runtime.hud.document.HudNodeKind;
 import games.pixscape.runtime.hud.document.HudVerticalAlign;
 import games.pixscape.runtime.hud.document.HudVerticalAnchor;
 import games.pixscape.studio.automation.HudReads;
@@ -55,6 +56,10 @@ final class HudSchema {
         return Map.of("type", "string", "enum", Arrays.stream(values).map(Enum::name).toList());
     }
 
+    private static final List<HudNodeKind> CREATABLE = List.of(HudNodeKind.GROUP, HudNodeKind.STACK,
+            HudNodeKind.CONTAINER, HudNodeKind.TABLE, HudNodeKind.LABEL, HudNodeKind.TEXTRA_LABEL,
+            HudNodeKind.PROGRESS_BAR, HudNodeKind.IMAGE);
+
     static Map<String, Object> writeInput(boolean undo) {
         if (undo) {
             return object("*", "hudRef undoToken", REF, "expectedRevision", REVISION);
@@ -74,7 +79,41 @@ final class HudSchema {
                 "action", Map.of("type", "string", "const", "update"), "patch", patch,
                 "previewOnly", Map.of("type", "boolean", "default", true)));
         schema.put("oneOf", List.of(Map.of("required", List.of("nodeRef")), Map.of("required", List.of("cellRef"))));
-        return schema;
+        var grid = Map.of("type", "integer", "minimum", 1, "maximum", 64);
+        var kinds = choices(CREATABLE.toArray(HudNodeKind[]::new));
+        var nodePatch = partial("visible fillParent typingEnabled disabled", BOOL, "width height", NUM,
+                "text", TEXT, "free", free, "range", range);
+        var creation = new LinkedHashMap<>(object("hudRef expectedRevision action kind",
+                "hudRef parentRef cellRef resourceRef previewRef", REF, "expectedRevision", REVISION,
+                "action", Map.of("const", "create"), "kind", kinds, "rows columns", grid, "patch", nodePatch,
+                "previewOnly", Map.of("type", "boolean", "default", true)));
+        creation.put("allOf", List.of(
+                Map.of("oneOf", List.of(Map.of("required", List.of("parentRef")), Map.of("required", List.of("cellRef")))),
+                onlyFor("TABLE", "rows", "columns"), onlyFor("IMAGE", "resourceRef"), confirmation()));
+        var input = new LinkedHashMap<>(object("hudRef expectedRevision action",
+                "hudRef nodeRef parentRef cellRef resourceRef previewRef", REF, "expectedRevision", REVISION,
+                "action", Map.of("type", "string", "enum", List.of("update", "create", "remove")),
+                "patch", patch, "kind", kinds, "rows columns", grid, "previewOnly", BOOL));
+        var removal = new LinkedHashMap<>(object("hudRef expectedRevision action nodeRef",
+                "hudRef nodeRef previewRef", REF, "expectedRevision", REVISION,
+                "action", Map.of("const", "remove"), "previewOnly", Map.of("type", "boolean", "default", true)));
+        removal.put("allOf", List.of(confirmation()));
+        input.put("oneOf", List.of(schema, creation, removal));
+        return input;
+    }
+
+    private static Map<String, Object> onlyFor(String kind, String... names) {
+        return Map.of("if", Map.of("properties", Map.of("kind", Map.of("const", kind))),
+                "then", Map.of("required", List.of(names)),
+                "else", Map.of("not", Map.of("anyOf", Arrays.stream(names)
+                        .map(name -> Map.of("required", List.of(name))).toList())));
+    }
+
+    private static Map<String, Object> confirmation() {
+        return Map.of("if", Map.of("required", List.of("previewOnly"),
+                        "properties", Map.of("previewOnly", Map.of("const", false))),
+                "then", Map.of("required", List.of("previewRef")),
+                "else", Map.of("not", Map.of("required", List.of("previewRef"))));
     }
 
     static Map<String, Object> writeOutput(boolean undo) {
@@ -85,7 +124,11 @@ final class HudSchema {
         var scalar = Map.of("type", List.of("boolean", "number", "string", "object", "null"));
         var delta = object("*", "field", TEXT, "before after", scalar, "changed derived", BOOL);
         return object("hudRef revision dirty operation changed layoutMayChange values",
-                "hudRef nodeRef cellRef previewRef undoToken", REF, "revision", REVISION, "dirty changed layoutMayChange", BOOL,
+                "hudRef nodeRef parentRef cellRef previewRef undoToken", REF, "kind placement", TEXT,
+                "rank removedCount internalCells emptyInternalCells lostActionCount", INT, "fallbackToParent", BOOL,
+                "removedNodes", array(object("*", "nodeRef", REF, "kind", TEXT)),
+                "lostActions", array(object("*", "ownerRef targetRef", REF, "action", TEXT, "index", INT)),
+                "revision", REVISION, "dirty changed layoutMayChange", BOOL,
                 "operation", Map.of("type", "string", "enum", List.of("preview", "applied")), "values", array(delta));
     }
 
@@ -98,6 +141,19 @@ final class HudSchema {
     }
 
     static HudReads.Update parseUpdate(Map<String, Object> args) {
+        if ("remove".equals(args.get("action"))) {
+            if (!Set.of("hudRef", "expectedRevision", "action", "nodeRef", "previewOnly", "previewRef")
+                    .containsAll(args.keySet()) || !(args.getOrDefault("previewOnly", true) instanceof Boolean preview)
+                    || preview == args.containsKey("previewRef")) {
+                throw invalid();
+            }
+            return new HudReads.Update(reference(args.get("hudRef")),
+                    integer(args.get("expectedRevision"), 0, Long.MAX_VALUE), reference(args.get("nodeRef")),
+                    null, List.of(), preview ? null : reference(args.get("previewRef")), null, true);
+        }
+        if ("create".equals(args.get("action"))) {
+            return parseCreate(args);
+        }
         if (!Set.of("hudRef", "expectedRevision", "action", "nodeRef", "cellRef", "patch", "previewOnly", "previewRef")
                 .containsAll(args.keySet()) || !"update".equals(args.get("action"))
                 || args.containsKey("nodeRef") == args.containsKey("cellRef")
@@ -110,7 +166,36 @@ final class HudSchema {
         return new HudReads.Update(reference(args.get("hudRef")), integer(args.get("expectedRevision"), 0, Long.MAX_VALUE),
                 args.containsKey("nodeRef") ? reference(args.get("nodeRef")) : null,
                 args.containsKey("cellRef") ? reference(args.get("cellRef")) : null,
-                fields, preview ? null : reference(args.get("previewRef")));
+                fields, preview ? null : reference(args.get("previewRef")), null, false);
+    }
+
+    private static HudReads.Update parseCreate(Map<String, Object> args) {
+        HudNodeKind kind = HudNodeKind.valueOf(text(args.get("kind")));
+        boolean table = kind == HudNodeKind.TABLE;
+        if (!CREATABLE.contains(kind) || !Set.of("hudRef", "expectedRevision", "action", "kind", "parentRef",
+                "cellRef", "rows", "columns", "resourceRef", "patch", "previewOnly", "previewRef")
+                .containsAll(args.keySet()) || args.containsKey("parentRef") == args.containsKey("cellRef")
+                || table != args.containsKey("rows") || table != args.containsKey("columns")
+                || (kind == HudNodeKind.IMAGE) != args.containsKey("resourceRef")
+                || !(args.getOrDefault("previewOnly", true) instanceof Boolean preview)
+                || preview == args.containsKey("previewRef")) {
+            throw invalid();
+        }
+        var fields = new java.util.ArrayList<HudPropertyEdit.Assignment<?>>();
+        if (args.containsKey("patch")) {
+            parseFields("", args.get("patch"), fields);
+            if (fields.stream().anyMatch(a -> a.field().name().startsWith("constraints."))) {
+                throw invalid();
+            }
+        }
+        var creation = new HudReads.Creation(kind,
+                args.containsKey("parentRef") ? reference(args.get("parentRef")) : null,
+                table ? (int) integer(args.get("rows"), 1, 64) : 0,
+                table ? (int) integer(args.get("columns"), 1, 64) : 0,
+                args.containsKey("resourceRef") ? reference(args.get("resourceRef")) : null);
+        return new HudReads.Update(reference(args.get("hudRef")), integer(args.get("expectedRevision"), 0, Long.MAX_VALUE),
+                null, args.containsKey("cellRef") ? reference(args.get("cellRef")) : null,
+                fields, preview ? null : reference(args.get("previewRef")), creation, false);
     }
 
     private static void parseFields(String group, Object patch, List<HudPropertyEdit.Assignment<?>> fields) {

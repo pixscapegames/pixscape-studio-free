@@ -23,6 +23,7 @@ import games.pixscape.studio.asset.AssetMetaDatabase;
 import games.pixscape.studio.asset.AssetType;
 import games.pixscape.studio.document.HudScreenEditorDocument;
 import games.pixscape.studio.service.atlas.HudImageAssetRef;
+import games.pixscape.studio.service.asset.ImageImportSource;
 import space.earlygrey.shapedrawer.ShapeDrawer;
 
 import java.util.*;
@@ -106,7 +107,12 @@ public final class HudEditorSession implements Disposable {
     public record ImageDropTarget(String parentId,
                                   games.pixscape.runtime.hud.document.HudFreePlacement placement,
                                   float imageWidth, float imageHeight,
-                                  String imageButtonNodeId) {
+                                  String imageButtonNodeId, String cellId) {
+        public ImageDropTarget(String parentId, HudFreePlacement placement, float imageWidth,
+                               float imageHeight, String imageButtonNodeId) {
+            this(parentId, placement, imageWidth, imageHeight, imageButtonNodeId, null);
+        }
+
         public ImageDropTarget(String parentId,
                                games.pixscape.runtime.hud.document.HudFreePlacement placement) {
             this(parentId, placement, 0f, 0f, null);
@@ -646,6 +652,50 @@ public final class HudEditorSession implements Disposable {
                 resourceGeneration, false, plan, guard);
     }
 
+    public HudStructureEdit.Plan previewStructure(HudStructureEdit edit, Runnable context) {
+        return structure(edit, null, context);
+    }
+
+    public HudStructureEdit.Plan applyStructure(HudStructureEdit.Plan plan, Runnable context) {
+        return structure(plan.edit(), plan, context);
+    }
+
+    private HudStructureEdit.Plan structure(HudStructureEdit edit, HudStructureEdit.Plan expected, Runnable context) {
+        String initialNode = selectedNodeId;
+        String initialCell = selectedCellId;
+        Runnable guard = propertyGuard(() -> {
+            context.run();
+            if (edit instanceof HudStructureEdit.Remove && (!Objects.equals(initialNode, selectedNodeId)
+                    || !Objects.equals(initialCell, selectedCellId))) {
+                throw new HudEditRejectedException("HUD selection changed during removal.");
+            }
+            if (edit instanceof HudStructureEdit.Create create && create.image() != null
+                    && !create.image().current(imageSource(create.image().region()))) {
+                throw new HudEditRejectedException("Project image changed.");
+            }
+        });
+        guard.run();
+        return editorDocument.editSession().structure(edit, currentResources, resourceGeneration, expected,
+                guard, candidate -> {
+                    if (edit instanceof HudStructureEdit.Remove remove) {
+                        return remove.apply(candidate, selectedNodeId, selectedCellId);
+                    }
+                    var create = (HudStructureEdit.Create) edit;
+                    String parent = create.destination(candidate);
+                    String id;
+                    if (create.kind() == HudNodeKind.IMAGE) {
+                        id = HudLayoutAuthoring.addImage(candidate, parent, null, create.image().region(),
+                                null, 0f, 0f, create.cellId());
+                    } else {
+                        if (!isWidgetAvailable(create.kind())) {
+                            throw new HudEditRejectedException("HUD widget unavailable.");
+                        }
+                        id = addWidget(candidate, parent, create.kind(), create.cellId(), create.rows(), create.columns());
+                    }
+                    return create.initialize(candidate, id);
+                });
+    }
+
     public boolean undoProperties(long generation, long revision, long previous, Runnable context) {
         Runnable guard = propertyGuard(context);
         guard.run();
@@ -931,6 +981,18 @@ public final class HudEditorSession implements Disposable {
         return List.copyOf(candidates);
     }
 
+    /** Indexed resolution from a previously enumerated region. Never enumerate the project during a gesture. */
+    public java.nio.file.Path imageSource(String region) {
+        try {
+            var database = assetDatabase.get();
+            var ref = HudImageAssetRef.resolve(region, database);
+            return ImageImportSource.catalogPng(projectDir.file().toPath().toAbsolutePath().normalize(),
+                    database, ref.assetId(), "INVALID_IMAGE");
+        } catch (RuntimeException invalid) {
+            throw new HudEditRejectedException("Project image unavailable.");
+        }
+    }
+
     public List<ImageResourceOption> imageResourceOptions() {
         return imageCandidates().stream().filter(ImageCandidate::available).map(ImageCandidate::option)
                 .sorted(Comparator.comparing(ImageResourceOption::label)).toList();
@@ -986,9 +1048,9 @@ public final class HudEditorSession implements Disposable {
     public boolean createSelectedWidget(HudNodeKind kind) {
         if (selectedCellId != null) {
             HudNode owner = HudLayoutAuthoring.tableOwner(document, selectedCellId);
-            return owner != null && createWidget(kind, owner.id, null, editorDocument, false, selectedCellId);
+            return owner != null && createWidget(kind, owner.id, null, editorDocument, selectedCellId, 1, 1);
         }
-        return createWidget(kind, selectedNodeId, null, editorDocument, false, null);
+        return createWidget(kind, selectedNodeId, null, editorDocument, null, 1, 1);
     }
 
     /**
@@ -997,7 +1059,7 @@ public final class HudEditorSession implements Disposable {
     public boolean createWidgetAt(HudNodeKind kind, WidgetDropTarget target,
                                   HudScreenEditorDocument capturedDocument) {
         return target != null && createWidget(kind, target.parentId(), target.placement(),
-                capturedDocument, true, target.cellId());
+                capturedDocument, target.cellId(), 1, 1);
     }
 
     /**
@@ -1005,42 +1067,9 @@ public final class HudEditorSession implements Disposable {
      */
     public boolean createTableAt(int rows, int columns, WidgetDropTarget target,
                                  HudScreenEditorDocument capturedDocument) {
-        if (rows < 1 || columns < 1 || rows > 64 || columns > 64 || target == null
-                || editorDocument == null || editorDocument != capturedDocument
-                || !isWidgetAvailable(HudNodeKind.TABLE)
-                || !canCreateWidgetAt(HudNodeKind.TABLE, target.parentId())) return false;
-        if (target.cellId() != null && !availableCellInParent(document, target.parentId(), target.cellId()))
-            return false;
-        String previousNodeId = selectedNodeId;
-        String[] createdId = new String[1];
-        long revision = editorDocument.editSession().currentRevision();
-        editorDocument.editSession().edit("Add Table child", candidate -> {
-            createdId[0] = HudLayoutAuthoring.addTable(candidate, target.parentId(), rows, columns);
-            if (createdId[0] == null) throw new HudEditRejectedException(
-                    "The captured HUD destination can no longer accept a table.");
-            if (target.cellId() != null) {
-                HudTableCell source = HudLayoutAuthoring.containingCell(candidate, createdId[0]);
-                HudTableCell destination = HudLayoutAuthoring.cell(candidate, target.cellId());
-                HudNode owner = HudLayoutAuthoring.tableOwner(candidate, target.cellId());
-                if (source == null || destination == null || source != destination && destination.content != null
-                        || owner == null || !target.parentId().equals(owner.id)) {
-                    throw new HudEditRejectedException("The captured HUD cell is no longer empty.");
-                }
-                if (source != destination) {
-                    destination.content = source.content;
-                    source.content = null;
-                }
-            }
-            if (target.placement() != null) {
-                HudChild relation = HudLayoutAuthoring.childRelation(candidate, createdId[0]);
-                if (relation != null && relation.free != null) relation.free = target.placement();
-            }
-            return candidate;
-        });
-        if (createdId[0] == null || editorDocument.editSession().currentRevision() == revision) return false;
-        rememberCreatedNode(editorDocument.editSession().currentRevision(), createdId[0], previousNodeId);
-        selectNode(createdId[0]);
-        return true;
+        return target != null && rows >= 1 && rows <= 64 && columns >= 1 && columns <= 64
+                && createWidget(HudNodeKind.TABLE, target.parentId(), target.placement(),
+                capturedDocument, target.cellId(), rows, columns);
     }
 
     /**
@@ -1053,41 +1082,25 @@ public final class HudEditorSession implements Disposable {
     }
 
     private boolean createWidget(HudNodeKind kind, String parentId, HudFreePlacement placement,
-                                 HudScreenEditorDocument capturedDocument, boolean requireCapturedDocument) {
-        return createWidget(kind, parentId, placement, capturedDocument, requireCapturedDocument, null);
-    }
-
-    private boolean createWidget(HudNodeKind kind, String parentId, HudFreePlacement placement,
-                                 HudScreenEditorDocument capturedDocument, boolean requireCapturedDocument,
-                                 String targetCellId) {
-        if (kind == null || editorDocument == null || !isWidgetAvailable(kind)
-                || !canCreateWidgetAt(kind, parentId)
-                || requireCapturedDocument && editorDocument != capturedDocument) return false;
-        if (targetCellId != null && !availableCellInParent(document, parentId, targetCellId)) return false;
+                                 HudScreenEditorDocument capturedDocument, String targetCellId,
+                                 int rows, int columns) {
+        if (editorDocument != capturedDocument || !canCreateWidgetAt(kind, parentId)
+                || targetCellId != null && !availableCellInParent(document, parentId, targetCellId)) {
+            return false;
+        }
         String previousNodeId = selectedNodeId;
         String[] createdId = new String[1];
         long revision = editorDocument.editSession().currentRevision();
         editorDocument.editSession().edit("Add " + display(kind) + " child", candidate -> {
-            createdId[0] = addWidget(candidate, parentId, kind);
+            createdId[0] = addWidget(candidate, parentId, kind, targetCellId, rows, columns);
             if (createdId[0] == null) {
                 throw new HudEditRejectedException("The HUD destination can no longer accept this widget.");
             }
-            if (targetCellId != null) {
-                HudTableCell source = HudLayoutAuthoring.containingCell(candidate, createdId[0]);
-                HudTableCell target = HudLayoutAuthoring.cell(candidate, targetCellId);
-                HudNode owner = HudLayoutAuthoring.tableOwner(candidate, targetCellId);
-                if (source == null || target == null || source != target && target.content != null
-                        || owner == null || !parentId.equals(owner.id)) {
-                    throw new HudEditRejectedException("The selected HUD cell is no longer empty.");
-                }
-                if (source != target) {
-                    target.content = source.content;
-                    source.content = null;
-                }
-            }
             if (placement != null) {
                 HudChild relation = HudLayoutAuthoring.childRelation(candidate, createdId[0]);
-                if (relation != null && relation.free != null) relation.free = placement;
+                if (relation != null && relation.free != null) {
+                    relation.free = placement;
+                }
             }
             return candidate;
         });
@@ -1103,31 +1116,33 @@ public final class HudEditorSession implements Disposable {
         return cell != null && cell.content == null && owner != null && parentId.equals(owner.id);
     }
 
-    private String addWidget(HudDocumentV1 candidate, String parentId, HudNodeKind kind) {
+    private String addWidget(HudDocumentV1 candidate, String parentId, HudNodeKind kind,
+                             String cellId, int rows, int columns) {
         return switch (kind) {
-            case GROUP, TABLE, STACK, CONTAINER, SCROLL_PANE, WINDOW, DIALOG ->
-                    HudLayoutAuthoring.addChild(candidate, parentId, kind);
+            case TABLE -> HudLayoutAuthoring.addTable(candidate, parentId, rows, columns, cellId);
+            case GROUP, STACK, CONTAINER, SCROLL_PANE, WINDOW, DIALOG ->
+                    HudLayoutAuthoring.addChild(candidate, parentId, kind, cellId);
             case LABEL -> HudLayoutAuthoring.addLabel(candidate, parentId, DEFAULT_LABEL_TEXT,
-                    currentResources.defaultLabel().styleName());
+                    currentResources.defaultLabel().styleName(), cellId);
             case TEXTRA_LABEL -> HudLayoutAuthoring.addTextraLabel(candidate, parentId,
-                    DEFAULT_TEXTRA_LABEL_TEXT, currentResources.defaultLabel().styleName());
+                    DEFAULT_TEXTRA_LABEL_TEXT, currentResources.defaultLabel().styleName(), cellId);
             case TEXT_BUTTON -> HudLayoutAuthoring.addTextButton(candidate, parentId,
-                    DEFAULT_TEXT_BUTTON_TEXT, currentResources.defaultTextButton().styleName());
+                    DEFAULT_TEXT_BUTTON_TEXT, currentResources.defaultTextButton().styleName(), cellId);
             case IMAGE_BUTTON -> HudLayoutAuthoring.addImageButton(candidate, parentId,
-                    currentResources.defaultImageButton().styleName());
+                    currentResources.defaultImageButton().styleName(), cellId);
             case IMAGE_TEXT_BUTTON -> HudLayoutAuthoring.addImageTextButton(candidate, parentId,
-                    DEFAULT_TEXT_BUTTON_TEXT, currentResources.defaultImageTextButton().styleName());
+                    DEFAULT_TEXT_BUTTON_TEXT, currentResources.defaultImageTextButton().styleName(), cellId);
             case TEXT_FIELD -> HudLayoutAuthoring.addTextField(candidate, parentId,
-                    currentResources.defaultTextField().styleName());
+                    currentResources.defaultTextField().styleName(), cellId);
             case SELECT_BOX -> HudLayoutAuthoring.addSelectBox(candidate, parentId,
-                    currentResources.defaultSelectBox().styleName());
-            case LIST -> HudLayoutAuthoring.addList(candidate, parentId, null);
+                    currentResources.defaultSelectBox().styleName(), cellId);
+            case LIST -> HudLayoutAuthoring.addList(candidate, parentId, null, cellId);
             case CHECK_BOX -> HudLayoutAuthoring.addCheckBox(candidate, parentId,
-                    currentResources.defaultCheckBox().styleName());
+                    currentResources.defaultCheckBox().styleName(), cellId);
             case SLIDER -> HudLayoutAuthoring.addSlider(candidate, parentId,
-                    currentResources.defaultSlider().styleName());
+                    currentResources.defaultSlider().styleName(), cellId);
             case PROGRESS_BAR -> HudLayoutAuthoring.addProgressBar(candidate, parentId,
-                    currentResources.defaultProgressBar().styleName());
+                    currentResources.defaultProgressBar().styleName(), cellId);
             default -> null;
         };
     }
@@ -2335,6 +2350,20 @@ public final class HudEditorSession implements Disposable {
     /**
      * Resolves the top visual authored branch to its deepest compatible layout parent.
      */
+    private WidgetDropTarget emptyCellTarget(Vector2 hudPoint) {
+        HudSelectionTarget cellTarget = authoringSession.selectionTargetAt(hudPoint.x, hudPoint.y);
+        if (cellTarget != null && cellTarget.type() == HudSelectionTarget.Type.CELL) {
+            HudTableCell cell = HudLayoutAuthoring.cell(document, cellTarget.nodeId());
+            HudNode owner = HudLayoutAuthoring.tableOwner(document, cellTarget.nodeId());
+            if (cell != null && cell.content == null && owner != null
+                    && HudLayoutAuthoring.canAddChild(document, owner.id)) {
+                return new WidgetDropTarget(owner.id, null, false,
+                        owner.id.equals(document.root.id), owner.id, cell.id);
+            }
+        }
+        return null;
+    }
+
     public WidgetDropTarget widgetDropTargetAt(float studioStageX, float studioStageY) {
         if (status != Status.READY || authoringSession == null || materialized == null
                 || document == null || document.root == null || previewX == Integer.MIN_VALUE) return null;
@@ -2345,15 +2374,9 @@ public final class HudEditorSession implements Disposable {
                 || studioStageY >= viewport.getScreenY() + viewport.getScreenHeight()) return null;
         Vector2 hudPoint = studioToHud(studioStageX, studioStageY, new Vector2());
         if (hudPoint == null || !insideHudSurface(hudPoint)) return null;
-        HudSelectionTarget cellTarget = authoringSession.selectionTargetAt(hudPoint.x, hudPoint.y);
-        if (cellTarget != null && cellTarget.type() == HudSelectionTarget.Type.CELL) {
-            HudTableCell cell = HudLayoutAuthoring.cell(document, cellTarget.nodeId());
-            HudNode owner = HudLayoutAuthoring.tableOwner(document, cellTarget.nodeId());
-            if (cell != null && cell.content == null && owner != null
-                    && HudLayoutAuthoring.canAddChild(document, owner.id)) {
-                return new WidgetDropTarget(owner.id, null, false,
-                        owner.id.equals(document.root.id), owner.id, cell.id);
-            }
+        WidgetDropTarget empty = emptyCellTarget(hudPoint);
+        if (empty != null) {
+            return empty;
         }
         Actor rootActor = materialized.actor(document.root.id);
         Actor visualLeaf = deepestVisibleAuthoredActorAt(rootActor, hudPoint);
@@ -2492,6 +2515,11 @@ public final class HudEditorSession implements Disposable {
 
         Vector2 hudPoint = screenToHud(viewport, logicalWindowHeight, screenX, screenY, new Vector2());
         if (!insideHudSurface(hudPoint)) return null;
+        WidgetDropTarget empty = emptyCellTarget(hudPoint);
+        if (empty != null) {
+            return new ImageDropTarget(empty.parentId(), null, positiveDimension(imageWidth),
+                    positiveDimension(imageHeight), null, empty.cellId());
+        }
         Actor actor = deepestDropActorAt(materialized.root(), hudPoint);
         while (actor != null) {
             String nodeId = actor.getName();
@@ -2807,14 +2835,20 @@ public final class HudEditorSession implements Disposable {
         document = candidate;
         status = Status.READY;
         errorMessage = null;
-        boolean preserveRange = edits.propertyChange();
+        var policy = edits.selectionPolicy();
+        boolean preserveRange = policy.preserveRange();
         edits.afterPublication(() -> {
             try {
                 if (!preserveRange) {
                     selectedCellRange = selectedCellId == null ? List.of() : List.of(selectedCellId);
                     cellRangeEndId = selectedCellId;
                 }
+                boolean hadTarget = selectedNodeId != null || selectedCellId != null;
                 resolveSelection();
+                if (hadTarget && selectedNodeId == null && selectedCellId == null && policy.survivingParent() != null) {
+                    selectedNodeId = policy.survivingParent();
+                    editorDocument.setSelectedNodeId(selectedNodeId);
+                }
                 rebuildSelectionOverlay();
             } finally {
                 disposeReplaced(previousProjection, previousResources);

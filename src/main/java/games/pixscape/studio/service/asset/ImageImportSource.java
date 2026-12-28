@@ -167,7 +167,7 @@ public final class ImageImportSource {
         return decode(path, file, logical);
     }
 
-    static Path catalogPng(Path project, AssetMetaDatabase db, int id, String error) {
+    public static Path catalogPng(Path project, AssetMetaDatabase db, int id, String error) {
         var asset = db.findById(id);
         if (asset == null || !asset.isUserVisible() || asset.type() != AssetType.IMAGE) {
             throw new Rejected(error);
@@ -184,6 +184,31 @@ public final class ImageImportSource {
             throw new Rejected(error);
         }
         return path;
+    }
+
+    /** Detached evidence from the existing project source, without retaining its bytes or a texture. */
+    public record VerifiedImage(String region, Path source, Object fileKey, long length,
+                                java.nio.file.attribute.FileTime modified, String hash) {
+        public boolean current(Path path) {
+            try {
+                var stat = attributes(path);
+                return source.equals(path) && fileKey.equals(identity(stat)) && length == stat.size()
+                        && modified.equals(stat.lastModifiedTime());
+            } catch (IOException | Rejected invalid) {
+                return false;
+            }
+        }
+    }
+
+    /** Worker-only. Decode again on confirmation, even when timestamps and lengths are identical. */
+    public static VerifiedImage verifyImage(Path source, String region) {
+        try {
+            var image = decode(source, source.getFileName().toString(), region).image();
+            return new VerifiedImage(region, source, image.fileKey(), image.bytes(),
+                    attributes(source).lastModifiedTime(), image.hash());
+        } catch (IOException | RuntimeException invalid) {
+            throw new IllegalArgumentException("Invalid project image.");
+        }
     }
 
     static Input decode(Path path, String file, String logical) throws IOException {

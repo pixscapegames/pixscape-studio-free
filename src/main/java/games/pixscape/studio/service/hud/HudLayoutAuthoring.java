@@ -250,11 +250,21 @@ public final class HudLayoutAuthoring {
      * Removes one non-root child relation and returns its surviving parent ID, or {@code null}.
      */
     public static String removeChild(HudDocumentV1 candidate, String nodeId) {
+        return removeChild(candidate, nodeId, null);
+    }
+
+    public record LostAction(String owner, HudWindowActionKind action, String target, int index) {
+    }
+
+    static String removeChild(HudDocumentV1 candidate, String nodeId,
+                              java.util.function.Consumer<LostAction> report) {
         if (candidate == null || candidate.root == null || nodeId == null
                 || nodeId.equals(candidate.root.id)) return null;
         Set<String> removed = new HashSet<>();
         String parentId = removeChild(candidate.root, nodeId, removed);
-        if (parentId != null) removeWindowActionsTo(candidate.root, removed);
+        if (parentId != null) {
+            removeWindowActionsTo(candidate.root, removed, report);
+        }
         return parentId;
     }
 
@@ -429,6 +439,11 @@ public final class HudLayoutAuthoring {
      */
     public static String addChild(
             HudDocumentV1 candidate, String parentId, HudNodeKind childKind) {
+        return addChild(candidate, parentId, childKind, null);
+    }
+
+    static String addChild(
+            HudDocumentV1 candidate, String parentId, HudNodeKind childKind, String cellId) {
         if (!isAuthorableKind(childKind) || candidate == null) return null;
         HudNode parent = find(candidate.root, parentId);
         if (!canAccept(parent)) return null;
@@ -463,7 +478,7 @@ public final class HudLayoutAuthoring {
             child.fillParent = true;
             parent.children.add(HudChild.direct(child));
         } else {
-            addByParent(parent, child);
+            addByParent(parent, child, null, cellId);
         }
         if ((childKind == HudNodeKind.WINDOW || childKind == HudNodeKind.DIALOG)
                 && (parent.kind == HudNodeKind.TABLE || parent.kind == HudNodeKind.WINDOW
@@ -479,8 +494,12 @@ public final class HudLayoutAuthoring {
      * Adds a TABLE with an explicit, initially empty grid.
      */
     public static String addTable(HudDocumentV1 candidate, String parentId, int rows, int columns) {
+        return addTable(candidate, parentId, rows, columns, null);
+    }
+
+    static String addTable(HudDocumentV1 candidate, String parentId, int rows, int columns, String cellId) {
         if (rows < 1 || columns < 1 || candidate == null) return null;
-        String id = addChild(candidate, parentId, HudNodeKind.TABLE);
+        String id = addChild(candidate, parentId, HudNodeKind.TABLE, cellId);
         HudNode table = id != null ? find(candidate.root, id) : null;
         if (table != null) {
             // addChild creates a normal 1x1 TABLE for the generic layout factory. Remove that
@@ -501,6 +520,11 @@ public final class HudLayoutAuthoring {
      */
     public static String addLabel(HudDocumentV1 candidate, String parentId,
                                   String text, String styleName) {
+        return addLabel(candidate, parentId, text, styleName, null);
+    }
+
+    static String addLabel(HudDocumentV1 candidate, String parentId,
+                                  String text, String styleName, String cellId) {
         if (candidate == null || text == null) return null;
         HudNode parent = find(candidate.root, parentId);
         if (!canAccept(parent)) return null;
@@ -510,7 +534,7 @@ public final class HudLayoutAuthoring {
         label.label = new HudLabelData();
         label.label.text = text;
         label.label.styleName = styleName;
-        addByParent(parent, label);
+        addByParent(parent, label, null, cellId);
         return labelId;
     }
 
@@ -519,6 +543,11 @@ public final class HudLayoutAuthoring {
      */
     public static String addTextraLabel(HudDocumentV1 candidate, String parentId,
                                         String text, String styleName) {
+        return addTextraLabel(candidate, parentId, text, styleName, null);
+    }
+
+    static String addTextraLabel(HudDocumentV1 candidate, String parentId,
+                                        String text, String styleName, String cellId) {
         if (candidate == null || text == null) return null;
         HudNode parent = find(candidate.root, parentId);
         if (!canAccept(parent)) return null;
@@ -529,7 +558,7 @@ public final class HudLayoutAuthoring {
         label.textraLabel.text = text;
         label.textraLabel.styleName = styleName;
         label.textraLabel.typingEnabled = true;
-        addByParent(parent, label);
+        addByParent(parent, label, null, cellId);
         return labelId;
     }
 
@@ -538,6 +567,11 @@ public final class HudLayoutAuthoring {
      */
     public static String addTextButton(HudDocumentV1 candidate, String parentId,
                                        String text, String styleName) {
+        return addTextButton(candidate, parentId, text, styleName, null);
+    }
+
+    static String addTextButton(HudDocumentV1 candidate, String parentId,
+                                       String text, String styleName, String cellId) {
         if (candidate == null || text == null) return null;
         HudNode parent = find(candidate.root, parentId);
         if (!canAccept(parent)) return null;
@@ -547,7 +581,7 @@ public final class HudLayoutAuthoring {
         button.textButton = new HudTextButtonData();
         button.textButton.text = text;
         button.textButton.styleName = styleName;
-        addByParent(parent, button);
+        addByParent(parent, button, null, cellId);
         return buttonId;
     }
 
@@ -555,6 +589,10 @@ public final class HudLayoutAuthoring {
      * Adds an ImageButton using native Scene2D natural sizing unless the parent constrains it.
      */
     public static String addImageButton(HudDocumentV1 candidate, String parentId, String styleName) {
+        return addImageButton(candidate, parentId, styleName, null);
+    }
+
+    static String addImageButton(HudDocumentV1 candidate, String parentId, String styleName, String cellId) {
         if (candidate == null) return null;
         HudNode parent = find(candidate.root, parentId);
         if (!canAccept(parent)) return null;
@@ -563,7 +601,7 @@ public final class HudLayoutAuthoring {
         HudNode button = new HudNode(buttonId, HudNodeKind.IMAGE_BUTTON);
         button.imageButton = new HudImageButtonData();
         button.imageButton.styleName = styleName;
-        addByParent(parent, button);
+        addByParent(parent, button, null, cellId);
         return buttonId;
     }
 
@@ -572,6 +610,11 @@ public final class HudLayoutAuthoring {
      */
     public static String addImageTextButton(HudDocumentV1 candidate, String parentId,
                                             String text, String styleName) {
+        return addImageTextButton(candidate, parentId, text, styleName, null);
+    }
+
+    static String addImageTextButton(HudDocumentV1 candidate, String parentId,
+                                            String text, String styleName, String cellId) {
         if (candidate == null || text == null) return null;
         HudNode parent = find(candidate.root, parentId);
         if (!canAccept(parent)) return null;
@@ -580,7 +623,7 @@ public final class HudLayoutAuthoring {
         button.imageTextButton = new HudImageTextButtonData();
         button.imageTextButton.text = text;
         button.imageTextButton.styleName = styleName;
-        addByParent(parent, button);
+        addByParent(parent, button, null, cellId);
         return buttonId;
     }
 
@@ -588,6 +631,10 @@ public final class HudLayoutAuthoring {
      * Adds a TextField using native Scene2D natural sizing unless the parent constrains it.
      */
     public static String addTextField(HudDocumentV1 candidate, String parentId, String styleName) {
+        return addTextField(candidate, parentId, styleName, null);
+    }
+
+    static String addTextField(HudDocumentV1 candidate, String parentId, String styleName, String cellId) {
         if (candidate == null) return null;
         HudNode parent = find(candidate.root, parentId);
         if (!canAccept(parent)) return null;
@@ -596,7 +643,7 @@ public final class HudLayoutAuthoring {
         HudNode field = new HudNode(fieldId, HudNodeKind.TEXT_FIELD);
         field.textField = new HudTextFieldData();
         field.textField.styleName = styleName;
-        addByParent(parent, field);
+        addByParent(parent, field, null, cellId);
         return fieldId;
     }
 
@@ -604,6 +651,10 @@ public final class HudLayoutAuthoring {
      * Adds a SelectBox with the bounded native defaults and automatic dimensions.
      */
     public static String addSelectBox(HudDocumentV1 candidate, String parentId, String styleName) {
+        return addSelectBox(candidate, parentId, styleName, null);
+    }
+
+    static String addSelectBox(HudDocumentV1 candidate, String parentId, String styleName, String cellId) {
         if (candidate == null) return null;
         HudNode parent = find(candidate.root, parentId);
         if (!canAccept(parent)) return null;
@@ -615,7 +666,7 @@ public final class HudLayoutAuthoring {
         box.selectBox.items.add("Option 3");
         box.selectBox.selectedIndex = 0;
         box.selectBox.styleName = styleName;
-        addByParent(parent, box);
+        addByParent(parent, box, null, cellId);
         return boxId;
     }
 
@@ -623,6 +674,10 @@ public final class HudLayoutAuthoring {
      * Adds a native List with useful sample rows and automatic dimensions.
      */
     public static String addList(HudDocumentV1 candidate, String parentId, String styleName) {
+        return addList(candidate, parentId, styleName, null);
+    }
+
+    static String addList(HudDocumentV1 candidate, String parentId, String styleName, String cellId) {
         if (candidate == null) return null;
         HudNode parent = find(candidate.root, parentId);
         if (!canAccept(parent)) return null;
@@ -634,7 +689,7 @@ public final class HudLayoutAuthoring {
         list.list.items.add("Item 3");
         list.list.selectedIndex = 0;
         list.list.styleName = styleName;
-        addByParent(parent, list);
+        addByParent(parent, list, null, cellId);
         return id;
     }
 
@@ -642,6 +697,10 @@ public final class HudLayoutAuthoring {
      * Adds a CheckBox using native Scene2D natural sizing unless the parent constrains it.
      */
     public static String addCheckBox(HudDocumentV1 candidate, String parentId, String styleName) {
+        return addCheckBox(candidate, parentId, styleName, null);
+    }
+
+    static String addCheckBox(HudDocumentV1 candidate, String parentId, String styleName, String cellId) {
         if (candidate == null) return null;
         HudNode parent = find(candidate.root, parentId);
         if (!canAccept(parent)) return null;
@@ -650,7 +709,7 @@ public final class HudLayoutAuthoring {
         box.checkBox = new HudCheckBoxData();
         box.checkBox.text = "CheckBox";
         box.checkBox.styleName = styleName;
-        addByParent(parent, box);
+        addByParent(parent, box, null, cellId);
         return boxId;
     }
 
@@ -658,6 +717,10 @@ public final class HudLayoutAuthoring {
      * Adds a Slider using native Scene2D defaults and natural sizing.
      */
     public static String addSlider(HudDocumentV1 candidate, String parentId, String styleName) {
+        return addSlider(candidate, parentId, styleName, null);
+    }
+
+    static String addSlider(HudDocumentV1 candidate, String parentId, String styleName, String cellId) {
         if (candidate == null) return null;
         HudNode parent = find(candidate.root, parentId);
         if (!canAccept(parent)) return null;
@@ -665,7 +728,7 @@ public final class HudLayoutAuthoring {
         HudNode slider = new HudNode(sliderId, HudNodeKind.SLIDER);
         slider.slider = new HudSliderData();
         slider.slider.styleName = styleName;
-        addByParent(parent, slider);
+        addByParent(parent, slider, null, cellId);
         return sliderId;
     }
 
@@ -673,6 +736,10 @@ public final class HudLayoutAuthoring {
      * Adds a non-interactive native ProgressBar using the Slider numeric defaults.
      */
     public static String addProgressBar(HudDocumentV1 candidate, String parentId, String styleName) {
+        return addProgressBar(candidate, parentId, styleName, null);
+    }
+
+    static String addProgressBar(HudDocumentV1 candidate, String parentId, String styleName, String cellId) {
         if (candidate == null) return null;
         HudNode parent = find(candidate.root, parentId);
         if (!canAccept(parent)) return null;
@@ -680,7 +747,7 @@ public final class HudLayoutAuthoring {
         HudNode progressBar = new HudNode(progressBarId, HudNodeKind.PROGRESS_BAR);
         progressBar.progressBar = new HudProgressBarData();
         progressBar.progressBar.styleName = styleName;
-        addByParent(parent, progressBar);
+        addByParent(parent, progressBar, null, cellId);
         return progressBarId;
     }
 
@@ -708,6 +775,13 @@ public final class HudLayoutAuthoring {
                                   String expectedId, String resourceName,
                                   HudFreePlacement freePlacement,
                                   float naturalWidth, float naturalHeight) {
+        return addImage(candidate, parentId, expectedId, resourceName, freePlacement, naturalWidth, naturalHeight, null);
+    }
+
+    static String addImage(HudDocumentV1 candidate, String parentId,
+                                  String expectedId, String resourceName,
+                                  HudFreePlacement freePlacement,
+                                  float naturalWidth, float naturalHeight, String cellId) {
         if (candidate == null || resourceName == null || resourceName.isBlank()) return null;
         HudNode parent = find(candidate.root, parentId);
         if (!canAccept(parent)) return null;
@@ -723,21 +797,22 @@ public final class HudLayoutAuthoring {
             image.actor.width = naturalWidth;
             image.actor.height = naturalHeight;
         }
-        addByParent(parent, image, freePlacement);
+        addByParent(parent, image, freePlacement, cellId);
         return imageId;
     }
 
-    private static void addByParent(HudNode parent, HudNode child) {
-        addByParent(parent, child, null);
-    }
-
-    private static void addByParent(HudNode parent, HudNode child, HudFreePlacement freePlacement) {
+    private static void addByParent(HudNode parent, HudNode child, HudFreePlacement freePlacement, String cellId) {
+        if (cellId != null && !isTabular(parent.kind)) {
+            throw new HudEditRejectedException("A HUD cell requires a table owner.");
+        }
         switch (parent.kind) {
             case GROUP -> parent.children.add(HudChild.free(child,
                     freePlacement != null ? freePlacement : new HudFreePlacement()));
             case TABLE, WINDOW, DIALOG -> {
-                HudTableCell cell = firstEmptyCell(parent);
-                if (cell == null) throw new IllegalStateException("The selected HUD table has no empty cell.");
+                HudTableCell cell = cellId == null ? firstEmptyCell(parent) : directCell(parent, cellId);
+                if (cell == null || cell.content != null) {
+                    throw new HudEditRejectedException("The selected HUD cell is no longer available.");
+                }
                 cell.content = child;
             }
             case STACK, CONTAINER, SCROLL_PANE -> parent.children.add(HudChild.direct(child));
@@ -844,23 +919,49 @@ public final class HudLayoutAuthoring {
         return null;
     }
 
-    private static void removeWindowActionsTo(HudNode node, Set<String> removed) {
-        if (node == null) return;
-        if (node.windowActions != null) {
-            node.windowActions.removeIf(action -> action != null && removed.contains(action.targetId));
+    // Traversal starts after detachment. Only surviving owners can contribute an external effect.
+    private static void removeWindowActionsTo(HudNode node, Set<String> removed,
+                                              java.util.function.Consumer<LostAction> report) {
+        if (node == null) {
+            return;
         }
-        if (node.dialog != null && node.dialog.resultButtons != null)
-            for (HudDialogResultButton entry : node.dialog.resultButtons)
-                if (entry != null) removeWindowActionsTo(entry.button, removed);
+        if (node.windowActions != null && !node.windowActions.isEmpty()) {
+            int[] index = {0};
+            node.windowActions.removeIf(action -> {
+                int position = index[0]++;
+                if (action == null || !removed.contains(action.targetId)) {
+                    return false;
+                }
+                if (report != null) {
+                    report.accept(new LostAction(node.id, action.action, action.targetId, position));
+                }
+                return true;
+            });
+        }
+        if (node.dialog != null && node.dialog.resultButtons != null) {
+            for (HudDialogResultButton entry : node.dialog.resultButtons) {
+                if (entry != null) {
+                    removeWindowActionsTo(entry.button, removed, report);
+                }
+            }
+        }
         if (node.children != null) {
             for (HudChild child : node.children) {
-                if (child != null) removeWindowActionsTo(child.node, removed);
+                if (child != null) {
+                    removeWindowActionsTo(child.node, removed, report);
+                }
             }
         }
         if (isTabular(node.kind) && node.table != null && node.table.rows != null) {
-            for (HudTableRow row : node.table.rows)
-                if (row != null && row.cells != null)
-                    for (HudTableCell cell : row.cells) if (cell != null) removeWindowActionsTo(cell.content, removed);
+            for (HudTableRow row : node.table.rows) {
+                if (row != null && row.cells != null) {
+                    for (HudTableCell cell : row.cells) {
+                        if (cell != null) {
+                            removeWindowActionsTo(cell.content, removed, report);
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -889,16 +990,41 @@ public final class HudLayoutAuthoring {
         return null;
     }
 
+    // Cell contents have no child relation themselves, but may own deeper relations.
     private static HudChild childRelation(HudNode parent, String nodeId) {
-        if (parent == null || parent.children == null) return null;
-        for (HudChild child : parent.children) {
-            if (child == null || child.node == null) continue;
-            if (nodeId.equals(child.node.id)) return child;
-            HudChild nested = childRelation(child.node, nodeId);
-            if (nested != null) return nested;
+        if (parent == null) {
+            return null;
+        }
+        if (parent.children != null) {
+            for (HudChild child : parent.children) {
+                if (child == null || child.node == null) {
+                    continue;
+                }
+                if (nodeId.equals(child.node.id)) {
+                    return child;
+                }
+                HudChild nested = childRelation(child.node, nodeId);
+                if (nested != null) {
+                    return nested;
+                }
+            }
+        }
+        if (isTabular(parent.kind) && parent.table != null && parent.table.rows != null) {
+            for (HudTableRow row : parent.table.rows) {
+                if (row == null || row.cells == null) {
+                    continue;
+                }
+                for (HudTableCell cell : row.cells) {
+                    HudChild nested = cell == null ? null : childRelation(cell.content, nodeId);
+                    if (nested != null) {
+                        return nested;
+                    }
+                }
+            }
         }
         return null;
     }
+
 
     private static String nextId(HudNode root, String prefix) {
         Set<String> ids = new HashSet<>();

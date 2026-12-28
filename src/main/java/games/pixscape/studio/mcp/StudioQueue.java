@@ -108,6 +108,15 @@ final class StudioQueue implements AutoCloseable {
 
         /** Called by the SDK worker only. A timeout keeps the slot until the posted task drains. */
         <T> T studio(Supplier<T> read) {
+            return studio(read, false);
+        }
+
+        /** Final, guarded mutation in the same slot and deadline as a detached worker check. */
+        <T> T commit(java.util.function.Function<Runnable, T> action) {
+            return studio(() -> action.apply(this::checkRunning), true);
+        }
+
+        private <T> T studio(Supplier<T> read, boolean mutation) {
             var step = new CompletableFuture<T>();
             synchronized (pending) {
                 check();
@@ -119,6 +128,9 @@ final class StudioQueue implements AutoCloseable {
                     T value;
                     try {
                         check();
+                        if (mutation && !claimed.compareAndSet(false, true)) {
+                            throw new Failure("BUSY");
+                        }
                         value = read.get();
                     } catch (Throwable failure) {
                         drained();

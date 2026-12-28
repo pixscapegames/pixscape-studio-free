@@ -13,6 +13,107 @@ import static org.junit.Assert.*;
 
 public class HudLayoutAuthoringTest {
     @Test
+    public void removalAccountsForInternalCellsAndOnlyExternalActionsAtOriginalIndices() {
+        var doc = HudLayoutAuthoring.newScreenDocument();
+        String owner = doc.root.table.rows.getFirst().cells.getFirst().id;
+        String group = HudLayoutAuthoring.addChild(doc, doc.root.id, HudNodeKind.GROUP);
+        String branch = HudLayoutAuthoring.addTable(doc, group, 1, 2);
+        String dialog = HudLayoutAuthoring.addChild(doc, branch, HudNodeKind.DIALOG);
+        String result = HudLayoutAuthoring.addDialogResultButton(doc, dialog, HudNodeKind.TEXT_BUTTON);
+        String other = HudLayoutAuthoring.addChild(doc, group, HudNodeKind.WINDOW);
+        String button = HudLayoutAuthoring.addTextButton(doc, group, "Open", null);
+        var actions = HudLayoutAuthoring.node(doc, button).windowActions;
+        actions.add(new HudWindowAction(other, HudWindowActionKind.SHOW));
+        actions.add(new HudWindowAction(dialog, HudWindowActionKind.HIDE));
+        assertThrows(HudEditRejectedException.class, () -> new HudStructureEdit.Remove(result).apply(doc, null, null));
+        var change = new HudStructureEdit.Remove(branch).apply(doc, result, null);
+        assertTrue(change.fallback());
+        assertEquals(3, change.impact().nodes().size());
+        assertEquals(3, change.impact().internalCells());
+        assertEquals(2, change.impact().emptyCells());
+        assertEquals(List.of(new HudLayoutAuthoring.LostAction(button, HudWindowActionKind.HIDE, dialog, 1)),
+                change.impact().actions());
+        assertEquals(1, actions.size());
+        assertEquals(other, actions.getFirst().targetId);
+        var rest = new HudStructureEdit.Remove(group).apply(doc, null, owner);
+        assertFalse(rest.fallback());
+        assertEquals(owner, rest.cellId());
+        assertEquals(1, rest.impact().internalCells());
+        assertTrue(rest.impact().actions().isEmpty());
+        assertNull(HudLayoutAuthoring.cell(doc, owner).content);
+    }
+
+    @Test
+    public void oversizedExternalActionReportRejectsBeforeHistoryPublication() {
+        var doc = document();
+        String target = HudLayoutAuthoring.addChild(doc, "root", HudNodeKind.WINDOW);
+        for (int i = 0; i <= 100; i++) {
+            String id = HudLayoutAuthoring.addTextButton(doc, "root", "Open", null);
+            HudLayoutAuthoring.node(doc, id).windowActions.add(new HudWindowAction(target, HudWindowActionKind.SHOW));
+        }
+        var history = new HudDocumentEditSession(asset(), doc);
+        assertThrows(HudEditRejectedException.class, () -> history.edit("Remove", candidate -> {
+            new HudStructureEdit.Remove(target).apply(candidate, null, null);
+            return candidate;
+        }));
+        assertEquals(0, history.publicationGeneration());
+        assertFalse(history.canUndo());
+        assertNotNull(HudLayoutAuthoring.node(history.document(), target));
+    }
+
+    @Test
+    public void childRelationsDescendThroughMergedAndNestedCellsAcrossHistoryAndReload() {
+        var doc = HudLayoutAuthoring.newScreenDocument();
+        String table = HudLayoutAuthoring.addTable(doc, doc.root.id, 1, 3);
+        var cells = HudLayoutAuthoring.node(doc, table).table.rows.getFirst().cells;
+        cells.removeLast();
+        cells.getLast().colspan = 2;
+        String group = HudLayoutAuthoring.addChild(doc, table, HudNodeKind.GROUP, cells.getLast().id);
+        String stack = HudLayoutAuthoring.addChild(doc, group, HudNodeKind.STACK);
+        String box = HudLayoutAuthoring.addChild(doc, stack, HudNodeKind.CONTAINER);
+        String label = HudLayoutAuthoring.addLabel(doc, box, "Nested", null);
+        assertNull(cells.getFirst().content);
+        assertNull(HudLayoutAuthoring.childRelation(doc, group));
+        assertEquals(HudPlacementKind.DIRECT, HudLayoutAuthoring.childRelation(doc, box).placementKind);
+        assertEquals(HudPlacementKind.DIRECT, HudLayoutAuthoring.childRelation(doc, label).placementKind);
+        assertNull(HudLayoutAuthoring.addChild(doc, box, HudNodeKind.GROUP));
+
+        var session = new HudDocumentEditSession(asset(), doc);
+        session.edit("Move nested stack", candidate -> {
+            HudLayoutAuthoring.childRelation(candidate, stack).free.offsetX = 72;
+            return candidate;
+        });
+        assertTrue(session.undo());
+        assertEquals(0, HudLayoutAuthoring.childRelation(session.document(), stack).free.offsetX, 0);
+        assertTrue(session.redo());
+        var codec = new HudDocumentCodec();
+        var restored = codec.read(codec.write(session.document()));
+        assertEquals(72, HudLayoutAuthoring.childRelation(restored, stack).free.offsetX, 0);
+        assertNull(HudLayoutAuthoring.childRelation(restored, "absent"));
+    }
+
+    @Test
+    public void explicitCellNeverFallsBackAndWindowDimensionsApplyOnlyAtDestination() {
+        for (var kind : List.of(HudNodeKind.WINDOW, HudNodeKind.DIALOG)) {
+            var doc = document();
+            String table = HudLayoutAuthoring.addTable(doc, doc.root.id, 1, 2);
+            var cells = HudLayoutAuthoring.node(doc, table).table.rows.getFirst().cells;
+            String id = cells.getLast().id;
+            String window = HudLayoutAuthoring.addChild(doc, table, kind, id);
+            assertEquals(240f, cells.getLast().constraints.prefWidth, 0);
+            assertEquals(160f, cells.getLast().constraints.prefHeight, 0);
+            assertNull(cells.getFirst().constraints.prefWidth);
+            assertThrows(HudEditRejectedException.class,
+                    () -> HudLayoutAuthoring.addTable(doc, table, 1, 1, id));
+            assertNull(cells.getFirst().content);
+            String group = HudLayoutAuthoring.addChild(doc, window, HudNodeKind.GROUP);
+            String child = HudLayoutAuthoring.addLabel(doc, group, "Nested", null);
+            assertNull(HudLayoutAuthoring.childRelation(doc, group));
+            assertEquals(HudPlacementKind.FREE, HudLayoutAuthoring.childRelation(doc, child).placementKind);
+        }
+    }
+
+    @Test
     public void movingAndSwappingCellContentsKeepsCellIdentityConstraintsAndSubtrees() {
         HudDocumentV1 document = document();
         HudNode table = new HudNode("table", HudNodeKind.TABLE);

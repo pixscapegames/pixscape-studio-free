@@ -51,7 +51,13 @@ public final class HudDocumentEditSession implements AutoCloseable {
         void historyNavigated(HistoryNavigationEvent event);
     }
 
-    private record State(long revision, String label, String serializedDocument, String skinId, boolean property) {
+    // Applies to the transition in either direction, never a snapshot of a past selection.
+    record Selection(boolean preserveRange, String survivingParent) {
+        static final Selection NATIVE = new Selection(false, null);
+        static final Selection PRESERVE = new Selection(true, null);
+    }
+
+    private record State(long revision, String label, String serializedDocument, String skinId, Selection selection) {
     }
 
     private final HudDocumentCodec codec = new HudDocumentCodec();
@@ -82,7 +88,7 @@ public final class HudDocumentEditSession implements AutoCloseable {
     private boolean installing;
     private Runnable afterPublication;
     private Runnable guard;
-    private boolean property;
+    private Selection selection = Selection.NATIVE;
 
     public boolean busy() {
         return busy;
@@ -116,8 +122,8 @@ public final class HudDocumentEditSession implements AutoCloseable {
         }
     }
 
-    boolean propertyChange() {
-        return property;
+    Selection selectionPolicy() {
+        return selection;
     }
 
     void afterPublication(Runnable observer) {
@@ -149,7 +155,7 @@ public final class HudDocumentEditSession implements AutoCloseable {
         HudDocumentV1 isolated = copy(Objects.requireNonNull(initialDocument, "initialDocument"));
         validateStructural(isolated);
         authoredDocument = isolated;
-        states.add(new State(0L, "Initial", serialize(isolated), this.asset.skinId, false));
+        states.add(new State(0L, "Initial", serialize(isolated), this.asset.skinId, Selection.NATIVE));
         savedRevision = 0L;
     }
 
@@ -247,7 +253,7 @@ public final class HudDocumentEditSession implements AutoCloseable {
         transaction(null, () -> {
             Prepared prepared = prepare(label, mutation, resources);
             if (prepared.changed) {
-                commit(label, prepared, false);
+                commit(label, prepared, Selection.NATIVE);
             }
             return null;
         });
@@ -275,10 +281,50 @@ public final class HudDocumentEditSession implements AutoCloseable {
             }
             checkInstall();
             if (!preview && prepared.changed) {
-                commit(label, prepared, true);
+                commit(label, prepared, Selection.PRESERVE);
             }
             return plan;
         });
+    }
+
+    HudStructureEdit.Plan structure(HudStructureEdit edit, HudResourceCatalog catalog, long resources,
+                                    HudStructureEdit.Plan expected, Runnable check,
+                                    java.util.function.Function<HudDocumentV1, HudStructureEdit.Change> mutation) {
+        return transaction(check, () -> {
+            String label = edit instanceof HudStructureEdit.Create ? "Create HUD widget" : "Remove HUD widget";
+            // A new REGION is not in the installed catalog. Validate all existing dependencies plus the
+            // sole addition (checked by the image guard). Installation validates the complete new catalog.
+            boolean image = edit instanceof HudStructureEdit.Create create && create.image() != null;
+            if (image) {
+                validateResources(authoredDocument, catalog);
+            }
+            HudStructureEdit.Change[] result = new HudStructureEdit.Change[1];
+            Prepared prepared = prepare(label, candidate -> {
+                result[0] = mutation.apply(candidate);
+                return candidate;
+            }, image ? null : catalog);
+            var change = result[0];
+            var plan = new HudStructureEdit.Plan(edit, change, publicationGeneration, resources,
+                    fingerprint(prepared.serialized), edit instanceof HudStructureEdit.Remove
+                    ? fingerprint(currentState().serializedDocument()) : null);
+            if (!prepared.changed || expected != null && !plan.equals(expected)) {
+                throw new HudEditRejectedException("HUD structure proposal no longer matches.");
+            }
+            checkInstall();
+            if (expected != null) {
+                commit(label, prepared, new Selection(true, change.parentId()));
+            }
+            return plan;
+        });
+    }
+
+    private static String fingerprint(String serialized) {
+        try {
+            var bytes = serialized.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
+        } catch (java.security.NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException(impossible);
+        }
     }
 
     private record Prepared(HudDocumentV1 candidate, HudValidationResult structural, String serialized,
@@ -307,9 +353,9 @@ public final class HudDocumentEditSession implements AutoCloseable {
         return new Prepared(candidate, structural, serialized, !serialized.equals(currentState().serializedDocument()));
     }
 
-    private void commit(String label, Prepared prepared, boolean properties) {
-        State next = new State(nextRevision, label.trim(), prepared.serialized, asset.skinId, properties);
-        installPreview(copyAsset(asset), prepared.candidate, prepared.structural, properties);
+    private void commit(String label, Prepared prepared, Selection policy) {
+        State next = new State(nextRevision, label.trim(), prepared.serialized, asset.skinId, policy);
+        installPreview(copyAsset(asset), prepared.candidate, prepared.structural, policy);
         nextRevision++;
         while (states.size() > cursor + 1) states.remove(states.size() - 1);
         states.add(next);
@@ -343,8 +389,8 @@ public final class HudDocumentEditSession implements AutoCloseable {
 
         HudDocumentV1 candidateDocument = copy(authoredDocument);
         HudValidationResult structural = validateStructural(candidateDocument);
-        State next = new State(nextRevision, label.trim(), serialize(candidateDocument), candidateAsset.skinId, false);
-        installPreview(candidateAsset, candidateDocument, structural, false);
+        State next = new State(nextRevision, label.trim(), serialize(candidateDocument), candidateAsset.skinId, Selection.NATIVE);
+        installPreview(candidateAsset, candidateDocument, structural, Selection.NATIVE);
         nextRevision++;
         while (states.size() > cursor + 1) {
             states.remove(states.size() - 1);
@@ -395,7 +441,7 @@ public final class HudDocumentEditSession implements AutoCloseable {
         candidateAsset.skinId = nextState.skinId();
         HudValidationResult structural = validateStructural(candidate);
         installPreview(candidateAsset, candidate, structural,
-                (navigation == HistoryNavigation.UNDO ? currentState() : nextState).property);
+                (navigation == HistoryNavigation.UNDO ? currentState() : nextState).selection);
         cursor = nextCursor;
         asset.skinId = candidateAsset.skinId;
         authoredDocument = candidate;
@@ -406,14 +452,14 @@ public final class HudDocumentEditSession implements AutoCloseable {
     }
 
     private void installPreview(HudScreenAsset candidateAsset, HudDocumentV1 candidate,
-                                HudValidationResult structural, boolean properties) {
+                                HudValidationResult structural, Selection policy) {
         if (activePreview == null) {
             if (guard != null) {
                 throw new HudEditRejectedException("Active HUD preview required.");
             }
             return;
         }
-        property = properties;
+        selection = policy;
         installing = true;
         try {
             activePreview.installCandidate(copyAsset(candidateAsset), copy(candidate), structural);
@@ -424,7 +470,7 @@ public final class HudDocumentEditSession implements AutoCloseable {
                     + message(failure), failure);
         } finally {
             installing = false;
-            property = false;
+            selection = Selection.NATIVE;
         }
     }
 

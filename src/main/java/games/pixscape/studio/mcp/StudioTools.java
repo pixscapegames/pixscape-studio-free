@@ -973,53 +973,82 @@ final class StudioTools {
                 ? "Undo the last verified HUD update in this session. Use the hudRef, revision as expectedRevision "
                 + "and undoToken from the applied result. A native edit or history navigation invalidates the token. "
                 + "No scene undo, save or redo. On uncertainty inspect_hud again. Never retry automatically."
-                : "Update one existing node or cell of the active author HUD. Use inspect_hud first. "
-                + "Use nodeRef for visible, FREE dimensions and placement, eligible table fillParent, Label or "
+                : "Edit the active author HUD. Use inspect_hud first. For create, supply kind and exactly one "
+                + "parentRef (Group, Stack, empty Container or ScrollPane) or empty cellRef (Table, Window or Dialog). "
+                + "TABLE needs rows and columns 1..64. IMAGE needs an available project image resourceRef. "
+                + "Optional initial node patch. The applied nodeRef is fresh. For update, "
+                + "use nodeRef for visible, FREE dimensions and placement, eligible table fillParent, Label or "
                 + "TextraLabel text, TextraLabel typingEnabled or ProgressBar range and disabled. Use cellRef for "
                 + "constraints. Omit to keep, null resets only min, pref and max cell dimensions. "
+                + "For remove, supply only nodeRef and review removedNodes, internalCells, fallbackToParent "
+                + "and every lost action on surviving owners (zero-based index). At most 100 nodes and 100 lost "
+                + "actions. The applied parentRef and any freed cellRef are fresh. "
                 + "Preview by default. Review authored values and derived layout changes. Materialization occurs "
-                + "only on apply. If changed and authorized, repeat the same update with previewOnly=false and "
+                + "only on apply. If changed and authorized, repeat the same edit with previewOnly=false and "
                 + "the latest single-use previewRef within two minutes. One native undo, no save. Rediscover "
                 + "targets after publication. If uncertain, inspect_hud then capture_hud. Never retry automatically.";
         expose(server, Tool.builder(name, HudSchema.writeInput(undo))
-                .annotations(ToolAnnotations.builder().readOnlyHint(false).destructiveHint(false)
+                .annotations(ToolAnnotations.builder().readOnlyHint(false).destructiveHint(!undo)
                         .idempotentHint(false).openWorldHint(false).build())
                 .description(description).outputSchema(HudSchema.writeOutput(undo)).build(), (exchange, request) -> {
             String id = exchange.sessionId();
             var args = request.arguments() == null ? Map.<String, Object>of() : request.arguments();
             try {
-                Object result = queue.guarded(id, running -> {
-                    Runnable accessCheck = () -> {
-                        running.run();
-                        if (!access.live(id) || !access.allows(name)) {
-                            throw new Failure("ACCESS_DENIED");
-                        }
-                    };
-                    try {
+                boolean confirming = Boolean.FALSE.equals(args.get("previewOnly")) || args.containsKey("previewRef");
+                Object result;
+                if ("create".equals(args.get("action")) && "IMAGE".equals(args.get("kind"))) {
+                    result = queue.publication(id, slot -> {
+                        var stage = slot.studio(() -> hudInput(() -> session(id).hud().imageCheck(confirming,
+                                () -> HudSchema.parseUpdate(args), hudAccess(id, name, slot::check))));
+                        slot.check();
+                        var image = hudInput(() -> ImageImportSource.verifyImage(stage.source(), stage.region()));
+                        return slot.commit(running -> hudInput(() -> session(id).hud().update(confirming,
+                                stage::request, stage, image, hudAccess(id, name, running), StudioTools::boundHud)));
+                    });
+                } else {
+                    result = queue.guarded(id, running -> hudInput(() -> {
                         var hud = session(id).hud();
+                        Runnable check = hudAccess(id, name, running);
                         if (undo) {
-                            return hud.undo(HudSchema.parseUndo(args), accessCheck);
+                            return hud.undo(HudSchema.parseUndo(args), check);
                         }
-                        boolean confirming = Boolean.FALSE.equals(args.get("previewOnly")) || args.containsKey("previewRef");
-                        return hud.update(confirming, () -> HudSchema.parseUpdate(args), accessCheck, value -> {
-                            var json = GAME_OBJECT_JSON.valueToTree(value);
-                            checkHudSize(json);
-                            if (GAME_OBJECT_JSON.writeValueAsBytes(json).length > 512 * 1024) {
-                                throw new Failure("DATA_LIMIT");
-                            }
-                        });
-                    } catch (IllegalArgumentException | games.pixscape.studio.service.hud.HudEditRejectedException invalid) {
-                        if (invalid.getCause() instanceof Failure failure) {
-                            throw failure;
-                        }
-                        throw new Failure("INVALID_HUD_EDIT");
-                    }
-                });
+                        return hud.update(confirming, () -> HudSchema.parseUpdate(args), null, null,
+                                check, StudioTools::boundHud);
+                    }));
+                }
                 return CallToolResult.builder().structuredContent(result).build();
             } catch (Failure failed) {
                 return hudError(failed.getMessage());
             }
         });
+    }
+
+    private Runnable hudAccess(String id, String name, Runnable running) {
+        return () -> {
+            running.run();
+            if (!access.live(id) || !access.allows(name)) {
+                throw new Failure("ACCESS_DENIED");
+            }
+        };
+    }
+
+    private static void boundHud(Map<String, Object> value) {
+        var json = GAME_OBJECT_JSON.valueToTree(value);
+        checkHudSize(json);
+        if (GAME_OBJECT_JSON.writeValueAsBytes(json).length > 512 * 1024) {
+            throw new Failure("DATA_LIMIT");
+        }
+    }
+
+    private static <T> T hudInput(Supplier<T> decode) {
+        try {
+            return decode.get();
+        } catch (IllegalArgumentException | games.pixscape.studio.service.hud.HudEditRejectedException invalid) {
+            if (invalid.getCause() instanceof Failure failure) {
+                throw failure;
+            }
+            throw new Failure("INVALID_HUD_EDIT");
+        }
     }
 
     private void registerHud(McpServer.StreamableSyncSpecification server) {

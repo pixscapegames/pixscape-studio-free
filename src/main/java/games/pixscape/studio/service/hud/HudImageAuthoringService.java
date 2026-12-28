@@ -107,7 +107,7 @@ public final class HudImageAuthoringService implements AutoCloseable {
         target.editSession().edit("Add Image", candidate -> {
             if (!imageId.equals(HudLayoutAuthoring.addImage(
                     candidate, parentId, imageId, image.resourceName(), dropTarget.placement(),
-                    dropTarget.imageWidth(), dropTarget.imageHeight())))
+                    dropTarget.imageWidth(), dropTarget.imageHeight(), dropTarget.cellId())))
                 throw new HudEditRejectedException("HUD Image was not added to its captured parent.");
             return candidate;
         });

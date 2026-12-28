@@ -48,6 +48,69 @@ public class HudSchemaTest {
     }
 
     @Test
+    public void creationRequiresOneDestinationAndOnlyTheArgumentsForItsKind() {
+        var args = new HashMap<String, Object>(Map.of("hudRef", "h", "expectedRevision", 1,
+                "cellRef", "cell", "action", "create", "kind", "TABLE", "rows", 1, "columns", 64));
+        var request = HudSchema.parseUpdate(args);
+        assertEquals(1, request.creation().rows());
+        assertEquals(64, request.creation().columns());
+        for (String key : List.of("rows", "columns")) {
+            Object good = args.get(key);
+            for (Object bad : List.of(0, 65, 1.5, "1", false)) {
+                args.put(key, bad);
+                assertThrows(IllegalArgumentException.class, () -> HudSchema.parseUpdate(args));
+            }
+            args.remove(key);
+            assertThrows(IllegalArgumentException.class, () -> HudSchema.parseUpdate(args));
+            args.put(key, good);
+        }
+        args.remove("rows");
+        args.remove("columns");
+        args.put("kind", "IMAGE");
+        assertThrows(IllegalArgumentException.class, () -> HudSchema.parseUpdate(args));
+        args.put("resourceRef", "image");
+        assertEquals("image", HudSchema.parseUpdate(args).creation().resourceRef());
+        args.put("kind", "LABEL");
+        assertThrows(IllegalArgumentException.class, () -> HudSchema.parseUpdate(args));
+        args.remove("resourceRef");
+        for (String key : List.of("parentRef", "nodeRef", "rows", "columns", "path")) {
+            args.put(key, "other");
+            assertThrows(IllegalArgumentException.class, () -> HudSchema.parseUpdate(args));
+            args.remove(key);
+        }
+        for (Object patch : List.of(Map.of(), Map.of("constraints", Map.of("padTop", 3)))) {
+            args.put("patch", patch);
+            assertThrows(IllegalArgumentException.class, () -> HudSchema.parseUpdate(args));
+        }
+        args.put("patch", Map.of("text", "Hello"));
+        assertEquals(1, HudSchema.parseUpdate(args).fields().size());
+        args.remove("cellRef");
+        assertThrows(IllegalArgumentException.class, () -> HudSchema.parseUpdate(args));
+        args.put("parentRef", "p");
+        assertEquals("p", HudSchema.parseUpdate(args).creation().parentRef());
+        args.put("kind", "DIALOG");
+        assertThrows(IllegalArgumentException.class, () -> HudSchema.parseUpdate(args));
+    }
+
+    @Test
+    public void removalHasNoOptionalCreationOrPropertyArguments() {
+        var args = new HashMap<String, Object>(Map.of("hudRef", "hud", "expectedRevision", 1,
+                "action", "remove", "nodeRef", "node"));
+        assertTrue(HudSchema.parseUpdate(args).removal());
+        for (String key : List.of("kind", "cellRef", "parentRef", "resourceRef", "patch", "columns", "rows")) {
+            args.put(key, "x");
+            assertThrows(IllegalArgumentException.class, () -> HudSchema.parseUpdate(args));
+            args.remove(key);
+        }
+        args.put("previewOnly", false);
+        assertThrows(IllegalArgumentException.class, () -> HudSchema.parseUpdate(args));
+        args.put("previewRef", "p");
+        assertEquals("p", HudSchema.parseUpdate(args).previewRef());
+        args.remove("nodeRef");
+        assertThrows(IllegalArgumentException.class, () -> HudSchema.parseUpdate(args));
+    }
+
+    @Test
     public void exactBoundariesAndLogicalTargetRequirements() {
         assertEquals("screen", HudSchema.parse(Map.of()).view());
         var args = new HashMap<String, Object>(Map.of("view", "hierarchy", "hudRef", "r".repeat(64),
