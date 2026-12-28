@@ -65,6 +65,26 @@ public class ImageImportServiceTest {
     }
 
     @Test
+    public void fileVerificationChecksTheEntireContentAcrossReadBoundaries() throws IOException {
+        for (int length : new int[]{0, 1, 8191, 8192, 8193, 65535, 65536, 65537, 131073}) {
+            var bytes = new byte[length];
+            Arrays.fill(bytes, (byte) 42);
+            Files.write(png, bytes);
+            var expected = ImageImportSource.digest(bytes);
+            assertTrue(ImageImportSource.matches(png, expected));
+
+            if (length > 0) {
+                bytes[length - 1]++;
+                Files.write(png, bytes);
+                assertFalse(ImageImportSource.matches(png, expected));
+                bytes[length - 1]--;
+            }
+            Files.write(png, Arrays.copyOf(bytes, length + 1));
+            assertFalse(ImageImportSource.matches(png, expected));
+        }
+    }
+
+    @Test
     public void transparentPreviewIsReadOnlyAndFirstPublicationWorksWithoutCatalogFile() throws Exception {
         String before = database.toSnapshotJson();
         var original = Files.readAllBytes(png);

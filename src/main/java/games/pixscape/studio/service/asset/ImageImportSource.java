@@ -311,11 +311,13 @@ public final class ImageImportSource {
 
     static boolean matches(Path path, String expected) throws IOException {
         var hash = sha256();
-        if (attributes(path).size() > MAX_BYTES) {
+        long size = attributes(path).size();
+        if (size > MAX_BYTES) {
             return false;
         }
         try (var stream = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS)) {
-            byte[] block = new byte[65536];
+            // Size is only a buffer hint. The file can change after the attribute check.
+            byte[] block = new byte[Math.clamp(size, 8192, 65536)];
             int total = 0;
             for (int n; (n = stream.read(block)) >= 0;) {
                 total += n;

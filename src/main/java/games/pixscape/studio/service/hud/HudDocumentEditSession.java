@@ -371,7 +371,8 @@ public final class HudDocumentEditSession implements AutoCloseable {
         Objects.requireNonNull(mutation, "mutation");
         HudDocumentV1 candidate;
         try {
-            candidate = mutation.apply(copy(authoredDocument.document()));
+            // The current history snapshot already encodes the published document.
+            candidate = mutation.apply(deserialize(currentState().serializedDocument()));
         } catch (HudEditRejectedException failure) {
             throw failure;
         } catch (RuntimeException failure) {
@@ -390,7 +391,7 @@ public final class HudDocumentEditSession implements AutoCloseable {
 
     private void commit(String label, Prepared prepared, Selection policy) {
         State next = new State(nextRevision, label.trim(), prepared.serialized, asset.skinId, policy);
-        installPreview(asset, prepared.candidate, prepared.structural, policy);
+        installPreview(asset, next, prepared.structural, policy);
         nextRevision++;
         while (states.size() > cursor + 1) states.remove(states.size() - 1);
         states.add(next);
@@ -439,7 +440,7 @@ public final class HudDocumentEditSession implements AutoCloseable {
         }
         Selection policy = guard == null ? Selection.NATIVE : Selection.PRESERVE;
         State next = new State(nextRevision, label.trim(), serialize(candidateDocument), candidateAsset.skinId, policy);
-        installPreview(candidateAsset, candidateDocument, structural, policy);
+        installPreview(candidateAsset, next, structural, policy);
         nextRevision++;
         while (states.size() > cursor + 1) {
             states.remove(states.size() - 1);
@@ -489,7 +490,7 @@ public final class HudDocumentEditSession implements AutoCloseable {
         HudScreenAsset candidateAsset = copyAsset(asset);
         candidateAsset.skinId = nextState.skinId();
         HudValidationResult structural = validateStructural(candidate);
-        installPreview(candidateAsset, candidate, structural,
+        installPreview(candidateAsset, nextState, structural,
                 navigation == HistoryNavigation.UNDO ? currentState().selection.inverse() : nextState.selection);
         cursor = nextCursor;
         asset.skinId = candidateAsset.skinId;
@@ -500,7 +501,7 @@ public final class HudDocumentEditSession implements AutoCloseable {
         return true;
     }
 
-    private void installPreview(HudScreenAsset candidateAsset, HudDocumentV1 candidate,
+    private void installPreview(HudScreenAsset candidateAsset, State target,
                                 HudValidationResult structural, Selection policy) {
         if (activePreview == null) {
             if (guard != null) {
@@ -511,7 +512,8 @@ public final class HudDocumentEditSession implements AutoCloseable {
         selection = policy;
         installing = true;
         try {
-            activePreview.installCandidate(copyAsset(candidateAsset), copy(candidate), structural);
+            // The installer may retain its own mutable copy, including on rejected navigation.
+            activePreview.installCandidate(copyAsset(candidateAsset), deserialize(target.serializedDocument()), structural);
         } catch (HudEditRejectedException failure) {
             throw failure;
         } catch (RuntimeException failure) {

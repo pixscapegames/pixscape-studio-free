@@ -11,6 +11,36 @@ import static org.junit.Assert.*;
 
 public class HudDocumentEditSessionTest {
     @Test
+    public void previewCopiesFollowTheDestinationRevisionAcrossNavigationAndBranching() {
+        var session = session(document("root"));
+        var previews = new java.util.ArrayList<HudDocumentV1>();
+        session.bindActivePreview((asset, candidate, validation) -> {
+            assertNotSame(validation.validatedDocument().document(), candidate);
+            previews.add(candidate);
+        });
+
+        resize(session, 10f);
+        resize(session, 20f);
+        previews.get(0).root.actor.width = 99f;
+        assertTrue(session.undo());
+        assertEquals(10f, previews.get(2).root.actor.width, 0f);
+        previews.get(2).root.actor.width = 98f;
+        assertTrue(session.redo());
+        assertEquals(20f, previews.get(3).root.actor.width, 0f);
+        assertTrue(session.undo());
+
+        session.edit("Branch", candidate -> {
+            assertEquals(10f, candidate.root.actor.width, 0f);
+            candidate.root.actor.width += 5f;
+            return candidate;
+        });
+        assertFalse(session.canRedo());
+        assertEquals(15f, previews.get(5).root.actor.width, 0f);
+        assertEquals(10f, previews.get(4).root.actor.width, 0f);
+        assertEquals(15f, session.document().root.actor.width, 0f);
+    }
+
+    @Test
     public void publishedMembershipFollowsTheCurrentRevisionAcrossSkinAndHistoryBranches() {
         var session = session(document("root"));
         var observed = new java.util.ArrayList<Boolean>();

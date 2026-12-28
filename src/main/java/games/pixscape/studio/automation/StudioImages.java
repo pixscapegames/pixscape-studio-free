@@ -49,10 +49,17 @@ final class StudioImages {
 
     // Only the ordering and detached metadata survive an invocation. File availability is never cached.
     record Item(int id, AssetType type, String logical, String source, String relative, String name) {
-        Source check(Path project) throws IOException {
+        // Unavailable sources throw. A null result still counts toward the total.
+        Source check(Path project, boolean include) throws IOException {
             var file = project.resolve(source);
             var stat = checked(file, type == AssetType.ANIMATION);
-            return new Source(id, type, logical, relative, name, file, stat.fileKey(), stat.lastModifiedTime(), stat.size());
+            var key = stat.fileKey();
+            var modified = stat.lastModifiedTime();
+            long size = stat.size();
+            if (!include) {
+                return null;
+            }
+            return new Source(id, type, logical, relative, name, file, key, modified, size);
         }
     }
 
@@ -78,8 +85,9 @@ final class StudioImages {
                     continue;
                 }
                 try {
-                    var source = item.check(root);
-                    if (page.includes(total++)) {
+                    var source = item.check(root, page.includes(total));
+                    total++;
+                    if (source != null) {
                         sources.add(source);
                     }
                 } catch (IOException | RuntimeException unavailable) {
@@ -211,7 +219,7 @@ final class StudioImages {
     private Source candidate(AssetMeta meta) {
         var item = item(meta, null);
         try {
-            return item == null ? null : item.check(root());
+            return item == null ? null : item.check(root(), true);
         } catch (IOException | RuntimeException unavailable) {
             return null;
         }
