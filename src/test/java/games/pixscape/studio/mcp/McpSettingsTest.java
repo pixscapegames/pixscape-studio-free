@@ -260,8 +260,8 @@ public class McpSettingsTest {
             try (var client = McpClient.sync(transport).build()) {
                 client.initialize();
                 assertEquals(15, client.listTools().tools().size());
-                for (String tool : List.of("frame_entities", "set_scene_hud", "configure_scene_physics", "configure_spatial_actor", "configure_spatial_layer", "configure_tiled_depth", "edit_physics_body", "edit_physics_joint", "edit_physics_shape", "edit_spatial_volume", "undo", "apply_batch", "delete_layer",
-                        "select_entities", "preview_image_import", "set_viewport")) {
+                for (String tool : List.of("frame_entities", "open_hud_screen", "set_scene_hud", "configure_scene_physics", "configure_spatial_actor", "configure_spatial_layer", "configure_tiled_depth", "edit_physics_body", "edit_physics_joint", "edit_physics_shape", "edit_spatial_volume", "undo", "apply_batch", "delete_layer",
+                        "select_entities", "create_hud_screen", "preview_image_import", "set_viewport")) {
                     var request = new CallToolRequest(tool, Map.of(), null);
                     try {
                         assertTrue(client.callTool(request).isError());

@@ -5,6 +5,7 @@ import games.pixscape.studio.automation.SceneProperties;
 import games.pixscape.studio.automation.GameObjectReads;
 import games.pixscape.studio.automation.HudReads;
 import games.pixscape.studio.service.hud.HudScreenCatalog;
+import games.pixscape.studio.service.hud.HudScreenPublication;
 import games.pixscape.studio.service.asset.ModelResources;
 import games.pixscape.studio.service.gameobject.GameObjectCatalog;
 import games.pixscape.studio.service.gameobject.GameObjectIndex;
@@ -82,11 +83,13 @@ final class StudioTools {
         if (input != null) {
             registerImports(server, input);
             registerPublication(server, input);
+            registerHudCreation(server, input);
             registerAnimations(server, input);
             registerParticles(server, input);
         }
         registerHud(server);
         registerSceneHud(server);
+        registerHudOpening(server);
         registerHudWrite(server, false);
         registerHudWrite(server, true);
         var pagination = Map.of("offset", Map.of("type", "integer", "minimum", 0, "maximum", Integer.MAX_VALUE),
@@ -1090,6 +1093,157 @@ final class StudioTools {
                 throw failure;
             }
             throw new Failure("INVALID_HUD_EDIT");
+        }
+    }
+
+    private void registerHudOpening(McpServer.StreamableSyncSpecification server) {
+        String name = "open_hud_screen";
+        expose(server, Tool.builder(name, HudSchema.screenInput("screenRef"))
+                .annotations(ToolAnnotations.builder().readOnlyHint(false).destructiveHint(false)
+                        .idempotentHint(false).openWorldHint(false).build())
+                .description("Explicitly switch to one HUD from inspect_hud view=catalog. Requires Studio editing. "
+                        + "Preview by default. An active target has no effect. Otherwise confirm the same screenRef "
+                        + "within two minutes using previewOnly=false and the one-use previewRef. An open tab keeps "
+                        + "its unsaved state. Activation can leave a tab in ERROR. No save, association or undo. "
+                        + "After any switch or uncertain outcome read inspect_hud with empty arguments before "
+                        + "editing or capturing. Never retry automatically.")
+                .outputSchema(HudSchema.openingOutput()).build(), (exchange, request) -> {
+            String id = exchange.sessionId();
+            try {
+                var intent = HudSchema.screenIntent(request.arguments(), "screenRef");
+                var result = queue.publication(id, slot -> {
+                    var input = slot.studio(() -> {
+                        hudAccess(id, name, slot::check).run();
+                        return session(id).beginHudOpening(intent.value(), intent.confirmation());
+                    });
+                    var source = input.target().source();
+                    games.pixscape.studio.service.hud.SceneHudSource.Verified verified;
+                    try {
+                        verified = source == null ? null : source.verified(slot::check);
+                    } catch (Failure failed) {
+                        throw failed;
+                    } catch (java.io.IOException | RuntimeException invalid) {
+                        throw new Failure("INVALID_HUD_SOURCE");
+                    }
+                    return slot.commit(running -> session(id).finishHudOpening(
+                            input, verified, hudAccess(id, name, running)));
+                });
+                return CallToolResult.builder().structuredContent(result).build();
+            } catch (Failure failed) {
+                String code = failed.getMessage();
+                String reason = "Read inspect_hud with empty arguments and rediscover the target before a new preview.";
+                return CallToolResult.builder().isError(true).addTextContent(code + ". " + reason)
+                        .structuredContent(Map.of("code", code, "reason", reason)).build();
+            } catch (IllegalArgumentException invalid) {
+                return screenError("INVALID_HUD_QUERY");
+            }
+        });
+    }
+
+    private void registerHudCreation(McpServer.StreamableSyncSpecification server, ImageImportSource input) {
+        String name = "create_hud_screen";
+        expose(server, Tool.builder(name, HudSchema.screenInput("name"))
+                .annotations(ToolAnnotations.builder().readOnlyHint(false).destructiveHint(false)
+                        .idempotentHint(false).openWorldHint(false).build())
+                .description("Create a durable blank project HUD with one empty expanding TABLE cell. Use a simple "
+                        + "name without a path or extension. No overwrite, editor activation, scene association, "
+                        + "save of open documents or undo. Preview by default. Confirm the same name within two "
+                        + "minutes with previewOnly=false and the one-use previewRef. If refreshPending, rediscover "
+                        + "via inspect_hud view=catalog. A screenRef is for discovery only. After an uncertain result "
+                        + "check both files even if absent from the catalog. Never retry automatically.")
+                .outputSchema(HudSchema.creationOutput()).build(), (exchange, request) -> {
+            String id = exchange.sessionId();
+            try {
+                var intent = HudSchema.screenIntent(request.arguments(), "name");
+                HudScreenPublication.simpleName(intent.value());
+                var data = queue.publication(id, slot -> createHudScreen(id, input, intent, slot));
+                return CallToolResult.builder().structuredContent(data).build();
+            } catch (Failure failed) {
+                return screenError(failed.getMessage());
+            } catch (HudScreenPublication.Conflict conflict) {
+                return screenError(conflict.issue().name());
+            } catch (IllegalArgumentException invalid) {
+                return screenError("INVALID_HUD_NAME");
+            }
+        });
+    }
+
+    private static CallToolResult screenError(String code) {
+        String reason = switch (code) {
+            case "OUTCOME_UNKNOWN", "INCOMPLETE_PAIR", "VERIFICATION_UNCERTAIN" ->
+                    "Do not retry. Read inspect_hud view=catalog and check both files, even if the screen is absent.";
+            case "INVALID_IMPORT_DIRECTORY" -> "Check the configured Studio import directory.";
+            case "NAME_TAKEN" -> "The HUD name is already in use.";
+            default -> "Check the project, permissions and HUD target before requesting a new preview.";
+        };
+        return CallToolResult.builder().isError(true).addTextContent(code + ". " + reason)
+                .structuredContent(Map.of("code", code, "reason", reason)).build();
+    }
+
+    private Map<String, Object> createHudScreen(String id, ImageImportSource input, HudSchema.ScreenIntent intent,
+                                                StudioQueue.Request slot) {
+        var accessCheck = hudAccess(id, "create_hud_screen", slot::check);
+        var request = slot.studio(() -> {
+            accessCheck.run();
+            return session(id).beginHudCreation(intent.value(), intent.confirmation());
+        });
+        boolean preview = request.expected() == null;
+        var data = new LinkedHashMap<String, Object>();
+        data.put("name", request.name());
+        data.put("previewOnly", preview);
+        data.put("durable", true);
+        data.put("created", !preview);
+        data.put("refreshPending", false);
+        data.put("root", "TABLE");
+        data.put("cells", 1);
+        data.put("expandX", true);
+        data.put("expandY", true);
+        Runnable authorize = () -> {
+            try {
+                input.checkProject(request.root());
+            } catch (java.io.IOException | ImageImportSource.Rejected unavailable) {
+                throw new Failure("INVALID_IMPORT_DIRECTORY");
+            }
+            slot.studio(() -> {
+                accessCheck.run();
+                session(id).checkHudCreation(request);
+                return null;
+            });
+        };
+        try {
+            authorize.run();
+            var plan = HudScreenPublication.preview(request.root(), request.name(), accessCheck);
+            if (preview) {
+                data.put("previewRef", slot.commit(running -> {
+                    hudAccess(id, "create_hud_screen", running).run();
+                    return session(id).offerHudCreation(request, plan);
+                }));
+                return data;
+            }
+            if (!plan.equals(request.expected())) {
+                throw new Failure("IMPACT_MISMATCH");
+            }
+            HudScreenPublication.publish(plan, authorize, accessCheck);
+        } catch (Failure | HudScreenPublication.Conflict failed) {
+            throw failed;
+        } catch (java.io.IOException | RuntimeException unavailable) {
+            throw new Failure("PUBLICATION_UNAVAILABLE");
+        }
+        try {
+            HudScreenCatalog next;
+            try {
+                next = HudScreenCatalog.read(request.root(), request.previous(), accessCheck);
+            } catch (java.io.IOException changed) {
+                next = null;
+            }
+            var observed = next;
+            data.putAll(slot.commit(running -> {
+                hudAccess(id, "create_hud_screen", running).run();
+                return session(id).finishHudCreation(request, observed);
+            }));
+            return data;
+        } catch (RuntimeException late) {
+            throw new Failure("OUTCOME_UNKNOWN");
         }
     }
 

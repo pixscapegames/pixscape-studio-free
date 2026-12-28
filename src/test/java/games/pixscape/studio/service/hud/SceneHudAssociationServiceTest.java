@@ -188,6 +188,20 @@ public class SceneHudAssociationServiceTest {
         assertNotEquals(proof, source.verify(() -> {}));
     }
 
+    @Test
+    public void verifiedDocumentRemainsDetachedAfterDiskReplacement() throws Exception {
+        Fixture f = fixture();
+        var source = SceneHudSource.capture(f.root.file().toPath(), "a", null);
+        var verified = source.verified(() -> {});
+        assertEquals(source.verify(() -> {}), verified.proof());
+        var loaded = verified.loaded();
+        f.root.child(loaded.asset().documentId).writeString("{}", false);
+        assertFalse(verified.proof().current());
+        assertThrows(games.pixscape.runtime.hud.document.HudDocumentLoadException.class,
+                () -> source.verified(() -> {}));
+        assertEquals("cell-1", loaded.document().root.table.rows.getFirst().cells.getFirst().id);
+    }
+
     private Fixture fixture() throws Exception {
         previous = ProjectConfig.getInstance();
         ProjectConfig configuration = new ProjectConfig();

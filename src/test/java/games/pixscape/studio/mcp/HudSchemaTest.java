@@ -10,6 +10,21 @@ import static org.junit.Assert.*;
 
 public class HudSchemaTest {
     @Test
+    public void screenCreationRequiresOneExplicitNameAndDisallowsOverwrite() {
+        var request = new HashMap<String, Object>(Map.of("name", "Pause"));
+        assertNull(HudSchema.screenIntent(request, "name").confirmation());
+        for (String key : List.of("path", "screenRef", "hudRef", "overwrite", "project", "previewRef", "open")) {
+            request.put(key, "x");
+            assertThrows(IllegalArgumentException.class, () -> HudSchema.screenIntent(request, "name"));
+            request.remove(key);
+        }
+        request.put("previewOnly", false);
+        assertThrows(IllegalArgumentException.class, () -> HudSchema.screenIntent(request, "name"));
+        request.put("previewRef", "p");
+        assertEquals("p", HudSchema.screenIntent(request, "name").confirmation());
+    }
+
+    @Test
     public void sceneIntentSeparatesDiscoveryFromConfirmationAndWidgetEditing() {
         var request = new HashMap<String, Object>(Map.of("sceneRef", "s", "expectedRevision", 0, "action", "set"));
         assertThrows(IllegalArgumentException.class, () -> HudSchema.sceneIntent(request));
@@ -321,5 +336,21 @@ public class HudSchemaTest {
         request.remove("expectedRevision");
         request.put("hudRef", "wrong");
         assertThrows(IllegalArgumentException.class, () -> HudSchema.catalog(request));
+    }
+
+    @Test
+    public void openingRequiresOnlyAnOpaqueScreenAndAnExplicitConfirmationPair() {
+        var request = new java.util.HashMap<String, Object>();
+        request.put("screenRef", "screen");
+        assertNull(HudSchema.screenIntent(request, "screenRef").confirmation());
+        request.put("previewOnly", false);
+        assertThrows(IllegalArgumentException.class, () -> HudSchema.screenIntent(request, "screenRef"));
+        request.put("previewRef", "P");
+        assertEquals("P", HudSchema.screenIntent(request, "screenRef").confirmation());
+        request.put("hudRef", "other");
+        assertThrows(IllegalArgumentException.class, () -> HudSchema.screenIntent(request, "screenRef"));
+        request.remove("hudRef");
+        request.put("screenRef", "hud/Pause");
+        assertThrows(IllegalArgumentException.class, () -> HudSchema.screenIntent(request, "screenRef"));
     }
 }

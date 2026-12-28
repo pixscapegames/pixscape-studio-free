@@ -318,6 +318,28 @@ public final class AssetsThumbsView extends VisTable {
         }
     }
 
+    /** Insert only in an already displayed HUD folder. Keep selected objects and the Inspector intact. */
+    void hudScreenCreated(String name) {
+        if (currentFolder == null || currentFolder.root != AssetNode.Root.HUD) {
+            return;
+        }
+        String id = games.pixscape.runtime.hud.HudScreenAssetId.DIRECTORY + "/" + name;
+        String suffix = games.pixscape.runtime.hud.HudScreenAsset.EXTENSION;
+        int index = 0;
+        for (var existing : currentAssets) {
+            if (id.equals(existing.path)) {
+                return;
+            }
+            if ((existing.name + suffix).compareTo(name + suffix) > 0) {
+                break;
+            }
+            index++;
+        }
+        currentAssets.insert(index, new AssetNode(AssetNode.Kind.HUD_SCREEN, AssetNode.Root.HUD, id, name, null));
+        layoutDirty = true;
+        rebuildGrid();
+    }
+
     private void loadHudScreens() {
         currentAssets.addAll(games.pixscape.studio.service.hud.HudScreenAssetBrowser.scan(
                 StudioFs.requireStudioProjectDir(ProjectConfig.getInstance())));

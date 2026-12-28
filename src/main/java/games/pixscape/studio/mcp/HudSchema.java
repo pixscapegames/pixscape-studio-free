@@ -570,6 +570,43 @@ final class HudSchema {
                 "limit", Map.of("type", "integer", "minimum", 1, "maximum", 100, "default", 50));
     }
 
+    record ScreenIntent(String value, String confirmation) {
+    }
+
+    static Map<String, Object> screenInput(String key) {
+        var field = key.equals("name") ? Map.of("type", "string", "minLength", 1, "maxLength", 120,
+                "pattern", "^[^./\\\\:]+$") : REF;
+        var input = new LinkedHashMap<>(object(key, key, field, "previewRef", REF,
+                "previewOnly", Map.of("type", "boolean", "default", true)));
+        input.put("allOf", List.of(confirmation()));
+        return input;
+    }
+
+    static ScreenIntent screenIntent(Map<String, Object> args, String key) {
+        if (args == null || !Set.of(key, "previewRef", "previewOnly").containsAll(args.keySet())
+                || !(args.get(key) instanceof String value) || value.isBlank()
+                || key.equals("screenRef") && !value.matches("[a-zA-Z0-9-]{1,64}")
+                || !(args.getOrDefault("previewOnly", true) instanceof Boolean preview)
+                || preview == args.containsKey("previewRef")
+                || !preview && (!(args.get("previewRef") instanceof String ref) || !ref.matches("[a-zA-Z0-9-]{1,64}"))) {
+            throw new IllegalArgumentException("Invalid HUD screen intent.");
+        }
+        return new ScreenIntent(value, (String) args.get("previewRef"));
+    }
+
+    static Map<String, Object> openingOutput() {
+        return object("screenRef previewOnly effect activated", "screenRef previewRef", REF,
+                "previewOnly activated", BOOL, "effect", Map.of("enum", List.of("open", "reactivate", "none")),
+                "status", Map.of("enum", List.of("READY", "ERROR")));
+    }
+
+    static Map<String, Object> creationOutput() {
+        return object("name previewOnly durable created refreshPending root cells expandX expandY",
+                "name", TEXT, "previewOnly durable created refreshPending expandX expandY", BOOL,
+                "root", Map.of("const", "TABLE"), "cells", Map.of("const", 1),
+                "screenRef previewRef", REF);
+    }
+
     record AssociationIntent(String sceneRef, long revision, String screenRef, boolean preview, String previewRef) {
     }
 

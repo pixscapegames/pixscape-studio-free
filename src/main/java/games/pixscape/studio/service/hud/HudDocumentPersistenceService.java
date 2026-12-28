@@ -99,7 +99,7 @@ public final class HudDocumentPersistenceService {
                 .child(HudScreenAssetId.assetName(screenId) + HudScreenAsset.EXTENSION);
     }
 
-    private static String serializeAsset(HudScreenAsset asset) {
+    static String serializeAsset(HudScreenAsset asset) {
         Json json = new Json();
         json.setOutputType(JsonWriter.OutputType.json);
         json.setIgnoreUnknownFields(false);

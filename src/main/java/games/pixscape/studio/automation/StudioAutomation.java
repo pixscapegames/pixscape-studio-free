@@ -55,8 +55,10 @@ import games.pixscape.studio.service.gameobject.InstancePlan;
 import games.pixscape.studio.service.gameobject.InstanceState;
 import games.pixscape.studio.service.gameobject.GameObjectInspection;
 import games.pixscape.studio.service.gameobject.GameObjectModel;
+import games.pixscape.studio.service.hud.HudDocumentPersistenceService;
 import games.pixscape.studio.service.hud.HudEditorSession;
 import games.pixscape.studio.service.hud.HudScreenCatalog;
+import games.pixscape.studio.service.hud.HudScreenPublication;
 import games.pixscape.studio.service.hud.SceneHudAssociationService;
 import games.pixscape.studio.service.hud.SceneHudSource;
 import games.pixscape.studio.service.asset.AnimationImportService;
@@ -273,11 +275,155 @@ public final class StudioAutomation {
     private SceneHudAssociationService associations;
     private BiPredicate<String, String> hudVisible;
     private HudCatalogSession catalog;
+    private java.util.function.Consumer<String> hudCreated;
 
-    public StudioAutomation withSceneHuds(SceneHudAssociationService service, BiPredicate<String, String> visible) {
+    public StudioAutomation withSceneHuds(SceneHudAssociationService service, BiPredicate<String, String> visible,
+                                          java.util.function.Consumer<String> created) {
         associations = service;
         hudVisible = visible;
+        hudCreated = created;
         return this;
+    }
+
+    private BooleanSupplier canOpenHud;
+    private java.util.function.BiFunction<String, HudDocumentPersistenceService.Loaded, HudEditorSession.Status> openHud;
+    private OpeningOffer openingOffer;
+    private long openingTicket;
+
+    public StudioAutomation withHudOpening(BooleanSupplier idle,
+            java.util.function.BiFunction<String, HudDocumentPersistenceService.Loaded, HudEditorSession.Status> activate) {
+        canOpenHud = idle;
+        openHud = activate;
+        return this;
+    }
+
+    public record HudDestination(String project, long activation, String screenRef, String id,
+                              String instance, boolean active, SceneHudSource source) {
+    }
+
+    public record OpeningOffer(String ref, long expires, HudDestination target, SceneHudSource.Proof proof) {
+    }
+
+    public record Opening(long ticket, HudDestination target, OpeningOffer expected) {
+    }
+
+    private HudDestination destination(String ref) {
+        var current = currentCatalog();
+        String id = current.resolve(ref);
+        require(id != null, "INVALID_REFERENCE");
+        require(canOpenHud != null && canOpenHud.getAsBoolean() && interactionIdle.getAsBoolean()
+                && !panning.getAsBoolean(), "BUSY");
+        var tab = current.open(id);
+        return new HudDestination(current.identity, documents.activationGeneration(), ref, id, current.instance(tab),
+                tab != null && documents.activeDocument() == tab,
+                tab == null ? SceneHudSource.capture(current.root, id, null) : null);
+    }
+
+    public Opening beginHudOpening(String ref, String confirmation) {
+        var previous = openingOffer;
+        openingOffer = null;
+        long ticket = ++openingTicket;
+        var target = destination(ref);
+        if (confirmation != null) {
+            require(previous != null && previous.ref.equals(confirmation)
+                    && System.nanoTime() - previous.expires < 0, "PREVIEW_REQUIRED");
+            require(previous.target.equals(target), "IMPACT_MISMATCH");
+        }
+        return new Opening(ticket, target, confirmation == null ? null : previous);
+    }
+
+    public Map<String, Object> finishHudOpening(Opening request, SceneHudSource.Verified verified, Runnable check) {
+        check.run();
+        var target = request.target;
+        require(request.ticket == openingTicket && target.equals(destination(target.screenRef)), "IMPACT_MISMATCH");
+        var proof = verified == null ? null : verified.proof();
+        require(proof == null || proof.current(), "INVALID_HUD_SOURCE");
+        var result = new LinkedHashMap<String, Object>();
+        result.put("screenRef", target.screenRef);
+        result.put("previewOnly", request.expected == null);
+        result.put("effect", target.active ? "none" : target.instance == null ? "open" : "reactivate");
+        result.put("activated", false);
+        if (request.expected == null) {
+            if (!target.active) {
+                openingOffer = new OpeningOffer(reference(), System.nanoTime() + IMPORT_TTL, target, proof);
+                result.put("previewRef", openingOffer.ref);
+            }
+            return result;
+        }
+        require(java.util.Objects.equals(request.expected.proof, proof), "IMPACT_MISMATCH");
+        require(System.nanoTime() - request.expected.expires < 0, "PREVIEW_REQUIRED");
+        check.run();
+        try {
+            var status = openHud.apply(target.id, verified == null ? null : verified.loaded());
+            result.put("activated", true);
+            result.put("status", status.name());
+            return result;
+        } catch (RuntimeException failed) {
+            throw new Failure("ACTIVATION_FAILED");
+        }
+    }
+
+    private record CreationOffer(String project, String ref, long expires, HudScreenPublication.Plan plan) {
+    }
+
+    public record Creation(String project, long ticket, java.nio.file.Path root, String name,
+                           HudScreenPublication.Plan expected, long expires, HudScreenCatalog previous) {
+    }
+
+    private CreationOffer creationOffer;
+    private long creationTicket;
+
+    public Creation beginHudCreation(String name, String confirmation) {
+        var previous = creationOffer;
+        creationOffer = null;
+        long ticket = ++creationTicket;
+        var current = currentCatalog();
+        if (confirmation != null) {
+            require(previous != null && current.identity.equals(previous.project) && previous.ref.equals(confirmation)
+                    && System.nanoTime() - previous.expires < 0, "PREVIEW_REQUIRED");
+            require(name.equals(previous.plan.name()), "IMPACT_MISMATCH");
+        }
+        var request = new Creation(current.identity, ticket, current.root, name,
+                confirmation == null ? null : previous.plan, confirmation == null ? 0L : previous.expires,
+                current.listing);
+        checkHudCreation(request);
+        return request;
+    }
+
+    public void checkHudCreation(Creation request) {
+        var current = currentCatalog();
+        require(request.ticket == creationTicket && current.identity.equals(request.project), "INVALID_REFERENCE");
+        require(request.expected == null || System.nanoTime() - request.expires < 0, "PREVIEW_REQUIRED");
+        require(scenes == null || !scenes.isTilesetImportInProgress(), "BUSY");
+        try {
+            HudScreenPublication.checkOpen(request.name, documents.documents());
+        } catch (HudScreenPublication.Conflict occupied) {
+            throw new Failure(occupied.issue().name());
+        }
+    }
+
+    public String offerHudCreation(Creation request, HudScreenPublication.Plan plan) {
+        checkHudCreation(request);
+        creationOffer = new CreationOffer(request.project, reference(), System.nanoTime() + IMPORT_TTL, plan);
+        return creationOffer.ref;
+    }
+
+    public Map<String, Object> finishHudCreation(Creation request, HudScreenCatalog listing) {
+        var current = currentCatalog();
+        require(request.project.equals(current.identity), "OUTCOME_UNKNOWN");
+        var result = new LinkedHashMap<String, Object>();
+        if (listing != null && listing.contains(request.name) && current.listing == request.previous) {
+            current.publish(listing);
+            result.put("screenRef", current.row(request.name).get("screenRef"));
+        }
+        boolean pending = result.isEmpty();
+        try {
+            hudCreated.accept(request.name);
+        } catch (RuntimeException late) {
+            pending = true;
+        }
+        result.put("refreshPending", pending);
+        return result;
     }
 
     public record CatalogQuery(Read scene, Page page) {

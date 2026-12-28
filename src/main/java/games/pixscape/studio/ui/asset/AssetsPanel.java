@@ -232,6 +232,10 @@ public final class AssetsPanel extends DockablePanel {
         }
     }
 
+    public void hudScreenCreated(String name) {
+        thumbsView.hudScreenCreated(name);
+    }
+
     private void showCreateHudScreenDialog() {
         VisTextField nameField = new VisTextField();
         nameField.setMessageText("Screen name");
@@ -243,7 +247,8 @@ public final class AssetsPanel extends DockablePanel {
                 try {
                     ProjectConfig cfg = ProjectConfig.getInstance();
                     String screenId = hudScreenAuthoringService.create(
-                            StudioFs.requireStudioProjectDir(cfg), nameField.getText());
+                            StudioFs.requireStudioProjectDir(cfg), nameField.getText(),
+                            app.getEditorDocumentManager().documents());
 
                     treeView.reloadFromProject(cfg);
                     AssetNode hudRoot = new AssetNode(

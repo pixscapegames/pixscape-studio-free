@@ -767,25 +767,38 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
 
     public HudScreenEditorDocument openHudScreen(String screenId) {
         String normalized = games.pixscape.runtime.hud.HudScreenAssetId.normalize(screenId);
-        var key = new games.pixscape.studio.document.EditorDocumentKey(
-                EditorDocumentType.HUD_SCREEN, normalized);
-        OpenEditorDocument existing = editorDocumentManager.find(key);
-        if (existing instanceof HudScreenEditorDocument hud) {
-            editorDocumentManager.activate(key);
-            return hud;
-        }
-        int slash = normalized.lastIndexOf('/');
-        String title = slash >= 0 ? normalized.substring(slash + 1) : normalized;
-        FileHandle projectDir = StudioFs.requireStudioProjectDir(ProjectConfig.getInstance());
         try {
-            var loaded = hudDocumentPersistenceService.load(projectDir, normalized);
-            return editorDocumentManager.openHudScreen(new HudScreenEditorDocument(
-                    normalized, title, loaded.asset(), loaded.document()));
+            return activateHudScreen(normalized, () -> hudDocumentPersistenceService.load(
+                    StudioFs.requireStudioProjectDir(ProjectConfig.getInstance()), normalized));
         } catch (RuntimeException failure) {
             Dialogs.showOKDialog(uiStage, "HUD cannot be opened",
                     PreviewLaunchSupport.userMessageFor(failure));
             return null;
         }
+    }
+
+    private HudScreenEditorDocument activateHudScreen(String normalized,
+            java.util.function.Supplier<HudDocumentPersistenceService.Loaded> source) {
+        var key = new EditorDocumentKey(EditorDocumentType.HUD_SCREEN, normalized);
+        if (editorDocumentManager.find(key) instanceof HudScreenEditorDocument hud) {
+            editorDocumentManager.activate(key);
+            return hud;
+        }
+        var loaded = source.get();
+        String title = normalized.substring(normalized.lastIndexOf('/') + 1);
+        return editorDocumentManager.openHudScreen(new HudScreenEditorDocument(
+                normalized, title, loaded.asset(), loaded.document()));
+    }
+
+    private boolean canOpenHudFromAutomation() {
+        if (previewActive || sceneService.isOpeningProject() || sceneService.isTilesetImportInProgress()
+                || hasVisibleModalDialog(uiStage.getRoot()) || hudEditorSession.isTestMode()
+                || hudEditorSession.hasPreviewGesture()) {
+            return false;
+        }
+        var active = editorDocumentManager.activeDocument();
+        return active instanceof HudScreenEditorDocument
+                || active instanceof SceneEditorDocument scene && automationReady(scene.context());
     }
 
     /**
@@ -1694,7 +1707,15 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
                 canvas::finishGameObjectDrop).withHud(() -> hudEditorSession)
                 .withSceneHuds(sceneHudAssociationService, (tag, id) -> sceneHudCompositionRenderer.visible(
                         new SceneHudCompositionRenderer.Association(
-                                StudioFs.requireStudioProjectDir(ProjectConfig.getInstance()).path(), tag, id)));
+                                StudioFs.requireStudioProjectDir(ProjectConfig.getInstance()).path(), tag, id)),
+                        assetsPanel::hudScreenCreated)
+                .withHudOpening(this::canOpenHudFromAutomation, (id, loaded) -> {
+                    var tab = activateHudScreen(id, () -> loaded);
+                    if (editorDocumentManager.activeDocument() != tab || !hudEditorSession.projects(tab)) {
+                        throw new IllegalStateException("HUD activation did not complete.");
+                    }
+                    return hudEditorSession.status();
+                });
     }
 
     boolean automationReady(SceneEditorContext context) {

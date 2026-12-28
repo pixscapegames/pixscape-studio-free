@@ -34,6 +34,14 @@ public record SceneHudSource(Path directory, String screenId, long publication) 
 
     /** Verification is worker-only. No tab, session or graphics resource crosses this boundary. */
     public Proof verify(Runnable check) throws IOException {
+        return verified(check).proof();
+    }
+
+    public record Verified(Proof proof, HudDocumentPersistenceService.Loaded loaded) {
+    }
+
+    /** Keep the exact validated document for installation without a second disk read. */
+    public Verified verified(Runnable check) throws IOException {
         check.run();
         Path root = directory.toRealPath();
         Path descriptor = root.resolve(screenId + HudScreenAsset.EXTENSION);
@@ -41,15 +49,14 @@ public record SceneHudSource(Path directory, String screenId, long publication) 
         var snapshot = new Snapshot(root);
         HudScreenAsset asset = persistence.loadAsset(snapshot, screenId);
         check.run();
-        if (publication < 0) {
-            persistence.loadDocument(snapshot, asset);
-        }
+        var loaded = publication < 0 ? new HudDocumentPersistenceService.Loaded(
+                asset, persistence.loadDocument(snapshot, asset)) : null;
         check.run();
         var proof = new Proof(this, root, Map.copyOf(snapshot.files));
         if (!proof.files.containsKey(descriptor) || !proof.current()) {
             throw new IOException("HUD source changed during validation.");
         }
-        return proof;
+        return new Verified(proof, loaded);
     }
 
     public record Proof(SceneHudSource source, Path root, Map<Path, Stamp> files) {
@@ -81,10 +88,18 @@ public record SceneHudSource(Path directory, String screenId, long publication) 
         if (!a.isRegularFile()) {
             throw new IOException("HUD source must be a regular file.");
         }
-        return new Stamp(a.fileKey(), a.size(), a.lastModifiedTime(), hash);
+        Object key = java.util.Objects.toString(a.fileKey(), "") + "/" + a.creationTime();
+        if (a.fileKey() == null) {
+            key = games.pixscape.studio.service.gameobject.GameObjectCatalog.publicationKey(path, key);
+        }
+        return new Stamp(key, a.size(), a.lastModifiedTime(), hash);
     }
 
     /** The native loader and the evidence consume exactly the same bytes. */
+    static FileHandle confined(Path root) {
+        return new Snapshot(root);
+    }
+
     private static final class Snapshot extends FileHandle {
         private final Path root;
         private final Map<Path, Stamp> files;
