@@ -1928,6 +1928,29 @@ public class HudInspectorViewTest {
         font.dispose();
     }
 
+    @Test
+    public void windowChoicesIncludeHiddenTargetsAndNestedDialogCells() throws Exception {
+        var doc = HudLayoutAuthoring.newScreenDocument();
+        var window = HudLayoutAuthoring.addChild(doc, "root", HudNodeKind.WINDOW);
+        var dialog = HudLayoutAuthoring.addChild(doc, window, HudNodeKind.DIALOG);
+        HudLayoutAuthoring.node(doc, window).visible = false;
+        String button = HudLayoutAuthoring.addTextButton(doc, dialog, "Pause", null);
+        var document = new HudScreenEditorDocument("hud/menu", "Menu", asset("hud/menu"), doc);
+        document.setSelectedNodeId(button);
+        var session = HudPanelTestSupport.projectedSession(document);
+        HudPanelTestSupport.projectLabelResources(session, null);
+        var view = new HudInspectorView(session);
+        ((VisTextButton) view.findActor("hudAddWindowAction")).setChecked(true);
+        view.rebuild();
+        VisSelectBox<?> choices = view.findActor("hudWindowActionTarget0");
+        assertEquals(2, choices.getItems().size);
+        assertEquals(window, HudLayoutAuthoring.node(document.document(), button).windowActions.getFirst().targetId);
+        choices.setSelectedIndex(1);
+        assertEquals(dialog, HudLayoutAuthoring.node(document.document(), button).windowActions.getFirst().targetId);
+        assertTrue(document.editSession().undo());
+        assertTrue(document.editSession().redo());
+    }
+
     private static HudNode dialogNode(HudScreenEditorDocument document) {
         return document.document().root.children.get(0).node;
     }

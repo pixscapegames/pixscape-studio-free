@@ -478,20 +478,33 @@ public final class HudEditorSession implements Disposable {
         return revision != editorDocument.editSession().currentRevision();
     }
 
-    public boolean editSelectedDialogResultButton(String label,
-                                                  java.util.function.Consumer<games.pixscape.runtime.hud.document.HudDialogResultButton> mutation) {
-        if (isTestMode() || status != Status.READY || editorDocument == null
-                || selectedNodeId == null || mutation == null) return false;
+    public boolean editSelectedDialogResultButton(String label, String id, Boolean close) {
+        if (isTestMode() || status != Status.READY || editorDocument == null || selectedNodeId == null) {
+            return false;
+        }
         String buttonId = selectedNodeId;
-        if (HudLayoutAuthoring.resultButton(document, buttonId) == null) return false;
+        HudNode owner = HudLayoutAuthoring.resultButtonOwner(document, buttonId);
+        if (owner == null) {
+            return false;
+        }
         long revision = editorDocument.editSession().currentRevision();
         editorDocument.editSession().edit(label, candidate -> {
-            var entry = HudLayoutAuthoring.resultButton(candidate, buttonId);
-            if (entry == null) throw new HudEditRejectedException("Dialog result button is no longer available.");
-            mutation.accept(entry);
+            HudLayoutAuthoring.updateResult(candidate, owner.id, buttonId, id, close);
             return candidate;
         });
         return revision != editorDocument.editSession().currentRevision();
+    }
+
+    public void editWindowAction(String source, String previous, String target, HudWindowActionKind kind) {
+        if (isTestMode() || status != Status.READY || editorDocument == null
+                || !Objects.equals(source, selectedNodeId)) {
+            return;
+        }
+        var action = new HudStructureEdit.WindowAction(source, previous, target, kind);
+        editorDocument.editSession().edit("Edit HUD window action", candidate -> {
+            action.apply(candidate);
+            return candidate;
+        });
     }
 
     void rememberCreatedNode(long revision, String createdNodeId, String previousNodeId) {
@@ -659,7 +672,9 @@ public final class HudEditorSession implements Disposable {
         });
         guard.run();
         return editorDocument.editSession().structure(edit, currentResources, resourceGeneration, expected,
-                guard, candidate -> switch (edit) {
+                guard, this::validateCandidate, candidate -> switch (edit) {
+                    case HudStructureEdit.WindowAction action -> action.apply(candidate);
+                    case HudStructureEdit.DialogResult result -> result.apply(candidate, selectedNodeId);
                     case HudStructureEdit.Remove remove -> remove.apply(candidate, selectedNodeId, selectedCellId);
                     case HudStructureEdit.Grid grid -> grid.apply(candidate, expected, initialCell, initialRange);
                     case HudStructureEdit.Create create -> initialize(candidate, create);
@@ -668,6 +683,8 @@ public final class HudEditorSession implements Disposable {
 
     private HudStructureEdit.Change initialize(HudDocumentV1 candidate, HudStructureEdit.Create create) {
         String parent = create.destination(candidate);
+        var host = create.cellId() != null && HudLayoutAuthoring.windowTarget(create.kind())
+                ? HudInspection.Constraints.of(HudLayoutAuthoring.cell(candidate, create.cellId()).constraints) : null;
         String id;
         if (create.kind() == HudNodeKind.IMAGE) {
             id = HudLayoutAuthoring.addImage(candidate, parent, null, create.image().region(),
@@ -678,7 +695,7 @@ public final class HudEditorSession implements Disposable {
             }
             id = addWidget(candidate, parent, create.kind(), create.cellId(), create.rows(), create.columns());
         }
-        return create.initialize(candidate, id);
+        return create.initialize(candidate, id, host);
     }
 
     public boolean undoProperties(long generation, long revision, long previous, Runnable context) {
@@ -769,17 +786,9 @@ public final class HudEditorSession implements Disposable {
     }
 
     public boolean editTooltip(String originScreenId, String nodeId, String label,
-                               Consumer<HudNode> mutation) {
-        if (isTestMode() || status != Status.READY || editorDocument == null
-                || !Objects.equals(screenId, originScreenId) || nodeId == null) return false;
-        long revision = editorDocument.editSession().currentRevision();
-        editorDocument.editSession().edit(label, candidate -> {
-            HudNode node = HudLayoutAuthoring.node(candidate, nodeId);
-            if (node == null) throw new HudEditRejectedException("Target HUD node is no longer available.");
-            mutation.accept(node);
-            return candidate;
-        });
-        return editorDocument.editSession().currentRevision() != revision;
+                               HudPropertyEdit.Assignment<?> assignment) {
+        return Objects.equals(screenId, originScreenId) && Objects.equals(selectedNodeId, nodeId)
+                && editNodeProperty(label, assignment);
     }
 
     /**
@@ -935,25 +944,9 @@ public final class HudEditorSession implements Disposable {
     }
 
     public boolean editWindow(String originScreenId, String nodeId, String label,
-                              Consumer<HudWindowData> mutation) {
-        if (isTestMode() || status != Status.READY || editorDocument == null || currentResources == null
-                || !Objects.equals(screenId, originScreenId) || nodeId == null) return false;
-        long revision = editorDocument.editSession().currentRevision();
-        editorDocument.editSession().edit(label, candidate -> {
-            HudNode node = HudLayoutAuthoring.node(candidate, nodeId);
-            if (node == null || node.window == null && node.dialog == null) {
-                throw new HudEditRejectedException("Target HUD Window or Dialog is no longer available.");
-            }
-            var data = node.window != null ? node.window : node.dialog;
-            mutation.accept(data);
-            if (!currentResources.hasUsableWindowStyle(data.styleName,
-                    data.fontAssetId != null)) {
-                throw new HudEditRejectedException(
-                        "The selected Window style is no longer available or usable.");
-            }
-            return candidate;
-        });
-        return editorDocument.editSession().currentRevision() != revision;
+                              HudPropertyEdit.Assignment<?> assignment) {
+        return Objects.equals(screenId, originScreenId) && Objects.equals(selectedNodeId, nodeId)
+                && currentResources != null && editNodeProperty(label, assignment);
     }
 
     /**
@@ -990,8 +983,13 @@ public final class HudEditorSession implements Disposable {
         if (region != null) {
             images.put(region, imageSource(region));
         }
+        var roles = new HashMap<String, String>();
         for (var field : fields) {
-            if (field.value() != null && field.field() == HudPropertyEdit.FONT) {
+            if (field.field().resource() && field.value() != null) {
+                roles.put(field.field().name(), field.value().toString());
+            }
+            if (field.value() != null && (field.field() == HudPropertyEdit.FONT
+                    || field.field() == HudPropertyEdit.TOOLTIP_FONT)) {
                 fonts.add((Integer) field.value());
             } else if (field.value() != null && field.field().name().startsWith("images.")) {
                 images.computeIfAbsent((String) field.value(), this::imageSource);
@@ -1020,7 +1018,7 @@ public final class HudEditorSession implements Disposable {
             descriptors.put(id, root.resolve(meta.sourceRelPath()).normalize());
         }
         return new HudEditSources(root, images, descriptors, region != null ? null : asset.skinId,
-                change == null ? null : change.after);
+                change == null ? null : change.after, roles);
     }
 
     /** Indexed resolution from a previously enumerated region. Never enumerate the project during a gesture. */
@@ -1223,53 +1221,48 @@ public final class HudEditorSession implements Disposable {
     }
 
     public boolean editSelectedScrollPaneStyle(String styleName) {
-        return editSelectedScrollPane("Edit HUD ScrollPane style", data -> data.styleName = styleName);
+        return editSelectedScrollPane("Edit HUD ScrollPane style", HudPropertyEdit.STYLE.set(styleName));
     }
 
     public boolean editSelectedScrollPaneScrollingDisabledX(boolean disabled) {
         return editSelectedScrollPane("Edit HUD ScrollPane horizontal scrolling",
-                data -> data.scrollingDisabledX = disabled);
+                HudPropertyEdit.SCROLLING_DISABLED_X.set(disabled));
     }
 
     public boolean editSelectedScrollPaneScrollingDisabledY(boolean disabled) {
         return editSelectedScrollPane("Edit HUD ScrollPane vertical scrolling",
-                data -> data.scrollingDisabledY = disabled);
+                HudPropertyEdit.SCROLLING_DISABLED_Y.set(disabled));
     }
 
     public boolean editSelectedScrollPaneFadeScrollBars(boolean fade) {
         return editSelectedScrollPane("Edit HUD ScrollPane fade scroll bars",
-                data -> data.fadeScrollBars = fade);
+                HudPropertyEdit.FADE_SCROLL_BARS.set(fade));
     }
 
     public boolean editSelectedScrollPaneFlickScroll(boolean flick) {
         return editSelectedScrollPane("Edit HUD ScrollPane flick scroll",
-                data -> data.flickScroll = flick);
+                HudPropertyEdit.FLICK_SCROLL.set(flick));
     }
 
     public boolean editSelectedScrollPaneSmoothScrolling(boolean smooth) {
         return editSelectedScrollPane("Edit HUD ScrollPane smooth scrolling",
-                data -> data.smoothScrolling = smooth);
+                HudPropertyEdit.SMOOTH_SCROLLING.set(smooth));
     }
 
     public boolean editSelectedScrollPaneOverscrollX(boolean overscroll) {
         return editSelectedScrollPane("Edit HUD ScrollPane horizontal overscroll",
-                data -> data.overscrollX = overscroll);
+                HudPropertyEdit.OVERSCROLL_X.set(overscroll));
     }
 
     public boolean editSelectedScrollPaneOverscrollY(boolean overscroll) {
         return editSelectedScrollPane("Edit HUD ScrollPane vertical overscroll",
-                data -> data.overscrollY = overscroll);
+                HudPropertyEdit.OVERSCROLL_Y.set(overscroll));
     }
 
-    private boolean editSelectedScrollPane(String label, Consumer<HudScrollPaneData> mutation) {
+    private boolean editSelectedScrollPane(String label, HudPropertyEdit.Assignment<?> assignment) {
         HudNode selected = selectedNode();
-        if (selected == null || selected.scrollPane == null || currentResources == null) return false;
-        return editSelectedNode(label, (node, relation) -> {
-            mutation.accept(node.scrollPane);
-            if (!currentResources.hasUsableScrollPaneStyle(node.scrollPane.styleName)) {
-                throw new HudEditRejectedException("The selected ScrollPane style is no longer available or usable.");
-            }
-        });
+        return selected != null && selected.scrollPane != null && currentResources != null
+                && editNodeProperty(label, assignment);
     }
 
     /**

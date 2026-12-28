@@ -9,6 +9,49 @@ import static org.junit.Assert.*;
 
 public class HudPropertyEditTest {
     @Test
+    public void modalActivationOnlyOnImmediateFreeDialogButLegacyContentRemainsEditable() {
+        var direct = HudLayoutAuthoring.addChild(doc, "root", HudNodeKind.DIALOG);
+        node(direct, MODAL.set(false)).apply(doc);
+        node(direct, MODAL.set(true)).apply(doc);
+        var window = HudLayoutAuthoring.addChild(doc, "root", HudNodeKind.WINDOW);
+        node(window, MODAL.set(true)).apply(doc);
+        for (String parent : java.util.List.of(window,
+                HudLayoutAuthoring.addChild(doc, "root", HudNodeKind.GROUP),
+                HudLayoutAuthoring.addChild(doc, "root", HudNodeKind.TABLE))) {
+            var id = HudLayoutAuthoring.addChild(doc, parent, HudNodeKind.DIALOG);
+            var dialog = HudLayoutAuthoring.node(doc, id).dialog;
+            assertFalse(dialog.modal);
+            assertThrows(HudEditRejectedException.class, () -> node(id, MODAL.set(true)).apply(doc));
+            dialog.modal = true;
+            node(id, TITLE.set("")).apply(doc);
+            assertTrue(dialog.modal);
+            node(id, MODAL.set(false)).apply(doc);
+            assertFalse(dialog.modal);
+        }
+    }
+
+    @Test
+    public void windowActionsUseExplicitTargetsAndPreserveOrder() {
+        String source = HudLayoutAuthoring.addTextButton(doc, "root", "Pause", null);
+        String window = HudLayoutAuthoring.addChild(doc, "root", HudNodeKind.WINDOW);
+        String dialog = HudLayoutAuthoring.addChild(doc, window, HudNodeKind.DIALOG);
+        var result = HudLayoutAuthoring.addDialogResultButton(doc, dialog, HudNodeKind.TEXT_BUTTON);
+        var show = HudWindowActionKind.SHOW;
+        new HudStructureEdit.WindowAction(source, null, dialog, show).apply(doc);
+        new HudStructureEdit.WindowAction(source, null, window, show).apply(doc);
+        new HudStructureEdit.WindowAction(source, dialog, dialog, HudWindowActionKind.HIDE).apply(doc);
+        var actions = HudLayoutAuthoring.node(doc, source).windowActions;
+        assertEquals(HudWindowActionKind.HIDE, actions.getFirst().action);
+        assertEquals(window, actions.getLast().targetId);
+        assertThrows(HudEditRejectedException.class,
+                () -> new HudStructureEdit.WindowAction(source, dialog, window, show).apply(doc));
+        assertThrows(HudEditRejectedException.class,
+                () -> new HudStructureEdit.WindowAction(result, null, window, show).apply(doc));
+        assertThrows(HudEditRejectedException.class,
+                () -> new HudStructureEdit.WindowAction(source, null, bar, show).apply(doc));
+    }
+
+    @Test
     public void choiceSelectionFollowsRowsRatherThanStrings() {
         var id = HudLayoutAuthoring.addList(doc, "root", null);
         var list = HudLayoutAuthoring.node(doc, id).list;

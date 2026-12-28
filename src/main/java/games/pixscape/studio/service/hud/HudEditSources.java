@@ -21,8 +21,9 @@ import java.util.Objects;
 
 /** Studio resolves IDs once. The worker only sees paths and returns immutable evidence, never GL objects. */
 public record HudEditSources(Path root, Map<String, Path> regions, Map<Integer, Path> fonts,
-                             String skin, String replacement) {
+                             String skin, String replacement, Map<String, String> assignments) {
     public HudEditSources {
+        assignments = Map.copyOf(assignments);
         regions = Map.copyOf(regions);
         fonts = Map.copyOf(fonts);
     }

@@ -984,15 +984,29 @@ final class StudioTools {
                 + "as strings on create. On update use items with operation add/rename (text), move (toIndex) or "
                 + "remove, and index. Zero-based, toIndex is the final rank. Selection follows the row or its "
                 + "successor then predecessor on removal. selectedIndex -1 only for empty or optional List. "
+                + "WINDOW and DIALOG accept title, movable, resizable, modal, keepWithinStage. A modal Dialog "
+                + "must be a FREE child of the root Group. Dialog starts closed in Test and rejects visible. "
+                + "Both start at 240x160 with a 1x1 grid. CELL writes preferred size on the host. "
+                + "SCROLL_PANE takes one direct child, e.g. a Table. Configure scrollingDisabledX/Y, "
+                + "fadeScrollBars, flickScroll, smoothScrolling and overscrollX/Y. "
+                + "Set tooltip.enabled true with optional text, false alone to remove. Inspect again before "
+                + "assigning tooltip.styleRef (tooltip role) or tooltip.fontRef on update. "
                 + "After creation, discover resources via inspect_hud. Update with widget styleRef (including "
                 + "built-in Default), bitmap fontRef or images keyed by button state. Only use fresh resourceRef "
-                + "options, never names, paths, tooltip styles or IDs. Null clears font or individual image "
+                + "options of the right role, never names, paths or IDs. Null clears font or individual image "
                 + "overrides. Use cellRef for constraints. Omit to keep. Null resets min, pref and max cell sizes. "
                 + "For action skin, supply only the HUD target and skinRef from skin options or null to remove. "
                 + "Check all styles including hidden widgets and tooltips. "
-                + "For action table, use operation and cellRef. Merge needs otherCellRef in the same row, "
-                + "and every lost action on surviving owners (zero-based index). At most 100 nodes and 100 lost "
-                + "actions. The applied parentRef and any freed cellRef are fresh. "
+                + "For dialog_result specify dialogRef and operation add, update, move or remove. Add a "
+                + "TEXT_BUTTON, IMAGE_BUTTON or IMAGE_TEXT_BUTTON using kind. Default resultId is generated "
+                + "(result-1 etc.), closeAfterActivation defaults true. Supply nodeRef for existing results. "
+                + "Move by offset -1 or 1. Add/update allow a unique nonblank resultId, closeAfterActivation "
+                + "and compatible patch.text. Update also accepts patch.styleRef, fontRef and images by type. "
+                + "For window_action use an ordinary button nodeRef, a Window or Dialog targetRef and operation "
+                + "add (windowAction SHOW, HIDE or TOGGLE), update (windowAction and/or replacementRef), "
+                + "or remove. One action per target. Hidden ancestors stay hidden. "
+                + "For remove, review the subtree and every lost action on surviving owners (zero-based index). "
+                + "At most 100 nodes and 100 lost actions. Applied parentRef and any freed cellRef are fresh. "
                 + "For action table, use operation and cellRef. Merge needs otherCellRef in the same row, "
                 + "delete_column needs a zero-based logicalColumn covered by the anchor. For move_content (empty "
                 + "destination) or swap_contents (occupied destination), use an occupied cellRef and a distinct "
@@ -1015,7 +1029,8 @@ final class StudioTools {
                 if ("skin".equals(args.get("action"))
                         || "create".equals(args.get("action")) && "IMAGE".equals(args.get("kind"))
                         || args.get("patch") instanceof Map<?, ?> patch
-                        && (patch.containsKey("styleRef") || patch.containsKey("fontRef") || patch.containsKey("images"))) {
+                        && (patch.containsKey("styleRef") || patch.containsKey("fontRef") || patch.containsKey("images")
+                        || "update".equals(args.get("action")) && patch.containsKey("tooltip"))) {
                     result = queue.publication(id, slot -> {
                         var stage = slot.studio(() -> hudInput(() -> session(id).hud().resourceCheck(confirming,
                                 () -> parseHudEdit(args), hudAccess(id, name, slot::check))));

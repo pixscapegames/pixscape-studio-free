@@ -10,6 +10,34 @@ import static org.junit.Assert.*;
 
 public class HudSchemaTest {
     @Test
+    public void interactionsRejectAmbiguousAndMisplacedArguments() {
+        var request = new HashMap<String, Object>(Map.of("action", "dialog_result", "operation", "add",
+                "hudRef", "h", "expectedRevision", 1, "dialogRef", "d", "kind", "TEXT_BUTTON"));
+        assertNull(HudSchema.parseUpdate(request).interaction().resultId());
+        request.put("nodeRef", "b");
+        assertThrows(IllegalArgumentException.class, () -> HudSchema.parseUpdate(request));
+        request.remove("kind");
+        request.put("operation", "move");
+        for (Object offset : List.of(0, 2, 1.25, "1")) {
+            request.put("offset", offset);
+            assertThrows(IllegalArgumentException.class, () -> HudSchema.parseUpdate(request));
+        }
+        request.put("offset", -1);
+        assertEquals(-1, HudSchema.parseUpdate(request).interaction().offset());
+        request.remove("offset");
+        request.put("operation", "update");
+        request.put("resultId", " ");
+        assertThrows(IllegalArgumentException.class, () -> HudSchema.parseUpdate(request));
+        request.remove("resultId");
+        request.remove("dialogRef");
+        request.put("action", "window_action");
+        request.put("targetRef", "t");
+        assertThrows(IllegalArgumentException.class, () -> HudSchema.parseUpdate(request));
+        request.put("replacementRef", "t2");
+        assertEquals("t2", HudSchema.parseUpdate(request).interaction().replacementRef());
+    }
+
+    @Test
     public void changingSkinRequiresExplicitChoiceAndOnlyTheScreenTarget() {
         var args = new HashMap<String, Object>(Map.of("hudRef", "h", "expectedRevision", 1, "action", "skin"));
         assertThrows(IllegalArgumentException.class, () -> HudSchema.parseUpdate(args));
@@ -155,6 +183,12 @@ public class HudSchemaTest {
         args.put("parentRef", "p");
         assertEquals("p", HudSchema.parseUpdate(args).creation().parentRef());
         args.put("kind", "DIALOG");
+        args.put("patch", Map.of("title", "", "modal", false, "tooltip", Map.of("enabled", true, "text", "")));
+        assertEquals(4, HudSchema.parseUpdate(args).fields().size());
+        args.put("patch", Map.of("tooltip", Map.of("fontRef", "font")));
+        assertThrows(IllegalArgumentException.class, () -> HudSchema.parseUpdate(args));
+        args.remove("patch");
+        args.put("kind", "UNKNOWN");
         assertThrows(IllegalArgumentException.class, () -> HudSchema.parseUpdate(args));
     }
 

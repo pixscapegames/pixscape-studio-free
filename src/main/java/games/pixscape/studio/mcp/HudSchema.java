@@ -61,7 +61,8 @@ final class HudSchema {
             HudNodeKind.CONTAINER, HudNodeKind.TABLE, HudNodeKind.LABEL, HudNodeKind.TEXTRA_LABEL,
             HudNodeKind.PROGRESS_BAR, HudNodeKind.IMAGE, HudNodeKind.TEXT_BUTTON, HudNodeKind.IMAGE_BUTTON,
             HudNodeKind.IMAGE_TEXT_BUTTON, HudNodeKind.TEXT_FIELD, HudNodeKind.CHECK_BOX, HudNodeKind.SLIDER,
-            HudNodeKind.SELECT_BOX, HudNodeKind.LIST);
+            HudNodeKind.SELECT_BOX, HudNodeKind.LIST, HudNodeKind.SCROLL_PANE, HudNodeKind.WINDOW,
+            HudNodeKind.DIALOG);
 
     private static Map<String, Object> itemEdit() {
         var index = Map.of("type", "integer", "minimum", 0, "maximum", 99);
@@ -74,7 +75,10 @@ final class HudSchema {
     private static Map<String, Object> widgetPatch(Object free, Object range, Object items) {
         var count = Map.of("type", "integer", "minimum", 0, "maximum", Integer.MAX_VALUE);
         return partial("visible fillParent typingEnabled disabled checked required", BOOL, "width height", NUM,
-                "text messageText", TEXT, "free", free, "range", range, "maxLength maxListCount", count,
+                "text messageText title", TEXT, "free", free, "range", range, "maxLength maxListCount", count,
+                "movable resizable modal keepWithinStage scrollingDisabledX scrollingDisabledY", BOOL,
+                "fadeScrollBars flickScroll smoothScrolling overscrollX overscrollY", BOOL,
+                "tooltip", partial("enabled", BOOL, "text", TEXT),
                 "selectedIndex", Map.of("type", "integer", "minimum", -1, "maximum", 99), "items", items);
     }
 
@@ -104,6 +108,7 @@ final class HudSchema {
         var properties = new LinkedHashMap<String, Object>();
         ((Map<?, ?>) basic.get("properties")).forEach((key, value) -> properties.put((String) key, value));
         properties.put("styleRef", REF);
+        properties.put("tooltip", partial("enabled", BOOL, "text", TEXT, "styleRef", REF, "fontRef", override));
         properties.put("fontRef", override);
         properties.put("images", partial(states, override));
         patch.put("properties", properties);
@@ -128,10 +133,16 @@ final class HudSchema {
                 Map.of("oneOf", List.of(Map.of("required", List.of("parentRef")), Map.of("required", List.of("cellRef")))),
                 onlyFor("TABLE", "rows", "columns"), onlyFor("IMAGE", "resourceRef"), confirmation()));
         var input = new LinkedHashMap<>(object("hudRef expectedRevision action",
-                "hudRef nodeRef parentRef cellRef resourceRef previewRef", REF, "expectedRevision", REVISION,
-                "action", Map.of("type", "string", "enum", List.of("update", "create", "remove", "table", "skin")),
+                "hudRef nodeRef parentRef cellRef resourceRef previewRef dialogRef targetRef replacementRef", REF,
+                "expectedRevision", REVISION, "resultId", TEXT, "closeAfterActivation", BOOL,
+                "windowAction", choices(games.pixscape.runtime.hud.document.HudWindowActionKind.values()),
+                "offset", Map.of("enum", List.of(-1, 1)),
+                "action", Map.of("type", "string", "enum", List.of("update", "create", "remove", "table", "skin",
+                        "dialog_result", "window_action")),
                 "skinRef", override,
-                "operation", OPERATION, "otherCellRef", REF, "logicalColumn", COLUMN,
+                "operation", Map.of("anyOf", List.of(OPERATION,
+                        Map.of("enum", List.of("add", "update", "move", "remove")))),
+                "otherCellRef", REF, "logicalColumn", COLUMN,
                 "patch", Map.of("anyOf", List.of(patch, cellPatch, nodePatch)),
                 "kind", kinds, "rows columns", grid, "previewOnly", BOOL));
         var removal = new LinkedHashMap<>(object("hudRef expectedRevision action nodeRef",
@@ -148,8 +159,41 @@ final class HudSchema {
                 "hudRef previewRef", REF, "expectedRevision", REVISION, "action", Map.of("const", "skin"),
                 "skinRef", override, "previewOnly", Map.of("type", "boolean", "default", true)));
         skin.put("allOf", List.of(confirmation()));
-        input.put("oneOf", List.of(schema, creation, removal, table, skin));
+        var variants = new java.util.ArrayList<Map<String, Object>>(List.of(schema, creation, removal, table, skin));
+        var buttons = choices(new HudNodeKind[]{HudNodeKind.TEXT_BUTTON, HudNodeKind.IMAGE_BUTTON,
+                HudNodeKind.IMAGE_TEXT_BUTTON});
+        var action = choices(games.pixscape.runtime.hud.document.HudWindowActionKind.values());
+        variants.add(interaction("dialog_result", "add", "dialogRef kind", "kind", buttons,
+                "resultId", TEXT, "closeAfterActivation", BOOL, "patch", partial("text", TEXT)));
+        variants.add(interaction("dialog_result", "update", "dialogRef nodeRef",
+                "resultId", TEXT, "closeAfterActivation", BOOL, "patch", partial("text", TEXT, "styleRef", REF,
+                        "fontRef", override, "images", partial(states, override))));
+        variants.add(interaction("dialog_result", "move", "dialogRef nodeRef offset",
+                "offset", Map.of("type", "integer", "enum", List.of(-1, 1))));
+        variants.add(interaction("dialog_result", "remove", "dialogRef nodeRef"));
+        variants.add(interaction("window_action", "add", "nodeRef targetRef windowAction", "windowAction", action));
+        variants.add(interaction("window_action", "update", "nodeRef targetRef", "windowAction", action,
+                "replacementRef", REF));
+        variants.add(interaction("window_action", "remove", "nodeRef targetRef"));
+        input.put("oneOf", variants);
         return input;
+    }
+
+    private static Map<String, Object> interaction(String action, String operation, String required, Object... extra) {
+        var fields = new java.util.ArrayList<Object>(List.of("hudRef previewRef", REF, "expectedRevision", REVISION,
+                "action", Map.of("const", action), "operation", Map.of("const", operation), "previewOnly", BOOL));
+        fields.add(action.equals("window_action") ? "nodeRef targetRef"
+                : operation.equals("add") ? "dialogRef" : "dialogRef nodeRef");
+        fields.add(REF);
+        fields.addAll(Arrays.asList(extra));
+        var variant = new LinkedHashMap<>(object("hudRef expectedRevision action operation " + required, fields.toArray()));
+        variant.put("allOf", List.of(confirmation()));
+        if (operation.equals("update")) {
+            var names = action.equals("window_action") ? List.of("windowAction", "replacementRef")
+                    : List.of("patch", "resultId", "closeAfterActivation");
+            variant.put("anyOf", names.stream().map(name -> Map.of("required", List.of(name))).toList());
+        }
+        return variant;
     }
 
     private static final List<String> SECOND_CELL = List.of("merge", "move_content", "swap_contents");
@@ -209,7 +253,78 @@ final class HudSchema {
                 reference(args.get("undoToken")));
     }
 
+    private static HudReads.Update parseInteraction(Map<String, Object> args, boolean dialog) {
+        String op = text(args.get("operation"));
+        boolean add = op.equals("add");
+        boolean update = op.equals("update");
+        boolean move = op.equals("move");
+        if ((!add && !update && !op.equals("remove") && !(dialog && move))
+                || !(args.getOrDefault("previewOnly", true) instanceof Boolean preview)
+                || preview == args.containsKey("previewRef")) {
+            throw invalid();
+        }
+        var allowed = new java.util.HashSet<>(Set.of("action", "hudRef", "expectedRevision", "operation",
+                "previewRef", "previewOnly"));
+        var fields = new java.util.ArrayList<HudPropertyEdit.Assignment<?>>();
+        var resources = new java.util.ArrayList<HudReads.Resource>();
+        if (dialog) {
+            allowed.add("dialogRef");
+            allowed.add(add ? "kind" : "nodeRef");
+            if (move) {
+                allowed.add("offset");
+            }
+            if (add || update) {
+                allowed.addAll(List.of("patch", "resultId", "closeAfterActivation"));
+                if (args.containsKey("patch")) {
+                    if (!(args.get("patch") instanceof Map<?, ?> patch)
+                            || !(add ? Set.of("text") : Set.of("text", "styleRef", "fontRef", "images"))
+                            .containsAll(patch.keySet())) {
+                        throw invalid();
+                    }
+                    parseFields("", patch, fields, resources);
+                } else if (update && !args.containsKey("resultId") && !args.containsKey("closeAfterActivation")) {
+                    throw invalid();
+                }
+            }
+        } else {
+            allowed.addAll(List.of("targetRef", "nodeRef"));
+            if (add || update) {
+                allowed.add("windowAction");
+                if (update) {
+                    allowed.add("replacementRef");
+                }
+                if (!args.containsKey("windowAction") && !args.containsKey("replacementRef")) {
+                    throw invalid();
+                }
+            }
+        }
+        if (!allowed.containsAll(args.keySet())) {
+            throw invalid();
+        }
+        HudNodeKind kind = dialog && add ? HudNodeKind.valueOf(text(args.get("kind"))) : null;
+        if (kind != null && !games.pixscape.studio.service.hud.HudLayoutAuthoring.actionSource(kind, false)) {
+            throw invalid();
+        }
+        int offset = move ? (int) integer(args.get("offset"), -1, 1) : 0;
+        String id = args.containsKey("resultId") ? text(args.get("resultId")) : null;
+        if (move && offset == 0 || id != null && id.isBlank()) {
+            throw invalid();
+        }
+        var interaction = new HudReads.Interaction(op, dialog ? reference(args.get("dialogRef")) : null,
+                kind, id, args.containsKey("closeAfterActivation") ? bool(args.get("closeAfterActivation")) : null,
+                offset, dialog ? null : reference(args.get("targetRef")),
+                args.containsKey("replacementRef") ? reference(args.get("replacementRef")) : null,
+                args.containsKey("windowAction") ? games.pixscape.runtime.hud.document.HudWindowActionKind.valueOf(
+                        text(args.get("windowAction"))) : null);
+        return new HudReads.Update(reference(args.get("hudRef")), integer(args.get("expectedRevision"), 0, Long.MAX_VALUE),
+                dialog && add ? null : reference(args.get("nodeRef")), null, fields,
+                preview ? null : reference(args.get("previewRef")), null, false, null, resources, null, interaction);
+    }
+
     static HudReads.Update parseUpdate(Map<String, Object> args) {
+        if ("dialog_result".equals(args.get("action")) || "window_action".equals(args.get("action"))) {
+            return parseInteraction(args, "dialog_result".equals(args.get("action")));
+        }
         if ("skin".equals(args.get("action"))) {
             if (!Set.of("hudRef", "expectedRevision", "action", "skinRef", "previewOnly", "previewRef")
                     .containsAll(args.keySet()) || !args.containsKey("skinRef")
@@ -346,11 +461,13 @@ final class HudSchema {
                 resources.add(new HudReads.Resource(group + slot.name(), value == null ? null : reference(value)));
                 continue;
             }
-            if (!create && group.isEmpty() && (key.equals("styleRef") || key.equals("fontRef"))) {
-                resources.add(new HudReads.Resource(key, key.equals("fontRef") && value == null ? null : reference(value)));
+            if (!create && (group.isEmpty() || group.equals("tooltip."))
+                    && (key.equals("styleRef") || key.equals("fontRef"))) {
+                resources.add(new HudReads.Resource(group + key,
+                        key.equals("fontRef") && value == null ? null : reference(value)));
                 continue;
             }
-            if (group.isEmpty() && (Set.of("range", "free", "constraints").contains(key)
+            if (group.isEmpty() && (Set.of("range", "free", "constraints", "tooltip").contains(key)
                     || !create && key.equals("images"))) {
                 parseFields(key + ".", value, fields, resources);
                 continue;
@@ -367,6 +484,20 @@ final class HudSchema {
                 case "free.offsetX" -> HudPropertyEdit.OFFSET_X.set(number(value));
                 case "free.offsetY" -> HudPropertyEdit.OFFSET_Y.set(number(value));
                 case "text" -> HudPropertyEdit.TEXT.set(text(value));
+                case "title" -> HudPropertyEdit.TITLE.set(text(value));
+                case "tooltip.enabled" -> HudPropertyEdit.TOOLTIP_ENABLED.set(bool(value));
+                case "tooltip.text" -> HudPropertyEdit.TOOLTIP_TEXT.set(text(value));
+                case "movable" -> HudPropertyEdit.MOVABLE.set(bool(value));
+                case "resizable" -> HudPropertyEdit.RESIZABLE.set(bool(value));
+                case "modal" -> HudPropertyEdit.MODAL.set(bool(value));
+                case "keepWithinStage" -> HudPropertyEdit.KEEP_WITHIN_STAGE.set(bool(value));
+                case "scrollingDisabledX" -> HudPropertyEdit.SCROLLING_DISABLED_X.set(bool(value));
+                case "scrollingDisabledY" -> HudPropertyEdit.SCROLLING_DISABLED_Y.set(bool(value));
+                case "fadeScrollBars" -> HudPropertyEdit.FADE_SCROLL_BARS.set(bool(value));
+                case "flickScroll" -> HudPropertyEdit.FLICK_SCROLL.set(bool(value));
+                case "smoothScrolling" -> HudPropertyEdit.SMOOTH_SCROLLING.set(bool(value));
+                case "overscrollX" -> HudPropertyEdit.OVERSCROLL_X.set(bool(value));
+                case "overscrollY" -> HudPropertyEdit.OVERSCROLL_Y.set(bool(value));
                 case "messageText" -> HudPropertyEdit.MESSAGE_TEXT.set(text(value));
                 case "maxLength" -> HudPropertyEdit.MAX_LENGTH.set((int) integer(value, 0, Integer.MAX_VALUE));
                 case "checked" -> HudPropertyEdit.CHECKED.set(bool(value));

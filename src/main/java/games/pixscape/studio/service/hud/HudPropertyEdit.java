@@ -13,7 +13,8 @@ import java.util.function.Function;
 /** One explicit target. Assignments retain only immutable authored values. */
 public record HudPropertyEdit(String id, boolean cell, List<Assignment<?>> assignments) {
     private enum Scope {
-        VISIBLE, TABLE, FREE, TEXT, TYPING, RANGE, DISABLED, CHECK, INPUT, CHOICES, SELECT, LIST, CELL, AUTO, STYLE, FONT, IMAGE
+        VISIBLE, TABLE, FREE, TEXT, TYPING, RANGE, DISABLED, CHECK, INPUT, CHOICES, SELECT, LIST, CELL, AUTO, STYLE, FONT, IMAGE,
+        WINDOW, SCROLL, TOOLTIP, TOOLTIP_STYLE, TOOLTIP_FONT
     }
 
     /** Row identity is positional even when two game labels compare equal. */
@@ -48,7 +49,8 @@ public record HudPropertyEdit(String id, boolean cell, List<Assignment<?>> assig
         }
 
         public boolean resource() {
-            return scope == Scope.STYLE || scope == Scope.FONT || scope == Scope.IMAGE;
+            return scope == Scope.STYLE || scope == Scope.FONT || scope == Scope.IMAGE
+                    || scope == Scope.TOOLTIP_FONT || scope == Scope.TOOLTIP_STYLE;
         }
 
         public Assignment<T> set(T value) {
@@ -78,7 +80,7 @@ public record HudPropertyEdit(String id, boolean cell, List<Assignment<?>> assig
     }
 
     public record Plan(HudPropertyEdit edit, List<Difference> values, boolean changed,
-                       long generation, long resources) {
+                       long generation, long resources, String fingerprint) {
         public Plan {
             values = List.copyOf(values);
         }
@@ -110,11 +112,13 @@ public record HudPropertyEdit(String id, boolean cell, List<Assignment<?>> assig
                 return scope == Scope.CELL || scope == Scope.AUTO;
             }
             return switch (scope) {
+                case WINDOW -> node.window != null || node.dialog != null;
+                case SCROLL -> node.scrollPane != null;
+                case TOOLTIP, TOOLTIP_STYLE, TOOLTIP_FONT -> true;
                 case VISIBLE -> layout.visible() != null;
                 case TABLE -> layout.fillParent() != null;
                 case FREE -> layout.placement() == HudInspection.Placement.FREE;
-                case TEXT -> layout.placement() != HudInspection.Placement.DIALOG_RESULT
-                        && HudInspection.text(node) != null;
+                case TEXT -> HudInspection.text(node) != null;
                 case TYPING -> node.textraLabel != null;
                 case RANGE -> node.progressBar != null || node.slider != null;
                 case DISABLED -> HudInspection.disabled(node) != null;
@@ -123,10 +127,9 @@ public record HudPropertyEdit(String id, boolean cell, List<Assignment<?>> assig
                 case SELECT -> node.selectBox != null;
                 case LIST -> node.list != null;
                 case CHOICES -> node.selectBox != null || node.list != null;
-                case STYLE, FONT, IMAGE -> layout.placement() != HudInspection.Placement.DIALOG_RESULT
-                        && switch (node.kind) {
+                case STYLE, FONT, IMAGE -> switch (node.kind) {
                     case LABEL, TEXTRA_LABEL, TEXT_BUTTON, IMAGE_BUTTON, IMAGE_TEXT_BUTTON, CHECK_BOX,
-                         TEXT_FIELD, SELECT_BOX, LIST, SLIDER, PROGRESS_BAR -> switch (scope) {
+                         TEXT_FIELD, SELECT_BOX, LIST, SLIDER, PROGRESS_BAR, WINDOW, DIALOG, SCROLL_PANE -> switch (scope) {
                         case FONT -> HudFontReferences.supports(node.kind);
                         case IMAGE -> node.imageButton != null || node.imageTextButton != null;
                         default -> true;
@@ -135,6 +138,17 @@ public record HudPropertyEdit(String id, boolean cell, List<Assignment<?>> assig
                 };
                 default -> false;
             };
+        }
+
+        HudWindowData window() {
+            return node.window != null ? node.window : node.dialog;
+        }
+
+        HudTooltipData tooltip() {
+            if (node.tooltip == null) {
+                throw new HudEditRejectedException("Tooltip is not enabled.");
+            }
+            return node.tooltip;
         }
 
         void fill(boolean value) {
@@ -241,12 +255,29 @@ public record HudPropertyEdit(String id, boolean cell, List<Assignment<?>> assig
     }
 
     List<Difference> apply(HudDocumentV1 candidate) {
+        return apply(candidate, false);
+    }
+
+    List<Difference> applyResult(HudDocumentV1 candidate) {
+        return apply(candidate, true);
+    }
+
+    private List<Difference> apply(HudDocumentV1 candidate, boolean dedicatedResult) {
         Target target = resolve(candidate);
+        boolean resultButton = !cell && target.layout.placement() == HudInspection.Placement.DIALOG_RESULT;
         boolean transition = false;
         boolean free = false;
         for (var assignment : assignments) {
-            if (!target.allows(assignment.field.scope)) {
+            var scope = assignment.field.scope;
+            boolean payload = scope == Scope.TEXT || scope == Scope.STYLE || scope == Scope.FONT || scope == Scope.IMAGE;
+            if (!target.allows(scope) || (dedicatedResult && (!resultButton || !payload))
+                    || (resultButton && payload && !dedicatedResult)) {
                 throw new HudEditRejectedException("Inapplicable HUD property.");
+            }
+            if (assignment.field == MODAL && Boolean.TRUE.equals(assignment.value)
+                    && target.node.dialog != null && !target.node.dialog.modal
+                    && !HudLayoutAuthoring.permitsModalDialog(candidate, target.relation)) {
+                throw new HudEditRejectedException("A modal Dialog must be a FREE child of the root Group.");
             }
             free |= assignment.field.scope == Scope.FREE;
             if (assignment.field == FILL_PARENT) {
@@ -257,6 +288,8 @@ public record HudPropertyEdit(String id, boolean cell, List<Assignment<?>> assig
             throw new HudEditRejectedException("Change placement separately from FREE properties.");
         }
         var result = new ArrayList<Difference>();
+        var originalTip = target.node == null ? null : target.node.tooltip;
+        boolean toggleTip = assignments.stream().anyMatch(a -> a.field == TOOLTIP_ENABLED);
         float width = transition ? target.node.actor.width : 0f;
         float height = transition ? target.node.actor.height : 0f;
         boolean choices = target.node != null && target.allows(Scope.CHOICES);
@@ -268,6 +301,20 @@ public record HudPropertyEdit(String id, boolean cell, List<Assignment<?>> assig
                 target.select((Integer) assignment.value);
             } else {
                 result.add(assignment.apply(target));
+            }
+        }
+        if (toggleTip && originalTip != target.node.tooltip) {
+            if (originalTip != null) {
+                result.add(new Difference("tooltip.text", originalTip.text, null));
+                if (originalTip.fontAssetId != null) {
+                    result.add(new Difference("tooltip.fontRef", originalTip.fontAssetId, null));
+                }
+                if (originalTip.styleName != null) {
+                    result.add(new Difference("tooltip.removedStyleRef", originalTip.styleName, null));
+                }
+            } else {
+                result.removeIf(d -> d.field.equals(TOOLTIP_TEXT.name));
+                result.add(new Difference("tooltip.text", null, target.node.tooltip.text));
             }
         }
         if (choices) {
@@ -305,6 +352,43 @@ public record HudPropertyEdit(String id, boolean cell, List<Assignment<?>> assig
         }
     }
 
+    public static final Field<String> TITLE = new Field<>("title", Scope.WINDOW,
+            t -> t.window().title, (t, v) -> t.window().title = v);
+    public static final Field<Boolean> MOVABLE = new Field<>("movable", Scope.WINDOW,
+            t -> t.window().movable, (t, v) -> t.window().movable = v);
+    public static final Field<Boolean> RESIZABLE = new Field<>("resizable", Scope.WINDOW,
+            t -> t.window().resizable, (t, v) -> t.window().resizable = v);
+    public static final Field<Boolean> MODAL = new Field<>("modal", Scope.WINDOW,
+            t -> t.window().modal, (t, v) -> t.window().modal = v);
+    public static final Field<Boolean> KEEP_WITHIN_STAGE = new Field<>("keepWithinStage", Scope.WINDOW,
+            t -> t.window().keepWithinStage, (t, v) -> t.window().keepWithinStage = v);
+    public static final Field<Boolean> SCROLLING_DISABLED_X = new Field<>("scrollingDisabledX", Scope.SCROLL,
+            t -> t.node.scrollPane.scrollingDisabledX, (t, v) -> t.node.scrollPane.scrollingDisabledX = v);
+    public static final Field<Boolean> SCROLLING_DISABLED_Y = new Field<>("scrollingDisabledY", Scope.SCROLL,
+            t -> t.node.scrollPane.scrollingDisabledY, (t, v) -> t.node.scrollPane.scrollingDisabledY = v);
+    public static final Field<Boolean> FADE_SCROLL_BARS = new Field<>("fadeScrollBars", Scope.SCROLL,
+            t -> t.node.scrollPane.fadeScrollBars, (t, v) -> t.node.scrollPane.fadeScrollBars = v);
+    public static final Field<Boolean> FLICK_SCROLL = new Field<>("flickScroll", Scope.SCROLL,
+            t -> t.node.scrollPane.flickScroll, (t, v) -> t.node.scrollPane.flickScroll = v);
+    public static final Field<Boolean> SMOOTH_SCROLLING = new Field<>("smoothScrolling", Scope.SCROLL,
+            t -> t.node.scrollPane.smoothScrolling, (t, v) -> t.node.scrollPane.smoothScrolling = v);
+    public static final Field<Boolean> OVERSCROLL_X = new Field<>("overscrollX", Scope.SCROLL,
+            t -> t.node.scrollPane.overscrollX, (t, v) -> t.node.scrollPane.overscrollX = v);
+    public static final Field<Boolean> OVERSCROLL_Y = new Field<>("overscrollY", Scope.SCROLL,
+            t -> t.node.scrollPane.overscrollY, (t, v) -> t.node.scrollPane.overscrollY = v);
+    public static final Field<Boolean> TOOLTIP_ENABLED = new Field<>("tooltip.enabled", Scope.TOOLTIP,
+            t -> t.node.tooltip != null, (t, v) -> {
+                if (v != (t.node.tooltip != null)) {
+                    t.node.tooltip = v ? new HudTooltipData() : null;
+                }
+            });
+    public static final Field<String> TOOLTIP_TEXT = new Field<>("tooltip.text", Scope.TOOLTIP,
+            t -> t.tooltip().text, (t, v) -> t.tooltip().text = v);
+    public static final Field<String> TOOLTIP_STYLE = new Field<>("tooltip.styleRef", Scope.TOOLTIP_STYLE,
+            t -> t.tooltip().styleName, (t, v) -> t.tooltip().styleName = v);
+    public static final Field<Integer> TOOLTIP_FONT = new Field<>("tooltip.fontRef", Scope.TOOLTIP_FONT,
+            t -> t.tooltip().fontAssetId, (t, v) -> t.tooltip().fontAssetId = v);
+
     public static final Field<String> STYLE = new Field<>("styleRef", Scope.STYLE,
             t -> HudInspection.style(t.node).name(), (t, value) -> {
         switch (t.node.kind) {
@@ -318,6 +402,8 @@ public record HudPropertyEdit(String id, boolean cell, List<Assignment<?>> assig
             case LIST -> t.node.list.styleName = value;
             case CHECK_BOX -> t.node.checkBox.styleName = value;
             case SLIDER -> t.node.slider.styleName = value;
+            case WINDOW, DIALOG -> t.window().styleName = value;
+            case SCROLL_PANE -> t.node.scrollPane.styleName = value;
             case PROGRESS_BAR -> t.node.progressBar.styleName = value;
             default -> throw new HudEditRejectedException("Unsupported widget style.");
         }

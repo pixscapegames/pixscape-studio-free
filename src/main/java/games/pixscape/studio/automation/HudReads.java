@@ -145,9 +145,24 @@ public final class HudReads {
     public record Resource(String field, String ref) {
     }
 
+    public record Interaction(String operation, String dialogRef, HudNodeKind kind, String resultId,
+                              Boolean close, int offset, String targetRef, String replacementRef,
+                              games.pixscape.runtime.hud.document.HudWindowActionKind action) {
+        boolean removesButton() {
+            return dialogRef != null && operation.equals("remove");
+        }
+    }
+
     public record Update(String hudRef, long revision, String nodeRef, String cellRef,
                          List<HudPropertyEdit.Assignment<?>> fields, String previewRef, Creation creation,
-                         boolean removal, TableRequest table, List<Resource> resources, Resource skin) {
+                         boolean removal, TableRequest table, List<Resource> resources, Resource skin,
+                         Interaction interaction) {
+        public Update(String hudRef, long revision, String nodeRef, String cellRef,
+                      List<HudPropertyEdit.Assignment<?>> fields, String previewRef, Creation creation,
+                      boolean removal, TableRequest table, List<Resource> resources, Resource skin) {
+            this(hudRef, revision, nodeRef, cellRef, fields, previewRef, creation, removal, table, resources, skin, null);
+        }
+
         public Update {
             fields = List.copyOf(fields);
             resources = List.copyOf(resources);
@@ -172,7 +187,7 @@ public final class HudReads {
 
     private record Plan(HudPropertyEdit.Plan property, HudStructureEdit.Plan structure, SkinChange skin) {
         boolean changed() {
-            return skin != null ? !Objects.equals(skin.before(), skin.after()) : property == null || property.changed();
+            return skin != null ? !Objects.equals(skin.before(), skin.after()) : property == null ? structure.changed() : property.changed();
         }
 
         List<HudPropertyEdit.Difference> values() {
@@ -249,17 +264,23 @@ public final class HudReads {
             node = tab.editSession().inspect().node(target("node", request.nodeRef));
             for (var entry : request.resources) {
                 String ref = entry.ref;
+                boolean tip = entry.field.startsWith("tooltip.");
+                if (tip && node.tooltip() == null) {
+                    throw reject.apply("INVALID_REFERENCE");
+                }
                 switch (entry.field) {
-                    case "styleRef" -> {
+                    case "styleRef", "tooltip.styleRef" -> {
                         String key = target("style", ref);
-                        String prefix = node.kind().name() + "/named/";
-                        if (!key.startsWith(prefix) && !key.equals(styleKey(node, false, null))) {
+                        String prefix = styleKey(node, tip, "");
+                        if (!key.startsWith(prefix) && !key.equals(styleKey(node, tip, null))) {
                             throw reject.apply("INVALID_REFERENCE");
                         }
-                        fields.add(HudPropertyEdit.STYLE.set(key.startsWith(prefix) ? key.substring(prefix.length()) : null));
+                        fields.add((tip ? HudPropertyEdit.TOOLTIP_STYLE : HudPropertyEdit.STYLE)
+                                .set(key.startsWith(prefix) ? key.substring(prefix.length()) : null));
                     }
-                    case "fontRef" -> fields.add(HudPropertyEdit.FONT.set(ref == null ? null
-                            : Integer.valueOf(target("font", ref))));
+                    case "fontRef", "tooltip.fontRef" -> fields.add(
+                            (tip ? HudPropertyEdit.TOOLTIP_FONT : HudPropertyEdit.FONT)
+                                    .set(ref == null ? null : Integer.valueOf(target("font", ref))));
                     default -> {
                         var slot = HudInspection.ImageButtonImageSlot.valueOf(entry.field.substring("images.".length()));
                         fields.add(HudPropertyEdit.image(slot).set(ref == null ? null : target("image", ref)));
@@ -272,13 +293,19 @@ public final class HudReads {
     }
 
     private Object external(ResourceCheck stage, String field, Object value) {
+        if (field.equals("targetRef") && value != null) {
+            return ref("node", (String) value);
+        }
         if (field.equals("skinRef")) {
             return value == null ? null : ref("skin", value.toString());
         }
-        if (field.equals("styleRef")) {
-            return ref("style", styleKey(stage.node, false, (String) value));
+        if (field.equals("styleRef") || field.equals("tooltip.styleRef")) {
+            return ref("style", styleKey(stage.node, field.equals("tooltip.styleRef"), (String) value));
         }
-        if (field.equals("fontRef") && value != null) {
+        if (field.equals("tooltip.removedStyleRef") && value != null) {
+            return ref("style", styleKey(stage.node, true, (String) value));
+        }
+        if ((field.equals("fontRef") || field.equals("tooltip.fontRef")) && value != null) {
             return ref("font", value.toString());
         }
         if (field.startsWith("images.") && value != null) {
@@ -337,9 +364,11 @@ public final class HudReads {
                     throw reject.apply("INCOMPATIBLE_HUD_SKIN");
                 }
             }
-        } else if (request.creation != null || request.removal || request.table != null) {
+        } else if (request.creation != null || request.removal || request.table != null || request.interaction != null) {
             HudStructureEdit edit;
-            if (request.table != null) {
+            if (request.interaction != null) {
+                edit = interaction(request.interaction, request.nodeRef, fields);
+            } else if (request.table != null) {
                 edit = grid(request.cellRef, request.table);
             } else if (request.removal) {
                 edit = new HudStructureEdit.Remove(target("node", request.nodeRef));
@@ -378,6 +407,21 @@ public final class HudReads {
         for (var assignment : fields) {
             requested.add(assignment.field().name());
         }
+        if (request.interaction != null) {
+            var interaction = request.interaction;
+            if (interaction.action != null) {
+                requested.add("windowAction");
+            }
+            if (interaction.targetRef != null) {
+                requested.add("targetRef");
+            }
+            if (interaction.resultId != null) {
+                requested.add("resultId");
+            }
+            if (interaction.close != null) {
+                requested.add("closeAfterActivation");
+            }
+        }
         // Leave room for node metadata when reading back a nearly full choices page.
         if (!confirming && requested.contains("items")) {
             for (var value : plan.values()) {
@@ -406,7 +450,13 @@ public final class HudReads {
             }
         }
         if (!confirming) {
-            if (request.table != null) {
+            if (request.interaction != null) {
+                put(result, "nodeRef", request.nodeRef);
+                put(result, "parentRef", request.interaction.dialogRef);
+                if (request.interaction.removesButton()) {
+                    result.put("fallbackToParent", plan.structure.change().fallback());
+                }
+            } else if (request.table != null) {
                 result.put("nodeRef", ref("node", plan.structure.change().nodeId()));
                 result.put("cellRef", request.cellRef);
             } else if (plan.structure != null) {
@@ -433,10 +483,11 @@ public final class HudReads {
         long previous = history.currentRevision();
         String token = allocate.get();
         // Reserve the reference before committing. verifyOutcome opens an empty generation.
+        boolean parent = request.removal || request.interaction != null && request.interaction.removesButton();
         String fresh = plan.structure == null ? null : allocate.get();
         String freshCell = request.removal && plan.structure.change().cellId() != null ? allocate.get() : null;
         if (fresh != null) {
-            result.put(request.removal ? "parentRef" : "nodeRef", fresh);
+            result.put(parent ? "parentRef" : "nodeRef", fresh);
             put(result, "cellRef", freshCell);
         }
         result.put("undoToken", token);
@@ -460,7 +511,7 @@ public final class HudReads {
         verifyOutcome(editor, tab, request.revision, access);
         if (fresh != null) {
             var change = plan.structure.change();
-            publishReference("node/" + (request.removal ? change.parentId() : change.nodeId()), fresh);
+            publishReference("node/" + (parent ? change.parentId() : change.nodeId()), fresh);
             if (freshCell != null) {
                 publishReference("cell/" + change.cellId(), freshCell);
             }
@@ -475,6 +526,22 @@ public final class HudReads {
         inverse = new Inverse(token, new Dependency(editor), history.currentRevision(), previous, currentSkin, initialSkin);
         result.put("dirty", history.isDirty());
         return result;
+    }
+
+    private HudStructureEdit interaction(Interaction input, String nodeRef, List<HudPropertyEdit.Assignment<?>> fields) {
+        String node = nodeRef == null ? null : target("node", nodeRef);
+        if (input.dialogRef != null) {
+            var op = HudStructureEdit.ResultOperation.valueOf(input.operation.toUpperCase(java.util.Locale.ROOT));
+            return new HudStructureEdit.DialogResult(op, target("node", input.dialogRef), node,
+                    input.kind, input.resultId, input.close, input.offset, fields);
+        }
+        String id = target("node", input.targetRef);
+        String next = input.replacementRef == null ? id : target("node", input.replacementRef);
+        if (input.replacementRef != null && next.equals(id)) {
+            throw reject.apply("INVALID_HUD_EDIT");
+        }
+        return new HudStructureEdit.WindowAction(node, input.operation.equals("add") ? null : id,
+                input.operation.equals("remove") ? null : next, input.action);
     }
 
     private HudStructureEdit.Grid grid(String reference, TableRequest table) {

@@ -10,6 +10,120 @@ import java.util.List;
 
 /** Explicit authoring intents. Plans retain only immutable values, never the candidate or its resources. */
 public sealed interface HudStructureEdit {
+    /** Existing target identifies the association. Null on the left adds, null on the right removes. */
+    record WindowAction(String source, String previous, String target,
+                        games.pixscape.runtime.hud.document.HudWindowActionKind kind) implements HudStructureEdit {
+        Change apply(HudDocumentV1 candidate) {
+            var index = inspect(candidate);
+            var button = index.node(source);
+            var destination = index.node(target == null ? previous : target);
+            if (button == null || !HudLayoutAuthoring.actionSource(button.kind(), button.result() != null)
+                    || destination == null || !HudLayoutAuthoring.windowTarget(destination.kind())
+                    || previous == null && (kind == null || target == null)) {
+                throw new HudEditRejectedException("Invalid HUD window association.");
+            }
+            var actions = HudLayoutAuthoring.node(candidate, source).windowActions;
+            int rank = -1;
+            for (int i = 0; i < actions.size(); i++) {
+                String id = actions.get(i).targetId;
+                if (id.equals(previous)) {
+                    rank = i;
+                } else if (id.equals(target)) {
+                    throw new HudEditRejectedException("This button already targets the window.");
+                }
+            }
+            var before = rank == -1 ? null : actions.get(rank).action;
+            if (previous == null) {
+                rank = actions.size();
+                actions.add(new games.pixscape.runtime.hud.document.HudWindowAction(target, kind));
+            } else if (rank < 0) {
+                throw new HudEditRejectedException("Missing HUD window association.");
+            } else if (target == null) {
+                actions.remove(rank);
+            } else {
+                var current = actions.get(rank);
+                current.targetId = target;
+                if (kind != null) {
+                    current.action = kind;
+                }
+            }
+            return new Change(button, List.of(
+                    new HudPropertyEdit.Difference("targetRef", previous, target),
+                    new HudPropertyEdit.Difference("windowAction", before,
+                            target == null ? null : actions.get(rank).action),
+                    new HudPropertyEdit.Difference("rank", previous == null ? null : rank,
+                            target == null ? null : rank)), false, null, null);
+        }
+    }
+
+    enum ResultOperation { ADD, UPDATE, MOVE, REMOVE }
+
+    record DialogResult(ResultOperation operation, String owner, String button, HudNodeKind kind,
+                        String resultId, Boolean close, int offset,
+                        List<HudPropertyEdit.Assignment<?>> patch) implements HudStructureEdit {
+        public DialogResult {
+            patch = patch.stream().sorted(java.util.Comparator.comparing(a -> a.field().name())).toList();
+            boolean add = operation == ResultOperation.ADD;
+            if (operation == null || owner == null || add != (button == null) || add != (kind != null)
+                    || (operation == ResultOperation.MOVE ? offset != -1 && offset != 1 : offset != 0)
+                    || (!add && operation != ResultOperation.UPDATE
+                        && (resultId != null || close != null || !patch.isEmpty()))
+                    || add && patch.stream().anyMatch(a -> a.field().resource())) {
+                throw new HudEditRejectedException("Invalid Dialog result arguments.");
+            }
+        }
+
+        Change apply(HudDocumentV1 candidate, String selection) {
+            var prior = button == null ? null : inspect(candidate).node(button);
+            if (button != null) {
+                HudLayoutAuthoring.requireResult(candidate, owner, button);
+            }
+            String id = button;
+            boolean removing = operation == ResultOperation.REMOVE;
+            switch (operation) {
+                case ADD -> {
+                    id = HudLayoutAuthoring.addDialogResultButton(candidate, owner, kind);
+                    if (id == null) {
+                        throw new HudEditRejectedException("Invalid result button or Dialog.");
+                    }
+                }
+                case MOVE -> {
+                    if (!HudLayoutAuthoring.moveDialogResultButton(candidate, id, offset)) {
+                        throw new HudEditRejectedException("Cannot move this Dialog result.");
+                    }
+                }
+                case REMOVE -> {
+                    if (!owner.equals(HudLayoutAuthoring.removeChild(candidate, id))) {
+                        throw new HudEditRejectedException("Cannot remove this Dialog result.");
+                    }
+                }
+                case UPDATE -> { }
+            }
+            var values = new ArrayList<HudPropertyEdit.Difference>();
+            if (resultId != null || close != null) {
+                HudLayoutAuthoring.updateResult(candidate, owner, id, resultId, close);
+            }
+            if (!patch.isEmpty()) {
+                values.addAll(new HudPropertyEdit(id, false, patch).applyResult(candidate));
+            }
+            var after = removing ? null : inspect(candidate).node(id);
+            values.add(new HudPropertyEdit.Difference("resultId", prior == null ? null : prior.result().resultId(),
+                    after == null ? null : after.result().resultId()));
+            values.add(new HudPropertyEdit.Difference("closeAfterActivation",
+                    prior == null ? null : prior.result().closeAfterActivation(),
+                    after == null ? null : after.result().closeAfterActivation()));
+            values.add(new HudPropertyEdit.Difference("rank", prior == null ? null : prior.rank(),
+                    after == null ? null : after.rank()));
+            if ((prior == null || removing) && patch.stream().noneMatch(a -> a.field() == HudPropertyEdit.TEXT)) {
+                String text = (removing ? prior : after).text();
+                if (text != null) {
+                    values.add(new HudPropertyEdit.Difference("text", removing ? text : null, removing ? null : text));
+                }
+            }
+            return new Change(removing ? prior : after, values, removing && id.equals(selection), null, null);
+        }
+    }
+
     record Create(HudNodeKind kind, String parentId, String cellId, int rows, int columns,
                   VerifiedImage image, List<HudPropertyEdit.Assignment<?>> patch) implements HudStructureEdit {
         public Create {
@@ -31,13 +145,35 @@ public sealed interface HudStructureEdit {
             return owner.id;
         }
 
-        Change initialize(HudDocumentV1 candidate, String id) {
+        Change initialize(HudDocumentV1 candidate, String id, HudInspection.Constraints host) {
             if (id == null) {
                 throw new HudEditRejectedException("The destination cannot accept a HUD widget.");
             }
-            var values = patch.isEmpty() ? List.<HudPropertyEdit.Difference>of()
-                    : new HudPropertyEdit(id, false, patch).apply(candidate);
-            return new Change(inspect(candidate).node(id), values, false, null, null);
+            var values = new ArrayList<HudPropertyEdit.Difference>();
+            if (!patch.isEmpty()) {
+                values.addAll(new HudPropertyEdit(id, false, patch).apply(candidate));
+            }
+            var node = inspect(candidate).node(id);
+            if (host != null) {
+                values.add(new HudPropertyEdit.Difference("constraints.prefWidth",
+                        host.prefWidth(), node.constraints().prefWidth()));
+                values.add(new HudPropertyEdit.Difference("constraints.prefHeight",
+                        host.prefHeight(), node.constraints().prefHeight()));
+            }
+            if (node.window() != null) {
+                values.add(new HudPropertyEdit.Difference("rows", null, node.rows()));
+                values.add(new HudPropertyEdit.Difference("columns", null, node.columns()));
+                if (patch.stream().noneMatch(a -> a.field() == HudPropertyEdit.MODAL)) {
+                    values.add(new HudPropertyEdit.Difference("modal", null, node.window().modal()));
+                }
+                if (node.layout().width() != null && patch.stream().noneMatch(a -> a.field() == HudPropertyEdit.WIDTH)) {
+                    values.add(new HudPropertyEdit.Difference("width", null, node.layout().width()));
+                }
+                if (node.layout().height() != null && patch.stream().noneMatch(a -> a.field() == HudPropertyEdit.HEIGHT)) {
+                    values.add(new HudPropertyEdit.Difference("height", null, node.layout().height()));
+                }
+            }
+            return new Change(node, values, false, null, null);
         }
     }
 
@@ -221,5 +357,8 @@ public sealed interface HudStructureEdit {
 
     record Plan(HudStructureEdit edit, Change change, long generation, long resources,
                 String fingerprint, String inverseFingerprint) {
+        public boolean changed() {
+            return !fingerprint.equals(inverseFingerprint);
+        }
     }
 }

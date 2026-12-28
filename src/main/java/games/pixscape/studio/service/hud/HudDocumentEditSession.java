@@ -275,7 +275,8 @@ public final class HudDocumentEditSession implements AutoCloseable {
             if (validate != null) {
                 validate.accept(prepared.candidate, prepared.structural);
             }
-            var plan = new HudPropertyEdit.Plan(edit, differences, prepared.changed, publicationGeneration, resources);
+            var plan = new HudPropertyEdit.Plan(edit, differences, prepared.changed, publicationGeneration,
+                    resources, fingerprint(prepared.serialized));
             if (expected != null && !plan.equals(expected)) {
                 throw new HudEditRejectedException("HUD proposal no longer matches.");
             }
@@ -297,9 +298,12 @@ public final class HudDocumentEditSession implements AutoCloseable {
 
     HudStructureEdit.Plan structure(HudStructureEdit edit, HudResourceCatalog catalog, long resources,
                                     HudStructureEdit.Plan expected, Runnable check,
+                                    java.util.function.BiConsumer<HudDocumentV1, HudValidationResult> validate,
                                     java.util.function.Function<HudDocumentV1, HudStructureEdit.Change> mutation) {
         return transaction(check, () -> {
             String label = switch (edit) {
+                case HudStructureEdit.WindowAction ignored -> "Edit HUD window action";
+                case HudStructureEdit.DialogResult ignored -> "Edit HUD dialog result";
                 case HudStructureEdit.Create ignored -> "Create HUD widget";
                 case HudStructureEdit.Remove ignored -> "Remove HUD widget";
                 case HudStructureEdit.Table ignored -> "Edit HUD table structure";
@@ -312,20 +316,26 @@ public final class HudDocumentEditSession implements AutoCloseable {
             if (image) {
                 validateResources(authoredDocument, catalog);
             }
+            boolean resourcePatch = edit instanceof HudStructureEdit.DialogResult resultEdit
+                    && resultEdit.patch().stream().anyMatch(a -> a.field().resource());
             HudStructureEdit.Change[] result = new HudStructureEdit.Change[1];
             Prepared prepared = prepare(label, candidate -> {
                 result[0] = mutation.apply(candidate);
                 return candidate;
-            }, image ? null : catalog);
+            }, image || resourcePatch ? null : catalog);
+            if (resourcePatch && expected == null) {
+                validate.accept(prepared.candidate, prepared.structural);
+            }
             var change = result[0];
             var plan = new HudStructureEdit.Plan(edit, change, publicationGeneration, resources,
                     fingerprint(prepared.serialized), !(edit instanceof HudStructureEdit.Create)
                     ? fingerprint(currentState().serializedDocument()) : null);
-            if (!prepared.changed || expected != null && !plan.equals(expected)) {
+            if (!prepared.changed && !(edit instanceof HudStructureEdit.DialogResult)
+                    && !(edit instanceof HudStructureEdit.WindowAction) || expected != null && !plan.equals(expected)) {
                 throw new HudEditRejectedException("HUD structure proposal no longer matches.");
             }
             checkInstall();
-            if (expected != null) {
+            if (expected != null && prepared.changed) {
                 var policy = edit instanceof HudStructureEdit.Grid grid
                         ? new Selection(true, null, change.grid().nativeChoice(), grid.cellId())
                         : new Selection(true, change.parentId(), null, null);

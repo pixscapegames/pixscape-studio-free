@@ -314,6 +314,46 @@ public final class HudLayoutAuthoring {
         return parentId;
     }
 
+    private static boolean modalParent(HudDocumentV1 document, HudNode parent) {
+        return parent == document.root && parent.kind == HudNodeKind.GROUP;
+    }
+
+    static boolean permitsModalDialog(HudDocumentV1 document, HudChild relation) {
+        return modalParent(document, document.root) && relation != null
+                && relation.placementKind == HudPlacementKind.FREE && document.root.children.contains(relation);
+    }
+
+    public static boolean windowTarget(HudNodeKind kind) {
+        return kind == HudNodeKind.WINDOW || kind == HudNodeKind.DIALOG;
+    }
+
+    public static boolean actionSource(HudNodeKind kind, boolean result) {
+        return !result && (kind == HudNodeKind.TEXT_BUTTON || kind == HudNodeKind.IMAGE_BUTTON
+                || kind == HudNodeKind.IMAGE_TEXT_BUTTON);
+    }
+
+    static HudDialogResultButton requireResult(HudDocumentV1 candidate, String dialogId, String buttonId) {
+        HudNode owner = resultButtonOwner(candidate, buttonId);
+        if (owner == null || !owner.id.equals(dialogId)) {
+            throw new HudEditRejectedException("The Dialog does not own this result.");
+        }
+        return resultButton(candidate, buttonId);
+    }
+
+    static void updateResult(HudDocumentV1 candidate, String dialogId, String buttonId, String id, Boolean close) {
+        var entry = requireResult(candidate, dialogId, buttonId);
+        if (id != null) {
+            if (id.isBlank() || node(candidate, dialogId).dialog.resultButtons.stream()
+                    .anyMatch(other -> other != entry && id.equals(other.resultId))) {
+                throw new HudEditRejectedException("Expected a nonblank, unique Dialog result ID.");
+            }
+            entry.resultId = id;
+        }
+        if (close != null) {
+            entry.closeAfterActivation = close;
+        }
+    }
+
     public static String addDialogResultButton(HudDocumentV1 candidate, String dialogId,
                                                HudNodeKind kind) {
         HudNode dialog = node(candidate, dialogId);
@@ -511,7 +551,7 @@ public final class HudLayoutAuthoring {
         if (childKind == HudNodeKind.DIALOG) {
             child.dialog = new HudDialogData();
             child.table = newTableLayout(candidate.root, 1, 1, false);
-            child.dialog.modal = parent == candidate.root && parent.kind == HudNodeKind.GROUP;
+            child.dialog.modal = modalParent(candidate, parent);
             child.actor.width = 240f;
             child.actor.height = 160f;
         }

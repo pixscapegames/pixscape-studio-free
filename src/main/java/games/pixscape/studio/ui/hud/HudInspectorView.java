@@ -287,7 +287,7 @@ public final class HudInspectorView extends VisTable {
         if (resultButton) {
             addDialogResultProperties(nodeId);
         }
-        addPayloadProperties(nodeId, node);
+        addPayloadProperties(nodeId, node, resultButton);
         addTooltipProperties(nodeId, node);
     }
 
@@ -341,8 +341,7 @@ public final class HudInspectorView extends VisTable {
             @Override
             public void changed(ChangeEvent event, Actor actor) {
                 applyTooltipEdit(screenId, nodeId, "hudTooltipEnabled",
-                        "Toggle HUD tooltip", current -> current.tooltip =
-                                enabled.isChecked() ? new HudTooltipData() : null);
+                        "Toggle HUD tooltip", HudPropertyEdit.TOOLTIP_ENABLED.set(enabled.isChecked()));
             }
         });
         add(enabled).colspan(2).left().row();
@@ -357,7 +356,7 @@ public final class HudInspectorView extends VisTable {
         textField.bind(nodeValue(nodeId, current -> current.tooltip == null
                 ? null : current.tooltip.text), value ->
                 applyTooltipEdit(screenId, nodeId, "hudTooltipText", "Edit HUD tooltip text",
-                        current -> requireTooltip(current).text = value));
+                        HudPropertyEdit.TOOLTIP_TEXT.set(value)));
         installTextAreaLifecycle(textField);
         addFormLabel("Text").padLeft(CommonLayout.PAD_LEFT_SUBMENU).top();
         add(textField).growX().left().row();
@@ -388,7 +387,7 @@ public final class HudInspectorView extends VisTable {
                 Choice<LabelStyleOption> selected = styleBox.getSelected();
                 if (selected != null) applyTooltipEdit(screenId, nodeId, "hudTooltipStyle",
                         "Edit HUD tooltip style",
-                        current -> requireTooltip(current).styleName = selected.value.styleName());
+                        HudPropertyEdit.TOOLTIP_STYLE.set(selected.value.styleName()));
             }
         });
         addFormLabel("Style").padLeft(CommonLayout.PAD_LEFT_SUBMENU);
@@ -421,7 +420,7 @@ public final class HudInspectorView extends VisTable {
                 Choice<HudEditorSession.FontResourceOption> selected = fontBox.getSelected();
                 if (selected != null) applyTooltipEdit(screenId, nodeId, "hudTooltipFont",
                         "Edit HUD tooltip font",
-                        current -> requireTooltip(current).fontAssetId = selected.value.assetId());
+                        HudPropertyEdit.TOOLTIP_FONT.set(selected.value.assetId()));
             }
         });
         addFormLabel("Font").padLeft(CommonLayout.PAD_LEFT_SUBMENU);
@@ -443,7 +442,7 @@ public final class HudInspectorView extends VisTable {
     }
 
     private void applyTooltipEdit(String screenId, String nodeId, String control,
-                                  String label, java.util.function.Consumer<HudNode> mutation) {
+                                  String label, HudPropertyEdit.Assignment<?> mutation) {
         if (refreshing || !isCurrentTarget(screenId, nodeId)) return;
         tooltipDiagnostic = null;
         try {
@@ -463,11 +462,6 @@ public final class HudInspectorView extends VisTable {
                 || node == null || !Objects.equals(tooltipDiagnosticNodeId, node.id)) {
             tooltipDiagnostic = null;
         }
-    }
-
-    private static HudTooltipData requireTooltip(HudNode node) {
-        if (node.tooltip == null) throw new HudEditRejectedException("Tooltip is no longer enabled.");
-        return node.tooltip;
     }
 
     private void addFreeProperties(String nodeId) {
@@ -656,7 +650,7 @@ public final class HudInspectorView extends VisTable {
                     resultDiagnostic = null;
                     try {
                         if (!session.editSelectedDialogResultButton("Edit HUD Dialog result ID",
-                                entry -> entry.resultId = value)) rebuild();
+                                value, null)) rebuild();
                     } catch (HudEditRejectedException rejected) {
                         resultDiagnosticScreenId = screenId;
                         resultDiagnosticNodeId = buttonId;
@@ -672,7 +666,7 @@ public final class HudInspectorView extends VisTable {
         close.addListener(change(() -> {
             if (!refreshing && isCurrentTarget(screenId, buttonId))
                 session.editSelectedDialogResultButton("Edit HUD Dialog result closing",
-                        current -> current.closeAfterActivation = close.isChecked());
+                        null, close.isChecked());
         }));
         addFormLabel("");
         add(close).left().row();
@@ -686,7 +680,7 @@ public final class HudInspectorView extends VisTable {
         }
     }
 
-    private void addPayloadProperties(String nodeId, HudNode node) {
+    private void addPayloadProperties(String nodeId, HudNode node, boolean resultButton) {
         if (node.label != null) {
             addMultilineText("Text", "hudTextField", nodeId,
                     nodeValue(nodeId, current -> current.label.text),
@@ -850,10 +844,9 @@ public final class HudInspectorView extends VisTable {
         if (node.progressBar != null) addProgressBarProperties(nodeId, node);
         if (node.scrollPane != null) addScrollPaneProperties(nodeId, node);
         if (node.window != null || node.dialog != null) addWindowProperties(nodeId, node);
-        if ((node.kind == HudNodeKind.TEXT_BUTTON || node.kind == HudNodeKind.IMAGE_BUTTON
-                || node.kind == HudNodeKind.IMAGE_TEXT_BUTTON)
-                && HudLayoutAuthoring.resultButtonOwner(session.document(), nodeId) == null)
+        if (HudLayoutAuthoring.actionSource(node.kind, resultButton)) {
             addWindowActions(nodeId, node);
+        }
         if (node.image != null) {
             addReadOnly("Image source", String.valueOf(node.image.source));
             addReadOnly("Resource", node.image.resourceName);
@@ -917,7 +910,7 @@ public final class HudInspectorView extends VisTable {
         addText("Title", "hudWindowTitle", nodeId,
                 nodeValue(nodeId, current -> windowData(current).title),
                 value -> applyWindowEdit(screenId, nodeId, "Edit HUD Window title",
-                        data -> data.title = value));
+                        HudPropertyEdit.TITLE.set(value)));
 
         List<LabelStyleOption> styles = new java.util.ArrayList<>();
         styles.add(new LabelStyleOption(null, "Default"));
@@ -932,7 +925,7 @@ public final class HudInspectorView extends VisTable {
                 nodeValue(nodeId, current -> labelStyleOption(windowData(current).styleName)),
                 styles.toArray(new LabelStyleOption[0]), LabelStyleOption::label,
                 selected -> applyWindowEdit(screenId, nodeId, "Edit HUD Window style",
-                        data -> data.styleName = selected.styleName()));
+                        HudPropertyEdit.STYLE.set(selected.styleName())));
 
         List<HudEditorSession.FontResourceOption> fonts = new java.util.ArrayList<>();
         fonts.add(new HudEditorSession.FontResourceOption(null, "Style font"));
@@ -960,7 +953,7 @@ public final class HudInspectorView extends VisTable {
                 if (refreshing || !isCurrentTarget(screenId, nodeId)) return;
                 Choice<HudEditorSession.FontResourceOption> selected = fontBox.getSelected();
                 if (selected != null) applyWindowEdit(screenId, nodeId, "Edit HUD Window title font",
-                        data -> data.fontAssetId = selected.value.assetId());
+                        HudPropertyEdit.FONT.set(selected.value.assetId()));
             }
         });
         addFormLabel("Font");
@@ -969,19 +962,19 @@ public final class HudInspectorView extends VisTable {
         addDirectCheck("Movable", "hudWindowMovable", nodeId,
                 nodeValue(nodeId, current -> windowData(current).movable),
                 checked -> applyWindowEdit(screenId, nodeId, "Edit HUD Window movable",
-                        data -> data.movable = checked));
+                        HudPropertyEdit.MOVABLE.set(checked)));
         addDirectCheck("Resizable", "hudWindowResizable", nodeId,
                 nodeValue(nodeId, current -> windowData(current).resizable),
                 checked -> applyWindowEdit(screenId, nodeId, "Edit HUD Window resizable",
-                        data -> data.resizable = checked));
+                        HudPropertyEdit.RESIZABLE.set(checked)));
         addDirectCheck("Modal", "hudWindowModal", nodeId,
                 nodeValue(nodeId, current -> windowData(current).modal),
                 checked -> applyWindowEdit(screenId, nodeId, "Edit HUD Window modal",
-                        data -> data.modal = checked));
+                        HudPropertyEdit.MODAL.set(checked)));
         addDirectCheck("Keep within stage", "hudWindowKeepWithinStage", nodeId,
                 nodeValue(nodeId, current -> windowData(current).keepWithinStage),
                 checked -> applyWindowEdit(screenId, nodeId, "Edit HUD Window stage bounds",
-                        data -> data.keepWithinStage = checked));
+                        HudPropertyEdit.KEEP_WITHIN_STAGE.set(checked)));
         if (windowDiagnostic != null && Objects.equals(windowDiagnosticScreenId, screenId)
                 && Objects.equals(windowDiagnosticNodeId, nodeId)) {
             VisLabel diagnostic = new VisLabel(windowDiagnostic);
@@ -997,8 +990,13 @@ public final class HudInspectorView extends VisTable {
     }
 
     private void addWindowActions(String nodeId, HudNode node) {
-        List<String> targets = new java.util.ArrayList<>();
-        collectWindowTargets(session.document().root, targets);
+        List<String> targets = session.hierarchy().stream()
+                .filter(row -> HudLayoutAuthoring.windowTarget(row.kind()))
+                .map(row -> row.nodeId()).toList();
+        var used = new java.util.HashSet<String>();
+        for (var action : node.windowActions) {
+            used.add(action.targetId);
+        }
         if (targets.isEmpty()) return;
         addPropertySeparator();
         add(new VisLabel("Window / Dialog actions")).left().colspan(2).row();
@@ -1007,54 +1005,37 @@ public final class HudInspectorView extends VisTable {
             HudWindowAction association = node.windowActions.get(i);
             List<String> choices = new java.util.ArrayList<>();
             for (String target : targets) {
-                if (target.equals(association.targetId) || node.windowActions.stream()
-                        .noneMatch(other -> other != association && target.equals(other.targetId))) {
+                if (target.equals(association.targetId) || !used.contains(target)) {
                     choices.add(target);
                 }
             }
             addDirectChoice("Target", "hudWindowActionTarget" + i, nodeId,
                     nodeValue(nodeId, current -> current.windowActions.get(index).targetId),
                     choices.toArray(new String[0]), target -> target,
-                    selected -> edit(nodeId, (current, ignored) ->
-                            current.windowActions.get(index).targetId = selected));
+                    selected -> session.editWindowAction(nodeId, association.targetId, selected, null));
             addDirectChoice("Action", "hudWindowActionKind" + i, nodeId,
                     nodeValue(nodeId, current -> current.windowActions.get(index).action),
                     HudWindowActionKind.values(), HudInspectorView::enumLabel,
-                    selected -> edit(nodeId, (current, ignored) ->
-                            current.windowActions.get(index).action = selected));
+                    selected -> session.editWindowAction(nodeId, association.targetId, association.targetId, selected));
             VisTextButton remove = new VisTextButton("Remove action");
             remove.setName("hudRemoveWindowAction" + i);
-            remove.addListener(change(() -> edit(nodeId, (current, ignored) ->
-                    current.windowActions.remove(index))));
+            remove.addListener(change(() -> session.editWindowAction(nodeId, association.targetId, null, null)));
             addFormLabel("");
             add(remove).left().row();
         }
-        String available = targets.stream().filter(target -> node.windowActions.stream()
-                .noneMatch(action -> target.equals(action.targetId))).findFirst().orElse(null);
+        String available = targets.stream().filter(target -> !used.contains(target)).findFirst().orElse(null);
         if (available != null) {
             VisTextButton addAction = new VisTextButton("Add action");
             addAction.setName("hudAddWindowAction");
-            addAction.addListener(change(() -> edit(nodeId, (current, ignored) ->
-                    current.windowActions.add(new HudWindowAction(available, HudWindowActionKind.SHOW)))));
+            addAction.addListener(change(() ->
+                    session.editWindowAction(nodeId, null, available, HudWindowActionKind.SHOW)));
             addFormLabel("");
             add(addAction).left().row();
         }
     }
 
-    private static void collectWindowTargets(HudNode node, List<String> targets) {
-        if (node == null) return;
-        if (node.kind == HudNodeKind.WINDOW || node.kind == HudNodeKind.DIALOG) {
-            targets.add(node.id);
-        }
-        if (node.children != null) {
-            for (HudChild child : node.children) {
-                if (child != null) collectWindowTargets(child.node, targets);
-            }
-        }
-    }
-
     private void applyWindowEdit(String screenId, String nodeId, String label,
-                                 java.util.function.Consumer<games.pixscape.runtime.hud.document.HudWindowData> mutation) {
+                                 HudPropertyEdit.Assignment<?> mutation) {
         if (!isCurrentTarget(screenId, nodeId)) return;
         windowDiagnostic = null;
         try {
