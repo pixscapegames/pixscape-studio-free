@@ -41,58 +41,6 @@ public final class HudEditorSession implements Disposable {
     private static final String DEFAULT_TEXTRA_LABEL_TEXT = "Text";
     private static final String DEFAULT_TEXT_BUTTON_TEXT = "Button";
 
-    public enum ImageButtonImageSlot {
-        UP("Image"), DOWN("Down image"), OVER("Over image"), DISABLED("Disabled image"),
-        CHECKED("Checked image"), CHECKED_DOWN("Checked down image"),
-        CHECKED_OVER("Checked over image");
-
-        private final String label;
-
-        ImageButtonImageSlot(String label) {
-            this.label = label;
-        }
-
-        public String label() {
-            return label;
-        }
-
-        public HudImageData get(HudImageButtonData data) {
-            return switch (this) {
-                case UP -> data.imageUp;
-                case DOWN -> data.imageDown;
-                case OVER -> data.imageOver;
-                case DISABLED -> data.imageDisabled;
-                case CHECKED -> data.imageChecked;
-                case CHECKED_DOWN -> data.imageCheckedDown;
-                case CHECKED_OVER -> data.imageCheckedOver;
-            };
-        }
-
-        public void set(HudImageButtonData data, HudImageData image) {
-            switch (this) {
-                case UP -> data.imageUp = image;
-                case DOWN -> data.imageDown = image;
-                case OVER -> data.imageOver = image;
-                case DISABLED -> data.imageDisabled = image;
-                case CHECKED -> data.imageChecked = image;
-                case CHECKED_DOWN -> data.imageCheckedDown = image;
-                case CHECKED_OVER -> data.imageCheckedOver = image;
-            }
-        }
-
-        public HudImageData get(HudImageTextButtonData data) {
-            return switch (this) {
-                case UP -> data.imageUp;
-                case DOWN -> data.imageDown;
-                case OVER -> data.imageOver;
-                case DISABLED -> data.imageDisabled;
-                case CHECKED -> data.imageChecked;
-                case CHECKED_DOWN -> data.imageCheckedDown;
-                case CHECKED_OVER -> data.imageCheckedOver;
-            };
-        }
-    }
-
     public record ImageResourceOption(String resourceName, String label) {
     }
 
@@ -643,18 +591,43 @@ public final class HudEditorSession implements Disposable {
     }
 
     /** Validates against the installed catalog. Does not load or install the preview. */
+    private void validateInstalled(HudDocumentV1 candidate, HudValidationResult structural) {
+        requireValid(new HudDocumentValidator().validate(candidate, currentResources));
+    }
+
+    private void validateCandidate(HudDocumentV1 candidate, HudValidationResult structural) {
+        validateCandidate(candidate, structural, asset.skinId);
+    }
+
+    private void validateCandidate(HudDocumentV1 candidate, HudValidationResult structural, String skinId) {
+        try {
+            var temporary = HudAuthoringResources.prepare(structural.validatedDocument(), projectDir,
+                    assetDatabase.get(), skinId);
+            try {
+                requireValid(new HudDocumentValidator().validate(candidate, temporary));
+            } finally {
+                temporary.dispose();
+            }
+        } catch (RuntimeException invalid) {
+            throw new HudEditRejectedException("Unavailable HUD resource or incompatible widget style.", invalid);
+        }
+    }
+
     public HudPropertyEdit.Plan previewProperties(HudPropertyEdit edit, Runnable context) {
         Runnable guard = propertyGuard(context);
         guard.run();
-        return editorDocument.editSession().properties("Edit HUD properties", edit, currentResources,
-                resourceGeneration, true, null, guard);
+        boolean resources = edit.assignments().stream().anyMatch(a -> a.field().resource());
+        return editorDocument.editSession().properties("Edit HUD properties", edit,
+                resources ? this::validateCandidate : this::validateInstalled, resourceGeneration, true, null, guard);
     }
 
     public HudPropertyEdit.Plan applyProperties(HudPropertyEdit.Plan plan, Runnable context) {
         Runnable guard = propertyGuard(context);
         guard.run();
-        return editorDocument.editSession().properties("Edit HUD properties", plan.edit(), currentResources,
-                resourceGeneration, false, plan, guard);
+        // Installation validates the complete new catalog. Never test a new font against the old one.
+        boolean resources = plan.edit().assignments().stream().anyMatch(a -> a.field().resource());
+        return editorDocument.editSession().properties("Edit HUD properties", plan.edit(),
+                resources ? null : this::validateInstalled, resourceGeneration, false, plan, guard);
     }
 
     public HudStructureEdit.Plan previewStructure(HudStructureEdit edit, Runnable context) {
@@ -847,10 +820,28 @@ public final class HudEditorSession implements Disposable {
             }
             skinId = selected.sourceRelPath();
         }
-        long revision = editorDocument.editSession().currentRevision();
-        editorDocument.editSession().editSkin(
-                skinId == null ? "Remove HUD Screen Skin" : "Assign HUD Screen Skin", skinId);
-        return editorDocument.editSession().currentRevision() != revision;
+        return assignSkin(skinId, null, false);
+    }
+
+    public record SkinChange(String before, String after) {
+    }
+
+    public void changeSkin(SkinChange change, boolean preview, Runnable context) {
+        var guard = propertyGuard(context);
+        guard.run();
+        if (!Objects.equals(change.before, asset.skinId) || change.after != null
+                && skinResourceOptions().stream().noneMatch(s -> change.after.equals(s.skinId))) {
+            throw new HudEditRejectedException("HUD skin choice is no longer available.");
+        }
+        assignSkin(change.after, guard, preview);
+    }
+
+    private boolean assignSkin(String skinId, Runnable guard, boolean preview) {
+        var history = editorDocument.editSession();
+        long revision = history.currentRevision();
+        history.editSkin(skinId == null ? "Remove HUD Screen Skin" : "Assign HUD Screen Skin",
+                skinId, guard, preview ? (doc, structural) -> validateCandidate(doc, structural, skinId) : null);
+        return history.currentRevision() != revision;
     }
 
     /**
@@ -991,6 +982,45 @@ public final class HudEditorSession implements Disposable {
             }
         }
         return List.copyOf(candidates);
+    }
+
+    public HudEditSources editSources(String region, List<HudPropertyEdit.Assignment<?>> fields, SkinChange change) {
+        var images = new HashMap<String, java.nio.file.Path>();
+        var fonts = new HashSet<Integer>();
+        if (region != null) {
+            images.put(region, imageSource(region));
+        }
+        for (var field : fields) {
+            if (field.value() != null && field.field() == HudPropertyEdit.FONT) {
+                fonts.add((Integer) field.value());
+            } else if (field.value() != null && field.field().name().startsWith("images.")) {
+                images.computeIfAbsent((String) field.value(), this::imageSource);
+            }
+        }
+        if (region == null) {
+            for (var node : validation.validatedDocument().nodeIndex().values()) {
+                fonts.add(HudFontReferences.assetId(node));
+                fonts.add(HudFontReferences.tooltipAssetId(node));
+                HudImageReferences.visit(node, (owner, key, image) -> {
+                    if (image.source == HudImageSource.REGION) {
+                        images.computeIfAbsent(image.resourceName, this::imageSource);
+                    }
+                });
+            }
+        }
+        fonts.remove(null);
+        var descriptors = new HashMap<Integer, java.nio.file.Path>();
+        var database = assetDatabase.get();
+        var root = projectDir.file().toPath().toAbsolutePath().normalize();
+        for (int id : fonts) {
+            var meta = database == null ? null : database.findById(id);
+            if (meta == null || meta.type() != AssetType.FONT || !meta.isUserVisible()) {
+                throw new HudEditRejectedException("Unknown HUD bitmap font.");
+            }
+            descriptors.put(id, root.resolve(meta.sourceRelPath()).normalize());
+        }
+        return new HudEditSources(root, images, descriptors, region != null ? null : asset.skinId,
+                change == null ? null : change.after);
     }
 
     /** Indexed resolution from a previously enumerated region. Never enumerate the project during a gesture. */
@@ -1369,19 +1399,19 @@ public final class HudEditorSession implements Disposable {
 
     public boolean editSelectedTextButtonText(String text) {
         if (text == null) return false;
-        return editSelectedTextButton("Edit HUD button text", data -> data.text = text);
+        return editSelectedTextButton("Edit HUD button text", node -> HudPropertyEdit.writeText(node, text));
     }
 
     public boolean editSelectedTextButtonStyle(String styleName) {
-        return editSelectedTextButton("Edit HUD button style", data -> data.styleName = styleName);
+        return editSelectedTextButton("Edit HUD button style", node -> node.textButton.styleName = styleName);
     }
 
     private boolean editSelectedTextButton(
-            String label, Consumer<HudTextButtonData> mutation) {
+            String label, Consumer<HudNode> mutation) {
         HudNode selected = selectedNode();
         if (selected == null || selected.textButton == null || currentResources == null) return false;
         return editSelectedNode(label, (node, relation) -> {
-            mutation.accept(node.textButton);
+            mutation.accept(node);
             if (!currentResources.hasUsableTextButtonStyle(node.textButton.styleName,
                     node.textButton.fontAssetId != null)) {
                 throw new HudEditRejectedException(
@@ -1403,20 +1433,20 @@ public final class HudEditorSession implements Disposable {
 
     public boolean editSelectedImageTextButtonText(String text) {
         if (text == null) return false;
-        return editSelectedImageTextButton("Edit HUD ImageTextButton text", data -> data.text = text);
+        return editSelectedImageTextButton("Edit HUD ImageTextButton text", node -> HudPropertyEdit.writeText(node, text));
     }
 
     public boolean editSelectedImageTextButtonStyle(String styleName) {
         return editSelectedImageTextButton("Edit HUD ImageTextButton style",
-                data -> data.styleName = styleName);
+                node -> node.imageTextButton.styleName = styleName);
     }
 
     private boolean editSelectedImageTextButton(
-            String label, Consumer<HudImageTextButtonData> mutation) {
+            String label, Consumer<HudNode> mutation) {
         HudNode selected = selectedNode();
         if (selected == null || selected.imageTextButton == null || currentResources == null) return false;
         return editSelectedNode(label, (node, relation) -> {
-            mutation.accept(node.imageTextButton);
+            mutation.accept(node);
             if (!currentResources.hasUsableImageTextButtonStyle(node.imageTextButton.styleName,
                     node.imageTextButton.fontAssetId != null)) {
                 throw new HudEditRejectedException(
@@ -1464,18 +1494,18 @@ public final class HudEditorSession implements Disposable {
 
     public boolean editSelectedCheckBoxText(String text) {
         if (text == null) return false;
-        return editSelectedCheckBox("Edit HUD CheckBox text", data -> data.text = text);
+        return editSelectedCheckBox("Edit HUD CheckBox text", node -> HudPropertyEdit.writeText(node, text));
     }
 
     public boolean editSelectedCheckBoxStyle(String styleName) {
-        return editSelectedCheckBox("Edit HUD CheckBox style", data -> data.styleName = styleName);
+        return editSelectedCheckBox("Edit HUD CheckBox style", node -> node.checkBox.styleName = styleName);
     }
 
-    private boolean editSelectedCheckBox(String label, Consumer<HudCheckBoxData> mutation) {
+    private boolean editSelectedCheckBox(String label, Consumer<HudNode> mutation) {
         HudNode selected = selectedNode();
         if (selected == null || selected.checkBox == null || currentResources == null) return false;
         return editSelectedNode(label, (node, relation) -> {
-            mutation.accept(node.checkBox);
+            mutation.accept(node);
             if (!currentResources.hasUsableCheckBoxStyle(node.checkBox.styleName,
                     node.checkBox.fontAssetId != null)) {
                 throw new HudEditRejectedException(
@@ -1485,24 +1515,26 @@ public final class HudEditorSession implements Disposable {
     }
 
     public boolean editSelectedSliderOrientation(HudSliderOrientation orientation) {
-        if (orientation == null) return false;
-        return editSelectedSlider("Edit HUD Slider orientation", data -> data.orientation = orientation);
+        if (orientation == null) {
+            return false;
+        }
+        return editSliderProperty("Edit HUD Slider orientation", HudPropertyEdit.ORIENTATION.set(orientation));
     }
 
     public boolean editSelectedSliderMin(float min) {
-        return editSelectedSlider("Edit HUD Slider minimum", data -> data.min = min);
+        return editSliderProperty("Edit HUD Slider minimum", HudPropertyEdit.MIN.set(min));
     }
 
     public boolean editSelectedSliderMax(float max) {
-        return editSelectedSlider("Edit HUD Slider maximum", data -> data.max = max);
+        return editSliderProperty("Edit HUD Slider maximum", HudPropertyEdit.MAX.set(max));
     }
 
     public boolean editSelectedSliderStepSize(float stepSize) {
-        return editSelectedSlider("Edit HUD Slider step", data -> data.stepSize = stepSize);
+        return editSliderProperty("Edit HUD Slider step", HudPropertyEdit.STEP_SIZE.set(stepSize));
     }
 
     public boolean editSelectedSliderValue(float value) {
-        return editSelectedSlider("Edit HUD Slider value", data -> data.value = value);
+        return editSliderProperty("Edit HUD Slider value", HudPropertyEdit.VALUE.set(value));
     }
 
     public boolean editSelectedSliderStyle(String styleName) {
@@ -1510,7 +1542,7 @@ public final class HudEditorSession implements Disposable {
     }
 
     public boolean editSelectedSliderDisabled(boolean disabled) {
-        return editSelectedSlider("Edit HUD Slider disabled", data -> data.disabled = disabled);
+        return editSliderProperty("Edit HUD Slider disabled", HudPropertyEdit.DISABLED.set(disabled));
     }
 
     public boolean editSelectedProgressBarOrientation(HudSliderOrientation orientation) {
@@ -1542,6 +1574,17 @@ public final class HudEditorSession implements Disposable {
 
     public boolean editSelectedProgressBarDisabled(boolean disabled) {
         return editProgressProperty("Edit HUD ProgressBar disabled", HudPropertyEdit.DISABLED.set(disabled));
+    }
+
+    private boolean editSliderProperty(String label, HudPropertyEdit.Assignment<?> assignment) {
+        HudNode selected = selectedNode();
+        if (selected == null || selected.slider == null || currentResources == null) {
+            return false;
+        }
+        if (!currentResources.hasUsableSliderStyle(selected.slider.styleName)) {
+            throw new HudEditRejectedException("The selected Slider style is no longer available or usable.");
+        }
+        return editNodeProperty(label, assignment);
     }
 
     private boolean editSelectedSlider(String label, Consumer<HudSliderData> mutation) {
@@ -1579,60 +1622,29 @@ public final class HudEditorSession implements Disposable {
         });
     }
 
-    /**
-     * Applies or removes one native ImageButton image override in a single history operation.
-     */
-    public boolean editImageButtonImage(String nodeId, ImageButtonImageSlot slot, String resourceName) {
-        if (isTestMode() || status != Status.READY || editorDocument == null || nodeId == null || slot == null)
-            return false;
-        long revision = editorDocument.editSession().currentRevision();
-        editorDocument.editSession().edit("Edit HUD ImageButton " + slot.label(), candidate -> {
-            HudNode node = HudLayoutAuthoring.node(candidate, nodeId);
-            if (node == null || node.imageButton == null) {
-                throw new HudEditRejectedException("HUD ImageButton is no longer available.");
-            }
-            HudImageData image = null;
-            if (resourceName != null && !resourceName.isBlank()) {
-                image = new HudImageData();
-                image.source = HudImageSource.REGION;
-                image.resourceName = resourceName;
-            }
-            slot.set(node.imageButton, image);
-            return candidate;
-        });
-        return editorDocument.editSession().currentRevision() != revision;
+    public boolean editImageButtonImage(String nodeId, HudInspection.ImageButtonImageSlot slot, String resourceName) {
+        return editButtonImage(nodeId, slot, resourceName, HudNodeKind.IMAGE_BUTTON);
     }
 
-    /**
-     * Applies or removes one native ImageTextButton image override in a single history operation.
-     */
-    public boolean editImageTextButtonImage(String nodeId, ImageButtonImageSlot slot, String resourceName) {
-        if (isTestMode() || status != Status.READY || editorDocument == null || nodeId == null || slot == null)
+    public boolean editImageTextButtonImage(String nodeId, HudInspection.ImageButtonImageSlot slot, String resourceName) {
+        return editButtonImage(nodeId, slot, resourceName, HudNodeKind.IMAGE_TEXT_BUTTON);
+    }
+
+    private boolean editButtonImage(String id, HudInspection.ImageButtonImageSlot slot, String resource, HudNodeKind kind) {
+        if (isTestMode() || status != Status.READY || editorDocument == null || id == null || slot == null) {
             return false;
-        long revision = editorDocument.editSession().currentRevision();
-        editorDocument.editSession().edit("Edit HUD ImageTextButton " + slot.label(), candidate -> {
-            HudNode node = HudLayoutAuthoring.node(candidate, nodeId);
-            if (node == null || node.imageTextButton == null) {
-                throw new HudEditRejectedException("HUD ImageTextButton is no longer available.");
+        }
+        var edits = editorDocument.editSession();
+        long revision = edits.currentRevision();
+        edits.edit("Edit HUD " + display(kind) + " " + slot.label(), candidate -> {
+            HudNode node = HudLayoutAuthoring.node(candidate, id);
+            if (node == null || node.kind != kind) {
+                throw new HudEditRejectedException("HUD button is no longer available.");
             }
-            HudImageData image = null;
-            if (resourceName != null && !resourceName.isBlank()) {
-                image = new HudImageData();
-                image.source = HudImageSource.REGION;
-                image.resourceName = resourceName;
-            }
-            switch (slot) {
-                case UP -> node.imageTextButton.imageUp = image;
-                case DOWN -> node.imageTextButton.imageDown = image;
-                case OVER -> node.imageTextButton.imageOver = image;
-                case DISABLED -> node.imageTextButton.imageDisabled = image;
-                case CHECKED -> node.imageTextButton.imageChecked = image;
-                case CHECKED_DOWN -> node.imageTextButton.imageCheckedDown = image;
-                case CHECKED_OVER -> node.imageTextButton.imageCheckedOver = image;
-            }
+            slot.set(node, resource);
             return candidate;
         });
-        return editorDocument.editSession().currentRevision() != revision;
+        return edits.currentRevision() != revision;
     }
 
     private void restoreDeletionSelectionAfterHistoryNavigation(

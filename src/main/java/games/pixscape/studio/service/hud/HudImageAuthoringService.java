@@ -128,9 +128,9 @@ public final class HudImageAuthoringService implements AutoCloseable {
         HudImageAssetRef image = HudImageAssetRef.fromAssetId(assetId, assetDatabase.get(), projectDir.get());
         var node = HudLayoutAuthoring.node(capturedDocument.document(), nodeId);
         boolean changed = node != null && node.imageTextButton != null
-                ? preview.editImageTextButtonImage(nodeId, HudEditorSession.ImageButtonImageSlot.UP,
+                ? preview.editImageTextButtonImage(nodeId, HudInspection.ImageButtonImageSlot.UP,
                 image.resourceName())
-                : preview.editImageButtonImage(nodeId, HudEditorSession.ImageButtonImageSlot.UP,
+                : preview.editImageButtonImage(nodeId, HudInspection.ImageButtonImageSlot.UP,
                 image.resourceName());
         if (!changed) return false;
         changed();

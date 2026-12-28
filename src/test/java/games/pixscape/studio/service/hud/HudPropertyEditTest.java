@@ -8,6 +8,62 @@ import static games.pixscape.studio.service.hud.HudPropertyEdit.*;
 import static org.junit.Assert.*;
 
 public class HudPropertyEditTest {
+    @Test
+    public void choiceSelectionFollowsRowsRatherThanStrings() {
+        var id = HudLayoutAuthoring.addList(doc, "root", null);
+        var list = HudLayoutAuthoring.node(doc, id).list;
+        node(id, ITEMS.set(new Items.Values(java.util.List.of("A", "A", "B"))), SELECTED_INDEX.set(1)).apply(doc);
+        node(id, ITEMS.set(new Items.Move(1, 2))).apply(doc);
+        assertEquals(java.util.List.of("A", "B", "A"), list.items);
+        assertEquals(2, list.selectedIndex);
+        node(id, ITEMS.set(new Items.Remove(0))).apply(doc);
+        assertEquals(1, list.selectedIndex);
+        node(id, ITEMS.set(new Items.Remove(1))).apply(doc);
+        assertEquals(0, list.selectedIndex);
+        node(id, REQUIRED.set(false), SELECTED_INDEX.set(-1)).apply(doc);
+        var change = node(id, REQUIRED.set(true)).apply(doc);
+        assertEquals(new Difference("selectedIndex", -1, 0), change.getLast());
+        assertThrows(HudEditRejectedException.class, () -> preview(session(), node(id, SELECTED_INDEX.set(-1))));
+    }
+
+    @Test
+    public void rejectsDuplicateSelectBoxAndPreservesRedo() {
+        var id = HudLayoutAuthoring.addSelectBox(doc, "root", null);
+        var session = session();
+        session.bindActivePreview((a, d, v) -> {});
+        var edit = node(id, ITEMS.set(new Items.Add(0, "New")));
+        var plan = preview(session, edit);
+        assertEquals(new Difference("selectedIndex", 0, 1), plan.values().getLast());
+        session.properties("Add", edit, null, 2, false, plan, () -> {});
+        assertTrue(session.undo());
+        assertThrows(HudEditRejectedException.class,
+                () -> preview(session, node(id, ITEMS.set(new Items.Rename(1, "Option 1")))));
+        assertTrue(session.redo());
+        assertEquals(1, HudLayoutAuthoring.node(session.document(), id).selectBox.selectedIndex);
+    }
+
+    @Test
+    public void sliderUsesFinalRangeAndKeepsAuthoredPrecision() {
+        var id = HudLayoutAuthoring.addSlider(doc, "root", null);
+        var session = session();
+        session.bindActivePreview((a, d, v) -> {});
+        var edit = node(id, MAX.set(300f), MIN.set(200f), VALUE.set(251.125f), STEP_SIZE.set(5f));
+        var plan = preview(session, edit);
+        session.properties("Volume", edit, null, 2, false, plan, () -> {});
+        assertEquals(251.125f, HudLayoutAuthoring.node(session.document(), id).slider.value, 0f);
+        assertThrows(HudEditRejectedException.class, () -> preview(session, node(id, MIN.set(260f))));
+        assertTrue(session.undo());
+        assertFalse(session.isDirty());
+    }
+
+    @Test
+    public void maskedInputRejectsTextWithoutReadingItIntoDifferences() {
+        var id = HudLayoutAuthoring.addTextField(doc, "root", null);
+        HudLayoutAuthoring.node(doc, id).textField.passwordMode = true;
+        assertThrows(HudEditRejectedException.class, () -> preview(session(), node(id, TEXT.set("blocked"))));
+        assertEquals(1, preview(session(), node(id, MESSAGE_TEXT.set("Name"))).values().size());
+    }
+
     private final HudDocumentV1 doc = new HudDocumentV1(new HudNode("root", HudNodeKind.GROUP));
     private final String bar = HudLayoutAuthoring.addProgressBar(doc, "root", null);
 

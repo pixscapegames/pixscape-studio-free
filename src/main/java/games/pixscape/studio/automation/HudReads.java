@@ -11,11 +11,12 @@ import games.pixscape.studio.service.hud.HudOverlayGeometry;
 import games.pixscape.studio.service.hud.HudOverlayGeometry.Bounds;
 import games.pixscape.studio.ui.asset.dnd.DragContext;
 import games.pixscape.studio.service.hud.HudEditorSession.ImageCandidate;
+import games.pixscape.studio.service.hud.HudEditorSession.SkinChange;
 import games.pixscape.studio.service.hud.HudInspection;
 import games.pixscape.studio.service.hud.HudPropertyEdit;
 import games.pixscape.studio.service.hud.HudStructureEdit;
 import games.pixscape.runtime.hud.document.HudNodeKind;
-import games.pixscape.studio.service.asset.ImageImportSource.VerifiedImage;
+import games.pixscape.studio.service.hud.HudEditSources;
 import games.pixscape.studio.service.hud.HudInspection.Cell;
 import games.pixscape.studio.service.hud.HudInspection.Node;
 import games.pixscape.studio.service.hud.HudInspection.Row;
@@ -57,6 +58,7 @@ public final class HudReads {
     private long revision = -1;
     private String hudRef;
     private final Map<String, String> refs = new HashMap<>();
+    private long resourceEpoch = -1;
     private final Map<String, String> targets = new HashMap<>();
     private final Map<String, Cursor> cursors = new HashMap<>();
 
@@ -86,6 +88,12 @@ public final class HudReads {
             activation = documents.activationGeneration();
             hudRef = allocate.get();
             revision = -1;
+        }
+        if (resourceEpoch != session.resourceGeneration()) {
+            resourceEpoch = session.resourceGeneration();
+            refs.keySet().removeIf(k -> !k.startsWith("node/") && !k.startsWith("cell/"));
+            targets.values().removeIf(k -> !k.startsWith("node/") && !k.startsWith("cell/"));
+            cursors.clear();
         }
         long current = tab.editSession().publicationGeneration();
         if (current != revision) {
@@ -134,11 +142,15 @@ public final class HudReads {
     public record TableRequest(String operation, String otherCellRef, int logicalColumn) {
     }
 
+    public record Resource(String field, String ref) {
+    }
+
     public record Update(String hudRef, long revision, String nodeRef, String cellRef,
                          List<HudPropertyEdit.Assignment<?>> fields, String previewRef, Creation creation,
-                         boolean removal, TableRequest table) {
+                         boolean removal, TableRequest table, List<Resource> resources, Resource skin) {
         public Update {
             fields = List.copyOf(fields);
+            resources = List.copyOf(resources);
         }
     }
 
@@ -158,20 +170,24 @@ public final class HudReads {
         }
     }
 
-    private record Plan(HudPropertyEdit.Plan property, HudStructureEdit.Plan structure) {
+    private record Plan(HudPropertyEdit.Plan property, HudStructureEdit.Plan structure, SkinChange skin) {
         boolean changed() {
-            return property == null || property.changed();
+            return skin != null ? !Objects.equals(skin.before(), skin.after()) : property == null || property.changed();
         }
 
         List<HudPropertyEdit.Difference> values() {
+            if (skin != null) {
+                return List.of(new HudPropertyEdit.Difference("skinRef", skin.before(), skin.after()));
+            }
             return property == null ? structure.change().values() : property.values();
         }
     }
 
-    private record Proposal(String ref, long expires, Dependency dependency, Plan plan) {
+    private record Proposal(String ref, long expires, Dependency dependency, Plan plan, HudEditSources.Proof proof) {
     }
 
-    private record Inverse(String token, Dependency dependency, long current, long previous) {
+    private record Inverse(String token, Dependency dependency, long current, long previous,
+                           String currentSkin, String previousSkin) {
     }
 
     private Proposal proposal;
@@ -209,18 +225,66 @@ public final class HudReads {
         return result;
     }
 
-    /** A worker can check one file between two Studio turns. No open native transaction or live graph. */
-    public record ImageCheck(Update request, Proposal pending, Dependency dependency, String region,
-                             java.nio.file.Path source) {
+    /** One detached source set for the whole publication, including a historical IMAGE creation. */
+    public record ResourceCheck(Update request, Proposal pending, Dependency dependency, String region,
+                                Node node, List<HudPropertyEdit.Assignment<?>> fields, SkinChange skin,
+                                HudEditSources sources) {
     }
 
-    public ImageCheck imageCheck(boolean confirming, Supplier<Update> parse, Runnable access) {
+    public ResourceCheck resourceCheck(boolean confirming, Supplier<Update> parse, Runnable access) {
         var pending = consume(confirming);
         var request = parse.get();
         var editor = preview.get();
-        writable(query(request), editor, access);
-        String region = target("image", request.creation.resourceRef);
-        return new ImageCheck(request, pending, new Dependency(editor), region, editor.imageSource(region));
+        var tab = writable(query(request), editor, access);
+        String region = null;
+        Node node = null;
+        var fields = new ArrayList<>(request.fields);
+        SkinChange skin = null;
+        if (request.creation != null) {
+            region = target("image", request.creation.resourceRef);
+        } else if (request.skin != null) {
+            String ref = request.skin.ref;
+            skin = new SkinChange(tab.asset().skinId, ref == null ? null : target("skin", ref));
+        } else {
+            node = tab.editSession().inspect().node(target("node", request.nodeRef));
+            for (var entry : request.resources) {
+                String ref = entry.ref;
+                switch (entry.field) {
+                    case "styleRef" -> {
+                        String key = target("style", ref);
+                        String prefix = node.kind().name() + "/named/";
+                        if (!key.startsWith(prefix) && !key.equals(styleKey(node, false, null))) {
+                            throw reject.apply("INVALID_REFERENCE");
+                        }
+                        fields.add(HudPropertyEdit.STYLE.set(key.startsWith(prefix) ? key.substring(prefix.length()) : null));
+                    }
+                    case "fontRef" -> fields.add(HudPropertyEdit.FONT.set(ref == null ? null
+                            : Integer.valueOf(target("font", ref))));
+                    default -> {
+                        var slot = HudInspection.ImageButtonImageSlot.valueOf(entry.field.substring("images.".length()));
+                        fields.add(HudPropertyEdit.image(slot).set(ref == null ? null : target("image", ref)));
+                    }
+                }
+            }
+        }
+        return new ResourceCheck(request, pending, new Dependency(editor), region, node, List.copyOf(fields), skin,
+                editor.editSources(region, fields, skin));
+    }
+
+    private Object external(ResourceCheck stage, String field, Object value) {
+        if (field.equals("skinRef")) {
+            return value == null ? null : ref("skin", value.toString());
+        }
+        if (field.equals("styleRef")) {
+            return ref("style", styleKey(stage.node, false, (String) value));
+        }
+        if (field.equals("fontRef") && value != null) {
+            return ref("font", value.toString());
+        }
+        if (field.startsWith("images.") && value != null) {
+            return ref("image", value.toString());
+        }
+        return value;
     }
 
     private static Query query(Update request) {
@@ -236,8 +300,8 @@ public final class HudReads {
     }
 
     /** Consume a confirmation before resolution. A failed or superseded confirmation cannot be replayed. */
-    public Map<String, Object> update(boolean confirming, Supplier<Update> parse, ImageCheck stage,
-                                      VerifiedImage image, Runnable access,
+    public Map<String, Object> update(boolean confirming, Supplier<Update> parse, ResourceCheck stage,
+                                      HudEditSources.Proof proof, Runnable access,
                                       java.util.function.Consumer<Map<String, Object>> bound) {
         var pending = stage == null ? consume(confirming) : stage.pending;
         Update request = stage == null ? parse.get() : stage.request;
@@ -252,40 +316,81 @@ public final class HudReads {
                 || System.nanoTime() - pending.expires >= 0 || !pending.dependency.matches(editor))) {
             throw reject.apply("INVALID_PREVIEW");
         }
+        if (stage != null && (!stage.dependency.matches(editor) || proposal != (confirming ? null : pending)
+                || !proof.current() || !proof.sources().equals(editor.editSources(stage.region, stage.fields, stage.skin)))
+                || confirming && !Objects.equals(pending.proof, proof)
+                || stage == null && (!request.resources.isEmpty() || request.skin != null)) {
+            throw reject.apply("INVALID_PREVIEW");
+        }
+        var fields = stage == null ? request.fields : stage.fields;
         Plan plan;
-        if (request.creation != null || request.removal || request.table != null) {
+        String initialSkin = tab.asset().skinId;
+        if (request.skin != null) {
+            plan = new Plan(null, null, stage.skin);
+            if (confirming && !plan.equals(pending.plan)) {
+                throw reject.apply("INVALID_PREVIEW");
+            }
+            if (!confirming) {
+                try {
+                    editor.changeSkin(stage.skin, true, check);
+                } catch (games.pixscape.studio.service.hud.HudEditRejectedException incompatible) {
+                    throw reject.apply("INCOMPATIBLE_HUD_SKIN");
+                }
+            }
+        } else if (request.creation != null || request.removal || request.table != null) {
             HudStructureEdit edit;
             if (request.table != null) {
                 edit = grid(request.cellRef, request.table);
             } else if (request.removal) {
                 edit = new HudStructureEdit.Remove(target("node", request.nodeRef));
             } else {
-                edit = creation(request, stage, editor, image, confirming, pending);
+                var create = request.creation;
+                var image = stage == null ? null : proof.image(stage.region);
+                edit = new HudStructureEdit.Create(create.kind,
+                        cell ? null : target("node", create.parentRef), cell ? target("cell", request.cellRef) : null,
+                        create.rows, create.columns, image, fields);
             }
             if (confirming && (pending.plan.structure == null || !pending.plan.structure.edit().equals(edit))) {
                 throw reject.apply("INVALID_PREVIEW");
             }
-            plan = confirming ? pending.plan : new Plan(null, editor.previewStructure(edit, check));
+            plan = confirming ? pending.plan : new Plan(null, editor.previewStructure(edit, check), null);
         } else {
             String id = cell ? target("cell", request.cellRef) : target("node", request.nodeRef);
-            var edit = new HudPropertyEdit(id, cell, request.fields);
+            if (!cell && !confirming) {
+                var node = stage == null ? history.inspect().node(id) : stage.node;
+                if (node != null && node.choices() != null) {
+                    bound.accept(Map.of("node", describe(node, "available")));
+                }
+            }
+            var edit = new HudPropertyEdit(id, cell, fields);
             if (confirming && (pending.plan.property == null || !pending.plan.property.edit().equals(edit))) {
                 throw reject.apply("INVALID_PREVIEW");
             }
-            plan = confirming ? pending.plan : new Plan(editor.previewProperties(edit, check), null);
+            plan = confirming ? pending.plan : new Plan(editor.previewProperties(edit, check), null, null);
         }
         var result = status(confirming ? "applied" : "preview", revision, history.isDirty());
         result.put("changed", plan.changed());
         result.put("layoutMayChange", plan.changed());
         var requested = new HashSet<String>();
-        for (var assignment : request.fields) {
+        if (request.skin != null) {
+            requested.add("skinRef");
+        }
+        for (var assignment : fields) {
             requested.add(assignment.field().name());
+        }
+        // Leave room for node metadata when reading back a nearly full choices page.
+        if (!confirming && requested.contains("items")) {
+            for (var value : plan.values()) {
+                if (value.field().equals("items")) {
+                    bound.accept(Map.of("choices", value.after()));
+                }
+            }
         }
         result.put("values", plan.values().stream().map(value -> {
             var field = new LinkedHashMap<String, Object>();
             field.put("field", value.field());
-            field.put("before", value.before());
-            field.put("after", value.after());
+            field.put("before", external(stage, value.field(), value.before()));
+            field.put("after", external(stage, value.field(), value.after()));
             field.put("changed", value.changed());
             field.put("derived", !requested.contains(value.field()));
             return field;
@@ -310,7 +415,7 @@ public final class HudReads {
                 if (owner != null) {
                     result.put("cellRef", ref("cell", owner));
                 }
-            } else {
+            } else if (plan.skin == null) {
                 result.put(cell ? "cellRef" : "nodeRef", cell ? request.cellRef : request.nodeRef);
             }
             String key = plan.changed() ? allocate.get() : null;
@@ -320,7 +425,7 @@ public final class HudReads {
             bound.accept(result);
             if (key != null) {
                 proposal = new Proposal(key, System.nanoTime() + java.time.Duration.ofMinutes(2).toNanos(),
-                        dependency, plan);
+                        dependency, plan, proof);
             }
             return result;
         }
@@ -341,11 +446,13 @@ public final class HudReads {
         bound.accept(status("undone", revision + 2, false));
         Runnable finalGuard = () -> {
             check.run();
-            if (System.nanoTime() - pending.expires >= 0) {
+            if (proof != null && !proof.current() || System.nanoTime() - pending.expires >= 0) {
                 throw reject.apply("INVALID_PREVIEW");
             }
         };
-        if (plan.structure == null) {
+        if (plan.skin != null) {
+            editor.changeSkin(plan.skin, false, finalGuard);
+        } else if (plan.structure == null) {
             editor.applyProperties(plan.property, finalGuard);
         } else {
             editor.applyStructure(plan.structure, finalGuard);
@@ -361,23 +468,13 @@ public final class HudReads {
         if (!history.canUndo() || history.previousRevision() != previous || history.currentRevision() == previous) {
             throw reject.apply("OUTCOME_UNKNOWN");
         }
-        inverse = new Inverse(token, new Dependency(editor), history.currentRevision(), previous);
+        String currentSkin = plan.skin == null ? initialSkin : plan.skin.after();
+        if (!Objects.equals(tab.asset().skinId, currentSkin)) {
+            throw reject.apply("OUTCOME_UNKNOWN");
+        }
+        inverse = new Inverse(token, new Dependency(editor), history.currentRevision(), previous, currentSkin, initialSkin);
         result.put("dirty", history.isDirty());
         return result;
-    }
-
-    private HudStructureEdit.Create creation(Update request, ImageCheck stage, HudEditorSession editor,
-                                              VerifiedImage image, boolean confirming, Proposal pending) {
-        boolean cell = request.cellRef != null;
-        var create = request.creation;
-        if (stage != null && (!stage.dependency.matches(editor) || image == null
-                || !target("image", create.resourceRef).equals(image.region())
-                || proposal != (confirming ? null : pending))) {
-            throw reject.apply("INVALID_PREVIEW");
-        }
-        return new HudStructureEdit.Create(create.kind,
-                cell ? null : target("node", create.parentRef), cell ? target("cell", request.cellRef) : null,
-                create.rows, create.columns, image, request.fields);
     }
 
     private HudStructureEdit.Grid grid(String reference, TableRequest table) {
@@ -477,7 +574,8 @@ public final class HudReads {
         var query = new Query("undo", request.hudRef, request.revision, null, null, null, 0, 1);
         var tab = writable(query, editor, access);
         var proof = inverse;
-        if (proof == null || !proof.token.equals(request.token) || !proof.dependency.matches(editor)) {
+        if (proof == null || !proof.token.equals(request.token) || !proof.dependency.matches(editor)
+                || !Objects.equals(tab.asset().skinId, proof.currentSkin)) {
             throw reject.apply("UNDO_CONFLICT");
         }
         inverse = null;
@@ -486,7 +584,8 @@ public final class HudReads {
             throw reject.apply("UNDO_CONFLICT");
         }
         verifyOutcome(editor, tab, request.revision, access);
-        if (tab.editSession().currentRevision() != proof.previous || !tab.editSession().canRedo()) {
+        if (tab.editSession().currentRevision() != proof.previous || !tab.editSession().canRedo()
+                || !Objects.equals(tab.asset().skinId, proof.previousSkin)) {
             throw reject.apply("OUTCOME_UNKNOWN");
         }
         return status("undone", revision, tab.isDirty());
@@ -842,10 +941,8 @@ public final class HudReads {
             var data = new LinkedHashMap<String, Object>();
             String resource = ref(q.kind, option.key);
             data.put("resourceRef", resource);
-            if ("image".equals(q.kind)) {
-                // A node description alone is not proof of an available project option.
-                targets.put(resource, "image/" + option.key);
-            }
+            // A node description alone is not proof of an available project option.
+            targets.put(resource, q.kind + "/" + option.key);
             data.put("name", option.name);
             data.put("status", "available");
             put(data, "role", option.role);

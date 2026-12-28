@@ -10,9 +10,25 @@ import java.util.Objects;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
 
-/** One target, a closed set of scalar assignments, and no references to live UI objects. */
+/** One explicit target. Assignments retain only immutable authored values. */
 public record HudPropertyEdit(String id, boolean cell, List<Assignment<?>> assignments) {
-    private enum Scope { VISIBLE, TABLE, FREE, TEXT, TYPING, BAR, CELL, AUTO }
+    private enum Scope {
+        VISIBLE, TABLE, FREE, TEXT, TYPING, RANGE, DISABLED, CHECK, INPUT, CHOICES, SELECT, LIST, CELL, AUTO, STYLE, FONT, IMAGE
+    }
+
+    /** Row identity is positional even when two game labels compare equal. */
+    public sealed interface Items {
+        record Values(List<String> items) implements Items {
+            public Values {
+                items = List.copyOf(items);
+            }
+        }
+
+        record Add(int index, String text) implements Items {}
+        record Rename(int index, String text) implements Items {}
+        record Move(int index, int toIndex) implements Items {}
+        record Remove(int index) implements Items {}
+    }
 
     public static final class Field<T> {
         private final String name;
@@ -31,6 +47,10 @@ public record HudPropertyEdit(String id, boolean cell, List<Assignment<?>> assig
             return name;
         }
 
+        public boolean resource() {
+            return scope == Scope.STYLE || scope == Scope.FONT || scope == Scope.IMAGE;
+        }
+
         public Assignment<T> set(T value) {
             return new Assignment<>(this, value);
         }
@@ -38,7 +58,8 @@ public record HudPropertyEdit(String id, boolean cell, List<Assignment<?>> assig
 
     public record Assignment<T>(Field<T> field, T value) {
         public Assignment {
-            if (value == null && field.scope != Scope.AUTO || value instanceof Float f && !Float.isFinite(f)) {
+            if (value == null && field.scope != Scope.AUTO && !field.resource()
+                    || value instanceof Float f && !Float.isFinite(f)) {
                 throw new HudEditRejectedException("Invalid HUD property value.");
             }
         }
@@ -69,7 +90,7 @@ public record HudPropertyEdit(String id, boolean cell, List<Assignment<?>> assig
         }
         assignments = assignments.stream().sorted(Comparator.comparing(a -> a.field.name)).toList();
         for (int i = 1; i < assignments.size(); i++) {
-            if (assignments.get(i - 1).field == assignments.get(i).field) {
+            if (assignments.get(i - 1).field.name.equals(assignments.get(i).field.name)) {
                 throw new HudEditRejectedException("Duplicate HUD property.");
             }
         }
@@ -92,9 +113,26 @@ public record HudPropertyEdit(String id, boolean cell, List<Assignment<?>> assig
                 case VISIBLE -> layout.visible() != null;
                 case TABLE -> layout.fillParent() != null;
                 case FREE -> layout.placement() == HudInspection.Placement.FREE;
-                case TEXT -> node.label != null || node.textraLabel != null;
+                case TEXT -> layout.placement() != HudInspection.Placement.DIALOG_RESULT
+                        && HudInspection.text(node) != null;
                 case TYPING -> node.textraLabel != null;
-                case BAR -> node.progressBar != null;
+                case RANGE -> node.progressBar != null || node.slider != null;
+                case DISABLED -> HudInspection.disabled(node) != null;
+                case CHECK -> node.checkBox != null;
+                case INPUT -> node.textField != null;
+                case SELECT -> node.selectBox != null;
+                case LIST -> node.list != null;
+                case CHOICES -> node.selectBox != null || node.list != null;
+                case STYLE, FONT, IMAGE -> layout.placement() != HudInspection.Placement.DIALOG_RESULT
+                        && switch (node.kind) {
+                    case LABEL, TEXTRA_LABEL, TEXT_BUTTON, IMAGE_BUTTON, IMAGE_TEXT_BUTTON, CHECK_BOX,
+                         TEXT_FIELD, SELECT_BOX, LIST, SLIDER, PROGRESS_BAR -> switch (scope) {
+                        case FONT -> HudFontReferences.supports(node.kind);
+                        case IMAGE -> node.imageButton != null || node.imageTextButton != null;
+                        default -> true;
+                    };
+                    default -> false;
+                };
                 default -> false;
             };
         }
@@ -111,11 +149,74 @@ public record HudPropertyEdit(String id, boolean cell, List<Assignment<?>> assig
         }
 
         void text(String value) {
-            if (node.label != null) {
-                node.label.text = value;
-            } else {
-                node.textraLabel.text = value;
+            writeText(node, value);
+        }
+
+        void disabled(boolean value) {
+            switch (node.kind) {
+                case PROGRESS_BAR -> node.progressBar.disabled = value;
+                case SLIDER -> node.slider.disabled = value;
+                case CHECK_BOX -> node.checkBox.disabled = value;
+                case SELECT_BOX -> node.selectBox.disabled = value;
+                default -> throw new HudEditRejectedException("Expected a control with a disabled state.");
             }
+        }
+
+        List<String> items() {
+            return node.list == null ? node.selectBox.items : node.list.items;
+        }
+
+        int selected() {
+            return node.list == null ? node.selectBox.selectedIndex : node.list.selectedIndex;
+        }
+
+        void select(int index) {
+            if (node.list == null) {
+                node.selectBox.selectedIndex = index;
+            } else {
+                node.list.selectedIndex = index;
+            }
+        }
+
+        void editItems(Items action) {
+            List<String> values = items();
+            int index = selected();
+            switch (action) {
+                case Items.Values initial -> {
+                    values.clear();
+                    values.addAll(initial.items);
+                    index = values.isEmpty() ? -1 : 0;
+                }
+                case Items.Add add -> {
+                    values.add(add.index, add.text);
+                    if (index >= add.index) {
+                        index++;
+                    }
+                }
+                case Items.Rename rename -> values.set(rename.index, rename.text);
+                case Items.Remove remove -> {
+                    values.remove(remove.index);
+                    if (index > remove.index) {
+                        index--;
+                    } else if (index == remove.index) {
+                        index = Math.min(index, values.size() - 1);
+                    }
+                }
+                case Items.Move move -> {
+                    values.add(move.toIndex, values.remove(move.index));
+                    if (index == move.index) {
+                        index = move.toIndex;
+                    } else if (move.index < index && move.toIndex >= index) {
+                        index--;
+                    } else if (move.index > index && move.toIndex <= index) {
+                        index++;
+                    }
+                }
+            }
+            if (node.selectBox != null && new java.util.HashSet<>(values).size() != values.size()) {
+                throw new HudEditRejectedException("Items must be unique for SelectBox.");
+            }
+            select(index);
         }
     }
 
@@ -158,8 +259,29 @@ public record HudPropertyEdit(String id, boolean cell, List<Assignment<?>> assig
         var result = new ArrayList<Difference>();
         float width = transition ? target.node.actor.width : 0f;
         float height = transition ? target.node.actor.height : 0f;
+        boolean choices = target.node != null && target.allows(Scope.CHOICES);
+        int original = choices ? target.selected() : -1;
+        boolean explicit = false;
         for (var assignment : assignments) {
-            result.add(assignment.apply(target));
+            if (assignment.field == SELECTED_INDEX) {
+                explicit = true;
+                target.select((Integer) assignment.value);
+            } else {
+                result.add(assignment.apply(target));
+            }
+        }
+        if (choices) {
+            boolean required = target.node.list == null || target.node.list.required;
+            if (!explicit && required && !target.items().isEmpty() && target.selected() == -1) {
+                target.select(0);
+            }
+            if (target.selected() < -1 || target.selected() >= target.items().size()
+                    || required && !target.items().isEmpty() && target.selected() == -1) {
+                throw new HudEditRejectedException("Invalid HUD choice selection.");
+            }
+            if (explicit || original != target.selected()) {
+                result.add(new Difference(SELECTED_INDEX.name, original, target.selected()));
+            }
         }
         if (transition) {
             var after = resolve(candidate).layout;
@@ -169,6 +291,54 @@ public record HudPropertyEdit(String id, boolean cell, List<Assignment<?>> assig
             result.add(new Difference("height", height, target.node.actor.height));
         }
         return result;
+    }
+
+    static void writeText(HudNode node, String value) {
+        switch (node.kind) {
+            case LABEL -> node.label.text = value;
+            case TEXTRA_LABEL -> node.textraLabel.text = value;
+            case TEXT_BUTTON -> node.textButton.text = value;
+            case IMAGE_TEXT_BUTTON -> node.imageTextButton.text = value;
+            case CHECK_BOX -> node.checkBox.text = value;
+            case TEXT_FIELD -> node.textField.text = value;
+            default -> throw new HudEditRejectedException("Expected a text control.");
+        }
+    }
+
+    public static final Field<String> STYLE = new Field<>("styleRef", Scope.STYLE,
+            t -> HudInspection.style(t.node).name(), (t, value) -> {
+        switch (t.node.kind) {
+            case LABEL -> t.node.label.styleName = value;
+            case TEXTRA_LABEL -> t.node.textraLabel.styleName = value;
+            case TEXT_BUTTON -> t.node.textButton.styleName = value;
+            case IMAGE_BUTTON -> t.node.imageButton.styleName = value;
+            case IMAGE_TEXT_BUTTON -> t.node.imageTextButton.styleName = value;
+            case TEXT_FIELD -> t.node.textField.styleName = value;
+            case SELECT_BOX -> t.node.selectBox.styleName = value;
+            case LIST -> t.node.list.styleName = value;
+            case CHECK_BOX -> t.node.checkBox.styleName = value;
+            case SLIDER -> t.node.slider.styleName = value;
+            case PROGRESS_BAR -> t.node.progressBar.styleName = value;
+            default -> throw new HudEditRejectedException("Unsupported widget style.");
+        }
+    });
+    public static final Field<Integer> FONT = new Field<>("fontRef", Scope.FONT,
+            t -> HudFontReferences.assetId(t.node), (t, v) -> HudFontReferences.setAssetId(t.node, v));
+
+    private static final java.util.Map<HudInspection.ImageButtonImageSlot, Field<String>> IMAGES =
+            new java.util.EnumMap<>(HudInspection.ImageButtonImageSlot.class);
+
+    static {
+        for (var slot : HudInspection.ImageButtonImageSlot.values()) {
+            IMAGES.put(slot, new Field<>("images." + slot.name(), Scope.IMAGE, t -> {
+                var image = slot.get(t.node);
+                return image == null ? null : image.resourceName;
+            }, (t, v) -> slot.set(t.node, v)));
+        }
+    }
+
+    public static Field<String> image(HudInspection.ImageButtonImageSlot slot) {
+        return IMAGES.get(slot);
     }
 
     public static final Field<Boolean> VISIBLE = new Field<>("visible", Scope.VISIBLE,
@@ -192,21 +362,65 @@ public record HudPropertyEdit(String id, boolean cell, List<Assignment<?>> assig
     public static final Field<Float> OFFSET_Y = new Field<>("free.offsetY", Scope.FREE,
             t -> t.relation.free.offsetY, (t, v) -> t.relation.free.offsetY = v);
     public static final Field<String> TEXT = new Field<>("text", Scope.TEXT,
-            t -> t.node.label != null ? t.node.label.text : t.node.textraLabel.text, Target::text);
+            t -> HudInspection.text(t.node), Target::text);
     public static final Field<Boolean> TYPING_ENABLED = new Field<>("typingEnabled", Scope.TYPING,
             t -> t.node.textraLabel.typingEnabled, (t, v) -> t.node.textraLabel.typingEnabled = v);
-    public static final Field<Boolean> DISABLED = new Field<>("disabled", Scope.BAR,
-            t -> t.node.progressBar.disabled, (t, v) -> t.node.progressBar.disabled = v);
-    public static final Field<Float> MIN = new Field<>("range.min", Scope.BAR,
-            t -> t.node.progressBar.min, (t, v) -> t.node.progressBar.min = v);
-    public static final Field<Float> MAX = new Field<>("range.max", Scope.BAR,
-            t -> t.node.progressBar.max, (t, v) -> t.node.progressBar.max = v);
-    public static final Field<Float> STEP_SIZE = new Field<>("range.stepSize", Scope.BAR,
-            t -> t.node.progressBar.stepSize, (t, v) -> t.node.progressBar.stepSize = v);
-    public static final Field<Float> VALUE = new Field<>("range.value", Scope.BAR,
-            t -> t.node.progressBar.value, (t, v) -> t.node.progressBar.value = v);
-    public static final Field<HudSliderOrientation> ORIENTATION = new Field<>("range.orientation", Scope.BAR,
-            t -> t.node.progressBar.orientation, (t, v) -> t.node.progressBar.orientation = v);
+    public static final Field<Boolean> CHECKED = new Field<>("checked", Scope.CHECK,
+            t -> t.node.checkBox.checked, (t, v) -> t.node.checkBox.checked = v);
+    public static final Field<String> MESSAGE_TEXT = new Field<>("messageText", Scope.INPUT,
+            t -> t.node.textField.messageText, (t, v) -> t.node.textField.messageText = v);
+    public static final Field<Integer> MAX_LENGTH = new Field<>("maxLength", Scope.INPUT,
+            t -> t.node.textField.maxLength, (t, v) -> t.node.textField.maxLength = v);
+    public static final Field<Integer> MAX_LIST_COUNT = new Field<>("maxListCount", Scope.SELECT,
+            t -> t.node.selectBox.maxListCount, (t, v) -> t.node.selectBox.maxListCount = v);
+    public static final Field<Boolean> REQUIRED = new Field<>("required", Scope.LIST,
+            t -> t.node.list.required, (t, v) -> t.node.list.required = v);
+    public static final Field<Items> ITEMS = new Field<>("items", Scope.CHOICES,
+            t -> new Items.Values(t.items()), Target::editItems);
+    public static final Field<Integer> SELECTED_INDEX = new Field<>("selectedIndex", Scope.CHOICES,
+            Target::selected, Target::select);
+    public static final Field<Boolean> DISABLED = new Field<>("disabled", Scope.DISABLED,
+            t -> HudInspection.disabled(t.node), Target::disabled);
+    public static final Field<Float> MIN = new Field<>("range.min", Scope.RANGE,
+            t -> t.node.slider == null ? t.node.progressBar.min : t.node.slider.min, (t, v) -> {
+                if (t.node.slider == null) {
+                    t.node.progressBar.min = v;
+                } else {
+                    t.node.slider.min = v;
+                }
+            });
+    public static final Field<Float> MAX = new Field<>("range.max", Scope.RANGE,
+            t -> t.node.slider == null ? t.node.progressBar.max : t.node.slider.max, (t, v) -> {
+                if (t.node.slider == null) {
+                    t.node.progressBar.max = v;
+                } else {
+                    t.node.slider.max = v;
+                }
+            });
+    public static final Field<Float> STEP_SIZE = new Field<>("range.stepSize", Scope.RANGE,
+            t -> t.node.slider == null ? t.node.progressBar.stepSize : t.node.slider.stepSize, (t, v) -> {
+                if (t.node.slider == null) {
+                    t.node.progressBar.stepSize = v;
+                } else {
+                    t.node.slider.stepSize = v;
+                }
+            });
+    public static final Field<Float> VALUE = new Field<>("range.value", Scope.RANGE,
+            t -> t.node.slider == null ? t.node.progressBar.value : t.node.slider.value, (t, v) -> {
+                if (t.node.slider == null) {
+                    t.node.progressBar.value = v;
+                } else {
+                    t.node.slider.value = v;
+                }
+            });
+    public static final Field<HudSliderOrientation> ORIENTATION = new Field<>("range.orientation", Scope.RANGE,
+            t -> t.node.slider == null ? t.node.progressBar.orientation : t.node.slider.orientation, (t, v) -> {
+                if (t.node.slider == null) {
+                    t.node.progressBar.orientation = v;
+                } else {
+                    t.node.slider.orientation = v;
+                }
+            });
     public static final Field<Float> MIN_WIDTH = new Field<>("constraints.minWidth", Scope.AUTO,
             t -> t.cell.constraints.minWidth, (t, v) -> t.cell.constraints.minWidth = v);
     public static final Field<Float> MIN_HEIGHT = new Field<>("constraints.minHeight", Scope.AUTO,

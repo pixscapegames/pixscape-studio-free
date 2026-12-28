@@ -207,9 +207,8 @@ public final class HudInspection {
         };
     }
 
-    private static Node describe(HudNode n, String parent, int depth, int rank, Layout layout,
-                                 Cell cell, Constraints constraints, Result result) {
-        String text = switch (n.kind) {
+    static String text(HudNode n) {
+        return switch (n.kind) {
             case LABEL -> n.label.text;
             case TEXTRA_LABEL -> n.textraLabel.text;
             case TEXT_BUTTON -> n.textButton.text;
@@ -218,6 +217,20 @@ public final class HudInspection {
             case TEXT_FIELD -> n.textField.passwordMode ? null : n.textField.text;
             default -> null;
         };
+    }
+
+    static Boolean disabled(HudNode n) {
+        return switch (n.kind) {
+            case SELECT_BOX -> n.selectBox.disabled;
+            case CHECK_BOX -> n.checkBox.disabled;
+            case SLIDER -> n.slider.disabled;
+            case PROGRESS_BAR -> n.progressBar.disabled;
+            default -> null;
+        };
+    }
+
+    private static Node describe(HudNode n, String parent, int depth, int rank, Layout layout,
+                                 Cell cell, Constraints constraints, Result result) {
         var field = n.textField;
         var list = n.list;
         var box = n.selectBox;
@@ -226,22 +239,15 @@ public final class HudInspection {
         var scroll = n.scrollPane;
         var tip = n.tooltip;
         HudWindowData window = n.dialog != null ? n.dialog : n.window;
-        Boolean disabled = switch (n.kind) {
-            case SELECT_BOX -> box.disabled;
-            case CHECK_BOX -> n.checkBox.disabled;
-            case SLIDER -> slider.disabled;
-            case PROGRESS_BAR -> bar.disabled;
-            default -> null;
-        };
         List<Action> actions = n.windowActions.stream().map(a -> new Action(a.targetId, a.action)).toList();
         return new Node(n.id, parent, depth, rank, n.kind, layout, cell == null ? null : cell.id(),
                 constraints, result, n.table == null ? null : n.table.rows.size(),
-                n.table == null ? null : n.table.columns, style(n), text,
+                n.table == null ? null : n.table.columns, style(n), text(n),
                 n.textraLabel == null ? null : n.textraLabel.typingEnabled,
                 field == null ? null : new Field(field.messageText, field.maxLength, field.passwordMode),
                 list != null ? new Choices(list.items, list.selectedIndex, list.required, null)
                         : box == null ? null : new Choices(box.items, box.selectedIndex, null, box.maxListCount),
-                n.checkBox == null ? null : n.checkBox.checked, disabled,
+                n.checkBox == null ? null : n.checkBox.checked, disabled(n),
                 slider != null ? new Range(slider.min, slider.max, slider.stepSize, slider.value, slider.orientation)
                         : bar == null ? null : new Range(bar.min, bar.max, bar.stepSize, bar.value, bar.orientation),
                 n.container == null ? null : n.container.clip,
@@ -254,6 +260,87 @@ public final class HudInspection {
                 images(n), actions);
     }
 
+    public enum ImageButtonImageSlot {
+        UP("Image"), DOWN("Down image"), OVER("Over image"), DISABLED("Disabled image"),
+        CHECKED("Checked image"), CHECKED_DOWN("Checked down image"),
+        CHECKED_OVER("Checked over image");
+
+        private final String label;
+
+        ImageButtonImageSlot(String label) {
+            this.label = label;
+        }
+
+        public String label() {
+            return label;
+        }
+
+        public HudImageData get(HudImageButtonData data) {
+            return switch (this) {
+                case UP -> data.imageUp;
+                case DOWN -> data.imageDown;
+                case OVER -> data.imageOver;
+                case DISABLED -> data.imageDisabled;
+                case CHECKED -> data.imageChecked;
+                case CHECKED_DOWN -> data.imageCheckedDown;
+                case CHECKED_OVER -> data.imageCheckedOver;
+            };
+        }
+
+        private void set(HudImageButtonData data, HudImageData image) {
+            switch (this) {
+                case UP -> data.imageUp = image;
+                case DOWN -> data.imageDown = image;
+                case OVER -> data.imageOver = image;
+                case DISABLED -> data.imageDisabled = image;
+                case CHECKED -> data.imageChecked = image;
+                case CHECKED_DOWN -> data.imageCheckedDown = image;
+                case CHECKED_OVER -> data.imageCheckedOver = image;
+            }
+        }
+
+        public HudImageData get(HudImageTextButtonData data) {
+            return switch (this) {
+                case UP -> data.imageUp;
+                case DOWN -> data.imageDown;
+                case OVER -> data.imageOver;
+                case DISABLED -> data.imageDisabled;
+                case CHECKED -> data.imageChecked;
+                case CHECKED_DOWN -> data.imageCheckedDown;
+                case CHECKED_OVER -> data.imageCheckedOver;
+            };
+        }
+        public void set(HudNode node, String resource) {
+            HudImageData image = null;
+            if (resource != null && !resource.isBlank()) {
+                image = new HudImageData();
+                image.source = HudImageSource.REGION;
+                image.resourceName = resource;
+            }
+            if (node.imageButton != null) {
+                set(node.imageButton, image);
+            } else {
+                set(node.imageTextButton, image);
+            }
+        }
+
+        private void set(HudImageTextButtonData data, HudImageData image) {
+            switch (this) {
+                case UP -> data.imageUp = image;
+                case DOWN -> data.imageDown = image;
+                case OVER -> data.imageOver = image;
+                case DISABLED -> data.imageDisabled = image;
+                case CHECKED -> data.imageChecked = image;
+                case CHECKED_DOWN -> data.imageCheckedDown = image;
+                case CHECKED_OVER -> data.imageCheckedOver = image;
+            }
+        }
+
+        public HudImageData get(HudNode node) {
+            return node.imageButton == null ? get(node.imageTextButton) : get(node.imageButton);
+        }
+    }
+
     private static List<Image> images(HudNode n) {
         if (n.image != null) {
             return List.of(new Image("IMAGE", n.image.source, n.image.resourceName));
@@ -264,13 +351,9 @@ public final class HudInspection {
             return List.of();
         }
         List<Image> images = new ArrayList<>();
-        add(images, "UP", a == null ? b.imageUp : a.imageUp);
-        add(images, "DOWN", a == null ? b.imageDown : a.imageDown);
-        add(images, "OVER", a == null ? b.imageOver : a.imageOver);
-        add(images, "DISABLED", a == null ? b.imageDisabled : a.imageDisabled);
-        add(images, "CHECKED", a == null ? b.imageChecked : a.imageChecked);
-        add(images, "CHECKED_DOWN", a == null ? b.imageCheckedDown : a.imageCheckedDown);
-        add(images, "CHECKED_OVER", a == null ? b.imageCheckedOver : a.imageCheckedOver);
+        for (var slot : ImageButtonImageSlot.values()) {
+            add(images, slot.name(), slot.get(n));
+        }
         return images;
     }
 

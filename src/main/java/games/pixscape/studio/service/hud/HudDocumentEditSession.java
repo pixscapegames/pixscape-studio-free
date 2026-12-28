@@ -263,14 +263,18 @@ public final class HudDocumentEditSession implements AutoCloseable {
         });
     }
 
-    HudPropertyEdit.Plan properties(String label, HudPropertyEdit edit, HudResourceCatalog catalog,
+    HudPropertyEdit.Plan properties(String label, HudPropertyEdit edit,
+                                    java.util.function.BiConsumer<HudDocumentV1, HudValidationResult> validate,
                                     long resources, boolean preview, HudPropertyEdit.Plan expected, Runnable check) {
         return transaction(check, () -> {
             var differences = new ArrayList<HudPropertyEdit.Difference>();
             Prepared prepared = prepare(label, candidate -> {
                 differences.addAll(edit.apply(candidate));
                 return candidate;
-            }, catalog);
+            }, null);
+            if (validate != null) {
+                validate.accept(prepared.candidate, prepared.structural);
+            }
             var plan = new HudPropertyEdit.Plan(edit, differences, prepared.changed, publicationGeneration, resources);
             if (expected != null && !plan.equals(expected)) {
                 throw new HudEditRejectedException("HUD proposal no longer matches.");
@@ -381,13 +385,19 @@ public final class HudDocumentEditSession implements AutoCloseable {
      * Changes the HUD Screen Skin through the same atomic preview and history boundary.
      */
     public void editSkin(String label, String skinId) {
-        transaction(null, () -> {
-            changeSkin(label, skinId);
+        editSkin(label, skinId, null, null);
+    }
+
+    void editSkin(String label, String skinId, Runnable check,
+                  java.util.function.BiConsumer<HudDocumentV1, HudValidationResult> preview) {
+        transaction(check, () -> {
+            changeSkin(label, skinId, preview);
             return null;
         });
     }
 
-    private void changeSkin(String label, String skinId) {
+    private void changeSkin(String label, String skinId,
+                            java.util.function.BiConsumer<HudDocumentV1, HudValidationResult> preview) {
         ensureOpen();
         if (label == null || label.isBlank()) throw new IllegalArgumentException("HUD edit label is required.");
         HudScreenAsset candidateAsset = copyAsset(asset);
@@ -398,12 +408,20 @@ public final class HudDocumentEditSession implements AutoCloseable {
             throw new HudEditRejectedException("The HUD Screen Skin reference is invalid: "
                     + message(failure), failure);
         }
-        if (Objects.equals(candidateAsset.skinId, asset.skinId)) return;
+        if (Objects.equals(candidateAsset.skinId, asset.skinId)) {
+            return;
+        }
 
         HudDocumentV1 candidateDocument = copy(authoredDocument);
         HudValidationResult structural = validateStructural(candidateDocument);
-        State next = new State(nextRevision, label.trim(), serialize(candidateDocument), candidateAsset.skinId, Selection.NATIVE);
-        installPreview(candidateAsset, candidateDocument, structural, Selection.NATIVE);
+        if (preview != null) {
+            preview.accept(candidateDocument, structural);
+            checkInstall();
+            return;
+        }
+        Selection policy = guard == null ? Selection.NATIVE : Selection.PRESERVE;
+        State next = new State(nextRevision, label.trim(), serialize(candidateDocument), candidateAsset.skinId, policy);
+        installPreview(candidateAsset, candidateDocument, structural, policy);
         nextRevision++;
         while (states.size() > cursor + 1) {
             states.remove(states.size() - 1);

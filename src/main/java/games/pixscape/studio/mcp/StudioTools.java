@@ -977,10 +977,20 @@ final class StudioTools {
                 + "parentRef (Group, Stack, empty Container or ScrollPane) or empty cellRef (Table, Window or Dialog). "
                 + "TABLE needs rows and columns 1..64. IMAGE needs an available project image resourceRef. "
                 + "Optional initial node patch. The applied nodeRef is fresh. For update, "
-                + "use nodeRef for visible, FREE dimensions and placement, eligible table fillParent, Label or "
-                + "TextraLabel text, TextraLabel typingEnabled or ProgressBar range and disabled. Use cellRef for "
-                + "constraints. Omit to keep, null resets only min, pref and max cell dimensions. "
-                + "For remove, supply only nodeRef and review removedNodes, internalCells, fallbackToParent "
+                + "use nodeRef for visible, FREE dimensions and placement, eligible table fillParent, text on "
+                + "labels, text buttons, CheckBox and non-password TextField (also messageText, maxLength), "
+                + "TextraLabel typingEnabled, CheckBox checked, ProgressBar or Slider range, disabled where supported. "
+                + "SelectBox (unique items, maxListCount 0 unlimited) and List (required) accept up to 100 items "
+                + "as strings on create. On update use items with operation add/rename (text), move (toIndex) or "
+                + "remove, and index. Zero-based, toIndex is the final rank. Selection follows the row or its "
+                + "successor then predecessor on removal. selectedIndex -1 only for empty or optional List. "
+                + "After creation, discover resources via inspect_hud. Update with widget styleRef (including "
+                + "built-in Default), bitmap fontRef or images keyed by button state. Only use fresh resourceRef "
+                + "options, never names, paths, tooltip styles or IDs. Null clears font or individual image "
+                + "overrides. Use cellRef for constraints. Omit to keep. Null resets min, pref and max cell sizes. "
+                + "For action skin, supply only the HUD target and skinRef from skin options or null to remove. "
+                + "Check all styles including hidden widgets and tooltips. "
+                + "For action table, use operation and cellRef. Merge needs otherCellRef in the same row, "
                 + "and every lost action on surviving owners (zero-based index). At most 100 nodes and 100 lost "
                 + "actions. The applied parentRef and any freed cellRef are fresh. "
                 + "For action table, use operation and cellRef. Merge needs otherCellRef in the same row, "
@@ -1002,14 +1012,17 @@ final class StudioTools {
             try {
                 boolean confirming = Boolean.FALSE.equals(args.get("previewOnly")) || args.containsKey("previewRef");
                 Object result;
-                if ("create".equals(args.get("action")) && "IMAGE".equals(args.get("kind"))) {
+                if ("skin".equals(args.get("action"))
+                        || "create".equals(args.get("action")) && "IMAGE".equals(args.get("kind"))
+                        || args.get("patch") instanceof Map<?, ?> patch
+                        && (patch.containsKey("styleRef") || patch.containsKey("fontRef") || patch.containsKey("images"))) {
                     result = queue.publication(id, slot -> {
-                        var stage = slot.studio(() -> hudInput(() -> session(id).hud().imageCheck(confirming,
-                                () -> HudSchema.parseUpdate(args), hudAccess(id, name, slot::check))));
+                        var stage = slot.studio(() -> hudInput(() -> session(id).hud().resourceCheck(confirming,
+                                () -> parseHudEdit(args), hudAccess(id, name, slot::check))));
                         slot.check();
-                        var image = hudInput(() -> ImageImportSource.verifyImage(stage.source(), stage.region()));
+                        var proof = hudInput(() -> stage.sources().verify(slot::check));
                         return slot.commit(running -> hudInput(() -> session(id).hud().update(confirming,
-                                stage::request, stage, image, hudAccess(id, name, running), StudioTools::boundHud)));
+                                stage::request, stage, proof, hudAccess(id, name, running), StudioTools::boundHud)));
                     });
                 } else {
                     result = queue.guarded(id, running -> hudInput(() -> {
@@ -1018,7 +1031,7 @@ final class StudioTools {
                         if (undo) {
                             return hud.undo(HudSchema.parseUndo(args), check);
                         }
-                        return hud.update(confirming, () -> HudSchema.parseUpdate(args), null, null,
+                        return hud.update(confirming, () -> parseHudEdit(args), null, null,
                                 check, StudioTools::boundHud);
                     }));
                 }
@@ -1038,10 +1051,16 @@ final class StudioTools {
         };
     }
 
+    private static HudReads.Update parseHudEdit(Map<String, Object> args) {
+        boundHud(args);
+        return HudSchema.parseUpdate(args);
+    }
+
     private static void boundHud(Map<String, Object> value) {
         var json = GAME_OBJECT_JSON.valueToTree(value);
         checkHudSize(json);
-        if (GAME_OBJECT_JSON.writeValueAsBytes(json).length > 512 * 1024) {
+        int limit = value.containsKey("choices") ? 504 : 512;
+        if (GAME_OBJECT_JSON.writeValueAsBytes(json).length > limit * 1024) {
             throw new Failure("DATA_LIMIT");
         }
     }
@@ -1117,6 +1136,8 @@ final class StudioTools {
         String reason = switch (code) {
             case "NO_ACTIVE_HUD" -> "Open and activate a HUD tab in Studio, then call inspect_hud with {}.";
             case "BUSY" -> "Wait for Studio to finish switching documents and retry.";
+            case "INCOMPATIBLE_HUD_SKIN" -> "The skin cannot satisfy all widget, dialog or tooltip resources. "
+                    + "Check styles and fonts, including hidden widgets, before requesting a new preview.";
             case "INVALID_HUD_EDIT" -> "Check the target, properties and final values. Start a new preview.";
             case "INVALID_PREVIEW" -> "Inspect the active HUD again and request a new preview.";
             case "UNDO_CONFLICT" -> "The last HUD update cannot be verified. Inspect the active HUD.";

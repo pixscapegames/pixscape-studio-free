@@ -10,6 +10,72 @@ import static org.junit.Assert.*;
 
 public class HudSchemaTest {
     @Test
+    public void changingSkinRequiresExplicitChoiceAndOnlyTheScreenTarget() {
+        var args = new HashMap<String, Object>(Map.of("hudRef", "h", "expectedRevision", 1, "action", "skin"));
+        assertThrows(IllegalArgumentException.class, () -> HudSchema.parseUpdate(args));
+        args.put("skinRef", null);
+        assertNull(HudSchema.parseUpdate(args).skin().ref());
+        args.put("skinRef", "s");
+        assertEquals("s", HudSchema.parseUpdate(args).skin().ref());
+        for (String key : List.of("nodeRef", "cellRef", "patch", "kind", "resourceRef", "previewRef")) {
+            args.put(key, "x");
+            assertThrows(IllegalArgumentException.class, () -> HudSchema.parseUpdate(args));
+            args.remove(key);
+        }
+    }
+
+    @Test
+    public void onlyResourceOverridesMayBeClearedAndOnlyInNodeUpdates() {
+        var args = new HashMap<String, Object>(Map.of("hudRef", "h", "expectedRevision", 1,
+                "nodeRef", "n", "action", "update"));
+        var patch = new HashMap<String, Object>();
+        patch.put("fontRef", null);
+        patch.put("styleRef", "choice");
+        patch.put("images", java.util.Collections.singletonMap("UP", null));
+        args.put("patch", patch);
+        assertEquals(3, HudSchema.parseUpdate(args).resources().size());
+        for (var bad : List.of(java.util.Collections.singletonMap("styleRef", null),
+                Map.of("images", Map.of()), Map.of("images", Map.of("down", "image")),
+                Map.of("fontRef", "../font.fnt"), Map.of("styleRef", 7))) {
+            args.put("patch", bad);
+            assertThrows(IllegalArgumentException.class, () -> HudSchema.parseUpdate(args));
+        }
+        args.remove("nodeRef");
+        args.put("parentRef", "p");
+        args.put("kind", "LABEL");
+        args.put("action", "create");
+        args.put("patch", patch);
+        assertThrows(IllegalArgumentException.class, () -> HudSchema.parseUpdate(args));
+    }
+
+    @Test
+    public void choicesUseAnInitialArrayOrExactlyOneIndexedOperation() {
+        var args = new HashMap<String, Object>(Map.of("hudRef", "h", "expectedRevision", 1,
+                "parentRef", "p", "action", "create", "kind", "LIST"));
+        for (int size : List.of(0, 100, 101)) {
+            args.put("patch", Map.of("items", java.util.Collections.nCopies(size, "A")));
+            if (size <= 100) {
+                assertNotNull(HudSchema.parseUpdate(args));
+            } else {
+                assertThrows(IllegalArgumentException.class, () -> HudSchema.parseUpdate(args));
+            }
+        }
+        args.remove("kind");
+        args.remove("parentRef");
+        args.put("action", "update");
+        args.put("nodeRef", "n");
+        for (Object bad : List.of(List.of("A"), Map.of("operation", "move", "index", 1),
+                Map.of("operation", "add", "index", -1, "text", "B"),
+                Map.of("operation", "remove", "index", 1, "text", "A"),
+                Map.of("operation", "rename", "index", 1.5, "text", "B"))) {
+            args.put("patch", Map.of("items", bad));
+            assertThrows(IllegalArgumentException.class, () -> HudSchema.parseUpdate(args));
+        }
+        args.put("patch", Map.of("items", Map.of("operation", "move", "index", 1, "toIndex", 0)));
+        assertNotNull(HudSchema.parseUpdate(args));
+    }
+
+    @Test
     public void updatesDistinguishAbsentNaturalAndZeroAndRequireTypedValues() {
         var dims = new HashMap<String, Object>();
         dims.put("prefWidth", null);

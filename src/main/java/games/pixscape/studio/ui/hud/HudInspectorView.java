@@ -761,21 +761,21 @@ public final class HudInspectorView extends VisTable {
                     selected -> session.editSelectedImageButtonStyle(selected.styleName()));
             List<HudEditorSession.ImageResourceOption> imageOptions =
                     imageButtonImageOptions(node.imageButton);
-            addImageButtonImageChoice(nodeId, HudEditorSession.ImageButtonImageSlot.UP,
+            addImageButtonImageChoice(nodeId, HudInspection.ImageButtonImageSlot.UP,
                     "hudImageButtonImageUp", imageOptions);
             addPropertySeparator();
             add(new VisLabel("State images")).left().colspan(2).row();
-            addImageButtonImageChoice(nodeId, HudEditorSession.ImageButtonImageSlot.DOWN,
+            addImageButtonImageChoice(nodeId, HudInspection.ImageButtonImageSlot.DOWN,
                     "hudImageButtonImageDown", imageOptions);
-            addImageButtonImageChoice(nodeId, HudEditorSession.ImageButtonImageSlot.OVER,
+            addImageButtonImageChoice(nodeId, HudInspection.ImageButtonImageSlot.OVER,
                     "hudImageButtonImageOver", imageOptions);
-            addImageButtonImageChoice(nodeId, HudEditorSession.ImageButtonImageSlot.DISABLED,
+            addImageButtonImageChoice(nodeId, HudInspection.ImageButtonImageSlot.DISABLED,
                     "hudImageButtonImageDisabled", imageOptions);
-            addImageButtonImageChoice(nodeId, HudEditorSession.ImageButtonImageSlot.CHECKED,
+            addImageButtonImageChoice(nodeId, HudInspection.ImageButtonImageSlot.CHECKED,
                     "hudImageButtonImageChecked", imageOptions);
-            addImageButtonImageChoice(nodeId, HudEditorSession.ImageButtonImageSlot.CHECKED_DOWN,
+            addImageButtonImageChoice(nodeId, HudInspection.ImageButtonImageSlot.CHECKED_DOWN,
                     "hudImageButtonImageCheckedDown", imageOptions);
-            addImageButtonImageChoice(nodeId, HudEditorSession.ImageButtonImageSlot.CHECKED_OVER,
+            addImageButtonImageChoice(nodeId, HudInspection.ImageButtonImageSlot.CHECKED_OVER,
                     "hudImageButtonImageCheckedOver", imageOptions);
         }
         if (node.imageTextButton != null) {
@@ -796,31 +796,36 @@ public final class HudInspectorView extends VisTable {
             addFontChoice(nodeId, "hudImageTextButtonFont");
             List<HudEditorSession.ImageResourceOption> imageOptions =
                     imageTextButtonImageOptions(node.imageTextButton);
-            addImageTextButtonImageChoice(nodeId, HudEditorSession.ImageButtonImageSlot.UP,
+            addImageTextButtonImageChoice(nodeId, HudInspection.ImageButtonImageSlot.UP,
                     "hudImageTextButtonImageUp", imageOptions);
             addPropertySeparator();
             add(new VisLabel("State images")).left().colspan(2).row();
-            addImageTextButtonImageChoice(nodeId, HudEditorSession.ImageButtonImageSlot.DOWN,
+            addImageTextButtonImageChoice(nodeId, HudInspection.ImageButtonImageSlot.DOWN,
                     "hudImageTextButtonImageDown", imageOptions);
-            addImageTextButtonImageChoice(nodeId, HudEditorSession.ImageButtonImageSlot.OVER,
+            addImageTextButtonImageChoice(nodeId, HudInspection.ImageButtonImageSlot.OVER,
                     "hudImageTextButtonImageOver", imageOptions);
-            addImageTextButtonImageChoice(nodeId, HudEditorSession.ImageButtonImageSlot.DISABLED,
+            addImageTextButtonImageChoice(nodeId, HudInspection.ImageButtonImageSlot.DISABLED,
                     "hudImageTextButtonImageDisabled", imageOptions);
-            addImageTextButtonImageChoice(nodeId, HudEditorSession.ImageButtonImageSlot.CHECKED,
+            addImageTextButtonImageChoice(nodeId, HudInspection.ImageButtonImageSlot.CHECKED,
                     "hudImageTextButtonImageChecked", imageOptions);
-            addImageTextButtonImageChoice(nodeId, HudEditorSession.ImageButtonImageSlot.CHECKED_DOWN,
+            addImageTextButtonImageChoice(nodeId, HudInspection.ImageButtonImageSlot.CHECKED_DOWN,
                     "hudImageTextButtonImageCheckedDown", imageOptions);
-            addImageTextButtonImageChoice(nodeId, HudEditorSession.ImageButtonImageSlot.CHECKED_OVER,
+            addImageTextButtonImageChoice(nodeId, HudInspection.ImageButtonImageSlot.CHECKED_OVER,
                     "hudImageTextButtonImageCheckedOver", imageOptions);
         }
         if (node.textField != null) {
             addText("Text", "hudTextFieldText", nodeId,
                     nodeValue(nodeId, current -> current.textField.text),
-                    value -> edit(nodeId, (current, ignored) -> current.textField.text = value));
+                    value -> {
+                        if (node.textField.passwordMode) {
+                            edit(nodeId, (current, ignored) -> current.textField.text = value);
+                        } else {
+                            property(nodeId, HudPropertyEdit.TEXT.set(value));
+                        }
+                    });
             addText("Placeholder", "hudTextFieldPlaceholder", nodeId,
                     nodeValue(nodeId, current -> current.textField.messageText),
-                    value -> edit(nodeId,
-                            (current, ignored) -> current.textField.messageText = value));
+                    value -> property(nodeId, HudPropertyEdit.MESSAGE_TEXT.set(value)));
             List<LabelStyleOption> styles = new java.util.ArrayList<>();
             styles.add(new LabelStyleOption(null, "Default"));
             for (String style : session.styleNames(node.kind, HudInspection.style(node))) {
@@ -833,8 +838,7 @@ public final class HudInspectorView extends VisTable {
             addFontChoice(nodeId, "hudTextFieldFont");
             addNonNegativeInteger("Max length (0 = unlimited)", "hudTextFieldMaxLength", nodeId,
                     nodeValue(nodeId, current -> current.textField.maxLength),
-                    value -> edit(nodeId,
-                            (current, ignored) -> current.textField.maxLength = value));
+                    value -> property(nodeId, HudPropertyEdit.MAX_LENGTH.set(value)));
             addCheck("Password", "hudTextFieldPassword", nodeId,
                     nodeValue(nodeId, current -> current.textField.passwordMode),
                     (current, ignored, checked) -> current.textField.passwordMode = checked);
@@ -1262,7 +1266,7 @@ public final class HudInspectorView extends VisTable {
             public void changed(ChangeEvent event, Actor actor) {
                 if (refreshing || !isCurrentTarget(nodeId)) return;
                 int index = node.selectBox.items.indexOf(selected.getSelected());
-                edit(nodeId, (current, ignored) -> current.selectBox.selectedIndex = index);
+                property(nodeId, HudPropertyEdit.SELECTED_INDEX.set(index));
             }
         });
         addFormLabel("Selected");
@@ -1279,10 +1283,10 @@ public final class HudInspectorView extends VisTable {
         addFontChoice(nodeId, "hudSelectBoxFont");
         addNonNegativeInteger("Max visible items (0 = unlimited)", "hudSelectBoxMaxListCount", nodeId,
                 nodeValue(nodeId, current -> current.selectBox.maxListCount),
-                number -> edit(nodeId, (current, ignored) -> current.selectBox.maxListCount = number));
-        addCheck("Disabled", "hudSelectBoxDisabled", nodeId,
+                number -> property(nodeId, HudPropertyEdit.MAX_LIST_COUNT.set(number)));
+        addDirectCheck("Disabled", "hudSelectBoxDisabled", nodeId,
                 nodeValue(nodeId, current -> current.selectBox.disabled),
-                (current, ignored, checked) -> current.selectBox.disabled = checked);
+                checked -> property(nodeId, HudPropertyEdit.DISABLED.set(checked)));
     }
 
     private void addListProperties(String nodeId, HudNode node) {
@@ -1311,8 +1315,7 @@ public final class HudInspectorView extends VisTable {
         }, text -> {
             int index = listEditorIndex;
             if (text != null && isCurrentTarget(screenId, nodeId) && index >= 0) {
-                session.editSelectedNode("Rename HUD List item", (current, ignored) ->
-                        current.list.items.set(index, text));
+                editItems("Rename HUD List item", new HudPropertyEdit.Items.Rename(index, text));
             }
         });
         installTextLifecycle(value);
@@ -1359,23 +1362,14 @@ public final class HudInspectorView extends VisTable {
         editor.add(actions).left().row();
         add.addListener(change(() -> {
             if (!isCurrentTarget(screenId, nodeId)) return;
-            session.editSelectedNode("Add HUD List item", (current, ignored) -> {
-                current.list.items.add(nextItemName(current.list.items));
-                if (current.list.required && current.list.selectedIndex == -1) current.list.selectedIndex = 0;
-            });
+            editItems("Add HUD List item", new HudPropertyEdit.Items.Add(values.size(), nextItemName(values)));
             listEditorIndex = values.size();
             rebuild();
         }));
         remove.addListener(change(() -> {
             int index = listEditorIndex;
             if (!isCurrentTarget(screenId, nodeId) || index < 0) return;
-            session.editSelectedNode("Remove HUD List item", (current, ignored) -> {
-                current.list.items.remove(index);
-                if (current.list.items.isEmpty()) current.list.selectedIndex = -1;
-                else if (current.list.selectedIndex > index) current.list.selectedIndex--;
-                else if (current.list.selectedIndex == index)
-                    current.list.selectedIndex = Math.min(index, current.list.items.size() - 1);
-            });
+            editItems("Remove HUD List item", new HudPropertyEdit.Items.Remove(index));
             listEditorIndex = Math.min(index, values.size() - 2);
             rebuild();
         }));
@@ -1397,7 +1391,7 @@ public final class HudInspectorView extends VisTable {
             public void changed(ChangeEvent event, Actor actor) {
                 if (refreshing || !isCurrentTarget(screenId, nodeId)) return;
                 int index = selected.getSelectedIndex() - offset;
-                edit(nodeId, (current, ignored) -> current.list.selectedIndex = index);
+                property(nodeId, HudPropertyEdit.SELECTED_INDEX.set(index));
             }
         });
         addFormLabel("Selected");
@@ -1409,11 +1403,7 @@ public final class HudInspectorView extends VisTable {
             @Override
             public void changed(ChangeEvent event, Actor actor) {
                 if (refreshing || !isCurrentTarget(screenId, nodeId)) return;
-                edit(nodeId, (current, ignored) -> {
-                    current.list.required = required.isChecked();
-                    if (current.list.required && current.list.selectedIndex == -1
-                            && !current.list.items.isEmpty()) current.list.selectedIndex = 0;
-                });
+                property(nodeId, HudPropertyEdit.REQUIRED.set(required.isChecked()));
                 rebuild();
             }
         });
@@ -1435,15 +1425,7 @@ public final class HudInspectorView extends VisTable {
         HudNode current = selectBoxNode(nodeId);
         if (!isCurrentTarget(screenId, nodeId) || current == null || current.list == null
                 || from < 0 || to < 0 || to >= current.list.items.size()) return;
-        session.editSelectedNode("Move HUD List item", (node, ignored) -> {
-            String moved = node.list.items.remove(from);
-            node.list.items.add(to, moved);
-            if (node.list.selectedIndex == from) node.list.selectedIndex = to;
-            else if (from < node.list.selectedIndex && to >= node.list.selectedIndex)
-                node.list.selectedIndex--;
-            else if (from > node.list.selectedIndex && to <= node.list.selectedIndex)
-                node.list.selectedIndex++;
-        });
+        editItems("Move HUD List item", new HudPropertyEdit.Items.Move(from, to));
         listEditorIndex = to;
         rebuild();
     }
@@ -1464,12 +1446,12 @@ public final class HudInspectorView extends VisTable {
                 styles.toArray(new LabelStyleOption[0]), LabelStyleOption::label,
                 selected -> session.editSelectedCheckBoxStyle(selected.styleName()));
         addFontChoice(nodeId, "hudCheckBoxFont");
-        addCheck("Checked", "hudCheckBoxChecked", nodeId,
+        addDirectCheck("Checked", "hudCheckBoxChecked", nodeId,
                 nodeValue(nodeId, current -> current.checkBox.checked),
-                (current, ignored, checked) -> current.checkBox.checked = checked);
-        addCheck("Disabled", "hudCheckBoxDisabled", nodeId,
+                checked -> property(nodeId, HudPropertyEdit.CHECKED.set(checked)));
+        addDirectCheck("Disabled", "hudCheckBoxDisabled", nodeId,
                 nodeValue(nodeId, current -> current.checkBox.disabled),
-                (current, ignored, checked) -> current.checkBox.disabled = checked);
+                checked -> property(nodeId, HudPropertyEdit.DISABLED.set(checked)));
     }
 
     private void addSliderProperties(String nodeId, HudNode node) {
@@ -1663,8 +1645,7 @@ public final class HudInspectorView extends VisTable {
         }
         selectBoxItemsEditorState.clearDiagnostic(screenId, nodeId);
         try {
-            session.editSelectedNode("Rename HUD SelectBox item",
-                    (node, ignored) -> renameSelectBoxItem(node, old, text));
+            editItems("Rename HUD SelectBox item", new HudPropertyEdit.Items.Rename(index, text));
             selectBoxItemsEditorState.clearDiagnostic(screenId, nodeId);
             rebuild();
         } catch (HudEditRejectedException rejected) {
@@ -1677,10 +1658,7 @@ public final class HudInspectorView extends VisTable {
         HudNode current = selectBoxNode(nodeId);
         if (!isCurrentTarget(screenId, nodeId) || current == null || current.selectBox == null) return;
         String added = nextItemName(current.selectBox.items);
-        session.editSelectedNode("Add HUD SelectBox item", (node, ignored) -> {
-            node.selectBox.items.add(added);
-            if (node.selectBox.items.size() == 1) node.selectBox.selectedIndex = 0;
-        });
+        editItems("Add HUD SelectBox item", new HudPropertyEdit.Items.Add(current.selectBox.items.size(), added));
     }
 
     private void removeSelectBoxItem(String screenId, String nodeId) {
@@ -1688,13 +1666,11 @@ public final class HudInspectorView extends VisTable {
         if (!isCurrentTarget(screenId, nodeId) || current == null || current.selectBox == null) return;
         int index = selectBoxItemsEditorState.resolve(screenId, nodeId, current.selectBox.items);
         if (index < 0) return;
-        String removed = current.selectBox.items.get(index);
         int nextIndex = current.selectBox.items.size() == 1 ? -1
                 : Math.min(index, current.selectBox.items.size() - 2);
         String next = nextIndex < 0 ? null : current.selectBox.items.get(nextIndex);
         selectBoxItemsEditorState.activate(screenId, nodeId, next, nextIndex);
-        session.editSelectedNode("Remove HUD SelectBox item",
-                (node, ignored) -> removeSelectBoxItem(node, removed));
+        editItems("Remove HUD SelectBox item", new HudPropertyEdit.Items.Remove(index));
     }
 
     private void moveSelectBoxItem(String screenId, String nodeId, int direction) {
@@ -1705,53 +1681,20 @@ public final class HudInspectorView extends VisTable {
         if (index < 0 || target < 0 || target >= current.selectBox.items.size()) return;
         String moved = current.selectBox.items.get(index);
         selectBoxItemsEditorState.activate(screenId, nodeId, moved, target);
-        session.editSelectedNode("Move HUD SelectBox item",
-                (node, ignored) -> moveSelectBoxItem(node, moved, direction));
+        editItems("Move HUD SelectBox item", new HudPropertyEdit.Items.Move(index, target));
     }
 
-    private static void renameSelectBoxItem(HudNode node, String old, String text) {
-        if (text == null) return;
-        int index = node.selectBox.items.indexOf(old);
-        if (index < 0) return;
-        if (Objects.equals(old, text)) return;
-        if (node.selectBox.items.contains(text)) {
-            throw new HudEditRejectedException(
-                    "SelectBox items must be distinct because native Scene2D selects strings by value.");
-        }
-        node.selectBox.items.set(index, text);
-    }
-
-    private static void removeSelectBoxItem(HudNode node, String item) {
-        int index = node.selectBox.items.indexOf(item);
-        if (index < 0) return;
-        node.selectBox.items.remove(index);
-        if (node.selectBox.items.isEmpty()) {
-            node.selectBox.selectedIndex = -1;
-        } else if (index < node.selectBox.selectedIndex) {
-            node.selectBox.selectedIndex--;
-        } else if (index == node.selectBox.selectedIndex) {
-            node.selectBox.selectedIndex = Math.min(index, node.selectBox.items.size() - 1);
-        }
-    }
-
-    private static void moveSelectBoxItem(HudNode node, String item, int direction) {
-        int from = node.selectBox.items.indexOf(item);
-        int to = from + direction;
-        if (from < 0 || to < 0 || to >= node.selectBox.items.size()) return;
-        String moved = node.selectBox.items.remove(from);
-        node.selectBox.items.add(to, moved);
-        if (node.selectBox.selectedIndex == from) node.selectBox.selectedIndex = to;
-        else if (from < node.selectBox.selectedIndex && to >= node.selectBox.selectedIndex) {
-            node.selectBox.selectedIndex--;
-        } else if (from > node.selectBox.selectedIndex && to <= node.selectBox.selectedIndex) {
-            node.selectBox.selectedIndex++;
-        }
+    private void editItems(String label, HudPropertyEdit.Items change) {
+        session.editNodeProperty(label, HudPropertyEdit.ITEMS.set(change));
     }
 
     private static String nextItemName(List<String> items) {
+        var existing = new java.util.HashSet<>(items);
         for (int suffix = 1; ; suffix++) {
             String proposed = "Option " + suffix;
-            if (!items.contains(proposed)) return proposed;
+            if (!existing.contains(proposed)) {
+                return proposed;
+            }
         }
     }
 
@@ -1760,8 +1703,8 @@ public final class HudInspectorView extends VisTable {
         List<HudEditorSession.ImageResourceOption> options = new java.util.ArrayList<>();
         options.add(new HudEditorSession.ImageResourceOption(null, "Style value"));
         options.addAll(session.imageResourceOptions());
-        for (HudEditorSession.ImageButtonImageSlot slot
-                : HudEditorSession.ImageButtonImageSlot.values()) {
+        for (HudInspection.ImageButtonImageSlot slot
+                : HudInspection.ImageButtonImageSlot.values()) {
             var image = slot.get(data);
             if (image != null && imageOption(options, image.resourceName) == null) {
                 options.add(new HudEditorSession.ImageResourceOption(
@@ -1772,7 +1715,7 @@ public final class HudInspectorView extends VisTable {
     }
 
     private void addImageButtonImageChoice(String nodeId,
-                                           HudEditorSession.ImageButtonImageSlot slot, String name,
+                                           HudInspection.ImageButtonImageSlot slot, String name,
                                            List<HudEditorSession.ImageResourceOption> options) {
         Supplier<HudEditorSession.ImageResourceOption> reader = nodeValue(nodeId, node -> {
             var image = slot.get(node.imageButton);
@@ -1789,8 +1732,8 @@ public final class HudInspectorView extends VisTable {
         List<HudEditorSession.ImageResourceOption> options = new java.util.ArrayList<>();
         options.add(new HudEditorSession.ImageResourceOption(null, "Style value"));
         options.addAll(session.imageResourceOptions());
-        for (HudEditorSession.ImageButtonImageSlot slot
-                : HudEditorSession.ImageButtonImageSlot.values()) {
+        for (HudInspection.ImageButtonImageSlot slot
+                : HudInspection.ImageButtonImageSlot.values()) {
             var image = slot.get(data);
             if (image != null && imageOption(options, image.resourceName) == null) {
                 options.add(new HudEditorSession.ImageResourceOption(
@@ -1801,7 +1744,7 @@ public final class HudInspectorView extends VisTable {
     }
 
     private void addImageTextButtonImageChoice(String nodeId,
-                                               HudEditorSession.ImageButtonImageSlot slot, String name,
+                                               HudInspection.ImageButtonImageSlot slot, String name,
                                                List<HudEditorSession.ImageResourceOption> options) {
         Supplier<HudEditorSession.ImageResourceOption> reader = nodeValue(nodeId, node -> {
             var image = slot.get(node.imageTextButton);
