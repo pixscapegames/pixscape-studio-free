@@ -218,6 +218,10 @@ final class StudioQueue implements AutoCloseable {
                 result.complete(work.get());
             } catch (RuntimeException failure) {
                 result.completeExceptionally(failure);
+                if (!(failure instanceof Failure) || failure.getCause() != null) {
+                    System.getLogger(StudioQueue.class.getName()).log(System.Logger.Level.WARNING,
+                            "Studio request failed", failure);
+                }
             }
         }
     }

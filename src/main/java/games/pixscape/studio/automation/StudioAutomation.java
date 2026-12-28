@@ -177,7 +177,7 @@ public final class StudioAutomation {
     private record Created(int stable, long historyId) {}
     sealed interface EditProof permits AssociationProof, GroupProof, MoveProof, InstanceProof, JointProof, BodyProof, PhysicsProof, PlacementProof, SpriteProof, PropertyProof, SceneStructure.Proof, BatchRequest.Proof,
             SceneLayers.Proof, SceneLayerDeletion.Proof {}
-    private record PlacementProof(String layerRef, Created key, StudioImages.Source source,
+    private record PlacementProof(String layerRef, Created key, StudioImages.Item source,
                                   PlacementState state) implements EditProof {}
     private record SpriteProof(String layerRef, Position before, Position after) implements EditProof {}
     private record PropertyProof(int layerStable, long historyId, List<Key<?>> keys,
@@ -269,7 +269,7 @@ public final class StudioAutomation {
         this.ops = ops;
         this.undoActive = undoActive;
         this.scenes = scenes;
-        this.images = new StudioImages(scenes);
+        this.images = new StudioImages(() -> scenes == null ? null : scenes.activeAssetMetaDatabase());
     }
 
     private SceneHudAssociationService associations;
@@ -2805,47 +2805,33 @@ public final class StudioAutomation {
         return context.historyManager().getMutationRevision();
     }
 
-    public record AssetRead(String scene, long revision, StudioImages.Listing listing) {
-        public AssetPage load() {
-            return new AssetPage(this, listing.load());
-        }
-    }
-
-    public record AssetPage(AssetRead request, StudioImages.Result result) {}
-
-    public AssetRead beginAssets(String scene, String filter, boolean imagesOnly, Page page) {
-        var context = active(scene);
-        return new AssetRead(scene, context.historyManager().getMutationRevision(), images.listing(filter, imagesOnly, page));
-    }
-
-    public Object finishAssets(AssetPage loaded) {
-        var request = loaded.request;
-        var listing = request.listing;
-        var context = active(request.scene);
-        require(context.historyManager().getMutationRevision() == request.revision
-                && listing.equals(images.listing(listing.filter(), listing.imagesOnly(), listing.page())), "BUSY");
-        return images.page(listing, loaded.result);
-    }
-
     public Assets assets(String scene, Page page) {
-        return (Assets) finishAssets(beginAssets(scene, null, true, page).load());
+        active(scene);
+        return images.assets(page);
     }
 
-    public record AnimationRequest(ImageImportService.Snapshot snapshot, List<Integer> ids,
+    public Catalogue placeableAssets(String scene, String type, Page page) {
+        active(scene);
+        return images.placeableAssets(type, page);
+    }
+
+    public record AnimationRequest(ImageImportService.Snapshot snapshot, List<Integer> ids, List<String> frameRefs,
                                    AnimationImportService.Approval approval, long expires) {}
 
     public AnimationRequest beginAnimation(String scene, List<?> refs) {
         var snapshot = importSnapshot(scene);
         pendingAnimation = null;
-        List<Integer> ids = refs == null ? null : refs.stream()
-                .map(ref -> images.identify((String) ref, true).id()).toList();
-        return new AnimationRequest(snapshot, ids, null, 0);
+        List<String> frames = refs == null ? List.of() : refs.stream().map(String.class::cast).toList();
+        List<Integer> ids = refs == null ? null : frames.stream()
+                .map(ref -> images.identify(ref, true).id()).toList();
+        return new AnimationRequest(snapshot, ids, frames, null, 0);
     }
 
     public String approveAnimation(String scene, AnimationRequest request, AnimationImportService.Approval approval) {
         require(request.snapshot.equals(importSnapshot(scene)), "STALE_IMPORT");
+        images.requireImages(request.frameRefs, "INVALID_REFERENCE");
         String token = reference();
-        pendingAnimation = new AnimationRequest(null, null, approval, System.nanoTime() + IMPORT_TTL);
+        pendingAnimation = new AnimationRequest(null, null, request.frameRefs, approval, System.nanoTime() + IMPORT_TTL);
         animationToken = token;
         return token;
     }
@@ -2856,11 +2842,12 @@ public final class StudioAutomation {
         require(pending != null && animationToken.equals(token), "INVALID_REFERENCE");
         pendingAnimation = null;
         require(System.nanoTime() - pending.expires < 0, "IMPORT_EXPIRED");
-        return new AnimationRequest(snapshot, null, pending.approval, pending.expires);
+        images.requireImages(pending.frameRefs, "INVALID_REFERENCE");
+        return new AnimationRequest(snapshot, null, pending.frameRefs, pending.approval, pending.expires);
     }
 
     public String publishAnimation(String scene, AnimationRequest request, ImageImportService.Staged staged) {
-        return publish(scene, request.expires, staged, AssetType.ANIMATION);
+        return publish(scene, request.expires, staged, AssetType.ANIMATION, request.frameRefs);
     }
 
     public record ParticleRequest(ImageImportService.Snapshot snapshot, String imageRef, int imageId,
@@ -2874,6 +2861,7 @@ public final class StudioAutomation {
 
     public String approveParticle(String scene, ParticleRequest request, ParticleImportService.Approval approval) {
         require(request.snapshot.equals(importSnapshot(scene)), "STALE_IMPORT");
+        images.identify(request.imageRef, true);
         String token = reference();
         pendingParticle = new ParticleRequest(null, request.imageRef, request.imageId, approval, token,
                 System.nanoTime() + IMPORT_TTL);
@@ -2891,7 +2879,7 @@ public final class StudioAutomation {
     }
 
     public String publishParticle(String scene, ParticleRequest request, ImageImportService.Staged staged) {
-        return publish(scene, request.expires, staged, AssetType.PARTICLE);
+        return publish(scene, request.expires, staged, AssetType.PARTICLE, List.of(request.imageRef));
     }
 
     public record ImportRequest(ImageImportService.Snapshot snapshot, ImageImportService.Approval approval,
@@ -2927,15 +2915,17 @@ public final class StudioAutomation {
     }
 
     public Map<String, Object> publishImport(String scene, ImportRequest request, ImageImportService.Staged staged) {
-        var ref = publish(scene, request.expires, staged, AssetType.IMAGE);
+        var ref = publish(scene, request.expires, staged, AssetType.IMAGE, List.of());
         var image = request.approval;
         return Map.of("assetRef", ref, "name", image.name(), "assetType", "IMAGE",
                 "width", image.width(), "height", image.height(), "imported", true);
     }
 
-    private String publish(String scene, long expires, ImageImportService.Staged staged, AssetType type) {
+    private String publish(String scene, long expires, ImageImportService.Staged staged, AssetType type,
+                           List<String> imageRefs) {
         active(scene);
         require(System.nanoTime() - expires < 0, "IMPORT_EXPIRED");
+        images.requireImages(imageRefs, "CATALOG_CHANGED");
         var project = StudioFs.requireStudioProjectDir(ProjectConfig.getInstance()).file().toPath();
         int id;
         try {
@@ -2943,18 +2933,18 @@ public final class StudioAutomation {
         } catch (ImageImportSource.Rejected refused) {
             throw new Failure(refused.getMessage());
         } catch (java.io.IOException | RuntimeException failed) {
-            throw new Failure("IMPORT_FAILED");
+            var failure = new Failure("IMPORT_FAILED");
+            failure.initCause(failed);
+            throw failure;
         }
         try {
             scenes.refreshImportedAssets(true);
-            return images.published(id, type);
-        } catch (RuntimeException late) {
-            throw new Failure("OUTCOME_UNKNOWN");
+            return images.published(id, type, project);
+        } catch (java.io.IOException | RuntimeException late) {
+            var failure = new Failure("OUTCOME_UNKNOWN");
+            failure.initCause(late);
+            throw failure;
         }
-    }
-
-    public Catalogue placeableAssets(String scene, String type, Page page) {
-        return (Catalogue) finishAssets(beginAssets(scene, type, false, page).load());
     }
 
     public Change create(Edit edit, String assetRef) {

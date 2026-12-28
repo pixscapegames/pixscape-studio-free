@@ -119,20 +119,21 @@ final class StudioTools {
                 .annotations(READ)
                 .description("Read the active scene and root sprite world pivots. Default 50, maximum 100.")
                 .outputSchema(scene).build(), (studio, args) -> studio.scene(page(args)));
-        expose(server, Tool.builder("list_assets", object(Map.of("sceneRef", REF,
+        register(server, Tool.builder("list_assets", object(Map.of("sceneRef", REF,
                         "offset", pagination.get("offset"), "limit", pagination.get("limit")), "offset", "limit"))
                 .annotations(READ)
-                .description("List registered standalone PNG and JPEG images. Default 50, maximum 100.")
+                .description("List registered standalone PNG and JPEG images without checking source files. Default 50, maximum 100.")
                 .outputSchema(object(Map.of("images", array(asset), "offset", INTEGER, "limit", INTEGER, "total", INTEGER)))
-                .build(), (exchange, request) -> readAssets(exchange.sessionId(), request.arguments(), true));
+                .build(), (studio, args) -> studio.assets((String) args.get("sceneRef"), page(args)));
         var type = Map.of("type", "string", "enum", List.of("IMAGE", "ANIMATION", "PARTICLE"));
         var placeable = object(Map.of("assetRef", REF, "assetType", type, "name", STRING));
-        expose(server, Tool.builder("list_placeable_assets", object(Map.of("sceneRef", REF, "assetType", type,
+        register(server, Tool.builder("list_placeable_assets", object(Map.of("sceneRef", REF, "assetType", type,
                         "offset", pagination.get("offset"), "limit", pagination.get("limit")), "assetType", "offset", "limit"))
                 .annotations(READ)
-                .description("List registered images, animations and particle effects available for placement. Default 50, maximum 100.")
+                .description("List registered images, animations and particle effects without checking source files. Placement validates the selected source. Default 50, maximum 100.")
                 .outputSchema(object(Map.of("assets", array(placeable), "offset", INTEGER, "limit", INTEGER, "total", INTEGER)))
-                .build(), (exchange, request) -> readAssets(exchange.sessionId(), request.arguments(), false));
+                .build(), (studio, args) -> studio.placeableAssets((String) args.get("sceneRef"),
+                        (String) args.get("assetType"), page(args)));
         registerDrop(server);
         registerMoveItems(server);
         register(server, Tool.builder("create_entity_from_asset", editSchema("assetRef"))
@@ -1454,18 +1455,6 @@ final class StudioTools {
 
     private static final tools.jackson.databind.ObjectMapper GAME_OBJECT_JSON = new tools.jackson.databind.ObjectMapper();
 
-    private CallToolResult readAssets(String id, Map<String, Object> args, boolean imagesOnly) {
-        try {
-            var request = (StudioAutomation.AssetRead) queue.call(id, () -> session(id).beginAssets(
-                    (String) args.get("sceneRef"), (String) args.get("assetType"), imagesOnly, page(args)));
-            var loaded = request.load();
-            Object result = queue.call(id, () -> session(id).finishAssets(loaded));
-            return CallToolResult.builder().structuredContent(result).build();
-        } catch (Failure failure) {
-            return error(failure);
-        }
-    }
-
     private static Map<String, Object> creationOutput(Map<String, String> action, Map<String, Object> impact) {
         var fields = object(Map.of("sceneRef", REF, "action", action, "revision", INTEGER, "impact", impact,
                 "previewOnly", BOOL, "changed", Map.of("const", true), "previewRef", REF, "undoToken", REF,
@@ -2121,7 +2110,7 @@ final class StudioTools {
         var create = Tool.builder("create_particle_asset", object(Map.of("sceneRef", REF, "creationToken", REF)))
                 .annotations(ToolAnnotations.builder().readOnlyHint(false).destructiveHint(false)
                         .idempotentHint(false).openWorldHint(false).build())
-                .description("Create the previewed PARTICLE permanently without placing it. Ctrl+Z only undoes later placement. The token is not user consent. Read the catalog again and never retry an uncertain result.")
+                .description("Create the previewed PARTICLE permanently without placing it. Ctrl+Z only undoes later placement. The token is not user consent. If the result is uncertain, check the saved registry and files. Never retry an uncertain result.")
                 .outputSchema(object(merge(summary, Map.of("assetRef", REF, "created", BOOL)))).build();
         expose(server, preview, (exchange, request) ->
                 importAsset(input, exchange.sessionId(), request.arguments(), false, ImportKind.PARTICLE));
@@ -2222,7 +2211,7 @@ final class StudioTools {
         var create = Tool.builder("create_animation_asset", object(Map.of("sceneRef", REF, "creationToken", REF)))
                 .annotations(ToolAnnotations.builder().readOnlyHint(false).destructiveHint(false)
                         .idempotentHint(false).openWorldHint(false).build())
-                .description("Create the previewed ANIMATION permanently without placing it. Ctrl+Z only undoes later placement. The token is not user consent. Read the catalog again and never retry an uncertain result.")
+                .description("Create the previewed ANIMATION permanently without placing it. Ctrl+Z only undoes later placement. The token is not user consent. If the result is uncertain, check the saved registry and files. Never retry an uncertain result.")
                 .outputSchema(object(merge(summary, Map.of("assetRef", REF, "created", BOOL)))).build();
         expose(server, preview, (exchange, requestArgs) ->
                 importAsset(input, exchange.sessionId(), requestArgs.arguments(), false, ImportKind.ANIMATION));
@@ -2302,7 +2291,7 @@ final class StudioTools {
         var publish = Tool.builder("import_image_asset", object(Map.of("sceneRef", REF, "importToken", REF)))
                 .annotations(ToolAnnotations.builder().readOnlyHint(false).destructiveHint(false)
                         .idempotentHint(false).openWorldHint(false).build())
-                .description("Add the previewed image permanently to the project. Ctrl+Z only undoes later placement. The token is not user consent. Never retry an uncertain result. Read the catalog again.")
+                .description("Add the previewed image permanently to the project. Ctrl+Z only undoes later placement. The token is not user consent. If the result is uncertain, check the saved registry and files. Never retry an uncertain result.")
                 .outputSchema(object(merge(image, Map.of("assetRef", REF, "imported", BOOL)))).build();
         expose(server, preview, (exchange, request) -> importAsset(input, exchange.sessionId(), request.arguments(), false, ImportKind.IMAGE));
         expose(server, publish, (exchange, request) -> importAsset(input, exchange.sessionId(), request.arguments(), true, ImportKind.IMAGE));
@@ -2339,6 +2328,16 @@ final class StudioTools {
         } catch (Failure failed) {
             return importFailure(failed.getMessage());
         } catch (java.io.IOException | RuntimeException unavailable) {
+            System.getLogger(StudioTools.class.getName()).log(System.Logger.Level.WARNING,
+                    "Asset import failed", unavailable);
+            if (kind != ImportKind.IMAGE && !publish) {
+                if (unavailable instanceof java.nio.file.NoSuchFileException) {
+                    return importFailure("MISSING_DEPENDENCY");
+                }
+                if (unavailable instanceof java.nio.file.AccessDeniedException || unavailable instanceof SecurityException) {
+                    return importFailure("ACCESS_DENIED");
+                }
+            }
             return importFailure("IMPORT_FAILED");
         } finally {
             importing.set(false);
@@ -2347,7 +2346,7 @@ final class StudioTools {
 
     private static CallToolResult importFailure(String code) {
         if ("OUTCOME_UNKNOWN".equals(code)) {
-            String reason = "Read the project catalog again. Do not retry the import automatically.";
+            String reason = "If the result is uncertain, check the saved registry and files. Never retry an uncertain result.";
             return CallToolResult.builder().isError(true).addTextContent(code + ". " + reason)
                     .structuredContent(Map.of("code", code, "reason", reason)).build();
         }

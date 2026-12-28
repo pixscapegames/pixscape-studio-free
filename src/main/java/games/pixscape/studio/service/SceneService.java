@@ -642,6 +642,11 @@ public final class SceneService {
         return assetMetaDatabase != null ? assetMetaDatabase.findById(assetId) : null;
     }
 
+    /** The published registry, or null while unavailable. Never loads project files. */
+    public AssetMetaDatabase activeAssetMetaDatabase() {
+        return assetMetaDatabase;
+    }
+
     public AssetMetaDatabase getAssetMetaDatabase() {
         ensureAssetMetaDatabaseLoaded();
         if (assetMetaDatabase == null) {

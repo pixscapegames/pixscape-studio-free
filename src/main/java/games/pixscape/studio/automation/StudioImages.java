@@ -2,6 +2,7 @@ package games.pixscape.studio.automation;
 
 import com.badlogic.gdx.files.FileHandle;
 import com.badlogic.gdx.graphics.Pixmap;
+import com.badlogic.gdx.utils.GdxRuntimeException;
 import games.pixscape.runtime.particle.ParticleEffect;
 import games.pixscape.studio.asset.AnimationAssetMeta;
 import games.pixscape.studio.asset.AssetDisplayInfo;
@@ -11,15 +12,14 @@ import games.pixscape.studio.asset.AssetType;
 import games.pixscape.studio.asset.ParticleAssetMeta;
 import games.pixscape.studio.configuration.ProjectConfig;
 import games.pixscape.studio.io.StudioFs;
-import games.pixscape.studio.service.SceneService;
 import games.pixscape.studio.service.asset.StudioAnimationAssets;
 
 import java.io.IOException;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
-import java.nio.file.attribute.BasicFileAttributes;
-import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -27,18 +27,37 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Supplier;
 
 /** One session namespace for the image list, inspection and all three native drop sources. */
 final class StudioImages {
-    record Source(int id, AssetType type, String logical, String relative, String name,
-                  Path path, Object fileKey, FileTime modified, long size) {}
+    // A restore can install another owner with the same ID and paths. Keep the owner and
+    // snapshot its mutable paths. Physical file attributes are not part of this identity.
+    record Item(AssetMeta owner, String logical, String source, String relative, String name) {
+        int id() {
+            return owner.id();
+        }
 
-    private final SceneService scenes;
-    private final Map<String, Source> issued = new HashMap<>();
+        AssetType type() {
+            return owner.type();
+        }
+    }
+
+    private record Order(List<Item> items, List<Item> images, List<Item> placeable) {}
+
+    private final Supplier<AssetMetaDatabase> registry;
+    private final Map<String, Item> issued = new HashMap<>();
     private final Map<Integer, String> refs = new HashMap<>();
+    private Order order;
 
-    StudioImages(SceneService scenes) {
-        this.scenes = scenes;
+    StudioImages(Supplier<AssetMetaDatabase> registry) {
+        this.registry = registry;
+    }
+
+    private AssetMetaDatabase activeRegistry() {
+        var db = registry.get();
+        StudioAutomation.require(db != null, "BUSY");
+        return db;
     }
 
     void clear() {
@@ -47,67 +66,39 @@ final class StudioImages {
         order = null;
     }
 
-    // Only the ordering and detached metadata survive an invocation. File availability is never cached.
-    record Item(int id, AssetType type, String logical, String source, String relative, String name) {
-        // Unavailable sources throw. A null result still counts toward the total.
-        Source check(Path project, boolean include) throws IOException {
-            var file = project.resolve(source);
-            var stat = checked(file, type == AssetType.ANIMATION);
-            var key = stat.fileKey();
-            var modified = stat.lastModifiedTime();
-            long size = stat.size();
-            if (!include) {
-                return null;
-            }
-            return new Source(id, type, logical, relative, name, file, key, modified, size);
+    StudioAutomation.Assets assets(StudioAutomation.Page page) {
+        var images = listing().images;
+        var entries = new ArrayList<StudioAutomation.Asset>();
+        for (int i = page.offset(); i < images.size() && entries.size() < page.limit(); i++) {
+            var item = images.get(i);
+            entries.add(new StudioAutomation.Asset(issue(item), item.name));
         }
+        return new StudioAutomation.Assets(List.copyOf(entries), page.offset(), page.limit(), images.size());
     }
 
-    private record Order(List<Item> items, List<Item> images, List<Item> placeable) {}
-
-    private Order order;
-
-    record Listing(String project, String filter, boolean imagesOnly, StudioAutomation.Page page, List<Item> items) {
-        Result load() {
-            if (items.isEmpty()) {
-                return new Result(List.of(), 0);
+    StudioAutomation.Catalogue placeableAssets(String filter, StudioAutomation.Page page) {
+        var entries = new ArrayList<StudioAutomation.Placeable>();
+        int total = 0;
+        for (var item : listing().placeable) {
+            if (filter != null && !item.type().name().equals(filter)) {
+                continue;
             }
-            Path root;
-            try {
-                root = Path.of(project).toRealPath();
-            } catch (IOException | RuntimeException unavailable) {
-                return new Result(List.of(), 0);
+            if (page.includes(total)) {
+                entries.add(new StudioAutomation.Placeable(issue(item), item.type().name(), DisplayLabel.label(item.name)));
             }
-            var sources = new ArrayList<Source>();
-            int total = 0;
-            for (var item : items) {
-                if (filter != null && !item.type.name().equals(filter)) {
-                    continue;
-                }
-                try {
-                    var source = item.check(root, page.includes(total));
-                    total++;
-                    if (source != null) {
-                        sources.add(source);
-                    }
-                } catch (IOException | RuntimeException unavailable) {
-                    // A broken source does not hide unrelated assets.
-                }
-            }
-            return new Result(List.copyOf(sources), total);
+            total++;
         }
+        return new StudioAutomation.Catalogue(List.copyOf(entries), page.offset(), page.limit(), total);
     }
 
-    record Result(List<Source> sources, int total) {}
-
-    /** Full metadata validation on explicit list requests only. Mutable asset fields have no common version. */
-    Listing listing(String filter, boolean imagesOnly, StudioAutomation.Page page) {
-        var db = scenes.getAssetMetaDatabase();
+    /** Only explicit catalogue requests scan the registry. Mutable fields have no common version. */
+    private Order listing() {
+        var db = activeRegistry();
         var current = new ArrayList<Item>();
         for (int i = 0; i < db.size(); i++) {
             var meta = db.assetAt(i);
             var old = order != null && current.size() < order.items.size() ? order.items.get(current.size()) : null;
-            var item = item(meta, old);
+            var item = item(db, meta, old);
             if (item != null) {
                 current.add(item);
             }
@@ -115,7 +106,7 @@ final class StudioImages {
         if (order == null || !current.equals(order.items)) {
             var images = new ArrayList<Item>();
             for (var item : current) {
-                if (item.type == AssetType.IMAGE) {
+                if (item.type() == AssetType.IMAGE) {
                     images.add(item);
                 }
             }
@@ -124,71 +115,72 @@ final class StudioImages {
             placeable.sort(Comparator.comparing(Item::type).thenComparing(Item::name).thenComparingInt(Item::id));
             order = new Order(List.copyOf(current), List.copyOf(images), List.copyOf(placeable));
         }
-        String project = StudioFs.requireStudioProjectDir(ProjectConfig.getInstance()).file().getPath();
-        return new Listing(project, filter, imagesOnly, page,
-                imagesOnly ? order.images : order.placeable);
+        return order;
     }
 
-    Object page(Listing listing, Result result) {
-        var page = listing.page;
-        if (listing.imagesOnly) {
-            var images = result.sources.stream().map(source -> new StudioAutomation.Asset(issue(source), source.name)).toList();
-            return new StudioAutomation.Assets(images, page.offset(), page.limit(), result.total);
-        }
-        var entries = result.sources.stream().map(source -> new StudioAutomation.Placeable(
-                issue(source), source.type.name(), DisplayLabel.label(source.name))).toList();
-        return new StudioAutomation.Catalogue(entries, page.offset(), page.limit(), result.total);
-    }
-
-    private String issue(Source source) {
-        String ref = refs.get(source.id);
-        if (!source.equals(issued.get(ref))) {
+    private String issue(Item item) {
+        String ref = refs.get(item.id());
+        if (!item.equals(issued.get(ref))) {
             issued.remove(ref);
             ref = StudioAutomation.reference();
-            issued.put(ref, source);
-            refs.put(source.id, ref);
+            issued.put(ref, item);
+            refs.put(item.id(), ref);
         }
         return ref;
     }
 
-    String published(int id, AssetType type) {
-        var source = candidate(scenes.getAssetMeta(id));
-        StudioAutomation.require(source != null && source.type == type, "OUTCOME_UNKNOWN");
-        return issue(source);
+    String published(int id, AssetType type, Path project) throws IOException {
+        var db = activeRegistry();
+        var item = item(db, db.findById(id), null);
+        StudioAutomation.require(item != null && item.type() == type, "OUTCOME_UNKNOWN");
+        checked(project.toRealPath().resolve(item.source), type == AssetType.ANIMATION);
+        return issue(item);
     }
 
     void describe(int assetId, Map<String, Object> out) {
-        var meta = scenes == null ? null : scenes.getAssetMeta(assetId);
+        var db = registry.get();
+        var meta = db == null ? null : db.findById(assetId);
         if (meta != null && meta.isUserVisible()) {
             out.put("assetType", meta.type().name());
             out.put("assetName", DisplayLabel.label(AssetDisplayInfo.from(meta).displayName()));
             if (meta.type() == AssetType.IMAGE) {
-                var source = candidate(meta);
-                if (source != null) {
-                    out.put("assetRef", issue(source));
+                var item = item(db, meta, null);
+                if (item != null) {
+                    out.put("assetRef", issue(item));
                 }
             }
         }
     }
 
-    Source identify(String ref, boolean imagesOnly) {
+    Item identify(String ref, boolean imagesOnly) {
+        return identify(ref, imagesOnly, "INVALID_REFERENCE");
+    }
+
+    // A restore can change the owner without changing the serialized registry.
+    void requireImages(List<String> imageRefs, String failure) {
+        for (String ref : imageRefs) {
+            identify(ref, true, failure);
+        }
+    }
+
+    private Item identify(String ref, boolean imagesOnly, String failure) {
         var expected = issued.get(ref);
-        StudioAutomation.require(expected != null && (!imagesOnly || expected.type == AssetType.IMAGE),
-                "INVALID_REFERENCE");
-        var meta = scenes.getAssetMeta(expected.id);
-        if (!expected.equals(candidate(meta))) {
+        StudioAutomation.require(expected != null && (!imagesOnly || expected.type() == AssetType.IMAGE), failure);
+        var db = activeRegistry();
+        if (item(db, db.findById(expected.id()), expected) != expected) {
             issued.remove(ref);
-            refs.remove(expected.id);
-            throw new StudioAutomation.Failure("INVALID_REFERENCE");
+            refs.remove(expected.id());
+            throw new StudioAutomation.Failure(failure);
         }
         return expected;
     }
 
-    Source resolve(String ref, boolean imagesOnly, String sceneTag) {
-        var expected = identify(ref, imagesOnly);
-        var meta = scenes.getAssetMeta(expected.id);
+    Item resolve(String ref, boolean imagesOnly, String sceneTag) {
+        var item = identify(ref, imagesOnly);
         try {
-            var project = root();
+            var project = StudioFs.requireStudioProjectDir(ProjectConfig.getInstance()).file().toPath().toRealPath();
+            var path = project.resolve(item.source);
+            checked(path, item.type() == AssetType.ANIMATION);
             if (sceneTag == null || !safe(sceneTag) || sceneTag.contains("/")) {
                 throw new IOException("Invalid scene");
             }
@@ -197,35 +189,32 @@ final class StudioImages {
             checkDestination(project, input);
             checkDestination(project, atlases.resolve(sceneTag + ".atlas"));
             checkDestination(project, atlases.resolve(sceneTag + ".png"));
-            switch (expected.type) {
-                case ANIMATION -> validateFrames(expected.path, (AnimationAssetMeta) meta, input);
-                case PARTICLE -> validateEffect(expected.path, scenes.getAssetMetaDatabase(), project, input);
+            switch (item.type()) {
+                case ANIMATION -> validateFrames(path, (AnimationAssetMeta) item.owner, input);
+                case PARTICLE -> validateEffect(path, activeRegistry(), project, input);
                 case IMAGE -> {
-                    checkDestination(project, input.resolve(expected.path.getFileName()));
-                    validateImage(expected.path);
+                    checkDestination(project, input.resolve(path.getFileName()));
+                    validateImage(path);
                 }
-                default -> throw new IllegalArgumentException();
+                default -> throw new IllegalStateException("Unsupported placement type");
             }
-        } catch (IOException | RuntimeException invalid) {
-            throw new StudioAutomation.Failure("CREATION_FAILED");
+        } catch (NoSuchFileException missing) {
+            throw rejected("MISSING_DEPENDENCY", missing);
+        } catch (AccessDeniedException | SecurityException denied) {
+            throw rejected("ACCESS_DENIED", denied);
+        } catch (IOException | GdxRuntimeException invalid) {
+            throw rejected("CREATION_FAILED", invalid);
         }
-        return expected;
+        return item;
     }
 
-    private static Path root() throws IOException {
-        return StudioFs.requireStudioProjectDir(ProjectConfig.getInstance()).file().toPath().toRealPath();
+    private static StudioAutomation.Failure rejected(String code, Exception cause) {
+        var failure = new StudioAutomation.Failure(code);
+        failure.initCause(cause);
+        return failure;
     }
 
-    private Source candidate(AssetMeta meta) {
-        var item = item(meta, null);
-        try {
-            return item == null ? null : item.check(root(), true);
-        } catch (IOException | RuntimeException unavailable) {
-            return null;
-        }
-    }
-
-    private Item item(AssetMeta meta, Item old) {
+    private static Item item(AssetMetaDatabase db, AssetMeta meta, Item old) {
         if (meta == null || !meta.isUserVisible() || meta.id() <= 0) {
             return null;
         }
@@ -241,21 +230,15 @@ final class StudioImages {
                 || meta.type() == AssetType.PARTICLE && !StudioFs.isParticleFile(source)) {
             return null;
         }
-        try {
-            var db = scenes.getAssetMetaDatabase();
-            if (db.sourceOwnerCount(source) != 1 || db.findById(meta.id()) != meta
-                    || db.findUniqueBySourceRelPath(source, meta.type()) != meta) {
-                return null;
-            }
-            if (old != null && meta.id() == old.id && meta.type() == old.type
-                    && java.util.Objects.equals(old.logical, meta.logicalPath()) && old.source.equals(source)) {
-                return old;
-            }
-            return new Item(meta.id(), meta.type(), meta.logicalPath(), source,
-                    source.substring(base.length() + 1), AssetDisplayInfo.from(meta).displayName());
-        } catch (RuntimeException unavailable) {
+        if (db.sourceOwnerCount(source) != 1 || db.findById(meta.id()) != meta
+                || db.findUniqueBySourceRelPath(source, meta.type()) != meta) {
             return null;
         }
+        if (old != null && old.owner == meta && old.logical.equals(meta.logicalPath()) && old.source.equals(source)) {
+            return old;
+        }
+        return new Item(meta, meta.logicalPath(), source, source.substring(base.length() + 1),
+                AssetDisplayInfo.from(meta).displayName());
     }
 
     private static boolean safe(String path) {
@@ -268,13 +251,15 @@ final class StudioImages {
         return StudioFs.isImageFile(name) && !name.toLowerCase(Locale.ROOT).endsWith(StudioFs.EXT_WEBP);
     }
 
-    private static BasicFileAttributes checked(Path file, boolean directory) throws IOException {
-        var attrs = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+    private static void checked(Path file, boolean directory) throws IOException {
+        var attrs = Files.readAttributes(file, java.nio.file.attribute.BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
         if (!(directory ? attrs.isDirectory() : attrs.isRegularFile())
-                || !file.toRealPath().equals(file) || !Files.isReadable(file)) {
+                || !file.toRealPath().equals(file)) {
             throw new IOException("Unavailable source");
         }
-        return attrs;
+        if (!Files.isReadable(file)) {
+            throw new AccessDeniedException(file.toString());
+        }
     }
 
     private static void validateImage(Path file) {
@@ -297,7 +282,11 @@ final class StudioImages {
 
     private static void validateFrames(Path directory, AnimationAssetMeta meta, Path input)
             throws IOException {
-        StudioAnimationAssets.validate(meta);
+        try {
+            StudioAnimationAssets.validate(meta);
+        } catch (IllegalArgumentException invalid) {
+            throw new IOException("Invalid animation", invalid);
+        }
         var names = new HashSet<String>();
         try (var frames = Files.newDirectoryStream(directory)) {
             for (var frame : frames) {

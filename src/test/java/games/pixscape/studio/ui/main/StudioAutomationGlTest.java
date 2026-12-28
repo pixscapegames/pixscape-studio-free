@@ -16,6 +16,7 @@ import games.pixscape.studio.automation.StudioAutomation.Position;
 import games.pixscape.studio.automation.StudioAutomation.Read;
 import games.pixscape.studio.component.LayerMetaComponent;
 import games.pixscape.studio.history.HistoryManager;
+import games.pixscape.studio.service.asset.AnimationImportService;
 import games.pixscape.studio.service.asset.ImageImportService;
 import games.pixscape.studio.service.asset.ImageImportSource;
 import games.pixscape.studio.mcp.PublicationProbe;
@@ -165,39 +166,50 @@ public class StudioAutomationGlTest {
                 assertThrows(Failure.class, () -> client.place(edit, invalid));
             }
             var live = app.getSceneService().getAssetMetaDatabase();
-            var pending = client.beginAssets(owner, null, false, PAGE);
             live.findById(first).scope = AssetMeta.AssetScope.INTERNAL;
-            assertEquals("BUSY", assertThrows(Failure.class, () -> client.finishAssets(pending.load())).getMessage());
+            assertEquals(3, client.placeableAssets(owner, null, PAGE).total());
             assertEquals(1, client.assets(owner, PAGE).total());
             live.findById(first).scope = AssetMeta.AssetScope.USER;
             assertEquals(all, client.placeableAssets(owner, null, PAGE));
-            var loaded = client.beginAssets(owner, null, true, PAGE).load();
             live.updateLogicalPath(second, "two/alpha");
-            assertEquals("BUSY", assertThrows(Failure.class, () -> client.finishAssets(loaded)).getMessage());
+            assertThrows(Failure.class, () -> client.place(edit, entries.get(1).assetRef()));
             assertEquals("alpha", client.assets(owner, PAGE).images().getFirst().name());
+            String renamed = client.assets(owner, PAGE).images().getFirst().assetRef();
             assertTrue(live.removeById(second));
+            assertThrows(Failure.class, () -> client.place(edit, renamed));
             assertEquals(1, client.assets(owner, PAGE).total());
             live.replaceStateFrom(AssetMetaDatabase.load(root.child("assets.json")));
             assertEquals(2, client.assets(owner, PAGE).total());
             assertEquals("twin", client.assets(owner, PAGE).images().getLast().name());
             assertThrows(IllegalStateException.class, () -> live.updateSourceRelPath(first, "orig/images/second.png"));
+            var restored = client.assets(owner, PAGE).images().getFirst().assetRef();
+            assertNotEquals(ref, restored);
             live.updateSourceRelPath(first, "orig/images/unavailable.png");
-            assertEquals(1, client.placeableAssets(owner, "IMAGE", PAGE).total());
-            assertThrows(Failure.class, () -> client.place(edit, ref));
+            assertEquals(2, client.placeableAssets(owner, "IMAGE", PAGE).total());
+            assertThrows(Failure.class, () -> client.place(edit, restored));
             live.updateSourceRelPath(first, "orig/images/first.png");
             assertNotEquals(ref, client.placeableAssets(owner, "IMAGE", PAGE).assets().getFirst().assetRef());
             assertThrows(Failure.class, () -> client.place(edit, ref));
+            var beforeRemoval = client.placeableAssets(owner, null, PAGE);
+            String current = beforeRemoval.assets().getFirst().assetRef();
             assertTrue(root.child("orig/images/first.png").delete());
-            assertEquals(3, client.placeableAssets(owner, null, PAGE).total());
+            assertEquals(beforeRemoval, client.placeableAssets(owner, null, PAGE));
+            assertEquals("MISSING_DEPENDENCY", assertThrows(Failure.class, () -> client.place(edit, current)).getMessage());
             assertEquals(scene, client.scene(PAGE));
-            var previous = client.beginAssets(owner, null, false, PAGE).load();
-            open(app, project(app, directory.child("empty")));
-            assertThrows(Failure.class, () -> client.finishAssets(previous));
+
+            var next = project(app, directory.child("next"));
+            assertEquals(first, addImage(next.parent(), "first", 12, 12));
+            var otherDb = AssetMetaDatabase.load(next.parent().child("assets.json"));
+            otherDb.updateLogicalPath(first, "one/twin");
+            otherDb.save(next.parent().child("assets.json"));
+            open(app, next);
             app.render();
-            var empty = client.scene(PAGE);
-            assertEquals(0, client.placeableAssets(empty.sceneRef(), null, PAGE).total());
-            assertThrows(Failure.class, () -> client.place(new Edit(empty.sceneRef(), empty.activeLayer().layerRef(),
-                    empty.revision(), edit.position()), entries.get(1).assetRef()));
+            assertThrows(Failure.class, () -> client.placeableAssets(owner, null, PAGE));
+            var nextScene = client.scene(PAGE);
+            assertEquals(1, client.placeableAssets(nextScene.sceneRef(), null, PAGE).total());
+            assertNotEquals(current, client.assets(nextScene.sceneRef(), PAGE).images().getFirst().assetRef());
+            assertThrows(Failure.class, () -> client.place(new Edit(nextScene.sceneRef(), nextScene.activeLayer().layerRef(),
+                    nextScene.revision(), edit.position()), current));
         });
     }
 
@@ -258,7 +270,7 @@ public class StudioAutomationGlTest {
             assertEquals("CREATION_FAILED", assertThrows(Failure.class, () -> client.place(next, effect)).getMessage());
             assertTrue(duplicate.delete());
             assertTrue(spark.delete());
-            assertEquals("CREATION_FAILED", assertThrows(Failure.class, () -> client.place(next, effect)).getMessage());
+            assertEquals("MISSING_DEPENDENCY", assertThrows(Failure.class, () -> client.place(next, effect)).getMessage());
             root.child("orig/effects/fire.p").writeString("broken", false);
             var broken = client.placeableAssets(owner, "PARTICLE", PAGE).assets().getFirst().assetRef();
             assertThrows(Failure.class, () -> client.place(next, effect));
@@ -395,6 +407,87 @@ public class StudioAutomationGlTest {
     }
 
     @Test
+    public void anIdenticalRegistryRestoreInvalidatesStagedFrameOwnersBeforePublication() throws Exception {
+        withStudio(800, (app, directory) -> {
+            var file = project(app, directory.child("frames"));
+            addImage(file.parent(), "frame", 16, 16);
+            file.parent().child("orig/animations").mkdirs();
+            var inbox = directory.child("inbox");
+            inbox.mkdirs();
+            var input = new ImageImportSource(inbox.file().toPath());
+            open(app, file);
+            app.render();
+            var studio = app.automationSession();
+            String scene = studio.scene(PAGE).sceneRef();
+            String ref = studio.assets(scene, PAGE).images().getFirst().assetRef();
+            var preview = studio.beginAnimation(scene, java.util.List.of(ref, ref));
+            var spec = new AnimationImportService.Spec("Repeat", null, preview.ids(), 12, null, null);
+            var approval = AnimationImportService.preview(input, preview.snapshot(), spec);
+            var token = studio.approveAnimation(scene, preview, approval);
+            var request = studio.consumeAnimation(scene, token);
+            var registry = app.getSceneService().getAssetMetaDatabase();
+            String snapshot = registry.toSnapshotJson();
+            var saved = file.parent().child("assets.json");
+            byte[] original = saved.readBytes();
+            try (var staged = AnimationImportService.stage(input, request.snapshot(), request.approval())) {
+                registry.replaceStateFrom(AssetMetaDatabase.fromSnapshotJson(snapshot));
+                assertEquals("CATALOG_CHANGED", assertThrows(Failure.class,
+                        () -> studio.publishAnimation(scene, request, staged)).getMessage());
+            }
+            assertEquals(snapshot, registry.toSnapshotJson());
+            assertArrayEquals(original, saved.readBytes());
+            assertEquals(0, file.parent().child("orig/animations").list().length);
+        });
+    }
+
+    @Test
+    public void missingSourcePreservesUnsavedSelectionAndRedoUntilTheFileReturns() throws Exception {
+        withStudio(800, (app, directory) -> {
+            var file = project(app, directory.child("logical"));
+            addImage(file.parent(), "image", 16, 16);
+            open(app, file);
+            app.render();
+            var studio = app.automationSession();
+            var first = studio.scene(PAGE);
+            String owner = first.sceneRef();
+            String layer = first.activeLayer().layerRef();
+            String ref = studio.assets(owner, PAGE).images().getFirst().assetRef();
+            var created = studio.create(new Edit(owner, layer, first.revision(), new Position(50, 50)), ref);
+            app.render();
+            var moved = studio.move(new Edit(owner, layer, created.revision(), new Position(100, 100)), created.entityRef());
+            studio.undo(owner, moved.revision(), moved.undoToken());
+            app.render();
+            var before = studio.scene(PAGE);
+            studio.select(owner, before.revision(), java.util.List.of(created.entityRef()));
+            var context = app.getSceneEditorContext();
+            int selected = context.selectionService().getFirstSelectedEntityId();
+            assertTrue(selected >= 0);
+            var history = context.historyManager();
+            int cursor = history.getCursor();
+            assertTrue(history.isDirty());
+            assertTrue(history.canRedo());
+            var image = file.parent().child("orig/images/image.png");
+            byte[] original = image.readBytes();
+            assertTrue(image.delete());
+
+            var edit = new Edit(owner, layer, before.revision(), new Position(120, 120));
+            assertEquals(ref, studio.placeableAssets(owner, null, PAGE).assets().getFirst().assetRef());
+            assertEquals("MISSING_DEPENDENCY", assertThrows(Failure.class, () -> studio.place(edit, ref)).getMessage());
+
+            assertEquals(before, studio.scene(PAGE));
+            assertTrue(context.selectionService().isOnlySelected(selected));
+            assertEquals(cursor, history.getCursor());
+            assertTrue(history.isDirty());
+            assertTrue(history.canRedo());
+            image.writeBytes(original, false);
+            assertTrue(app.redoActiveDocument());
+            app.render();
+            var current = studio.scene(PAGE);
+            assertTrue(studio.place(new Edit(owner, layer, current.revision(), edit.position()), ref).changed());
+        });
+    }
+
+    @Test
     public void modalMissingImageAndRecycledEntityAreRejected() throws Exception {
         withStudio(800, (app, directory) -> {
             var file = project(app, directory.child("validation"));
@@ -426,11 +519,19 @@ public class StudioAutomationGlTest {
             assertEquals("BUSY", assertThrows(Failure.class, () ->
                     studio.setProperties(owner, "ref", scene.revision(), java.util.Map.of("visible", false))).getMessage());
             text.remove();
-            assertTrue(file.parent().child("orig/images/a.png").delete());
-            assertThrows(Failure.class, () -> studio.create(edit, images.getFirst().assetRef()));
+            var missing = file.parent().child("orig/images/a.png");
+            byte[] original = missing.readBytes();
+            assertTrue(missing.delete());
+            assertEquals(images, studio.assets(owner, PAGE).images());
+            assertEquals("MISSING_DEPENDENCY", assertThrows(Failure.class,
+                    () -> studio.create(edit, images.getFirst().assetRef())).getMessage());
             assertEquals(scene, studio.scene(PAGE));
             var created = studio.create(edit, images.getLast().assetRef());
             app.render();
+            var detail = (java.util.Map<?, ?>) studio.entity(new Read(owner, null), created.entityRef()).get("entity");
+            assertEquals(images.getLast().assetRef(), detail.get("assetRef"));
+            missing.writeBytes(original, false);
+            assertEquals(images, studio.assets(owner, PAGE).images());
             assertFalse(studio.undo(owner, created.revision(), created.undoToken()).exists());
             app.render();
             app.getCanvas().getEditorOps().createStandaloneSprite("b.png", 30, 40);
