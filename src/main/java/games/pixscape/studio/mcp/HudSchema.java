@@ -562,12 +562,91 @@ final class HudSchema {
 
     static Map<String, Object> input() {
         return object("", "view", Map.of("type", "string", "default", "screen",
-                        "enum", List.of("screen", "hierarchy", "node", "cell", "resources")),
-                "hudRef nodeRef cellRef", REF,
+                        "enum", List.of("screen", "hierarchy", "node", "cell", "resources", "catalog")),
+                "hudRef nodeRef cellRef sceneRef", REF,
                 "kind", Map.of("type", "string", "enum", KINDS.stream().sorted().toList()),
                 "expectedRevision", Map.of("type", "integer", "minimum", 0, "maximum", Long.MAX_VALUE),
                 "offset", Map.of("type", "integer", "minimum", 0, "maximum", Integer.MAX_VALUE),
                 "limit", Map.of("type", "integer", "minimum", 1, "maximum", 100, "default", 50));
+    }
+
+    record AssociationIntent(String sceneRef, long revision, String screenRef, boolean preview, String previewRef) {
+    }
+
+    static Map<String, Object> sceneInput() {
+        var input = new LinkedHashMap<>(object("sceneRef expectedRevision action",
+                "sceneRef screenRef previewRef", REF, "expectedRevision", REVISION,
+                "action", Map.of("type", "string", "enum", List.of("set", "remove")),
+                "previewOnly", Map.of("type", "boolean", "default", true)));
+        input.put("allOf", List.of(confirmation(), Map.of(
+                "if", Map.of("properties", Map.of("action", Map.of("const", "set"))),
+                "then", Map.of("required", List.of("screenRef")),
+                "else", Map.of("not", Map.of("required", List.of("screenRef"))))));
+        return input;
+    }
+
+    static AssociationIntent sceneIntent(Map<String, Object> args) {
+        boolean set = "set".equals(args.get("action"));
+        boolean preview = Boolean.TRUE.equals(args.getOrDefault("previewOnly", true));
+        if (!Set.of("sceneRef", "expectedRevision", "action", "screenRef", "previewOnly", "previewRef")
+                .containsAll(args.keySet()) || !set && !"remove".equals(args.get("action"))
+                || set != args.containsKey("screenRef") || preview == args.containsKey("previewRef")
+                || !preview && !Boolean.FALSE.equals(args.get("previewOnly"))) {
+            throw new IllegalArgumentException("Invalid Scene HUD intent.");
+        }
+        for (String key : List.of("sceneRef", "screenRef", "previewRef")) {
+            if ((key.equals("sceneRef") || args.containsKey(key)) && !string(args, key, "").matches("[a-zA-Z0-9-]{1,64}")) {
+                throw new IllegalArgumentException("Invalid reference.");
+            }
+        }
+        return new AssociationIntent((String) args.get("sceneRef"), integer(args.get("expectedRevision"), 0, Long.MAX_VALUE),
+                (String) args.get("screenRef"), preview, (String) args.get("previewRef"));
+    }
+
+    static Map<String, Object> sceneOutput() {
+        var state = object("state", "state", Map.of("enum", List.of("none", "assigned", "malformed")),
+                "name", TEXT, "screenRef", REF, "locallyVisible", BOOL);
+        return object("sceneRef revision action previewOnly wouldChange changed before after effect source presentation",
+                "sceneRef previewRef undoToken", REF, "revision", REVISION,
+                "action", Map.of("enum", List.of("set", "remove")), "previewOnly wouldChange changed", BOOL,
+                "before after", state, "effect", Map.of("enum", List.of("associate", "replace", "remove", "none")),
+                "source", Map.of("enum", List.of("open", "disk", "none")),
+                "presentation", Map.of("enum", List.of("unchanged", "invalidate", "detach")));
+    }
+
+    record Catalog(String sceneRef, Long revision, int offset, int limit) {
+    }
+
+    static Catalog catalog(Map<String, Object> args) {
+        if (!"catalog".equals(args.get("view"))
+                || !Set.of("view", "offset", "limit", "sceneRef", "expectedRevision").containsAll(args.keySet())
+                || args.containsKey("sceneRef") != args.containsKey("expectedRevision")) {
+            throw new IllegalArgumentException("Invalid HUD catalog arguments.");
+        }
+        String ref = null;
+        Long revision = null;
+        if (args.containsKey("sceneRef")) {
+            ref = string(args, "sceneRef", "");
+            if (!ref.matches("[a-zA-Z0-9-]{1,64}")) {
+                throw new IllegalArgumentException("Invalid scene reference.");
+            }
+            revision = integer(args.get("expectedRevision"), 0, Long.MAX_VALUE);
+        }
+        return new Catalog(ref, revision,
+                (int) integer(args.getOrDefault("offset", 0), 0, Integer.MAX_VALUE),
+                (int) integer(args.getOrDefault("limit", 50), 1, 100));
+    }
+
+    private static Map<String, Object> catalogEntry() {
+        return object("*", "screenRef", REF, "name", TEXT, "open dirty", BOOL);
+    }
+
+    private static Map<String, Object> association() {
+        return Map.of("oneOf", List.of(
+                object("*", "state", Map.of("const", "none")),
+                object("*", "state", Map.of("const", "resolved"), "screen", catalogEntry(), "locallyVisible", BOOL),
+                object("state reason", "state", Map.of("const", "unresolved"),
+                        "reason", Map.of("enum", List.of("missing", "malformed")), "locallyVisible", BOOL)));
     }
 
     static HudReads.Query parse(Map<String, Object> args) {
@@ -717,7 +796,10 @@ final class HudSchema {
         output.put("oneOf", List.of(response("screen", "open", "structurallyValid", "size"),
                 response("hierarchy", "offset", "limit", "total", "rows"), response("node", "node"),
                 response("cell", "cell"), response("resources", "kind", "offset", "limit", "total", "rows")));
-        return output;
+        var catalog = object("view offset limit total rows", "view", Map.of("const", "catalog"),
+                "offset limit total nextOffset", INT, "rows", array(catalogEntry()),
+                "sceneRef", REF, "revision", REVISION, "association", association());
+        return Map.of("type", "object", "oneOf", List.of(output, catalog));
     }
 
     private static Map<String, Object> response(String view, String... required) {

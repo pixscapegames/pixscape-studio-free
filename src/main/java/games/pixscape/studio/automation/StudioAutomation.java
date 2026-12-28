@@ -56,6 +56,9 @@ import games.pixscape.studio.service.gameobject.InstanceState;
 import games.pixscape.studio.service.gameobject.GameObjectInspection;
 import games.pixscape.studio.service.gameobject.GameObjectModel;
 import games.pixscape.studio.service.hud.HudEditorSession;
+import games.pixscape.studio.service.hud.HudScreenCatalog;
+import games.pixscape.studio.service.hud.SceneHudAssociationService;
+import games.pixscape.studio.service.hud.SceneHudSource;
 import games.pixscape.studio.service.asset.AnimationImportService;
 import games.pixscape.studio.service.asset.ImageImportService;
 import games.pixscape.studio.service.asset.ImageImportSource;
@@ -71,6 +74,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.BiPredicate;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -169,7 +173,7 @@ public final class StudioAutomation {
     }
 
     private record Created(int stable, long historyId) {}
-    sealed interface EditProof permits GroupProof, MoveProof, InstanceProof, JointProof, BodyProof, PhysicsProof, PlacementProof, SpriteProof, PropertyProof, SceneStructure.Proof, BatchRequest.Proof,
+    sealed interface EditProof permits AssociationProof, GroupProof, MoveProof, InstanceProof, JointProof, BodyProof, PhysicsProof, PlacementProof, SpriteProof, PropertyProof, SceneStructure.Proof, BatchRequest.Proof,
             SceneLayers.Proof, SceneLayerDeletion.Proof {}
     private record PlacementProof(String layerRef, Created key, StudioImages.Source source,
                                   PlacementState state) implements EditProof {}
@@ -266,6 +270,98 @@ public final class StudioAutomation {
         this.images = new StudioImages(scenes);
     }
 
+    private SceneHudAssociationService associations;
+    private BiPredicate<String, String> hudVisible;
+    private HudCatalogSession catalog;
+
+    public StudioAutomation withSceneHuds(SceneHudAssociationService service, BiPredicate<String, String> visible) {
+        associations = service;
+        hudVisible = visible;
+        return this;
+    }
+
+    public record CatalogQuery(Read scene, Page page) {
+    }
+
+    public record CatalogRead(String identity, long activation, java.nio.file.Path root,
+                              HudScreenCatalog previous) {
+    }
+
+    private HudCatalogSession currentCatalog() {
+        var config = ProjectConfig.getInstance();
+        require(associations != null && config != null && config.projectDirectoryPath != null
+                && !config.projectDirectoryPath.isBlank(), "NO_PROJECT");
+        require(scenes == null || !scenes.isOpeningProject(), "BUSY");
+        var root = java.nio.file.Path.of(config.projectDirectoryPath).toAbsolutePath().normalize();
+        if (catalog == null || !catalog.matches(config, root)) {
+            catalog = new HudCatalogSession(documents, StudioAutomation::reference, config, root);
+        }
+        return catalog;
+    }
+
+    public CatalogRead beginCatalog(CatalogQuery query) {
+        var current = currentCatalog();
+        if (query.scene != null) {
+            checked(query.scene);
+        }
+        var page = query.page;
+        if (page.offset != 0) {
+            require(current.nextOffset == page.offset && current.limit == page.limit
+                    && java.util.Objects.equals(current.scene, query.scene == null ? null : query.scene.sceneRef),
+                    "RESTART_PAGINATION");
+        }
+        return new CatalogRead(current.identity, documents.activationGeneration(), current.root, current.listing);
+    }
+
+    public Map<String, Object> finishCatalog(CatalogQuery query, CatalogRead request, HudScreenCatalog listing) {
+        var current = currentCatalog();
+        require(request.identity.equals(current.identity) && request.activation == documents.activationGeneration()
+                && request.previous == current.listing, "RESTART_PAGINATION");
+        var context = query.scene == null ? null : checked(query.scene);
+        current.publish(listing);
+        var page = query.page;
+        require(page.offset == 0 || request.previous == listing && page.offset == current.nextOffset,
+                "RESTART_PAGINATION");
+        int total = listing.names().size();
+        int end = page.offset + Math.min(total - page.offset, page.limit);
+        var result = new LinkedHashMap<String, Object>();
+        result.put("view", "catalog");
+        result.put("offset", page.offset);
+        result.put("limit", page.limit);
+        result.put("total", total);
+        result.put("rows", listing.names().subList(page.offset, end).stream().map(current::row).toList());
+        if (context != null) {
+            var plan = associations.prepare((SceneEditorDocument) documents.activeDocument(), null);
+            require(plan != null, "INVALID_REFERENCE");
+            var change = plan.change();
+            result.put("sceneRef", sceneRef);
+            result.put("revision", context.historyManager().getMutationRevision());
+            result.put("association", sceneAssociation(change.before(), change.canonicalBefore(), context));
+        }
+        current.scene = query.scene == null ? null : query.scene.sceneRef;
+        current.limit = page.limit;
+        current.nextOffset = end == total ? 0 : end;
+        if (end < total) {
+            result.put("nextOffset", end);
+        }
+        return result;
+    }
+
+    private Map<String, Object> sceneAssociation(String raw, String canonical, SceneEditorContext context) {
+        if (raw == null || raw.isBlank()) {
+            return Map.of("state", "none");
+        }
+        if (canonical == null) {
+            return Map.of("state", "unresolved", "reason", "malformed");
+        }
+        String name = games.pixscape.runtime.hud.HudScreenAssetId.assetName(canonical);
+        boolean visible = hudVisible.test(context.sceneIdentity(), canonical);
+        if (!catalog.listing.contains(name)) {
+            return Map.of("state", "unresolved", "reason", "missing", "locallyVisible", visible);
+        }
+        return Map.of("state", "resolved", "screen", catalog.row(name), "locallyVisible", visible);
+    }
+
     private HudReads hud;
 
     public StudioAutomation withHud(Supplier<HudEditorSession> preview) {
@@ -293,6 +389,7 @@ public final class StudioAutomation {
             sceneRef = reference();
             layerStable = -1;
             last = null;
+            associationPreview = null;
             physicsPreview = null;
             bodyPreview = null;
             shapePreview = null;
@@ -327,6 +424,7 @@ public final class StudioAutomation {
         if (recoveryFailures != failures) {
             recoveryFailures = failures;
             last = null;
+            associationPreview = null;
             physicsPreview = null;
             bodyPreview = null;
             shapePreview = null;
@@ -951,6 +1049,141 @@ public final class StudioAutomation {
         result.put("changed", !preview);
         result.put("revision", context.historyManager().getMutationRevision());
         return Map.copyOf(result);
+    }
+
+    private record AssociationProof(String project, SceneHudAssociationService.Change change) implements EditProof {
+    }
+
+    private record AssociationPreview(String ref, long deadline, AssociationIntent intent, SceneHudSource.Proof proof) {
+    }
+
+    private record AssociationIntent(String scene, long revision, String project, String screenRef, String instance,
+                                     String before, SceneHudSource source) {
+    }
+
+    public record AssociationRead(long ticket, AssociationIntent intent, AssociationPreview previous) {
+        public SceneHudSource source() {
+            return intent.source;
+        }
+    }
+
+    private AssociationPreview associationPreview;
+    private long associationTicket;
+
+    private SceneEditorContext associationContext(String scene, long revision) {
+        var context = active(scene);
+        checkInteraction(context, revision);
+        require(!panning.getAsBoolean(), "BUSY");
+        return context;
+    }
+
+    private SceneHudAssociationService.Change currentAssociation() {
+        var current = associations.prepare((SceneEditorDocument) documents.activeDocument(), null);
+        require(current != null, "INVALID_REFERENCE");
+        return current.change();
+    }
+
+    public AssociationRead beginSceneHud(String scene, long revision, String screenRef, boolean preview,
+                                         String confirmation, Runnable check) {
+        check.run();
+        var previous = associationPreview;
+        associationPreview = null;
+        long ticket = ++associationTicket;
+        associationContext(scene, revision);
+        var current = currentCatalog();
+        if (!preview) {
+            require(previous != null && previous.ref.equals(confirmation)
+                    && System.nanoTime() - previous.deadline < 0, "PREVIEW_REQUIRED");
+        }
+        String id = screenRef == null ? null : current.resolve(screenRef);
+        require(screenRef == null || id != null, "INVALID_REFERENCE");
+        var tab = id == null ? null : current.open(id);
+        SceneHudSource source;
+        try {
+            source = id == null ? null : SceneHudSource.capture(current.root, id, tab);
+        } catch (RuntimeException invalid) {
+            throw new Failure("INVALID_HUD_SOURCE");
+        }
+        var intent = new AssociationIntent(scene, revision, current.identity, screenRef,
+                current.instance(tab), currentAssociation().before(), source);
+        require(preview || previous.intent.equals(intent), "IMPACT_MISMATCH");
+        return new AssociationRead(ticket, intent, preview ? null : previous);
+    }
+
+    private Map<String, Object> associationState(String tag, String raw, String canonical, String ref) {
+        if (raw == null || raw.isBlank()) {
+            return Map.of("state", "none");
+        }
+        if (canonical == null) {
+            return Map.of("state", "malformed");
+        }
+        var state = new LinkedHashMap<String, Object>();
+        state.put("state", "assigned");
+        state.put("locallyVisible", hudVisible.test(tag, canonical));
+        String name = games.pixscape.runtime.hud.HudScreenAssetId.assetName(canonical);
+        if (catalog.listing != null && catalog.listing.contains(name)) {
+            state.put("name", name);
+        }
+        if (ref != null) {
+            state.put("screenRef", ref);
+        }
+        return state;
+    }
+
+    public Map<String, Object> finishSceneHud(AssociationRead request, SceneHudSource.Proof proof, Runnable check) {
+        var intent = request.intent;
+        var context = associationContext(intent.scene, intent.revision);
+        var current = currentCatalog();
+        require(request.ticket == associationTicket && current.identity.equals(intent.project), "INVALID_REFERENCE");
+        boolean preview = request.previous == null;
+        boolean remove = intent.source == null;
+        if (!remove) {
+            String id = current.resolve(intent.screenRef);
+            require(intent.source.screenId().equals(id), "INVALID_REFERENCE");
+            var tab = current.open(id);
+            require(java.util.Objects.equals(intent.instance, current.instance(tab))
+                    && (tab == null || !tab.editSession().isClosed()
+                    && tab.editSession().publicationGeneration() == intent.source.publication())
+                    && proof != null && proof.source().equals(intent.source), "IMPACT_MISMATCH");
+        }
+        var document = (SceneEditorDocument) documents.activeDocument();
+        var plan = remove ? associations.prepare(document, null) : associations.prepareVerified(document, proof);
+        require(plan != null && java.util.Objects.equals(plan.change().before(), intent.before), "IMPACT_MISMATCH");
+        var change = plan.change();
+        var result = new LinkedHashMap<String, Object>();
+        boolean effective = change.effective();
+        result.put("sceneRef", intent.scene);
+        result.put("action", remove ? "remove" : "set");
+        result.put("previewOnly", preview);
+        result.put("wouldChange", effective);
+        result.put("changed", !preview && effective);
+        result.put("source", remove ? "none" : intent.instance == null ? "disk" : "open");
+        result.put("effect", !effective ? "none" : remove ? "remove" : change.before() == null
+                || change.before().isBlank() ? "associate" : "replace");
+        result.put("presentation", !effective ? "unchanged" : remove ? "detach" : "invalidate");
+        String tag = context.sceneIdentity();
+        result.put("before", associationState(tag, change.before(), change.canonicalBefore(), null));
+        result.put("after", associationState(tag, change.after(), change.after(), intent.screenRef));
+        var history = context.historyManager();
+        if (preview) {
+            check.run();
+            if (effective) {
+                associationPreview = new AssociationPreview(reference(), System.nanoTime() + IMPORT_TTL, intent, proof);
+                result.put("previewRef", associationPreview.ref);
+            }
+        } else {
+            require(effective && java.util.Objects.equals(request.previous.proof, proof)
+                    && System.nanoTime() - request.previous.deadline < 0, "IMPACT_MISMATCH");
+            int cursor = history.getCursor();
+            var command = associations.apply(plan, check);
+            require(command != null && history.undoHead() == command && history.getCursor() == cursor + 1
+                    && history.getMutationRevision() == intent.revision + 1
+                    && java.util.Objects.equals(currentAssociation().before(), change.after()), "OUTCOME_UNKNOWN");
+            remember(history, intent.scene, new AssociationProof(intent.project, change));
+            result.put("undoToken", last.token);
+        }
+        result.put("revision", history.getMutationRevision());
+        return result;
     }
 
     private record PhysicsProof(ScenePhysicsSettingsService.Settings before,
@@ -2716,6 +2949,7 @@ public final class StudioAutomation {
         bodyPreview = null;
         shapePreview = null;
         jointPreview = null;
+        associationPreview = null;
         last = new Undo(reference(), history.getMutationRevision(), history.getCursor(),
                 new WeakReference<>(history.undoHead()), ref, edit, spatial, depth, volume);
     }
@@ -2727,6 +2961,15 @@ public final class StudioAutomation {
         require(proof != null && proof.token.equals(token) && proof.revision == history.getMutationRevision()
                 && proof.cursor == history.getCursor() && history.undoHead() != null
                 && proof.head.get() == history.undoHead(), "UNDO_CONFLICT");
+        if (proof.edit instanceof AssociationProof association) {
+            checkInteraction(context, revision);
+            require(!panning.getAsBoolean(), "BUSY");
+            require(currentCatalog().identity.equals(association.project)
+                    && java.util.Objects.equals(currentAssociation().before(), association.change.after()), "UNDO_CONFLICT");
+            undoHead(history, proof);
+            require(java.util.Objects.equals(currentAssociation().before(), association.change.before()), "OUTCOME_UNKNOWN");
+            return new SceneUndone(scene, true, history.getMutationRevision());
+        }
         if (proof.edit instanceof GroupProof group) {
             return undoGroup(context, revision, proof, group);
         }
@@ -2937,7 +3180,11 @@ public final class StudioAutomation {
         } catch (AtomicCommand.Failure failed) {
             throw undoFailure(proof.edit, failed);
         } catch (IllegalStateException observer) {
-            throw new Failure("OUTCOME_UNKNOWN");
+            if (!(proof.edit instanceof AssociationProof)) {
+                throw new Failure("OUTCOME_UNKNOWN");
+            }
+            // The caller verifies the exact restored value in addition to the cursor and revision below.
+            accepted = true;
         }
         if (head instanceof AtomicCommand command && command.failure() != null) {
             throw undoFailure(proof.edit, command.failure());

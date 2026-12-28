@@ -10,6 +10,29 @@ import static org.junit.Assert.*;
 
 public class HudSchemaTest {
     @Test
+    public void sceneIntentSeparatesDiscoveryFromConfirmationAndWidgetEditing() {
+        var request = new HashMap<String, Object>(Map.of("sceneRef", "s", "expectedRevision", 0, "action", "set"));
+        assertThrows(IllegalArgumentException.class, () -> HudSchema.sceneIntent(request));
+        request.put("screenRef", "a");
+        assertTrue(HudSchema.sceneIntent(request).preview());
+        for (String key : List.of("hudRef", "nodeRef", "path", "previewRef", "undoToken", "visibility")) {
+            request.put(key, "x");
+            assertThrows(IllegalArgumentException.class, () -> HudSchema.sceneIntent(request));
+            request.remove(key);
+        }
+        request.put("previewOnly", false);
+        assertThrows(IllegalArgumentException.class, () -> HudSchema.sceneIntent(request));
+        request.put("previewRef", "p");
+        assertFalse(HudSchema.sceneIntent(request).preview());
+        request.put("action", "remove");
+        assertThrows(IllegalArgumentException.class, () -> HudSchema.sceneIntent(request));
+        request.remove("screenRef");
+        assertNull(HudSchema.sceneIntent(request).screenRef());
+        request.put("expectedRevision", 1.5);
+        assertThrows(IllegalArgumentException.class, () -> HudSchema.sceneIntent(request));
+    }
+
+    @Test
     public void interactionsRejectAmbiguousAndMisplacedArguments() {
         var request = new HashMap<String, Object>(Map.of("action", "dialog_result", "operation", "add",
                 "hudRef", "h", "expectedRevision", 1, "dialogRef", "d", "kind", "TEXT_BUTTON"));
@@ -276,5 +299,27 @@ public class HudSchemaTest {
         for (String key : List.of("previewOnly", "sceneRef", "selection", "token", "limit", "hudRef")) {
             assertThrows(IllegalArgumentException.class, () -> HudSchema.parse(Map.of(key, "x")));
         }
+    }
+
+    @Test
+    public void catalogAllowsOnlyProjectPagingOrAnExactScenePair() {
+        var request = new java.util.HashMap<String, Object>();
+        request.put("view", "catalog");
+        assertEquals(50, HudSchema.catalog(request).limit());
+        request.put("sceneRef", "scene");
+        assertThrows(IllegalArgumentException.class, () -> HudSchema.catalog(request));
+        request.put("expectedRevision", 0);
+        request.put("limit", 100);
+        assertEquals(100, HudSchema.catalog(request).limit());
+        for (Object bad : java.util.List.of(0, 101, 1.5, "1")) {
+            request.put("limit", bad);
+            assertThrows(IllegalArgumentException.class, () -> HudSchema.catalog(request));
+        }
+        request.remove("limit");
+        request.remove("sceneRef");
+        assertThrows(IllegalArgumentException.class, () -> HudSchema.catalog(request));
+        request.remove("expectedRevision");
+        request.put("hudRef", "wrong");
+        assertThrows(IllegalArgumentException.class, () -> HudSchema.catalog(request));
     }
 }

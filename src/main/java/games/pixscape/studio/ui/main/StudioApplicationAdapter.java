@@ -1691,7 +1691,10 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
                         && Gdx.graphics.getBackBufferWidth() > 0 && Gdx.graphics.getBackBufferHeight() > 0,
                 () -> !WorldCanvas.isTextEditingFocus(uiStage.getKeyboardFocus()) && !Gdx.input.isTouched(),
                 canvas.view, canvas::isPanning).withGameObjectDrops(canvas::getGameObjectAssetService,
-                canvas::finishGameObjectDrop).withHud(() -> hudEditorSession);
+                canvas::finishGameObjectDrop).withHud(() -> hudEditorSession)
+                .withSceneHuds(sceneHudAssociationService, (tag, id) -> sceneHudCompositionRenderer.visible(
+                        new SceneHudCompositionRenderer.Association(
+                                StudioFs.requireStudioProjectDir(ProjectConfig.getInstance()).path(), tag, id)));
     }
 
     boolean automationReady(SceneEditorContext context) {

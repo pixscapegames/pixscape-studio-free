@@ -50,7 +50,7 @@ public final class StudioMcpServer implements McpEndpoint {
 
     @Override
     public void releaseProject() {
-        tools.models.release();
+        tools.releaseProject();
     }
     private McpSyncServer server;
 

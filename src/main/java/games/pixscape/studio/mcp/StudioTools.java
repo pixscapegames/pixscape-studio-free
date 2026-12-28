@@ -4,6 +4,7 @@ import games.pixscape.runtime.component.physics.PhysicsJointComponent;
 import games.pixscape.studio.automation.SceneProperties;
 import games.pixscape.studio.automation.GameObjectReads;
 import games.pixscape.studio.automation.HudReads;
+import games.pixscape.studio.service.hud.HudScreenCatalog;
 import games.pixscape.studio.service.asset.ModelResources;
 import games.pixscape.studio.service.gameobject.GameObjectCatalog;
 import games.pixscape.studio.service.gameobject.GameObjectIndex;
@@ -85,6 +86,7 @@ final class StudioTools {
             registerParticles(server, input);
         }
         registerHud(server);
+        registerSceneHud(server);
         registerHudWrite(server, false);
         registerHudWrite(server, true);
         var pagination = Map.of("offset", Map.of("type", "integer", "minimum", 0, "maximum", Integer.MAX_VALUE),
@@ -1091,10 +1093,86 @@ final class StudioTools {
         }
     }
 
+    private void registerSceneHud(McpServer.StreamableSyncSpecification server) {
+        String name = "set_scene_hud";
+        expose(server, Tool.builder(name, HudSchema.sceneInput())
+                .annotations(ToolAnnotations.builder().readOnlyHint(false).destructiveHint(true)
+                        .idempotentHint(false).openWorldHint(false).build())
+                .description("Set or replace the active scene's default HUD with action=set and a screenRef from "
+                        + "inspect_hud view=catalog. Use action=remove without a target to detach even a missing HUD. "
+                        + "Use sceneRef and expectedRevision from get_scene. Preview by default. Confirm the same intent "
+                        + "within two minutes using previewOnly=false and the one-use previewRef. An open author "
+                        + "publication takes precedence over disk. Presentation refresh is asynchronous. No save, tab "
+                        + "switch or visibility change. Use undo with the returned scene token. After an uncertain result "
+                        + "read get_scene and the contextual HUD catalog. Never retry automatically.")
+                .outputSchema(HudSchema.sceneOutput()).build(), (exchange, request) -> {
+            String id = exchange.sessionId();
+            try {
+                var intent = HudSchema.sceneIntent(request.arguments() == null ? Map.of() : request.arguments());
+                var result = queue.publication(id, slot -> {
+                    var input = slot.studio(() -> session(id).beginSceneHud(intent.sceneRef(), intent.revision(),
+                            intent.screenRef(), intent.preview(), intent.previewRef(), hudAccess(id, name, slot::check)));
+                    try {
+                        var proof = input.source() == null ? null : input.source().verify(slot::check);
+                        return slot.commit(running -> session(id).finishSceneHud(input, proof, hudAccess(id, name, running)));
+                    } catch (Failure failed) {
+                        throw failed;
+                    } catch (java.io.IOException | RuntimeException invalid) {
+                        throw new Failure("INVALID_HUD_SOURCE");
+                    }
+                });
+                return CallToolResult.builder().structuredContent(result).build();
+            } catch (Failure failed) {
+                String code = failed.getMessage();
+                String reason = switch (code) {
+                    case "INVALID_HUD_SOURCE" -> "Check the descriptor and the current open or saved document.";
+                    case "OUTCOME_UNKNOWN" -> "Do not retry. Read get_scene and inspect_hud view=catalog with that scene.";
+                    default -> "Check the active scene and permissions, then rediscover the HUD and preview again.";
+                };
+                return CallToolResult.builder().isError(true).addTextContent(code + ". " + reason)
+                        .structuredContent(Map.of("code", code, "reason", reason)).build();
+            } catch (IllegalArgumentException invalid) {
+                return error(new Failure("INVALID_HUD_QUERY"));
+            }
+        });
+    }
+
+    void releaseProject() {
+        models.release();
+        sessions.clear();
+    }
+
+    private CallToolResult readHudCatalog(String id, StudioAutomation.CatalogQuery query) {
+        return queue.publication(id, slot -> {
+            var input = slot.studio(() -> session(id).beginCatalog(query));
+            try {
+                var catalog = HudScreenCatalog.read(input.root(), input.previous(), slot::check);
+                return hudResponse(slot, slot.studio(() -> session(id).finishCatalog(query, input, catalog)));
+            } catch (java.io.IOException unavailable) {
+                throw new Failure("HUD_CATALOG_UNAVAILABLE");
+            }
+        });
+    }
+
+    private static CallToolResult hudResponse(StudioQueue.Request slot, Map<String, Object> result) {
+        slot.check();
+        var json = GAME_OBJECT_JSON.valueToTree(result);
+        checkHudSize(json);
+        if (GAME_OBJECT_JSON.writeValueAsBytes(json).length > 512 * 1024) {
+            throw new Failure("DATA_LIMIT");
+        }
+        slot.check();
+        return CallToolResult.builder().structuredContent(result).build();
+    }
+
     private void registerHud(McpServer.StreamableSyncSpecification server) {
         expose(server, Tool.builder("inspect_hud", HudSchema.input()).annotations(READ)
                 .description("Read the active HUD author document including unsaved edits, even in Test. Start with {}. "
-                        + "Every other view requires hudRef and expectedRevision from screen. hierarchy lists Items "
+                        + "Use view=catalog from any project tab for descriptor names and opaque screenRef values, "
+                        + "not validation or activation handles. Pass sceneRef and expectedRevision together from "
+                        + "get_scene to include its association even outside the page. locallyVisible is a preference, "
+                        + "not evidence of a rendered image. Continue with nextOffset and the same limit or restart "
+                        + "at zero after changes. Other views require hudRef and expectedRevision. hierarchy lists Items "
                         + "in preorder, optionally under nodeRef. node requires nodeRef, cell requires cellRef. "
                         + "parentRef identifies the owning widget or table. cellRef links its explicit slot. "
                         + "Depth, ranks, rows, columns and indices start at zero. Sizes, padding and offsets are "
@@ -1105,7 +1183,14 @@ final class StudioTools {
                 .outputSchema(HudSchema.output()).build(), (exchange, request) -> {
             String id = exchange.sessionId();
             try {
-                var query = HudSchema.parse(request.arguments() == null ? Map.of() : request.arguments());
+                var args = request.arguments() == null ? Map.<String, Object>of() : request.arguments();
+                if ("catalog".equals(args.get("view"))) {
+                    var catalog = HudSchema.catalog(args);
+                    var scene = catalog.sceneRef() == null ? null : new Read(catalog.sceneRef(), catalog.revision());
+                    return readHudCatalog(id, new StudioAutomation.CatalogQuery(scene,
+                            new Page(catalog.offset(), catalog.limit())));
+                }
+                var query = HudSchema.parse(args);
                 return queue.publication(id, slot -> {
                     HudReads.Images images = null;
                     if ("image".equals(query.kind())) {
@@ -1118,14 +1203,7 @@ final class StudioTools {
                     }
                     var options = images;
                     var result = slot.studio(() -> session(id).hud().read(query, options));
-                    slot.check();
-                    var json = GAME_OBJECT_JSON.valueToTree(result);
-                    checkHudSize(json);
-                    if (GAME_OBJECT_JSON.writeValueAsBytes(json).length > 512 * 1024) {
-                        throw new Failure("DATA_LIMIT");
-                    }
-                    slot.check();
-                    return CallToolResult.builder().structuredContent(result).build();
+                    return hudResponse(slot, result);
                 });
             } catch (Failure failure) {
                 String code = failure.getMessage();
@@ -1149,6 +1227,9 @@ final class StudioTools {
 
     private static CallToolResult hudError(String code) {
         String reason = switch (code) {
+            case "NO_PROJECT" -> "Open a Studio project first.";
+            case "HUD_CATALOG_UNAVAILABLE" -> "Check the project HUD directory and restart at offset zero.";
+            case "NO_ACTIVE_SCENE", "STALE_REVISION" -> "Read get_scene again before requesting the association.";
             case "NO_ACTIVE_HUD" -> "Open and activate a HUD tab in Studio, then call inspect_hud with {}.";
             case "BUSY" -> "Wait for Studio to finish switching documents and retry.";
             case "INCOMPATIBLE_HUD_SKIN" -> "The skin cannot satisfy all widget, dialog or tooltip resources. "

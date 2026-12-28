@@ -269,7 +269,11 @@ public final class SceneHudCompositionRenderer implements AutoCloseable {
 
     public boolean isVisible(String sceneIdentity) {
         Association target = associationResolver.resolve(sceneIdentity);
-        return target == null || !hiddenAssociations.contains(target);
+        return target == null || visible(target);
+    }
+
+    boolean visible(Association target) {
+        return !hiddenAssociations.contains(target);
     }
 
     public void setVisible(String sceneIdentity, boolean visible) {
