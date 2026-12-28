@@ -111,6 +111,42 @@ public class HudSchemaTest {
     }
 
     @Test
+    public void tableArgumentsAreExclusiveToTheirOperations() {
+        for (String operation : List.of("insert_row_before", "insert_row_after", "insert_column_before",
+                "insert_column_after", "delete_row", "delete_column", "merge", "split", "move_content", "swap_contents")) {
+            var args = new HashMap<String, Object>(Map.of("hudRef", "hud", "expectedRevision", 1,
+                    "action", "table", "operation", operation, "cellRef", "a"));
+            if (operation.equals("delete_column")) {
+                assertThrows(IllegalArgumentException.class, () -> HudSchema.parseUpdate(args));
+                for (Object bad : List.of(-1, 64, 1.5, "1", true)) {
+                    args.put("logicalColumn", bad);
+                    assertThrows(IllegalArgumentException.class, () -> HudSchema.parseUpdate(args));
+                }
+                args.put("logicalColumn", 63);
+            }
+            if (List.of("merge", "move_content", "swap_contents").contains(operation)) {
+                assertThrows(IllegalArgumentException.class, () -> HudSchema.parseUpdate(args));
+                args.put("otherCellRef", "b");
+            }
+            assertEquals(operation, HudSchema.parseUpdate(args).table().operation());
+            for (String key : List.of("nodeRef", "parentRef", "logicalColumn", "otherCellRef", "rows", "patch",
+                    "resourceRef", "kind", "columns", "name", "id", "previewRef")) {
+                if (!args.containsKey(key)) {
+                    args.put(key, key.equals("logicalColumn") ? 1 : "b");
+                    assertThrows(IllegalArgumentException.class, () -> HudSchema.parseUpdate(args));
+                    args.remove(key);
+                }
+            }
+            args.put("previewOnly", false);
+            assertThrows(IllegalArgumentException.class, () -> HudSchema.parseUpdate(args));
+            args.put("previewRef", "preview");
+            assertEquals("preview", HudSchema.parseUpdate(args).previewRef());
+            args.put("action", "update");
+            assertThrows(IllegalArgumentException.class, () -> HudSchema.parseUpdate(args));
+        }
+    }
+
+    @Test
     public void exactBoundariesAndLogicalTargetRequirements() {
         assertEquals("screen", HudSchema.parse(Map.of()).view());
         var args = new HashMap<String, Object>(Map.of("view", "hierarchy", "hudRef", "r".repeat(64),

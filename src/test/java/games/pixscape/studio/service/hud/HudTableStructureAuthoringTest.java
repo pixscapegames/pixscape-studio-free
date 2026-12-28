@@ -206,6 +206,104 @@ public class HudTableStructureAuthoringTest {
         }
     }
 
+    @Test
+    public void allocationReplayRejectsDisplacementCollisionAndCountMismatch() {
+        var doc = grid(2, 2);
+        String anchor = doc.root.table.rows.getFirst().cells.getFirst().id;
+        var codec = new HudDocumentCodec();
+        var original = codec.write(doc);
+        var allocation = new HudLayoutAuthoring.CellAllocation(null);
+        HudLayoutAuthoring.editStructure(doc, INSERT_COLUMN_AFTER, anchor, null, -1, allocation);
+        var added = allocation.finish();
+        assertEquals(2, added.size());
+        var replay = codec.read(original);
+        var ids = new HudLayoutAuthoring.CellAllocation(added);
+        HudLayoutAuthoring.editStructure(replay, INSERT_COLUMN_AFTER, anchor, null, -1, ids);
+        assertEquals(added, ids.finish());
+        assertEquals(codec.write(doc), codec.write(replay));
+
+        assertThrows(UnsupportedOperationException.class, added::clear);
+        assertThrows(HudEditRejectedException.class, () -> new HudLayoutAuthoring.CellAllocation(added).finish());
+        assertThrows(HudEditRejectedException.class, () -> HudLayoutAuthoring.editStructure(codec.read(original),
+                INSERT_COLUMN_BEFORE, anchor, null, -1, new HudLayoutAuthoring.CellAllocation(added)));
+        assertThrows(HudEditRejectedException.class, () -> HudLayoutAuthoring.editStructure(codec.read(original),
+                INSERT_COLUMN_AFTER, anchor, null, -1, new HudLayoutAuthoring.CellAllocation(added.subList(0, 1))));
+        var collision = codec.read(original);
+        collision.root.table.rows.getLast().cells.getLast().id = added.getFirst().id();
+        assertThrows(HudEditRejectedException.class, () -> HudLayoutAuthoring.editStructure(collision,
+                INSERT_COLUMN_AFTER, anchor, null, -1, new HudLayoutAuthoring.CellAllocation(added)));
+    }
+
+    @Test
+    public void mergeAndSplitPlansDistinguishDiscardedConstraintsFromDefaults() {
+        var doc = grid(1, 3);
+        var row = doc.root.table.rows.getFirst().cells;
+        var left = row.getFirst();
+        var right = row.getLast();
+        left.constraints.minWidth = null;
+        right.constraints.minWidth = 0f;
+        right.constraints.padRight = 19f;
+        right.content = new HudNode("hidden", HudNodeKind.GROUP);
+        right.content.visible = false;
+        var merge = new HudStructureEdit.Table(MERGE, right.id, left.id, -1);
+        var ids = java.util.List.of(left.id, row.get(1).id, right.id);
+        var change = merge.apply(doc, null, right.id, ids);
+        assertEquals(new HudStructureEdit.Range(left.id, left.id), change.grid().fallback());
+        assertEquals(3, change.grid().cells().size());
+        var loss = change.grid().cells().getLast();
+        assertNull(loss.after());
+        assertEquals(19f, loss.before().constraints().padRight(), 0f);
+        assertEquals(Float.valueOf(0), loss.before().constraints().minWidth());
+        assertEquals("hidden", left.content.id);
+        var split = new HudStructureEdit.Table(SPLIT, left.id, null, -1);
+        var added = split.apply(doc, null, null, java.util.List.of()).grid().added();
+        assertEquals(2, added.size());
+        assertNull(left.constraints.minWidth);
+        assertNotEquals(right.id, row.getLast().id);
+        assertEquals(Float.valueOf(64), row.getLast().constraints.minWidth);
+        assertEquals(Float.valueOf(32), row.getLast().constraints.minHeight);
+        assertEquals(0f, row.getLast().constraints.padRight, 0f);
+        assertNull(row.getLast().content);
+        assertNotNull(HudLayoutAuthoring.structureRejection(doc, DELETE_COLUMN, left.id, null, 0));
+        valid(doc);
+    }
+
+    @Test
+    public void transferringNestedTablesKeepsTheirIdentitiesAndRejectsCrossingOwners() {
+        var doc = grid(1, 3);
+        var row = doc.root.table.rows.getFirst().cells;
+        var left = row.getFirst();
+        var middle = row.get(1);
+        var right = row.getLast();
+        var nested = new HudNode("child", HudNodeKind.TABLE);
+        nested.table = HudLayoutAuthoring.newTableLayout(doc.root, 1, 1, false);
+        left.content = nested;
+        right.content = new HudNode("other", HudNodeKind.GROUP);
+        var inside = nested.table.rows.getFirst().cells.getFirst();
+        inside.content = new HudNode("leaf", HudNodeKind.GROUP);
+        var codec = new HudDocumentCodec();
+        var original = codec.write(doc);
+        for (var rejected : java.util.List.of(
+                new HudStructureEdit.Transfer(left.id, left.id, true),
+                new HudStructureEdit.Transfer(left.id, inside.id, true),
+                new HudStructureEdit.Transfer(left.id, right.id, false),
+                new HudStructureEdit.Transfer(left.id, middle.id, true),
+                new HudStructureEdit.Transfer(middle.id, left.id, false))) {
+            assertThrows(HudEditRejectedException.class,
+                    () -> rejected.apply(doc, null, null, java.util.List.of()));
+            assertEquals(original, codec.write(doc));
+        }
+        var move = new HudStructureEdit.Transfer(left.id, middle.id, false);
+        assertEquals(2, move.apply(doc, null, null, java.util.List.of()).grid().cells().size());
+        assertNull(left.content);
+        assertSame(nested, middle.content);
+        new HudStructureEdit.Transfer(middle.id, right.id, true).apply(doc, null, null, java.util.List.of());
+        assertSame(nested, right.content);
+        assertEquals("other", middle.content.id);
+        assertSame(inside, HudLayoutAuthoring.cell(doc, inside.id));
+        valid(doc);
+    }
+
     private static HudDocumentV1 grid(int rows, int columns) {
         HudNode root = new HudNode("root", HudNodeKind.TABLE);
         root.table = HudLayoutAuthoring.newTableLayout(root, rows, columns, false);

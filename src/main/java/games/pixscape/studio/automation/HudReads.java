@@ -131,9 +131,12 @@ public final class HudReads {
     public record Creation(HudNodeKind kind, String parentRef, int rows, int columns, String resourceRef) {
     }
 
+    public record TableRequest(String operation, String otherCellRef, int logicalColumn) {
+    }
+
     public record Update(String hudRef, long revision, String nodeRef, String cellRef,
                          List<HudPropertyEdit.Assignment<?>> fields, String previewRef, Creation creation,
-                         boolean removal) {
+                         boolean removal, TableRequest table) {
         public Update {
             fields = List.copyOf(fields);
         }
@@ -250,9 +253,15 @@ public final class HudReads {
             throw reject.apply("INVALID_PREVIEW");
         }
         Plan plan;
-        if (request.creation != null || request.removal) {
-            HudStructureEdit edit = request.removal ? new HudStructureEdit.Remove(target("node", request.nodeRef))
-                    : creation(request, stage, editor, image, confirming, pending);
+        if (request.creation != null || request.removal || request.table != null) {
+            HudStructureEdit edit;
+            if (request.table != null) {
+                edit = grid(request.cellRef, request.table);
+            } else if (request.removal) {
+                edit = new HudStructureEdit.Remove(target("node", request.nodeRef));
+            } else {
+                edit = creation(request, stage, editor, image, confirming, pending);
+            }
             if (confirming && (pending.plan.structure == null || !pending.plan.structure.edit().equals(edit))) {
                 throw reject.apply("INVALID_PREVIEW");
             }
@@ -285,12 +294,17 @@ public final class HudReads {
             var change = plan.structure.change();
             result.put("kind", change.kind().name());
             result.put("placement", change.placement().name());
-            if (request.removal) {
+            if (request.table != null) {
+                result.put("table", tableImpact(request.table, change.grid(), !confirming));
+            } else if (request.removal) {
                 removal(result, change, !confirming);
             }
         }
         if (!confirming) {
-            if (plan.structure != null) {
+            if (request.table != null) {
+                result.put("nodeRef", ref("node", plan.structure.change().nodeId()));
+                result.put("cellRef", request.cellRef);
+            } else if (plan.structure != null) {
                 result.put("parentRef", ref("node", plan.structure.change().parentId()));
                 String owner = plan.structure.change().cellId();
                 if (owner != null) {
@@ -364,6 +378,76 @@ public final class HudReads {
         return new HudStructureEdit.Create(create.kind,
                 cell ? null : target("node", create.parentRef), cell ? target("cell", request.cellRef) : null,
                 create.rows, create.columns, image, request.fields);
+    }
+
+    private HudStructureEdit.Grid grid(String reference, TableRequest table) {
+        String anchor = target("cell", reference);
+        String other = table.otherCellRef == null ? null : target("cell", table.otherCellRef);
+        if ("move_content".equals(table.operation) || "swap_contents".equals(table.operation)) {
+            return new HudStructureEdit.Transfer(anchor, other, "swap_contents".equals(table.operation));
+        }
+        var action = games.pixscape.studio.service.hud.HudLayoutAuthoring.StructureAction.valueOf(
+                table.operation.toUpperCase(java.util.Locale.ROOT));
+        return new HudStructureEdit.Table(action, anchor, other, table.logicalColumn);
+    }
+
+    private Map<String, Object> tableImpact(TableRequest request, HudStructureEdit.GridImpact grid, boolean previewOnly) {
+        var result = new LinkedHashMap<String, Object>();
+        result.put("operation", request.operation);
+        result.put("rowsBefore", grid.rowsBefore());
+        result.put("columnsBefore", grid.columnsBefore());
+        result.put("rowsAfter", grid.rowsAfter());
+        result.put("columnsAfter", grid.columnsAfter());
+        if (!previewOnly) {
+            return result;
+        }
+        var changes = new ArrayList<Map<String, Object>>();
+        int boundary = request.logicalColumn;
+        boolean rows = grid.rowsBefore() != grid.rowsAfter();
+        for (var change : grid.cells()) {
+            var effect = new LinkedHashMap<String, Object>();
+            if (change.before() != null) {
+                effect.put("before", cellState(change.before(), true));
+            }
+            if (change.after() != null) {
+                effect.put("after", cellState(change.after(), change.before() != null));
+            }
+            if (boundary < 0 && (change.before() == null || change.after() == null)) {
+                var position = (change.before() == null ? change.after() : change.before()).position();
+                boundary = rows ? position.row() : position.column();
+            }
+            changes.add(effect);
+        }
+        result.put("cells", changes);
+        int size = rows ? grid.rowsBefore() : grid.columnsBefore();
+        int delta = (rows ? grid.rowsAfter() : grid.columnsAfter()) - size;
+        int first = boundary + (delta < 0 ? 1 : 0);
+        if (delta != 0 && first < size) {
+            result.put("shift", Map.of("axis", rows ? "row" : "column", "first", first, "last", size - 1, "delta", delta));
+        }
+        if (grid.fallback() != null) {
+            result.put("fallbackCellRef", ref("cell", grid.fallback().anchor()));
+            result.put("fallbackEndRef", ref("cell", grid.fallback().end()));
+        }
+        return result;
+    }
+
+    private Map<String, Object> cellState(HudStructureEdit.CellState state, boolean existing) {
+        var result = new LinkedHashMap<String, Object>();
+        var p = state.position();
+        result.put("row", p.row());
+        result.put("cellIndex", p.cellIndex());
+        result.put("column", p.column());
+        result.put("colspan", p.colspan());
+        result.put("constraints", state.constraints());
+        result.put("empty", state.contentId() == null);
+        if (existing) {
+            result.put("cellRef", ref("cell", state.id()));
+        }
+        if (state.contentId() != null) {
+            result.put("contentRef", ref("node", state.contentId()));
+        }
+        return result;
     }
 
     private void removal(Map<String, Object> result, HudStructureEdit.Change change, boolean previewOnly) {

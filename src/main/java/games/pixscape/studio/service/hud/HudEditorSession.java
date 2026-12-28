@@ -353,17 +353,22 @@ public final class HudEditorSession implements Disposable {
             selectCell(otherCellId);
             return;
         }
-        HudNode table = HudLayoutAuthoring.node(document, start.tableId());
-        List<String> range = new ArrayList<>();
-        for (int index = Math.min(start.cellIndex(), end.cellIndex());
-             index <= Math.max(start.cellIndex(), end.cellIndex()); index++)
-            range.add(table.table.rows.get(start.row()).cells.get(index).id);
+        List<String> range = rowRange(start, end);
         if (range.equals(selectedCellRange)) return;
         cancelCellContentGesture();
         selectedCellRange = List.copyOf(range);
         cellRangeEndId = otherCellId;
         rebuildSelectionOverlay();
         notifyListeners();
+    }
+
+    private List<String> rowRange(HudLayoutAuthoring.CellPosition start, HudLayoutAuthoring.CellPosition end) {
+        var row = HudLayoutAuthoring.node(document, start.tableId()).table.rows.get(start.row());
+        var range = new ArrayList<String>();
+        for (int i = Math.min(start.cellIndex(), end.cellIndex()); i <= Math.max(start.cellIndex(), end.cellIndex()); i++) {
+            range.add(row.cells.get(i).id);
+        }
+        return range;
     }
 
     public List<String> selectedCellRange() {
@@ -434,8 +439,8 @@ public final class HudEditorSession implements Disposable {
         cancelCellContentGesture();
         try {
             edits.edit("Edit HUD table structure", candidate -> {
-                selected[0] = HudLayoutAuthoring.editStructure(candidate, action,
-                        anchorId, otherId, logicalColumn);
+                selected[0] = new HudStructureEdit.Table(action, anchorId, otherId, logicalColumn)
+                        .execute(candidate, new HudLayoutAuthoring.CellAllocation(null));
                 return candidate;
             });
         } catch (HudEditRejectedException rejected) {
@@ -663,11 +668,16 @@ public final class HudEditorSession implements Disposable {
     private HudStructureEdit.Plan structure(HudStructureEdit edit, HudStructureEdit.Plan expected, Runnable context) {
         String initialNode = selectedNodeId;
         String initialCell = selectedCellId;
+        List<String> initialRange = selectedCellRange;
         Runnable guard = propertyGuard(() -> {
             context.run();
             if (edit instanceof HudStructureEdit.Remove && (!Objects.equals(initialNode, selectedNodeId)
                     || !Objects.equals(initialCell, selectedCellId))) {
                 throw new HudEditRejectedException("HUD selection changed during removal.");
+            }
+            if (edit instanceof HudStructureEdit.Grid && (!Objects.equals(initialCell, selectedCellId)
+                    || !initialRange.equals(selectedCellRange))) {
+                throw new HudEditRejectedException("HUD cell selection changed during installation.");
             }
             if (edit instanceof HudStructureEdit.Create create && create.image() != null
                     && !create.image().current(imageSource(create.image().region()))) {
@@ -676,24 +686,26 @@ public final class HudEditorSession implements Disposable {
         });
         guard.run();
         return editorDocument.editSession().structure(edit, currentResources, resourceGeneration, expected,
-                guard, candidate -> {
-                    if (edit instanceof HudStructureEdit.Remove remove) {
-                        return remove.apply(candidate, selectedNodeId, selectedCellId);
-                    }
-                    var create = (HudStructureEdit.Create) edit;
-                    String parent = create.destination(candidate);
-                    String id;
-                    if (create.kind() == HudNodeKind.IMAGE) {
-                        id = HudLayoutAuthoring.addImage(candidate, parent, null, create.image().region(),
-                                null, 0f, 0f, create.cellId());
-                    } else {
-                        if (!isWidgetAvailable(create.kind())) {
-                            throw new HudEditRejectedException("HUD widget unavailable.");
-                        }
-                        id = addWidget(candidate, parent, create.kind(), create.cellId(), create.rows(), create.columns());
-                    }
-                    return create.initialize(candidate, id);
+                guard, candidate -> switch (edit) {
+                    case HudStructureEdit.Remove remove -> remove.apply(candidate, selectedNodeId, selectedCellId);
+                    case HudStructureEdit.Grid grid -> grid.apply(candidate, expected, initialCell, initialRange);
+                    case HudStructureEdit.Create create -> initialize(candidate, create);
                 });
+    }
+
+    private HudStructureEdit.Change initialize(HudDocumentV1 candidate, HudStructureEdit.Create create) {
+        String parent = create.destination(candidate);
+        String id;
+        if (create.kind() == HudNodeKind.IMAGE) {
+            id = HudLayoutAuthoring.addImage(candidate, parent, null, create.image().region(),
+                    null, 0f, 0f, create.cellId());
+        } else {
+            if (!isWidgetAvailable(create.kind())) {
+                throw new HudEditRejectedException("HUD widget unavailable.");
+            }
+            id = addWidget(candidate, parent, create.kind(), create.cellId(), create.rows(), create.columns());
+        }
+        return create.initialize(candidate, id);
     }
 
     public boolean undoProperties(long generation, long revision, long previous, Runnable context) {
@@ -1900,11 +1912,9 @@ public final class HudEditorSession implements Disposable {
                 || destinationOwner == null || !gesture.tableId.equals(sourceOwner.id)
                 || !gesture.tableId.equals(destinationOwner.id)) return true;
         try {
-            gesture.editSession.edit(destination.content == null ? "Move HUD cell content"
-                    : "Swap HUD cell contents", candidate -> {
-                if (!HudLayoutAuthoring.moveCellContent(candidate, gesture.tableId,
-                        gesture.sourceCellId, gesture.widgetId, destinationId))
-                    throw new HudEditRejectedException("HUD cell contents changed during the gesture.");
+            var transfer = new HudStructureEdit.Transfer(gesture.sourceCellId, destinationId, destination.content != null);
+            gesture.editSession.edit(transfer.swap() ? "Swap HUD cell contents" : "Move HUD cell content", candidate -> {
+                transfer.execute(candidate, HudLayoutAuthoring.node(candidate, gesture.tableId), gesture.widgetId);
                 return candidate;
             });
             cellMovesByRevision.put(gesture.editSession.currentRevision(),
@@ -2843,6 +2853,9 @@ public final class HudEditorSession implements Disposable {
                     selectedCellRange = selectedCellId == null ? List.of() : List.of(selectedCellId);
                     cellRangeEndId = selectedCellId;
                 }
+                if (policy.fallbackCell() != null && selectedCellId != null) {
+                    reconcileCellRange(policy.fallbackCell());
+                }
                 boolean hadTarget = selectedNodeId != null || selectedCellId != null;
                 resolveSelection();
                 if (hadTarget && selectedNodeId == null && selectedCellId == null && policy.survivingParent() != null) {
@@ -2855,6 +2868,17 @@ public final class HudEditorSession implements Disposable {
                 notifyListeners();
             }
         });
+    }
+
+    private void reconcileCellRange(String fallback) {
+        var range = HudStructureEdit.Range.surviving(selectedCellRange, selectedCellId, fallback,
+                id -> materialized.cell(id) != null);
+        selectedCellId = range.anchor();
+        cellRangeEndId = range.end();
+        selectedCellRange = selectedCellId.equals(cellRangeEndId) ? List.of(selectedCellId)
+                : List.copyOf(rowRange(HudLayoutAuthoring.cellPosition(document, selectedCellId),
+                        HudLayoutAuthoring.cellPosition(document, cellRangeEndId)));
+        editorDocument.setSelectedCellId(selectedCellId);
     }
 
     private void resolveSelection() {

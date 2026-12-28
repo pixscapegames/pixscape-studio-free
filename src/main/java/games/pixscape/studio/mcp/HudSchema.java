@@ -60,6 +60,12 @@ final class HudSchema {
             HudNodeKind.CONTAINER, HudNodeKind.TABLE, HudNodeKind.LABEL, HudNodeKind.TEXTRA_LABEL,
             HudNodeKind.PROGRESS_BAR, HudNodeKind.IMAGE);
 
+    private static final List<String> TABLE_OPERATIONS = List.of("insert_row_before", "insert_row_after",
+            "insert_column_before", "insert_column_after", "delete_row", "delete_column", "merge", "split",
+            "move_content", "swap_contents");
+    private static final Map<String, Object> OPERATION = Map.of("type", "string", "enum", TABLE_OPERATIONS);
+    private static final Map<String, Object> COLUMN = Map.of("type", "integer", "minimum", 0, "maximum", 63);
+
     static Map<String, Object> writeInput(boolean undo) {
         if (undo) {
             return object("*", "hudRef undoToken", REF, "expectedRevision", REVISION);
@@ -92,14 +98,29 @@ final class HudSchema {
                 onlyFor("TABLE", "rows", "columns"), onlyFor("IMAGE", "resourceRef"), confirmation()));
         var input = new LinkedHashMap<>(object("hudRef expectedRevision action",
                 "hudRef nodeRef parentRef cellRef resourceRef previewRef", REF, "expectedRevision", REVISION,
-                "action", Map.of("type", "string", "enum", List.of("update", "create", "remove")),
+                "action", Map.of("type", "string", "enum", List.of("update", "create", "remove", "table")),
+                "operation", OPERATION, "otherCellRef", REF, "logicalColumn", COLUMN,
                 "patch", patch, "kind", kinds, "rows columns", grid, "previewOnly", BOOL));
         var removal = new LinkedHashMap<>(object("hudRef expectedRevision action nodeRef",
                 "hudRef nodeRef previewRef", REF, "expectedRevision", REVISION,
                 "action", Map.of("const", "remove"), "previewOnly", Map.of("type", "boolean", "default", true)));
         removal.put("allOf", List.of(confirmation()));
-        input.put("oneOf", List.of(schema, creation, removal));
+        var table = new LinkedHashMap<>(object("hudRef expectedRevision action operation cellRef",
+                "hudRef cellRef otherCellRef previewRef", REF, "expectedRevision", REVISION,
+                "action", Map.of("const", "table"), "operation", OPERATION, "logicalColumn", COLUMN,
+                "previewOnly", Map.of("type", "boolean", "default", true)));
+        table.put("allOf", List.of(confirmation(), argument("logicalColumn", List.of("delete_column")),
+                argument("otherCellRef", SECOND_CELL)));
+        input.put("oneOf", List.of(schema, creation, removal, table));
         return input;
+    }
+
+    private static final List<String> SECOND_CELL = List.of("merge", "move_content", "swap_contents");
+
+    private static Map<String, Object> argument(String key, List<String> operations) {
+        var required = Map.of("required", List.of(key));
+        return Map.of("if", Map.of("properties", Map.of("operation", Map.of("enum", operations))),
+                "then", required, "else", Map.of("not", required));
     }
 
     private static Map<String, Object> onlyFor(String kind, String... names) {
@@ -123,7 +144,15 @@ final class HudSchema {
         }
         var scalar = Map.of("type", List.of("boolean", "number", "string", "object", "null"));
         var delta = object("*", "field", TEXT, "before after", scalar, "changed derived", BOOL);
+        var state = object("row cellIndex column colspan constraints empty", "row cellIndex column colspan", INT,
+                "constraints", cellConstraints(), "empty", BOOL, "cellRef contentRef", REF);
+        var effect = object("", "before after", state);
+        var shift = object("*", "axis", TEXT, "first last delta", INT);
+        var impact = object("operation rowsBefore columnsBefore rowsAfter columnsAfter",
+                "operation", OPERATION, "rowsBefore columnsBefore rowsAfter columnsAfter", INT, "shift", shift,
+                "cells", array(effect), "fallbackCellRef fallbackEndRef", REF);
         return object("hudRef revision dirty operation changed layoutMayChange values",
+                "table", impact,
                 "hudRef nodeRef parentRef cellRef previewRef undoToken", REF, "kind placement", TEXT,
                 "rank removedCount internalCells emptyInternalCells lostActionCount", INT, "fallbackToParent", BOOL,
                 "removedNodes", array(object("*", "nodeRef", REF, "kind", TEXT)),
@@ -141,6 +170,23 @@ final class HudSchema {
     }
 
     static HudReads.Update parseUpdate(Map<String, Object> args) {
+        if ("table".equals(args.get("action"))) {
+            String operation = text(args.get("operation"));
+            boolean pair = SECOND_CELL.contains(operation);
+            boolean column = "delete_column".equals(operation);
+            if (!TABLE_OPERATIONS.contains(operation) || !Set.of("hudRef", "expectedRevision", "action", "operation",
+                    "cellRef", "otherCellRef", "logicalColumn", "previewOnly", "previewRef").containsAll(args.keySet())
+                    || pair != args.containsKey("otherCellRef") || column != args.containsKey("logicalColumn")
+                    || !(args.getOrDefault("previewOnly", true) instanceof Boolean preview)
+                    || preview == args.containsKey("previewRef")) {
+                throw invalid();
+            }
+            var table = new HudReads.TableRequest(operation, pair ? reference(args.get("otherCellRef")) : null,
+                    column ? (int) integer(args.get("logicalColumn"), 0, 63) : -1);
+            return new HudReads.Update(reference(args.get("hudRef")), integer(args.get("expectedRevision"), 0, Long.MAX_VALUE),
+                    null, reference(args.get("cellRef")), List.of(), preview ? null : reference(args.get("previewRef")),
+                    null, false, table);
+        }
         if ("remove".equals(args.get("action"))) {
             if (!Set.of("hudRef", "expectedRevision", "action", "nodeRef", "previewOnly", "previewRef")
                     .containsAll(args.keySet()) || !(args.getOrDefault("previewOnly", true) instanceof Boolean preview)
@@ -149,7 +195,7 @@ final class HudSchema {
             }
             return new HudReads.Update(reference(args.get("hudRef")),
                     integer(args.get("expectedRevision"), 0, Long.MAX_VALUE), reference(args.get("nodeRef")),
-                    null, List.of(), preview ? null : reference(args.get("previewRef")), null, true);
+                    null, List.of(), preview ? null : reference(args.get("previewRef")), null, true, null);
         }
         if ("create".equals(args.get("action"))) {
             return parseCreate(args);
@@ -166,7 +212,7 @@ final class HudSchema {
         return new HudReads.Update(reference(args.get("hudRef")), integer(args.get("expectedRevision"), 0, Long.MAX_VALUE),
                 args.containsKey("nodeRef") ? reference(args.get("nodeRef")) : null,
                 args.containsKey("cellRef") ? reference(args.get("cellRef")) : null,
-                fields, preview ? null : reference(args.get("previewRef")), null, false);
+                fields, preview ? null : reference(args.get("previewRef")), null, false, null);
     }
 
     private static HudReads.Update parseCreate(Map<String, Object> args) {
@@ -195,7 +241,7 @@ final class HudSchema {
                 args.containsKey("resourceRef") ? reference(args.get("resourceRef")) : null);
         return new HudReads.Update(reference(args.get("hudRef")), integer(args.get("expectedRevision"), 0, Long.MAX_VALUE),
                 null, args.containsKey("cellRef") ? reference(args.get("cellRef")) : null,
-                fields, preview ? null : reference(args.get("previewRef")), creation, false);
+                fields, preview ? null : reference(args.get("previewRef")), creation, false, null);
     }
 
     private static void parseFields(String group, Object patch, List<HudPropertyEdit.Assignment<?>> fields) {
@@ -394,10 +440,14 @@ final class HudSchema {
                 "nodes", array(region("nodeRef")), "cells", array(region("cellRef")));
     }
 
-    static Map<String, Object> output() {
-        var constraints = object("*", "minWidth minHeight prefWidth prefHeight maxWidth maxHeight", NATURAL,
+    private static Map<String, Object> cellConstraints() {
+        return object("*", "minWidth minHeight prefWidth prefHeight maxWidth maxHeight", NATURAL,
                 "padTop padRight padBottom padLeft", NUM, "fillX fillY expandX expandY uniformX uniformY", BOOL,
                 "horizontalAlign verticalAlign", TEXT);
+    }
+
+    static Map<String, Object> output() {
+        var constraints = cellConstraints();
         var style = object("name builtin status resourceRef", "name status fontSource", TEXT, "builtin", BOOL,
                 "resourceRef fontRef", REF);
         var image = object("*", "state source name status", TEXT, "resourceRef", REF);

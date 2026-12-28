@@ -3,7 +3,9 @@ package games.pixscape.studio.service.hud;
 import games.pixscape.runtime.hud.document.*;
 import games.pixscape.studio.ui.config.CommonLayout;
 
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
 /**
@@ -128,8 +130,15 @@ public final class HudLayoutAuthoring {
 
     public static String editStructure(HudDocumentV1 candidate, StructureAction action,
                                        String anchorId, String otherId, int logicalColumn) {
+        return editStructure(candidate, action, anchorId, otherId, logicalColumn, new CellAllocation(null));
+    }
+
+    static String editStructure(HudDocumentV1 candidate, StructureAction action, String anchorId,
+                                String otherId, int logicalColumn, CellAllocation allocation) {
         String rejection = structureRejection(candidate, action, anchorId, otherId, logicalColumn);
-        if (rejection != null) throw new HudEditRejectedException(rejection);
+        if (rejection != null) {
+            throw new HudEditRejectedException(rejection);
+        }
         CellPosition anchor = cellPosition(candidate, anchorId);
         HudTableLayout layout = node(candidate, anchor.tableId()).table;
         HudTableRow row = layout.rows.get(anchor.row());
@@ -138,8 +147,9 @@ public final class HudLayoutAuthoring {
                 int at = anchor.row() + (action == StructureAction.INSERT_ROW_AFTER ? 1 : 0);
                 HudTableRow added = new HudTableRow();
                 layout.rows.add(at, added);
-                for (int column = 0; column < layout.columns; column++)
-                    added.cells.add(newStructureCell(candidate.root));
+                for (int column = 0; column < layout.columns; column++) {
+                    added.cells.add(allocation.create(candidate.root, anchor.tableId(), at, column, column));
+                }
                 return added.cells.get(Math.min(anchor.column(), layout.columns - 1)).id;
             }
             case INSERT_COLUMN_BEFORE, INSERT_COLUMN_AFTER -> {
@@ -159,7 +169,7 @@ public final class HudLayoutAuthoring {
                         }
                         if (boundary <= start || boundary == end) {
                             int at = boundary == end ? index + 1 : index;
-                            HudTableCell added = newStructureCell(candidate.root);
+                            HudTableCell added = allocation.create(candidate.root, anchor.tableId(), rowIndex, at, boundary);
                             targetRow.cells.add(at, added);
                             if (rowIndex == anchor.row()) selected = added.id;
                             break;
@@ -209,8 +219,11 @@ public final class HudLayoutAuthoring {
                 HudTableCell split = row.cells.get(anchor.cellIndex());
                 int span = split.colspan;
                 split.colspan = 1;
-                for (int offset = 1; offset < span; offset++)
-                    row.cells.add(anchor.cellIndex() + offset, newStructureCell(candidate.root));
+                for (int offset = 1; offset < span; offset++) {
+                    int index = anchor.cellIndex() + offset;
+                    row.cells.add(index, allocation.create(candidate.root, anchor.tableId(), anchor.row(),
+                            index, anchor.column() + offset));
+                }
                 return split.id;
             }
         }
@@ -226,17 +239,50 @@ public final class HudLayoutAuthoring {
         throw new IllegalStateException("HUD row has no cell at logical column " + column + ".");
     }
 
-    private static HudTableCell newStructureCell(HudNode root) {
-        Set<String> ids = new HashSet<>();
-        collectCellIds(root, ids);
-        HudTableCell cell = new HudTableCell();
-        do {
-            cell.id = "cell-" + java.util.UUID.randomUUID();
+    record AddedCell(String id, CellPosition position) {
+    }
+
+    /** One cold allocation scope per command. A replay consumes exactly the preview's ordered destinations. */
+    static final class CellAllocation {
+        private final List<AddedCell> replay;
+        private final List<AddedCell> added = new ArrayList<>();
+        private final Set<String> occupied = new HashSet<>();
+
+        CellAllocation(List<AddedCell> replay) {
+            this.replay = replay;
         }
-        while (ids.contains(cell.id));
-        cell.constraints.minWidth = 64f;
-        cell.constraints.minHeight = 32f;
-        return cell;
+
+        private HudTableCell create(HudNode root, String table, int row, int index, int column) {
+            if (added.isEmpty()) {
+                collectCellIds(root, occupied);
+            }
+            var position = new CellPosition(table, row, index, column, 1);
+            HudTableCell cell = new HudTableCell();
+            if (replay == null) {
+                do {
+                    cell.id = "cell-" + java.util.UUID.randomUUID();
+                } while (!occupied.add(cell.id));
+            } else {
+                if (added.size() >= replay.size() || !position.equals(replay.get(added.size()).position())) {
+                    throw new HudEditRejectedException("HUD cell destination changed.");
+                }
+                cell.id = replay.get(added.size()).id();
+                if (cell.id == null || !occupied.add(cell.id)) {
+                    throw new HudEditRejectedException("HUD cell identity collision.");
+                }
+            }
+            added.add(new AddedCell(cell.id, position));
+            cell.constraints.minWidth = 64f;
+            cell.constraints.minHeight = 32f;
+            return cell;
+        }
+
+        List<AddedCell> finish() {
+            if (replay != null && added.size() != replay.size()) {
+                throw new HudEditRejectedException("HUD cell allocation count changed.");
+            }
+            return List.copyOf(added);
+        }
     }
 
     private HudLayoutAuthoring() {
@@ -405,7 +451,7 @@ public final class HudLayoutAuthoring {
         return true;
     }
 
-    private static HudTableCell directCell(HudNode table, String cellId) {
+    static HudTableCell directCell(HudNode table, String cellId) {
         if (table.table.rows == null) return null;
         for (HudTableRow row : table.table.rows)
             if (row != null && row.cells != null)

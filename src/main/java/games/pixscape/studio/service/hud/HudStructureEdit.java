@@ -2,6 +2,7 @@ package games.pixscape.studio.service.hud;
 
 import games.pixscape.runtime.hud.document.HudDocumentV1;
 import games.pixscape.runtime.hud.document.HudNodeKind;
+import games.pixscape.runtime.hud.document.HudNode;
 import games.pixscape.studio.service.asset.ImageImportSource.VerifiedImage;
 
 import java.util.ArrayList;
@@ -36,12 +37,122 @@ public sealed interface HudStructureEdit {
             }
             var values = patch.isEmpty() ? List.<HudPropertyEdit.Difference>of()
                     : new HudPropertyEdit(id, false, patch).apply(candidate);
-            // Enforce the exact inspection budget, including empty cells, before publication.
-            var projection = new HudInspection(candidate);
-            if (projection.hierarchy().stream().anyMatch(row -> row.depth() > 128)) {
-                throw new HudEditRejectedException("HUD cell nesting limit exceeded.");
+            return new Change(inspect(candidate).node(id), values, false, null, null);
+        }
+    }
+
+    private static HudInspection inspect(HudDocumentV1 candidate) {
+        var projection = new HudInspection(candidate);
+        if (projection.hierarchy().stream().anyMatch(row -> row.depth() > 128)) {
+            throw new HudEditRejectedException("HUD cell nesting limit exceeded.");
+        }
+        return projection;
+    }
+
+    record CellState(String id, HudLayoutAuthoring.CellPosition position, String contentId,
+                     HudInspection.Constraints constraints) {
+        static CellState of(HudInspection.Cell cell) {
+            var position = new HudLayoutAuthoring.CellPosition(cell.parentId(), cell.row(), cell.rank(),
+                    cell.column(), cell.colspan());
+            return new CellState(cell.id(), position, cell.contentId(), cell.constraints());
+        }
+    }
+
+    record CellChange(CellState before, CellState after) {
+    }
+
+    // The range is stored in row order, regardless of which end was selected first.
+    record Range(String anchor, String end) {
+        static Range surviving(List<String> range, String anchor, String fallback,
+                               java.util.function.Predicate<String> exists) {
+            String first = null;
+            String last = null;
+            for (String id : range) {
+                if (exists.test(id)) {
+                    if (first == null) {
+                        first = id;
+                    }
+                    last = id;
+                }
             }
-            return new Change(projection.node(id), values, false, null);
+            if (first == null) {
+                return new Range(fallback, fallback);
+            }
+            return range.getFirst().equals(anchor) ? new Range(first, last) : new Range(last, first);
+        }
+    }
+
+    record GridImpact(int rowsBefore, int columnsBefore, int rowsAfter, int columnsAfter,
+                      List<HudLayoutAuthoring.AddedCell> added, List<CellChange> cells,
+                      String nativeChoice, Range fallback) {
+        public GridImpact {
+            added = List.copyOf(added);
+            cells = List.copyOf(cells);
+        }
+    }
+
+    sealed interface Grid extends HudStructureEdit {
+        String cellId();
+
+        String otherId();
+
+        default Change apply(HudDocumentV1 candidate, Plan expected, String selected, List<String> range) {
+            var owner = HudLayoutAuthoring.tableOwner(candidate, cellId());
+            if (owner == null || owner.table == null) {
+                throw new HudEditRejectedException("Expected a table cell.");
+            }
+            int rows = owner.table.rows.size();
+            int columns = owner.table.columns;
+            var before = new ArrayList<CellState>();
+            for (int row = 0; row < rows; row++) {
+                HudLayoutAuthoring.visitRow(owner, row, (position, cell) -> before.add(
+                        new CellState(cell.id, position, cell.content == null ? null : cell.content.id,
+                                HudInspection.Constraints.of(cell.constraints))));
+            }
+            var allocation = new HudLayoutAuthoring.CellAllocation(expected == null ? null
+                    : expected.change().grid().added());
+            String choice = switch (this) {
+                case Table table -> table.execute(candidate, allocation);
+                case Transfer transfer -> transfer.execute(candidate, owner, null);
+            };
+            var additions = allocation.finish();
+            var projection = inspect(candidate);
+            var changes = new ArrayList<CellChange>();
+            for (var cell : before) {
+                var next = projection.cell(cell.id());
+                if (next == null || next.colspan() != cell.position().colspan()
+                        || !java.util.Objects.equals(next.contentId(), cell.contentId())) {
+                    changes.add(new CellChange(cell, next == null ? null : CellState.of(next)));
+                }
+            }
+            for (var added : additions) {
+                changes.add(new CellChange(null, CellState.of(projection.cell(added.id()))));
+            }
+            Range fallback = range.stream().anyMatch(id -> projection.cell(id) == null)
+                    ? Range.surviving(range, selected, choice, id -> projection.cell(id) != null) : null;
+            var impact = new GridImpact(rows, columns, owner.table.rows.size(), owner.table.columns,
+                    additions, changes, choice, fallback);
+            return new Change(projection.node(owner.id), List.of(), fallback != null, null, impact);
+        }
+    }
+
+    record Table(HudLayoutAuthoring.StructureAction action, String cellId, String otherId,
+                 int logicalColumn) implements Grid {
+        String execute(HudDocumentV1 candidate, HudLayoutAuthoring.CellAllocation allocation) {
+            return HudLayoutAuthoring.editStructure(candidate, action, cellId, otherId, logicalColumn, allocation);
+        }
+    }
+
+    record Transfer(String cellId, String otherId, boolean swap) implements Grid {
+        String execute(HudDocumentV1 candidate, HudNode owner, String dragged) {
+            var source = HudLayoutAuthoring.directCell(owner, cellId);
+            var destination = HudLayoutAuthoring.directCell(owner, otherId);
+            if (source == null || source.content == null || destination == null
+                    || dragged != null && !dragged.equals(source.content.id) || swap != (destination.content != null)
+                    || !HudLayoutAuthoring.moveCellContent(candidate, owner.id, cellId, source.content.id, otherId)) {
+                throw new HudEditRejectedException("Expected matching contents in two different cells of one table.");
+            }
+            return cellId;
         }
     }
 
@@ -88,7 +199,7 @@ public sealed interface HudStructureEdit {
             if (!target.parentId().equals(parent)) {
                 throw new HudEditRejectedException("HUD removal target changed.");
             }
-            return new Change(target, List.of(), fallback, new Impact(nodes, internal, empty, actions));
+            return new Change(target, List.of(), fallback, new Impact(nodes, internal, empty, actions), null);
         }
 
         // Every node and external action must fit its complete response array.
@@ -100,10 +211,11 @@ public sealed interface HudStructureEdit {
     }
 
     record Change(String nodeId, String parentId, String cellId, HudNodeKind kind, int rank,
-                  HudInspection.Placement placement, List<HudPropertyEdit.Difference> values, boolean fallback, Impact impact) {
-        Change(HudInspection.Node node, List<HudPropertyEdit.Difference> values, boolean fallback, Impact impact) {
+                  HudInspection.Placement placement, List<HudPropertyEdit.Difference> values, boolean fallback, Impact impact,
+                  GridImpact grid) {
+        Change(HudInspection.Node node, List<HudPropertyEdit.Difference> values, boolean fallback, Impact impact, GridImpact grid) {
             this(node.id(), node.parentId(), node.cellId(), node.kind(), node.rank(),
-                    node.layout().placement(), List.copyOf(values), fallback, impact);
+                    node.layout().placement(), List.copyOf(values), fallback, impact, grid);
         }
     }
 

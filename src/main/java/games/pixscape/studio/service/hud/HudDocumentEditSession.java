@@ -52,9 +52,13 @@ public final class HudDocumentEditSession implements AutoCloseable {
     }
 
     // Applies to the transition in either direction, never a snapshot of a past selection.
-    record Selection(boolean preserveRange, String survivingParent) {
-        static final Selection NATIVE = new Selection(false, null);
-        static final Selection PRESERVE = new Selection(true, null);
+    record Selection(boolean preserveRange, String survivingParent, String fallbackCell, String undoCell) {
+        static final Selection NATIVE = new Selection(false, null, null, null);
+        static final Selection PRESERVE = new Selection(true, null, null, null);
+
+        Selection inverse() {
+            return undoCell == null ? this : new Selection(true, null, undoCell, fallbackCell);
+        }
     }
 
     private record State(long revision, String label, String serializedDocument, String skinId, Selection selection) {
@@ -291,7 +295,13 @@ public final class HudDocumentEditSession implements AutoCloseable {
                                     HudStructureEdit.Plan expected, Runnable check,
                                     java.util.function.Function<HudDocumentV1, HudStructureEdit.Change> mutation) {
         return transaction(check, () -> {
-            String label = edit instanceof HudStructureEdit.Create ? "Create HUD widget" : "Remove HUD widget";
+            String label = switch (edit) {
+                case HudStructureEdit.Create ignored -> "Create HUD widget";
+                case HudStructureEdit.Remove ignored -> "Remove HUD widget";
+                case HudStructureEdit.Table ignored -> "Edit HUD table structure";
+                case HudStructureEdit.Transfer transfer -> transfer.swap()
+                        ? "Swap HUD cell contents" : "Move HUD cell content";
+            };
             // A new REGION is not in the installed catalog. Validate all existing dependencies plus the
             // sole addition (checked by the image guard). Installation validates the complete new catalog.
             boolean image = edit instanceof HudStructureEdit.Create create && create.image() != null;
@@ -305,14 +315,17 @@ public final class HudDocumentEditSession implements AutoCloseable {
             }, image ? null : catalog);
             var change = result[0];
             var plan = new HudStructureEdit.Plan(edit, change, publicationGeneration, resources,
-                    fingerprint(prepared.serialized), edit instanceof HudStructureEdit.Remove
+                    fingerprint(prepared.serialized), !(edit instanceof HudStructureEdit.Create)
                     ? fingerprint(currentState().serializedDocument()) : null);
             if (!prepared.changed || expected != null && !plan.equals(expected)) {
                 throw new HudEditRejectedException("HUD structure proposal no longer matches.");
             }
             checkInstall();
             if (expected != null) {
-                commit(label, prepared, new Selection(true, change.parentId()));
+                var policy = edit instanceof HudStructureEdit.Grid grid
+                        ? new Selection(true, null, change.grid().nativeChoice(), grid.cellId())
+                        : new Selection(true, change.parentId(), null, null);
+                commit(label, prepared, policy);
             }
             return plan;
         });
@@ -441,7 +454,7 @@ public final class HudDocumentEditSession implements AutoCloseable {
         candidateAsset.skinId = nextState.skinId();
         HudValidationResult structural = validateStructural(candidate);
         installPreview(candidateAsset, candidate, structural,
-                (navigation == HistoryNavigation.UNDO ? currentState() : nextState).selection);
+                navigation == HistoryNavigation.UNDO ? currentState().selection.inverse() : nextState.selection);
         cursor = nextCursor;
         asset.skinId = candidateAsset.skinId;
         authoredDocument = candidate;
