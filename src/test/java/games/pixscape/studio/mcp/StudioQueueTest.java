@@ -38,6 +38,21 @@ public class StudioQueueTest {
     }
 
     @Test(timeout = 10000)
+    public void internalExceptionEscapesOnStudioThreadAndWakesCaller() throws Exception {
+        var posted = new CompletableFuture<Runnable>();
+        var defect = new IllegalStateException("Internal diagnostic", new IllegalArgumentException());
+        try (var queue = new StudioQueue(posted::complete, Duration.ofSeconds(5))) {
+            var caller = CompletableFuture.supplyAsync(() -> assertThrows(Failure.class, () -> queue.call(() -> {
+                throw defect;
+            })));
+            assertSame(defect, assertThrows(IllegalStateException.class, posted.get()::run));
+            var failure = caller.get();
+            assertEquals("OUTCOME_UNKNOWN", failure.getMessage());
+            assertSame(defect, failure.getCause());
+        }
+    }
+
+    @Test(timeout = 10000)
     public void fatalPublicationErrorEscapesOnStudioThreadAndWakesCaller() throws Exception {
         var posted = new CompletableFuture<Runnable>();
         var fatal = new AssertionError("Fatal diagnostic");

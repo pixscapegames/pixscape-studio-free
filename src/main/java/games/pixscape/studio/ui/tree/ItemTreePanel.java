@@ -757,8 +757,8 @@ public class ItemTreePanel extends DockablePanel {
             @Override
             public void clicked(InputEvent click, float itemX, float itemY) {
                 if (addSprite.isDisabled()) return;
-                int entityId = editorOps.createStandaloneSprite(
-                        selectedAsset.path, 0f, 0f, selectedAsset.name);
+                int entityId = app.placeAsset(() -> editorOps.createStandaloneSprite(
+                        selectedAsset.path, 0f, 0f, selectedAsset.name));
                 if (entityId >= 0) {
                     selectionService.selectOnly(entityId, SelectionService.SelectionSource.TREE);
                 }
@@ -773,8 +773,8 @@ public class ItemTreePanel extends DockablePanel {
             @Override
             public void clicked(InputEvent click, float itemX, float itemY) {
                 if (addAnimation.isDisabled()) return;
-                int entityId = editorOps.createAnimationSprite(
-                        selectedAsset.path, 0f, 0f, selectedAsset.name);
+                int entityId = app.placeAsset(() -> editorOps.createAnimationSprite(
+                        selectedAsset.path, 0f, 0f, selectedAsset.name));
                 if (entityId >= 0) {
                     selectionService.selectOnly(entityId, SelectionService.SelectionSource.TREE);
                 }
@@ -910,14 +910,14 @@ public class ItemTreePanel extends DockablePanel {
                 new GameObjectChildMenuActions() {
                     @Override
                     public void addSprite() {
-                        editorOps.createStandaloneSpriteInGameObject(
-                                parentEntityId, selectedAsset.path, selectedAsset.name);
+                        app.placeAsset(() -> editorOps.createStandaloneSpriteInGameObject(
+                                parentEntityId, selectedAsset.path, selectedAsset.name));
                     }
 
                     @Override
                     public void addAnimation() {
-                        editorOps.createAnimationSpriteInGameObject(
-                                parentEntityId, selectedAsset.path, selectedAsset.name);
+                        app.placeAsset(() -> editorOps.createAnimationSpriteInGameObject(
+                                parentEntityId, selectedAsset.path, selectedAsset.name));
                     }
 
                     @Override

@@ -8,6 +8,7 @@ import com.badlogic.gdx.utils.ObjectMap;
 import games.pixscape.runtime.service.AtlasAssetBinding;
 import games.pixscape.runtime.service.AtlasRuntimeService;
 import games.pixscape.runtime.service.TextureRegistry;
+import games.pixscape.studio.asset.AnimationAssetMeta;
 import games.pixscape.studio.asset.AssetMeta;
 import games.pixscape.studio.asset.AssetType;
 import games.pixscape.studio.configuration.ProjectConfig;
@@ -20,6 +21,7 @@ import java.util.function.IntFunction;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.FileVisitOption;
 
 /**
@@ -151,10 +153,19 @@ public final class StudioAssetVisualResolver {
             return NO_FRAME_PATHS;
         }
 
+        try {
+            return scanFrames(directory.file().toPath(), projectRelativeDirectory);
+        } catch (IOException | UncheckedIOException failure) {
+            // Optional previews cache a missing or unreadable directory as an empty result.
+            return NO_FRAME_PATHS;
+        }
+    }
+
+    private static String[] scanFrames(Path directory, String projectRelativeDirectory) throws IOException {
         // Files.find reuses attributes supplied by directory enumeration (notably on Windows).
         // FileHandle.list + child.isDirectory performs another filesystem query for every frame.
         // Depth one and FOLLOW_LINKS retain the existing flat directory/file-link semantics.
-        try (var frames = Files.find(directory.file().toPath(), 1,
+        try (var frames = Files.find(directory, 1,
                 (path, attributes) -> attributes.isRegularFile()
                         && path.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".png"),
                 FileVisitOption.FOLLOW_LINKS)) {
@@ -162,10 +173,43 @@ public final class StudioAssetVisualResolver {
                     .sorted(String.CASE_INSENSITIVE_ORDER)
                     .map(name -> projectRelativeDirectory + "/" + name)
                     .toArray(String[]::new);
-        } catch (IOException | UncheckedIOException failure) {
-            // Match FileHandle.list's empty result for a missing or unreadable directory.
-            return NO_FRAME_PATHS;
         }
+    }
+
+    /** Explicit placement must retry negative previews and share the validated manifest with playback. */
+    public StudioAssetVisual animationForPlacement(Path project, AnimationAssetMeta meta, String atlasTag, int frame) {
+        String relative = meta.sourceRelPath();
+        String[] paths;
+        try {
+            paths = scanFrames(project.resolve(relative), relative);
+        } catch (UncheckedIOException failure) {
+            throw PlacementSource.unavailable(relative, failure.getCause());
+        } catch (IOException | SecurityException failure) {
+            throw PlacementSource.unavailable(relative, failure);
+        }
+        if (paths.length != meta.frameCount) {
+            throw PlacementSource.invalid(relative,
+                    "Expected " + meta.frameCount + " animation frames and found " + paths.length + ".", null);
+        }
+        for (String path : paths) {
+            PlacementSource.image(project, project.resolve(path));
+        }
+
+        var entry = new StandaloneVisualEntry(meta, AssetType.ANIMATION, relative, paths);
+        var visual = resolveAtlasFrame(meta.id(), atlasTag, frame);
+        if (visual == null) {
+            // A required texture load must preserve the original exception, unlike a preview miss.
+            standaloneLoadAttempts++;
+            var texture = standaloneAccess.resolveTexture(paths[frame]);
+            if (texture == null) {
+                throw new IllegalStateException("Validated animation has no initial visual");
+            }
+            visual = standaloneVisual(texture, frame);
+            entry.frameVisuals[frame] = visual;
+            entry.frameLoadAttempted[frame] = true;
+        }
+        standaloneByAssetId.put(meta.id(), entry);
+        return visual;
     }
 
     /**
@@ -332,8 +376,10 @@ public final class StudioAssetVisualResolver {
         } catch (RuntimeException ignored) {
             return null;
         }
-        if (texture == null) return null;
+        return texture == null ? null : standaloneVisual(texture, frameIndex);
+    }
 
+    private static StudioAssetVisual standaloneVisual(Texture texture, int frameIndex) {
         return new StudioAssetVisual(
                 StudioAssetVisual.Source.STANDALONE,
                 texture,

@@ -361,6 +361,31 @@ public class StudioAssetVisualResolverTest {
     }
 
     @Test
+    public void placementRetriesMissingVisualAndExposesOriginalLoaderDefect() throws Exception {
+        com.badlogic.gdx.utils.GdxNativesLoader.load();
+        var db = new AssetMetaDatabase();
+        var animation = (AnimationAssetMeta) register(db, AssetType.ANIMATION, "walk", "walk");
+        animation.frameCount = 1;
+        var project = Files.createTempDirectory("placement");
+        var frame = Files.createDirectory(project.resolve("walk")).resolve("0.png");
+        javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(2, 2, java.awt.image.BufferedImage.TYPE_INT_ARGB),
+                "png", frame.toFile());
+        var access = new TrackingStandaloneAccess();
+        access.frames.put("walk", new String[]{"walk/0.png"});
+        var resolver = new StudioAssetVisualResolver(
+                new VisualResolverTestSupport.TrackingAtlasService("main"), db::findById, access);
+        assertNull(resolver.resolveFirst(animation.id(), null));
+        access.defect = new IllegalStateException("Loader defect");
+        assertSame(access.defect, assertThrows(IllegalStateException.class,
+                () -> resolver.animationForPlacement(project, animation, null, 0)));
+        access.defect = null;
+        access.textures.put("walk/0.png", texture(2, 2));
+        var visual = resolver.animationForPlacement(project, animation, null, 0);
+        assertSame(visual, resolver.resolveFirst(animation.id(), null));
+        assertEquals(3, access.textureAttempts);
+    }
+
+    @Test
     public void animationManifestFollowsSourceMetadataAndExplicitInvalidations() {
         AssetMetaDatabase db = new AssetMetaDatabase();
         var animation = register(db, AssetType.ANIMATION, "walk", "orig/animations/walk");
@@ -468,11 +493,15 @@ public class StudioAssetVisualResolverTest {
         final ObjectMap<String, Texture> textures = new ObjectMap<>();
         final ObjectMap<String, String[]> frames = new ObjectMap<>();
         int textureAttempts;
+        RuntimeException defect;
         int listAttempts;
 
         @Override
         public Texture resolveTexture(String projectRelativePath) {
             textureAttempts++;
+            if (defect != null) {
+                throw defect;
+            }
             return textures.get(projectRelativePath);
         }
 

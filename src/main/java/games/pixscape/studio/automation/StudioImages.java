@@ -1,9 +1,6 @@
 package games.pixscape.studio.automation;
 
 import com.badlogic.gdx.files.FileHandle;
-import com.badlogic.gdx.graphics.Pixmap;
-import com.badlogic.gdx.utils.GdxRuntimeException;
-import games.pixscape.runtime.particle.ParticleEffect;
 import games.pixscape.studio.asset.AnimationAssetMeta;
 import games.pixscape.studio.asset.AssetDisplayInfo;
 import games.pixscape.studio.asset.AssetMeta;
@@ -12,13 +9,13 @@ import games.pixscape.studio.asset.AssetType;
 import games.pixscape.studio.asset.ParticleAssetMeta;
 import games.pixscape.studio.configuration.ProjectConfig;
 import games.pixscape.studio.io.StudioFs;
+import games.pixscape.studio.service.asset.PlacementSource;
 import games.pixscape.studio.service.asset.StudioAnimationAssets;
 
 import java.io.IOException;
 import java.nio.file.AccessDeniedException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
-import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -180,7 +177,7 @@ final class StudioImages {
         try {
             var project = StudioFs.requireStudioProjectDir(ProjectConfig.getInstance()).file().toPath().toRealPath();
             var path = project.resolve(item.source);
-            checked(path, item.type() == AssetType.ANIMATION);
+            checkSource(project, path, item.type() == AssetType.ANIMATION);
             if (sceneTag == null || !safe(sceneTag) || sceneTag.contains("/")) {
                 throw new IOException("Invalid scene");
             }
@@ -190,28 +187,27 @@ final class StudioImages {
             checkDestination(project, atlases.resolve(sceneTag + ".atlas"));
             checkDestination(project, atlases.resolve(sceneTag + ".png"));
             switch (item.type()) {
-                case ANIMATION -> validateFrames(path, (AnimationAssetMeta) item.owner, input);
+                case ANIMATION -> validateFrames(project, path, (AnimationAssetMeta) item.owner, input);
                 case PARTICLE -> validateEffect(path, activeRegistry(), project, input);
-                case IMAGE -> {
-                    checkDestination(project, input.resolve(path.getFileName()));
-                    validateImage(path);
-                }
+                case IMAGE -> checkDestination(project, input.resolve(path.getFileName()));
                 default -> throw new IllegalStateException("Unsupported placement type");
             }
-        } catch (NoSuchFileException missing) {
-            throw rejected("MISSING_DEPENDENCY", missing);
         } catch (AccessDeniedException | SecurityException denied) {
-            throw rejected("ACCESS_DENIED", denied);
-        } catch (IOException | GdxRuntimeException invalid) {
-            throw rejected("CREATION_FAILED", invalid);
+            throw PlacementSource.unavailable(item.source, denied);
+        } catch (IOException failure) {
+            var refusal = new StudioAutomation.Failure("CREATION_FAILED");
+            refusal.initCause(failure);
+            throw refusal;
         }
         return item;
     }
 
-    private static StudioAutomation.Failure rejected(String code, Exception cause) {
-        var failure = new StudioAutomation.Failure(code);
-        failure.initCause(cause);
-        return failure;
+    private static void checkSource(Path project, Path file, boolean directory) {
+        try {
+            checked(file, directory);
+        } catch (IOException | SecurityException failure) {
+            throw PlacementSource.unavailable(StudioFs.normalizePath(project.relativize(file).toString()), failure);
+        }
     }
 
     private static Item item(AssetMetaDatabase db, AssetMeta meta, Item old) {
@@ -262,10 +258,6 @@ final class StudioImages {
         }
     }
 
-    private static void validateImage(Path file) {
-        new Pixmap(new FileHandle(file.toFile())).dispose();
-    }
-
     private static void checkDestination(Path project, Path target) throws IOException {
         if (!target.startsWith(project)) {
             throw new IOException("Invalid atlas path");
@@ -280,24 +272,23 @@ final class StudioImages {
         }
     }
 
-    private static void validateFrames(Path directory, AnimationAssetMeta meta, Path input)
+    private static void validateFrames(Path project, Path directory, AnimationAssetMeta meta, Path input)
             throws IOException {
         try {
             StudioAnimationAssets.validate(meta);
         } catch (IllegalArgumentException invalid) {
-            throw new IOException("Invalid animation", invalid);
+            throw PlacementSource.invalid(meta.sourceRelPath(), "The animation definition is invalid.", invalid);
         }
         var names = new HashSet<String>();
         try (var frames = Files.newDirectoryStream(directory)) {
             for (var frame : frames) {
                 String name = frame.getFileName().toString().toLowerCase(Locale.ROOT);
-                if (name.endsWith(".png")) {
-                    checked(frame, false);
+                if (name.endsWith(".png") && !Files.isDirectory(frame, LinkOption.NOFOLLOW_LINKS)) {
+                    checkSource(project, frame, false);
                     checkDestination(input, input.resolve(frame.getFileName()));
                     if (!names.add(name)) {
                         throw new IOException("Ambiguous frame");
                     }
-                    validateImage(frame);
                 }
             }
         }
@@ -305,22 +296,21 @@ final class StudioImages {
         if (count == 0 || meta.frameCount != count || !Float.isFinite(meta.fps) || meta.fps <= 0
                 || meta.clips == null || meta.clips.size == 0
                 || meta.currentClip != null && !meta.currentClip.isBlank() && !meta.clips.containsKey(meta.currentClip)) {
-            throw new IOException("Invalid animation");
+            throw PlacementSource.invalid(meta.sourceRelPath(), "The frame count or animation settings are invalid.", null);
         }
         for (var entry : meta.clips) {
             var clip = entry.value;
             if (entry.key.isBlank() || clip == null || clip.start < 0 || clip.end < 0
                     || clip.start >= count || clip.end >= count || (clip.anchorX == null) != (clip.anchorY == null)
                     || clip.anchorX != null && (!Float.isFinite(clip.anchorX) || !Float.isFinite(clip.anchorY))) {
-                throw new IOException("Invalid clip");
+                throw PlacementSource.invalid(meta.sourceRelPath(), "The animation clip is invalid.", null);
             }
         }
     }
 
     private static void validateEffect(Path file, AssetMetaDatabase db, Path project, Path input) throws IOException {
         var handle = new FileHandle(file.toFile());
-        var effect = new ParticleEffect();
-        effect.loadEmitters(handle);
+        var effect = PlacementSource.effect(handle, StudioFs.normalizePath(project.relativize(file).toString()));
         var standard = new com.badlogic.gdx.graphics.g2d.ParticleEffect();
         standard.loadEmitters(handle);
         var emitters = effect.getEmitters();
@@ -329,6 +319,7 @@ final class StudioImages {
         }
         var seen = new HashSet<Path>();
         var images = new FileHandle(project.resolve(StudioFs.DIR_ORIG_IMAGES).toFile());
+        var sources = PlacementSource.registeredParticleImages(db, effect);
         for (int i = 0; i < emitters.size; i++) {
             var emitter = emitters.get(i);
             var paths = emitter.getImagePaths();
@@ -341,21 +332,28 @@ final class StudioImages {
                 if (!safe(path) || !imageFile(path)) {
                     throw new IOException("Invalid particle image");
                 }
-                String source = StudioFs.DIR_ORIG_IMAGES + "/" + Path.of(path).getFileName();
-                if (path.contains("/") && !path.equals(source)) {
+                String requested = StudioFs.DIR_ORIG_IMAGES + "/" + Path.of(path).getFileName();
+                if (path.contains("/") && !path.equals(requested)) {
                     throw new IOException("Invalid particle image");
                 }
-                var image = project.resolve(source);
-                // Native placement otherwise imports a missing image or picks a different file by basename.
-                if (db.sourceOwnerCount(source) != 1 || db.findUniqueBySourceRelPath(source, AssetType.IMAGE) == null
-                        || !StudioFs.particleImageSource(handle, images, path).file().toPath().equals(image)
-                        || !source.equals(path) && Files.exists(project.resolve(path), LinkOption.NOFOLLOW_LINKS)) {
+                String source = sources.get(raw);
+                if (source == null || db.sourceOwnerCount(source) != 1
+                        || db.findUniqueBySourceRelPath(source, AssetType.IMAGE) == null) {
                     throw new IOException("Missing or ambiguous particle image");
                 }
-                if (seen.add(image)) {
-                    checked(image, false);
+                var image = project.resolve(source);
+                boolean first = seen.add(image);
+                if (first) {
+                    checkSource(project, image, false);
+                }
+                if (!source.equals(requested) || !StudioFs.particleImageSource(handle, images, path).file().toPath().equals(image)
+                        || !source.equals(path) && Files.exists(project.resolve(path), LinkOption.NOFOLLOW_LINKS)) {
+                    // Report an unreadable registered texture even when the drop is also ambiguous.
+                    PlacementSource.image(project, image);
+                    throw new IOException("Ambiguous particle image");
+                }
+                if (first) {
                     checkDestination(input, input.resolve(image.getFileName()));
-                    validateImage(image);
                 }
             }
         }

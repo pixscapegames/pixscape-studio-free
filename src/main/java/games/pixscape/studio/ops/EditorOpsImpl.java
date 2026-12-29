@@ -13,8 +13,6 @@ import com.badlogic.gdx.utils.IntArray;
 import games.pixscape.runtime.component.*;
 import games.pixscape.runtime.component.physics.PhysicsShapesComponent;
 import games.pixscape.runtime.helper.RuntimeFs;
-import games.pixscape.runtime.particle.ParticleEffect;
-import games.pixscape.runtime.particle.ParticleEmitter;
 import games.pixscape.runtime.physics.PhysicsGeometryData;
 import games.pixscape.runtime.physics.PhysicsShapeData;
 import games.pixscape.studio.service.physics.PhysicsShapePropertyService;
@@ -45,6 +43,7 @@ import games.pixscape.studio.service.entitygraph.EntityGraphInstantiationService
 import games.pixscape.studio.service.SceneService;
 import games.pixscape.studio.service.SelectionService;
 import games.pixscape.studio.service.StandaloneTextureCache;
+import games.pixscape.studio.service.asset.PlacementSource;
 import games.pixscape.studio.service.atlas.AtlasStudioService;
 import games.pixscape.studio.service.physics.PhysicsPolygonAuthoringService;
 import games.pixscape.studio.service.physics.PhysicsSelectionService;
@@ -54,8 +53,6 @@ import games.pixscape.studio.service.spatial.*;
 import games.pixscape.studio.ui.main.WorldCanvas;
 
 import games.pixscape.studio.service.spatial.SpatialActorAdmission;
-import java.util.HashSet;
-import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 
@@ -211,9 +208,13 @@ public class EditorOpsImpl implements EditorOps {
             return -1;
         }
 
+        // The atlas still needs the file even if the editor already has its texture.
+        String fullRelPath = StudioFs.DIR_ORIG_IMAGES + "/" + relativePath;
+        var project = StudioFs.requireStudioProjectDir(ProjectConfig.getInstance()).file().toPath();
+        PlacementSource.image(project, project.resolve(fullRelPath));
         Texture tex = StandaloneTextureCache.get(relativePath);
         if (tex == null) {
-            return -1;
+            throw new IllegalStateException("Validated sprite has no texture");
         }
 
         int activeLayerIndex = selectionService.getActiveLayerIndex();
@@ -228,9 +229,8 @@ public class EditorOpsImpl implements EditorOps {
         int blend = BlendMode.ALPHA.id;
 
         String sceneTag = getCurrentSceneTag();
-        String sourceRelPath = StudioFs.DIR_ORIG_IMAGES + "/" + relativePath;
         AssetMeta assetMeta = sceneService != null
-                ? sceneService.findAssetMetaBySourceRelPath(sourceRelPath, AssetType.IMAGE)
+                ? sceneService.findAssetMetaBySourceRelPath(fullRelPath, AssetType.IMAGE)
                 : null;
         int assetId = assetMeta != null ? assetMeta.id() : -1;
         String resolvedMetaName = AssetDisplayInfo.defaultEntityName(metaName, assetMeta, relativePath);
@@ -254,7 +254,6 @@ public class EditorOpsImpl implements EditorOps {
 
         // --- Async atlas workflow ---
         if (sceneTag == null) return createdEntityId;
-        String fullRelPath = StudioFs.DIR_ORIG_IMAGES + "/" + relativePath;
         boolean inputChanged = sceneService.ensureImageInAtlasInput(sceneTag, fullRelPath);
         boolean alreadyPacked = assetId > 0
                 && atlasStudioService.resolveBinding(assetId, sceneTag) != null;
@@ -304,12 +303,10 @@ public class EditorOpsImpl implements EditorOps {
         if (animationMeta == null || animationMeta.id() <= 0) {
             return -1;
         }
+        var project = StudioFs.requireStudioProjectDir(ProjectConfig.getInstance()).file().toPath();
         int animationAssetId = animationMeta.id();
         var visualResolver = canvas.getAssetVisualResolver();
-        int frameCount = visualResolver.standaloneAnimationFrameCount(animationAssetId);
-        if (frameCount == 0) {
-            return -1;
-        }
+        int frameCount = animationMeta.frameCount;
         String resolvedMetaName = AssetDisplayInfo.defaultEntityName(
                 metaName,
                 animationMeta,
@@ -327,15 +324,9 @@ public class EditorOpsImpl implements EditorOps {
                 animationAssetId > 0 && sceneTag != null && !sceneTag.isBlank()
                         ? atlasStudioService.resolveBinding(animationAssetId, sceneTag)
                         : null;
-        var firstVisual = visualResolver.resolveFirst(animationAssetId, sceneTag);
-        boolean alreadyPacked = animationBinding != null
-                && animationBinding.regionCount() >= frameCount
-                && firstVisual != null
-                && firstVisual.source() == games.pixscape.studio.service.asset.StudioAssetVisual.Source.ATLAS;
-
         String currentClip = games.pixscape.studio.service.asset.StudioAnimationAssets.initialClip(animationMeta);
         if (currentClip == null) {
-            return -1;
+            throw PlacementSource.invalid(animationRelPath, "The animation has no playable clip.", null);
         }
         boolean loop = true;
 
@@ -343,8 +334,11 @@ public class EditorOpsImpl implements EditorOps {
         var creationClip = animationMeta.clips.get(currentClip);
         if (creationClip == null || creationClip.start < 0 || creationClip.end < 0 || creationClip.start >= frameCount
                 || creationClip.end >= frameCount) {
-            return -1;
+            throw PlacementSource.invalid(animationRelPath, "The animation clip has an invalid frame range.", null);
         }
+        String packedTag = animationBinding != null && animationBinding.regionCount() >= frameCount ? sceneTag : null;
+        var visual = visualResolver.animationForPlacement(project, animationMeta, packedTag, creationClip.start);
+        boolean alreadyPacked = visual.source() == games.pixscape.studio.service.asset.StudioAssetVisual.Source.ATLAS;
         if (alreadyPacked) {
             TextureAtlas.AtlasRegion firstPackedFrame = animationBinding.regionAt(creationClip.start);
             float originX = firstPackedFrame.originalWidth * 0.5f;
@@ -370,10 +364,6 @@ public class EditorOpsImpl implements EditorOps {
                     animationBinding.frameAt(creationClip.start), 0, 0,
                     creationClip.anchorX, creationClip.anchorY, creationClip.flipX));
         } else {
-            var visual = visualResolver.resolveFrame(animationAssetId, null, creationClip.start);
-            if (visual == null) {
-                return -1;
-            }
             Texture tex = visual.texture();
             int frameW = tex.getWidth();
             int frameH = tex.getHeight();
@@ -420,7 +410,6 @@ public class EditorOpsImpl implements EditorOps {
     public int createParticleEffect(String effectPath, float worldX, float worldY, String metaName) {
         if (effectPath == null || effectPath.isEmpty()) return -1;
 
-        ProjectConfig cfg = ProjectConfig.getInstance();
         final String sceneTag = getCurrentSceneTag();
         boolean changed = sceneTag != null && ensureParticleEffectImagesInAtlasInput(effectPath);
         if (changed && atlasInputsChangedListener != null) {
@@ -1132,35 +1121,26 @@ public class EditorOpsImpl implements EditorOps {
         FileHandle effectsRoot = projectDir.child(StudioFs.DIR_ORIG_EFFECTS);
         FileHandle effectFile = effectsRoot.child(effectPath);
 
-        if (!effectFile.exists()) {
-            Gdx.app.error("EditorOps",
-                    "ensureParticleEffectImagesInAtlasInput: effect introuvable " + effectFile.path());
-            return false;
-        }
+        var effect = PlacementSource.effect(effectFile, StudioFs.DIR_ORIG_EFFECTS + "/" + effectPath);
 
-        ParticleEffect effect = new ParticleEffect();
-        try {
-            effect.loadEmitters(effectFile);
-        } catch (Exception ex) {
-            Gdx.app.error("EditorOps",
-                    "ensureParticleEffectImagesInAtlasInput: failed to read emitters for " + effectFile.path(),
-                    ex);
-            return false;
-        }
-
-        Set<String> rawPaths = new HashSet<>();
-        for (ParticleEmitter emitter : effect.getEmitters()) {
-            if (emitter == null || emitter.getImagePaths() == null) continue;
-            for (String path : emitter.getImagePaths()) {
-                if (path != null && !path.isEmpty()) {
-                    rawPaths.add(path);
-                }
-            }
-        }
-
-        if (rawPaths.isEmpty()) return false;
+        var images = PlacementSource.registeredParticleImages(sceneService.getAssetMetaDatabase(), effect);
+        if (images.isEmpty()) return false;
 
         FileHandle imagesRoot = projectDir.child(StudioFs.DIR_ORIG_IMAGES);
+        // Resolve and validate all required images before creating any atlas input.
+        var sources = new java.util.ArrayList<FileHandle>();
+        for (var entry : images.entrySet()) {
+            String rawPath = entry.getKey();
+            String name = StudioFs.fileNameFromPath(StudioFs.normalizePath(rawPath));
+            String registered = entry.getValue();
+            var source = registered == null ? imagesRoot.child(name) : projectDir.child(registered);
+            // A sibling may supply a new image, never repair or shadow a registered one.
+            if (registered == null && java.nio.file.Files.notExists(source.file().toPath())) {
+                source = StudioFs.particleImageSource(effectFile, imagesRoot, rawPath);
+            }
+            PlacementSource.image(projectDir.file().toPath(), source.file().toPath());
+            sources.add(source);
+        }
         FileHandle atlasInputDir = projectDir.child(StudioFs.DIR_ATLASES)
                 .child(StudioFs.DIR_INPUT)
                 .child(canonicalTag);
@@ -1178,20 +1158,10 @@ public class EditorOpsImpl implements EditorOps {
                     "ensureParticleEffectImagesInAtlasInput: changed=true (missing atlas output "
                             + atlasOutput.path() + ")");
         }
-        for (String rawPath : rawPaths) {
-            if (rawPath == null || rawPath.isEmpty()) continue;
-
-            FileHandle source = StudioFs.particleImageSource(effectFile, imagesRoot, rawPath);
+        for (FileHandle source : sources) {
             String fileName = source.name();
-            if (!source.exists()) {
-                Gdx.app.error("EditorOps",
-                        "ensureParticleEffectImagesInAtlasInput: image introuvable pour l'effet "
-                                + effectPath + " -> " + rawPath);
-                continue;
-            }
-
             FileHandle destImage = imagesRoot.child(fileName);
-            if (!destImage.exists()) {
+            if (!source.equals(destImage) && !destImage.exists()) {
                 source.copyTo(destImage);
                 if (!loggedCopyChange) {
                     Gdx.app.log("EditorOps",

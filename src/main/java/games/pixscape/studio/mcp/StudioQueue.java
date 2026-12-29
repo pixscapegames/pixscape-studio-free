@@ -66,7 +66,9 @@ final class StudioQueue implements AutoCloseable {
             synchronized (pending) {
                 pending.remove(request);
             }
-            throw request.cancel();
+            if (!request.result.isCompletedExceptionally()) {
+                throw request.cancel();
+            }
         }
         return request.await(request.result);
     }
@@ -132,8 +134,10 @@ final class StudioQueue implements AutoCloseable {
                     step.complete(value);
                 });
             } catch (RuntimeException rejected) {
-                drained();
-                throw cancel();
+                if (!step.isCompletedExceptionally()) {
+                    drained();
+                    throw cancel();
+                }
             }
             return await(step);
         }
@@ -227,7 +231,10 @@ final class StudioQueue implements AutoCloseable {
                 // Wake the SDK worker, then let Studio handle the fatal error on its own thread.
                 throw fatal;
             }
-            if (!(failure instanceof Failure) || failure.getCause() != null) {
+            if (failure instanceof RuntimeException defect && !(defect instanceof Failure)) {
+                throw defect;
+            }
+            if (failure.getCause() != null) {
                 System.getLogger(StudioQueue.class.getName()).log(System.Logger.Level.WARNING,
                         "Studio request failed", failure);
             }

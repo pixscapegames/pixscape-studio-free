@@ -62,6 +62,7 @@ import games.pixscape.studio.service.hud.HudScreenPublication;
 import games.pixscape.studio.service.hud.SceneHudAssociationService;
 import games.pixscape.studio.service.hud.SceneHudSource;
 import games.pixscape.studio.service.asset.AnimationImportService;
+import games.pixscape.studio.service.asset.PlacementSource;
 import games.pixscape.studio.service.asset.ImageImportService;
 import games.pixscape.studio.service.asset.ImageImportSource;
 import games.pixscape.studio.service.asset.ParticleImportService;
@@ -2954,6 +2955,30 @@ public final class StudioAutomation {
     }
 
     private Change drop(Edit edit, String assetRef, boolean imagesOnly) {
+        try {
+            return placeAsset(edit, assetRef, imagesOnly);
+        } catch (PlacementSource.Failure failure) {
+            if (placementDiagnostics != null) {
+                placementDiagnostics.accept(failure);
+            }
+            var refusal = new Failure(switch (failure.problem) {
+                case MISSING -> "MISSING_DEPENDENCY";
+                case DENIED -> "ACCESS_DENIED";
+                case INVALID, IO -> "CREATION_FAILED";
+            });
+            refusal.initCause(failure);
+            throw refusal;
+        }
+    }
+
+    private java.util.function.Consumer<PlacementSource.Failure> placementDiagnostics;
+
+    public StudioAutomation withPlacementDiagnostics(java.util.function.Consumer<PlacementSource.Failure> report) {
+        placementDiagnostics = report;
+        return this;
+    }
+
+    private Change placeAsset(Edit edit, String assetRef, boolean imagesOnly) {
         var context = active(edit.sceneRef);
         checkDrop(context, edit);
         var history = context.historyManager();

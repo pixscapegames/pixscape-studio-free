@@ -68,6 +68,7 @@ import games.pixscape.studio.ui.docking.DockSlot;
 import games.pixscape.studio.ui.document.EditorDocumentHost;
 import games.pixscape.studio.ui.hud.*;
 import games.pixscape.studio.ui.layer.LayersPanel;
+import games.pixscape.studio.service.asset.PlacementSource;
 import games.pixscape.studio.ui.modal.Dialogs;
 import games.pixscape.studio.ui.preview.HtmlPreviewLauncher;
 import games.pixscape.studio.ui.preview.PreviewLauncher;
@@ -1694,6 +1695,33 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
         return java.util.Objects.toString(ProjectConfig.getInstance().projectDirectoryPath, "");
     }
 
+    public int placeAsset(java.util.function.IntSupplier placement) {
+        try {
+            return placement.getAsInt();
+        } catch (PlacementSource.Failure failure) {
+            reportPlacementFailure(failure);
+            return -1;
+        }
+    }
+
+    private void reportPlacementFailure(PlacementSource.Failure failure) {
+        Gdx.app.error("Asset placement", failure.relative, failure);
+        String title = switch (failure.problem) {
+            case MISSING -> "Missing asset";
+            case DENIED -> "Access denied";
+            case IO -> "Asset read error";
+            case INVALID -> "Invalid asset";
+        };
+        String action = switch (failure.problem) {
+            case MISSING -> "Restore the file or folder and try again.";
+            case DENIED -> "Check the file permissions and try again.";
+            case IO -> "Check the storage device and try again.";
+            case INVALID -> "Correct the asset or restore a valid copy and try again.";
+        };
+        Dialogs.showOKDialog(uiStage, title, "The asset could not be placed. " + failure.getMessage()
+                + "\n\n" + failure.relative + "\n\n" + action);
+    }
+
     StudioAutomation automationSession() {
         return new StudioAutomation(editorDocumentManager, this::automationReady,
                 canvas::getEditorOps, this::undoActiveDocument, sceneService,
@@ -1705,6 +1733,7 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
                 () -> !WorldCanvas.isTextEditingFocus(uiStage.getKeyboardFocus()) && !Gdx.input.isTouched(),
                 canvas.view, canvas::isPanning).withGameObjectDrops(canvas::getGameObjectAssetService,
                 canvas::finishGameObjectDrop).withHud(() -> hudEditorSession)
+                .withPlacementDiagnostics(this::reportPlacementFailure)
                 .withSceneHuds(sceneHudAssociationService, (tag, id) -> sceneHudCompositionRenderer.visible(
                         new SceneHudCompositionRenderer.Association(
                                 StudioFs.requireStudioProjectDir(ProjectConfig.getInstance()).path(), tag, id)),

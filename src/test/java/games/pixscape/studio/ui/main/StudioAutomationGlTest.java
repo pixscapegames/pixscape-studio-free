@@ -29,6 +29,19 @@ import static org.junit.Assert.*;
 public class StudioAutomationGlTest {
     private static final Page PAGE = new Page(0, 50);
 
+    private static void dismissPlacementDialog(StudioApplicationAdapter app, String title) {
+        Window found = null;
+        for (var actor : app.getUiStage().getActors()) {
+            if (actor instanceof Window window && window.isModal() && window.isVisible()) {
+                assertNull(found);
+                found = window;
+            }
+        }
+        assertNotNull(found);
+        assertEquals(title, found.getTitleLabel().getText().toString());
+        found.remove();
+    }
+
     @Test
     public void finalPublicationTurnRechecksMemberPoseWithoutRevisionChange() throws Exception {
         withStudio(800, (app, directory) -> {
@@ -195,6 +208,7 @@ public class StudioAutomationGlTest {
             assertTrue(root.child("orig/images/first.png").delete());
             assertEquals(beforeRemoval, client.placeableAssets(owner, null, PAGE));
             assertEquals("MISSING_DEPENDENCY", assertThrows(Failure.class, () -> client.place(edit, current)).getMessage());
+            dismissPlacementDialog(app, "Missing asset");
             assertEquals(scene, client.scene(PAGE));
 
             var next = project(app, directory.child("next"));
@@ -210,6 +224,69 @@ public class StudioAutomationGlTest {
             assertNotEquals(current, client.assets(nextScene.sceneRef(), PAGE).images().getFirst().assetRef());
             assertThrows(Failure.class, () -> client.place(new Edit(nextScene.sceneRef(), nextScene.activeLayer().layerRef(),
                     nextScene.revision(), edit.position()), current));
+        });
+    }
+
+    @Test
+    public void restoredAnimationReplacesNegativeManifestAndIgnoresNestedFolders() throws Exception {
+        withStudio(800, (app, directory) -> {
+            var file = project(app, directory.child("restore"));
+            var root = file.parent();
+            var db = AssetMetaDatabase.load(root.child("assets.json"));
+            var actor = AnimationAssetInspectorGlTest.animation(db, root, "actor");
+            db.save(root.child("assets.json"));
+            open(app, file);
+            app.render();
+            var resolver = app.getCanvas().getAssetVisualResolver();
+            var folder = root.child(actor.sourceRelPath());
+            var hidden = directory.child("hidden");
+            folder.moveTo(hidden);
+            resolver.invalidateStandalone();
+            assertEquals(0, resolver.standaloneAnimationFrameCount(actor.id()));
+            hidden.moveTo(folder);
+            folder.child("nested.png").mkdirs();
+            assertTrue(app.getCanvas().getEditorOps().createAnimationSprite("actor", 20, 20) >= 0);
+            assertEquals(4, resolver.standaloneAnimationFrameCount(actor.id()));
+        });
+    }
+
+    @Test
+    public void invalidEmitterNumberIsDiagnosedBeforeNativeAndMcpPlacement() throws Exception {
+        withStudio(800, (app, directory) -> {
+            var file = project(app, directory.child("emitter"));
+            var root = file.parent();
+            addParticle(root, "fire", true);
+            open(app, file);
+            app.render();
+            var effect = root.child("orig/effects/fire.p");
+            String original = effect.readString();
+            var client = app.automationSession();
+            var scene = client.scene(PAGE);
+            var drop = new games.pixscape.studio.ui.asset.dnd.DragPayload();
+            drop.path = "fire.p";
+            var ref = client.placeableAssets(scene.sceneRef(), "PARTICLE", PAGE).assets().getFirst().assetRef();
+            var edit = new Edit(scene.sceneRef(), scene.activeLayer().layerRef(), scene.revision(), new Position(20, 20));
+            for (String malformed : java.util.List.of(
+                    original.replaceFirst("min: [0-9]+", "min: invalid"),
+                    original.replace("spriteMode: single", "spriteMode: invalid"),
+                    original.replace("shape: point", "shape: invalid"),
+                    original.replace("shape: point", "shape: ellipse\nedges: true\nside: invalid"))) {
+                assertNotEquals(original, malformed);
+                effect.writeString(malformed, false);
+                app.getCanvas().handleEffectDrop(drop, 400, 300);
+                dismissPlacementDialog(app, "Invalid asset");
+                assertEquals("CREATION_FAILED", assertThrows(Failure.class, () -> client.place(edit, ref)).getMessage());
+                dismissPlacementDialog(app, "Invalid asset");
+                assertEquals(scene, client.scene(PAGE));
+            }
+            effect.writeString(original, false);
+            var image = root.child("orig/images/spark.png");
+            var sibling = root.child("orig/effects/spark.png");
+            image.moveTo(sibling);
+            assertFalse(image.exists());
+            app.getCanvas().handleEffectDrop(drop, 400, 300);
+            assertArrayEquals(sibling.readBytes(), image.readBytes());
+            assertTrue(client.scene(PAGE).revision() > scene.revision());
         });
     }
 
@@ -260,26 +337,67 @@ public class StudioAutomationGlTest {
             byte[] original = frame.readBytes();
             frame.writeString("broken", false);
             assertEquals("CREATION_FAILED", assertThrows(Failure.class, () -> client.place(next, anim)).getMessage());
+            dismissPlacementDialog(app, "Invalid asset");
             frame.writeBytes(original, false);
             animation.clips.get("idle").start = 4;
             assertEquals("CREATION_FAILED", assertThrows(Failure.class, () -> client.place(next, anim)).getMessage());
+            dismissPlacementDialog(app, "Invalid asset");
             animation.clips.get("idle").start = 0;
             var spark = root.child("orig/images/spark.png");
             var duplicate = root.child("orig/effects/spark.png");
             spark.copyTo(duplicate);
             assertEquals("CREATION_FAILED", assertThrows(Failure.class, () -> client.place(next, effect)).getMessage());
-            assertTrue(duplicate.delete());
+            var particle = new games.pixscape.studio.ui.asset.dnd.DragPayload();
+            particle.path = "fire.p";
+            var atlasImage = root.child("atlases/input/scene1/spark.png");
+            assertFalse(atlasImage.exists());
+            spark.writeString("broken", false);
+            app.getCanvas().handleEffectDrop(particle, 400, 300);
+            dismissPlacementDialog(app, "Invalid asset");
+            assertEquals("CREATION_FAILED", assertThrows(Failure.class, () -> client.place(next, effect)).getMessage());
+            dismissPlacementDialog(app, "Invalid asset");
+            assertEquals("broken", spark.readString());
+            assertFalse(atlasImage.exists());
             assertTrue(spark.delete());
+            app.getCanvas().handleEffectDrop(particle, 400, 300);
+            dismissPlacementDialog(app, "Missing asset");
             assertEquals("MISSING_DEPENDENCY", assertThrows(Failure.class, () -> client.place(next, effect)).getMessage());
+            dismissPlacementDialog(app, "Missing asset");
+            assertFalse(spark.exists());
+            assertFalse(atlasImage.exists());
+            assertEquals(prior, client.scene(PAGE));
+            if (java.io.File.separatorChar == '\\') {
+                var emitter = root.child("orig/effects/fire.p");
+                String saved = emitter.readString();
+                emitter.writeString(saved.replace("spark.png", "Spark.png"), false);
+                assertNotEquals(saved, emitter.readString());
+                app.getCanvas().handleEffectDrop(particle, 400, 300);
+                dismissPlacementDialog(app, "Missing asset");
+                assertEquals("MISSING_DEPENDENCY", assertThrows(Failure.class, () -> client.place(next, effect)).getMessage());
+                dismissPlacementDialog(app, "Missing asset");
+                assertFalse(root.child("orig/images/Spark.png").exists());
+                assertFalse(atlasImage.exists());
+                assertEquals(prior, client.scene(PAGE));
+                emitter.writeString(saved, false);
+            }
+            assertTrue(duplicate.delete());
+            app.getCanvas().handleEffectDrop(particle, 400, 300);
+            dismissPlacementDialog(app, "Missing asset");
+            assertEquals(prior, client.scene(PAGE));
+            assertEquals("MISSING_DEPENDENCY", assertThrows(Failure.class, () -> client.place(next, effect)).getMessage());
+            dismissPlacementDialog(app, "Missing asset");
             root.child("orig/effects/fire.p").writeString("broken", false);
             var broken = client.placeableAssets(owner, "PARTICLE", PAGE).assets().getFirst().assetRef();
             assertThrows(Failure.class, () -> client.place(next, effect));
+            dismissPlacementDialog(app, "Invalid asset");
             assertEquals("CREATION_FAILED", assertThrows(Failure.class, () -> client.place(next, broken)).getMessage());
+            dismissPlacementDialog(app, "Invalid asset");
             assertEquals(prior, client.scene(PAGE));
             var removed = client.undo(owner, sprite.revision(), sprite.undoToken());
             app.render();
             var retry = new Edit(owner, layer, removed.revision(), start.position());
             assertThrows(Failure.class, () -> client.place(retry, broken));
+            dismissPlacementDialog(app, "Invalid asset");
             assertTrue(context.historyManager().canRedo());
             assertTrue(app.redoActiveDocument());
             app.render();
@@ -470,9 +588,14 @@ public class StudioAutomationGlTest {
             byte[] original = image.readBytes();
             assertTrue(image.delete());
 
+            var sprite = new games.pixscape.studio.ui.asset.dnd.DragPayload();
+            sprite.path = "image.png";
+            app.getCanvas().handleImageFileDrop(sprite, 400, 300);
+            dismissPlacementDialog(app, "Missing asset");
             var edit = new Edit(owner, layer, before.revision(), new Position(120, 120));
             assertEquals(ref, studio.placeableAssets(owner, null, PAGE).assets().getFirst().assetRef());
             assertEquals("MISSING_DEPENDENCY", assertThrows(Failure.class, () -> studio.place(edit, ref)).getMessage());
+            dismissPlacementDialog(app, "Missing asset");
 
             assertEquals(before, studio.scene(PAGE));
             assertTrue(context.selectionService().isOnlySelected(selected));
@@ -525,6 +648,7 @@ public class StudioAutomationGlTest {
             assertEquals(images, studio.assets(owner, PAGE).images());
             assertEquals("MISSING_DEPENDENCY", assertThrows(Failure.class,
                     () -> studio.create(edit, images.getFirst().assetRef())).getMessage());
+            dismissPlacementDialog(app, "Missing asset");
             assertEquals(scene, studio.scene(PAGE));
             var created = studio.create(edit, images.getLast().assetRef());
             app.render();

@@ -256,7 +256,7 @@ public final class AnimationImportService {
         }
     }
 
-    private record Frame(Path prepared, Path destination, String hash) {}
+    private record Frame(Path prepared, Path destination) {}
 
     private static final class Frames extends Staged {
         private final ImageImportSource input;
@@ -347,10 +347,9 @@ public final class AnimationImportService {
             require(approval.frames.get(index).equals(new Size(width, height)));
             String file = StudioAnimationAssets.frameFileName(target.getFileName().toString(), index);
             Path prepared = folder.resolve(file);
-            Frame frame = new Frame(prepared, target.resolve(file), digest(bytes));
-            manifest.add(frame);
+            manifest.add(new Frame(prepared, target.resolve(file)));
             // The input bytes have been validated. Studio verifies every staged file after the queue wait.
-            prepareFile(prepared, bytes, frame.hash);
+            prepareFile(prepared, bytes, digest(bytes));
         }
 
         @Override
@@ -368,9 +367,7 @@ public final class AnimationImportService {
             }
             require(manifest.size() == approval.frames.size());
             for (Frame frame : manifest) {
-                if (!matches(frame.prepared, frame.hash)) {
-                    throw new Rejected("STALE_IMPORT");
-                }
+                checkPrepared(frame.prepared);
             }
         }
 
@@ -385,7 +382,7 @@ public final class AnimationImportService {
                 throw new Rejected("OUTCOME_UNKNOWN");
             }
             for (Frame frame : manifest) {
-                Files.createLink(frame.destination, frame.prepared);
+                linkPrepared(frame.destination, frame.prepared);
                 linked++;
             }
         }
@@ -401,7 +398,7 @@ public final class AnimationImportService {
                 }
             }
             for (Frame frame : manifest) {
-                if (!Files.isSameFile(frame.destination, frame.prepared) || !matches(frame.destination, frame.hash)) {
+                if (!ownedLink(frame.destination, frame.prepared)) {
                     return false;
                 }
             }
@@ -418,7 +415,7 @@ public final class AnimationImportService {
             }
             while (linked > 0) {
                 var frame = manifest.get(--linked);
-                removeOwned(frame.destination, frame.prepared, frame.hash);
+                removeOwned(frame.destination, frame.prepared);
             }
             Files.delete(target);
             if (!Files.notExists(target, LinkOption.NOFOLLOW_LINKS)) {

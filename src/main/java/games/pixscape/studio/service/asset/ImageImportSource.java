@@ -329,6 +329,10 @@ public final class ImageImportSource {
         if (expectedKey != null && !expectedKey.equals(identity(checked))) {
             return false;
         }
+        return matchesContent(path, expected, checked);
+    }
+
+    static boolean matchesContent(Path path, String expected, BasicFileAttributes checked) throws IOException {
         var hash = sha256();
         long size = checked.size();
         if (size > MAX_BYTES) {

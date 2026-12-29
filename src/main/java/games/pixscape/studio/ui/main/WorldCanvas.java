@@ -2455,19 +2455,19 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
 
     public void handleImageFileDrop(DragPayload p, float screenX, float screenY) {
         coordSpaces.screenToWorldLogical(screenX, screenY, selectionService().getActiveLayerIndex(), layerService(), tmpWorldPos);
-        editorOps.createStandaloneSprite(p.path, tmpWorldPos.x, tmpWorldPos.y, p.guid);
+        app.placeAsset(() -> editorOps.createStandaloneSprite(p.path, tmpWorldPos.x, tmpWorldPos.y, p.guid));
     }
 
 
     public void handleEffectDrop(DragPayload p, float screenX, float screenY) {
         coordSpaces.screenToWorldLogical(screenX, screenY, selectionService().getActiveLayerIndex(), layerService(), tmpWorldPos);
-        editorOps.createParticleEffect(p.path, tmpWorldPos.x, tmpWorldPos.y, p.guid);
+        app.placeAsset(() -> editorOps.createParticleEffect(p.path, tmpWorldPos.x, tmpWorldPos.y, p.guid));
     }
 
 
     private void handleAnimSheetDrop(DragPayload p, float screenX, float screenY) {
         coordSpaces.screenToWorldLogical(screenX, screenY, selectionService().getActiveLayerIndex(), layerService(), tmpWorldPos);
-        editorOps.createAnimationSprite(p.path, tmpWorldPos.x, tmpWorldPos.y, p.guid);
+        app.placeAsset(() -> editorOps.createAnimationSprite(p.path, tmpWorldPos.x, tmpWorldPos.y, p.guid));
 
     }
 

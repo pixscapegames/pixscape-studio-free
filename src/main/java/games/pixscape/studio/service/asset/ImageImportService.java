@@ -4,6 +4,7 @@ import games.pixscape.studio.asset.AssetMeta;
 import games.pixscape.studio.asset.AssetMetaDatabase;
 import games.pixscape.studio.asset.AssetType;
 import games.pixscape.studio.io.StudioFs;
+import games.pixscape.studio.service.gameobject.GameObjectCatalog;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -11,8 +12,9 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
-import java.util.ArrayList;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static games.pixscape.studio.service.asset.ImageImportSource.*;
@@ -164,11 +166,28 @@ public final class ImageImportService {
         private final byte[] disk, replacement;
         private final AtomicBoolean claimed = new AtomicBoolean();
         private final Object folderKey;
-        private final ArrayList<Prepared> prepared = new ArrayList<>();
+        private final LinkedHashMap<Path, Prepared> prepared = new LinkedHashMap<>();
+
+        private static Object publicationKey(Path path, BasicFileAttributes stat) throws IOException {
+            // NTFS can preserve creation time when a different file takes over the same name.
+            if (stat.fileKey() == null && java.io.File.separatorChar != '\\') {
+                throw new IOException("No stable import file identity");
+            }
+            return GameObjectCatalog.publicationKey(path, identity(stat));
+        }
 
         private record Prepared(Path path, Object key, String hash) {
+            boolean sameFile(Path current) throws IOException {
+                return key.equals(publicationKey(current, attributes(current)));
+            }
+
+            boolean owns(Path current) throws IOException {
+                var checked = attributes(current);
+                return key.equals(publicationKey(current, checked)) && matchesContent(current, hash, checked);
+            }
+
             void verify() throws IOException {
-                if (!matches(path, hash, key)) {
+                if (!owns(path)) {
                     throw new IOException("Import file ownership changed");
                 }
             }
@@ -176,9 +195,9 @@ public final class ImageImportService {
 
         final void prepareFile(Path path, byte[] bytes, String hash) throws IOException {
             try (var stream = Files.newOutputStream(path, StandardOpenOption.CREATE_NEW)) {
-                Object key = identity(attributes(path));
+                Object key = publicationKey(path, attributes(path));
                 stream.write(bytes);
-                prepared.add(new Prepared(path, key, hash));
+                prepared.put(path, new Prepared(path, key, hash));
             }
         }
 
@@ -211,7 +230,7 @@ public final class ImageImportService {
             try {
                 checkFolder();
                 // A private filename alone does not prove that the file still belongs to this attempt.
-                for (var entry : prepared) {
+                for (var entry : prepared.values()) {
                     entry.verify();
                     Files.delete(entry.path);
                 }
@@ -240,11 +259,13 @@ public final class ImageImportService {
                     }
                     checkFolder();
                     directoryKey(target.getParent());
+                    Prepared original = disk == null ? null
+                            : new Prepared(previous, publicationKey(file, attributes(file)), digest(disk));
                     checkSource();
-                    if (!Arrays.equals(replacement, catalog(json))) {
+                    if (!prepared.get(json).sameFile(json) || !Arrays.equals(replacement, catalog(json))) {
                         throw new Rejected("STALE_IMPORT");
                     }
-                    commit(live);
+                    commit(live, original);
                     return meta.id();
                 } finally {
                     if (!recovery && Files.notExists(previous, LinkOption.NOFOLLOW_LINKS)) {
@@ -254,28 +275,37 @@ public final class ImageImportService {
             }
         }
 
-        private void commit(AssetMetaDatabase live) throws IOException {
+        private void commit(AssetMetaDatabase live, Prepared original) throws IOException {
             int count = live.size();
             Prepared backup = null;
             boolean linkedCatalog = false;
             try {
                 acquire();
-                if (disk != null) {
-                    var expected = new Prepared(previous, identity(attributes(file)), digest(disk));
+                if (original != null) {
+                    // The catalog can change while sources are checked and the links acquired.
+                    // Moving an unverified file could strand it under the backup name.
+                    if (!original.owns(file)) {
+                        throw new Rejected("CATALOG_CHANGED");
+                    }
                     Files.move(file, previous);
-                    backup = expected;
+                    backup = original;
                     backup.verify();
                 }
-                Files.createLink(file, json);
+                linkPrepared(file, json);
                 linkedCatalog = true;
                 live.appendImportedAssets(candidate);
                 if (live.findById(meta.id()) != meta || live.size() != count + 1
-                        || live.findUniqueBySourceRelPath(meta.sourceRelPath(), meta.type()) != meta
-                        || !Files.isSameFile(file, json) || !owned()
-                        || !Arrays.equals(replacement, catalog(file))) {
+                        || live.findUniqueBySourceRelPath(meta.sourceRelPath(), meta.type()) != meta) {
                     throw new IOException("Publication not verified");
                 }
+                if (!ownedLink(file, json) || !owned()) {
+                    throw new IOException("Published files not verified");
+                }
             } catch (IOException | RuntimeException failure) {
+                if (linkedCatalog && recovery) {
+                    // A changed or unreadable link makes destructive compensation unsafe.
+                    throw new Rejected("OUTCOME_UNKNOWN");
+                }
                 try {
                     if (live.size() == count + 1 && live.assetAt(count) == meta) {
                         live.rollbackAppendedAssets(count);
@@ -283,12 +313,16 @@ public final class ImageImportService {
                     checkFolder();
                     try {
                         if (linkedCatalog) {
-                            removeOwned(file, json, digest(replacement));
+                            removeOwned(file, json);
                         }
                         if (backup != null) {
                             backup.verify();
                             Files.createLink(file, previous);
-                            removeOwned(previous, file, backup.hash);
+                            if (!Files.isSameFile(previous, file)) {
+                                throw new IOException("Restored catalog identity changed");
+                            }
+                            backup.verify();
+                            Files.delete(previous);
                         }
                     } finally {
                         release();
@@ -297,7 +331,7 @@ public final class ImageImportService {
                         throw new IOException("Rollback not verified");
                     }
                 } catch (IOException | RuntimeException uncertain) {
-                    recovery = payloadHash == null;
+                    recovery |= payloadHash == null;
                     throw new Rejected("OUTCOME_UNKNOWN");
                 }
                 throw failure;
@@ -314,28 +348,57 @@ public final class ImageImportService {
         }
 
         void checkSource() throws IOException {
-            if (!matches(payload, payloadHash)) {
+            checkPrepared(payload);
+        }
+
+        final void checkPrepared(Path path) throws IOException {
+            if (!prepared.get(path).sameFile(path)) {
                 throw new Rejected("STALE_IMPORT");
             }
         }
 
         void acquire() throws IOException {
-            Files.createLink(target, payload);
+            linkPrepared(target, payload);
             linkedPayload = true;
         }
 
+        final void linkPrepared(Path destination, Path witness) throws IOException {
+            // Earlier links may have taken time since validation. Bind only the file we prepared.
+            if (!prepared.get(witness).owns(witness)) {
+                throw new Rejected("STALE_IMPORT");
+            }
+            Files.createLink(destination, witness);
+        }
+
         boolean owned() throws IOException {
-            return Files.isSameFile(target, payload) && matches(target, payloadHash);
+            return ownedLink(target, payload);
         }
 
         void release() throws IOException {
             if (linkedPayload) {
-                removeOwned(target, payload, payloadHash);
+                removeOwned(target, payload);
             }
         }
 
-        static void removeOwned(Path destination, Path witness, String expected) throws IOException {
-            if (!Files.isSameFile(destination, witness) || !matches(destination, expected)) {
+        final boolean ownedLink(Path destination, Path witness) throws IOException {
+            // Once linked, ownership of the destination no longer depends on the temporary name.
+            var entry = prepared.get(witness);
+            boolean verified = false;
+            try {
+                verified = witness.equals(json)
+                        ? entry.sameFile(destination) && Arrays.equals(replacement, catalog(destination))
+                        : entry.owns(destination);
+                return verified;
+            } finally {
+                // A failed read is just as inconclusive as a mismatch, even with an intact file.
+                if (!verified) {
+                    recovery = true;
+                }
+            }
+        }
+
+        final void removeOwned(Path destination, Path witness) throws IOException {
+            if (!ownedLink(destination, witness)) {
                 throw new IOException("Ownership changed");
             }
             Files.delete(destination);

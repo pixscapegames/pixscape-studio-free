@@ -166,6 +166,87 @@ public class AnimationImportServiceTest {
     }
 
     @Test
+    public void sameFileEditedAfterValidationIsNotLinked() throws Exception {
+        int id = image("icon", 64);
+        db.save(new FileHandle(catalog.toFile()));
+        var stage = AnimationImportService.stage(input, snapshot(),
+                preview(new Spec("Hero", null, List.of(id, id), 12, null, null)));
+        stage.checkSource();
+        Path frame = stage.folder.resolve(StudioAnimationAssets.frameFileName("Hero__a2", 1));
+        var timestamp = Files.getLastModifiedTime(frame);
+        var bytes = Files.readAllBytes(frame);
+        bytes[bytes.length / 2] ^= 1;
+        Files.write(frame, bytes);
+        Files.setLastModifiedTime(frame, timestamp);
+        assertEquals("STALE_IMPORT", assertThrows(Rejected.class, stage::acquire).getMessage());
+        assertFalse(Files.exists(stage.target.resolve(frame.getFileName())));
+        stage.release();
+        assertFalse(Files.exists(stage.target));
+        assertEquals("OUTCOME_UNKNOWN", assertThrows(Rejected.class, stage::close).getMessage());
+        assertArrayEquals(bytes, Files.readAllBytes(frame));
+    }
+
+    @Test
+    public void frameSubstitutedAfterValidationIsNotLinked() throws Exception {
+        int id = image("icon", 64);
+        db.save(new FileHandle(catalog.toFile()));
+        var approval = preview(new Spec("Hero", null, List.of(id, id), 12, null, null));
+        var stage = AnimationImportService.stage(input, snapshot(), approval);
+        stage.checkSource();
+        Path frame = stage.folder.resolve(StudioAnimationAssets.frameFileName("Hero__a2", 1));
+        Path other = Files.copy(frame, project.resolve("other.png"));
+        Files.move(other, frame, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        assertEquals("STALE_IMPORT", assertThrows(Rejected.class, stage::acquire).getMessage());
+        assertFalse(Files.exists(stage.target.resolve(frame.getFileName())));
+        stage.release();
+        assertFalse(Files.exists(stage.target));
+        assertEquals("OUTCOME_UNKNOWN", assertThrows(Rejected.class, stage::close).getMessage());
+        assertTrue(Files.exists(frame));
+    }
+
+    @Test
+    public void acquiredFramesRemainOwnedWhenTheirTemporaryNameChangesHands() throws Exception {
+        int id = image("icon", 64);
+        db.save(new FileHandle(catalog.toFile()));
+        var approval = preview(new Spec("Hero", null, List.of(id, id, id), 12, null, null));
+        var stage = AnimationImportService.stage(input, snapshot(), approval);
+        stage.acquire();
+        Path frame = stage.folder.resolve(StudioAnimationAssets.frameFileName("Hero__a2", 1));
+        Path other = Files.copy(frame, project.resolve("other.png"));
+        Files.move(other, frame, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        assertTrue(stage.owned());
+        stage.release();
+        assertFalse(Files.exists(stage.target));
+        assertEquals("OUTCOME_UNKNOWN", assertThrows(Rejected.class, stage::close).getMessage());
+        assertTrue(Files.exists(frame));
+    }
+
+    @Test
+    public void equalBytesAndTimestampsDoNotTransferPreparedFrameOwnership() throws Exception {
+        int id = image("icon", 64);
+        db.save(new FileHandle(catalog.toFile()));
+        byte[] before = Files.readAllBytes(catalog);
+        var approval = preview(new Spec("Hero", null, List.of(id, id), 12, null, null));
+        try (var stage = AnimationImportService.stage(input, snapshot(), approval)) {
+            Path frame = stage.folder.resolve(StudioAnimationAssets.frameFileName("Hero__a2", 1));
+            Path other = Files.copy(frame, project.resolve("other.png"));
+            assertFalse(Files.isSameFile(frame, other));
+            var created = Files.getAttribute(frame, "basic:creationTime");
+            Files.setLastModifiedTime(other, Files.getLastModifiedTime(frame));
+            Files.move(other, frame, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            if (java.io.File.separatorChar == '\\') {
+                Files.setAttribute(frame, "basic:creationTime", created);
+            }
+            assertEquals("OUTCOME_UNKNOWN", assertThrows(Rejected.class,
+                    () -> stage.publish(db, project)).getMessage());
+            assertFalse(Files.exists(stage.target));
+            assertTrue(Files.exists(frame));
+        }
+        assertEquals(1, db.size());
+        assertArrayEquals(before, Files.readAllBytes(catalog));
+    }
+
+    @Test
     public void replacementOfOneRepeatedFrameIsNeverPublishedOrDeleted() throws Exception {
         int id = image("icon", 64);
         db.save(new FileHandle(catalog.toFile()));
