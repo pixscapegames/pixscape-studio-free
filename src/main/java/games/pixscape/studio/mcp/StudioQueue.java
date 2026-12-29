@@ -68,16 +68,7 @@ final class StudioQueue implements AutoCloseable {
             }
             throw request.cancel();
         }
-        try {
-            return request.result.get(request.deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
-        } catch (TimeoutException expired) {
-            throw request.cancel();
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-            throw request.cancel();
-        } catch (ExecutionException failed) {
-            throw failed.getCause() instanceof Failure failure ? failure : new Failure("OUTCOME_UNKNOWN");
-        }
+        return request.await(request.result);
     }
 
     /** One SDK worker owns the slot across Studio reads and detached preparation. */
@@ -132,9 +123,9 @@ final class StudioQueue implements AutoCloseable {
                             throw new Failure("BUSY");
                         }
                         value = read.get();
-                    } catch (Throwable failure) {
+                    } catch (RuntimeException | Error failure) {
                         drained();
-                        step.completeExceptionally(failure);
+                        fail(step, failure);
                         return;
                     }
                     drained();
@@ -144,6 +135,10 @@ final class StudioQueue implements AutoCloseable {
                 drained();
                 throw cancel();
             }
+            return await(step);
+        }
+
+        private <T> T await(CompletableFuture<T> step) {
             try {
                 return step.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
             } catch (TimeoutException expired) {
@@ -152,7 +147,12 @@ final class StudioQueue implements AutoCloseable {
                 Thread.currentThread().interrupt();
                 throw cancel();
             } catch (ExecutionException failed) {
-                throw failed.getCause() instanceof Failure failure ? failure : new Failure("OUTCOME_UNKNOWN");
+                if (failed.getCause() instanceof Failure failure) {
+                    throw failure;
+                }
+                var uncertain = new Failure("OUTCOME_UNKNOWN");
+                uncertain.initCause(failed.getCause());
+                throw uncertain;
             }
         }
 
@@ -216,12 +216,20 @@ final class StudioQueue implements AutoCloseable {
             }
             try {
                 result.complete(work.get());
-            } catch (RuntimeException failure) {
-                result.completeExceptionally(failure);
-                if (!(failure instanceof Failure) || failure.getCause() != null) {
-                    System.getLogger(StudioQueue.class.getName()).log(System.Logger.Level.WARNING,
-                            "Studio request failed", failure);
-                }
+            } catch (RuntimeException | Error failure) {
+                fail(result, failure);
+            }
+        }
+
+        private void fail(CompletableFuture<?> step, Throwable failure) {
+            step.completeExceptionally(failure);
+            if (failure instanceof Error fatal) {
+                // Wake the SDK worker, then let Studio handle the fatal error on its own thread.
+                throw fatal;
+            }
+            if (!(failure instanceof Failure) || failure.getCause() != null) {
+                System.getLogger(StudioQueue.class.getName()).log(System.Logger.Level.WARNING,
+                        "Studio request failed", failure);
             }
         }
     }

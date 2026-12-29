@@ -1078,9 +1078,12 @@ final class StudioTools {
     }
 
     private static void boundHud(Map<String, Object> value) {
+        boundHud(value, value.containsKey("choices") ? 504 : 512);
+    }
+
+    private static void boundHud(Map<String, Object> value, int limit) {
         var json = GAME_OBJECT_JSON.valueToTree(value);
         checkHudSize(json);
-        int limit = value.containsKey("choices") ? 504 : 512;
         if (GAME_OBJECT_JSON.writeValueAsBytes(json).length > limit * 1024) {
             throw new Failure("DATA_LIMIT");
         }
@@ -1133,8 +1136,7 @@ final class StudioTools {
             } catch (Failure failed) {
                 String code = failed.getMessage();
                 String reason = "Read inspect_hud with empty arguments and rediscover the target before a new preview.";
-                return CallToolResult.builder().isError(true).addTextContent(code + ". " + reason)
-                        .structuredContent(Map.of("code", code, "reason", reason)).build();
+                return hudError(code, reason);
             } catch (IllegalArgumentException invalid) {
                 return screenError("INVALID_HUD_QUERY");
             }
@@ -1177,8 +1179,7 @@ final class StudioTools {
             case "NAME_TAKEN" -> "The HUD name is already in use.";
             default -> "Check the project, permissions and HUD target before requesting a new preview.";
         };
-        return CallToolResult.builder().isError(true).addTextContent(code + ". " + reason)
-                .structuredContent(Map.of("code", code, "reason", reason)).build();
+        return hudError(code, reason);
     }
 
     private Map<String, Object> createHudScreen(String id, ImageImportSource input, HudSchema.ScreenIntent intent,
@@ -1284,8 +1285,7 @@ final class StudioTools {
                     case "OUTCOME_UNKNOWN" -> "Do not retry. Read get_scene and inspect_hud view=catalog with that scene.";
                     default -> "Check the active scene and permissions, then rediscover the HUD and preview again.";
                 };
-                return CallToolResult.builder().isError(true).addTextContent(code + ". " + reason)
-                        .structuredContent(Map.of("code", code, "reason", reason)).build();
+                return hudError(code, reason);
             } catch (IllegalArgumentException invalid) {
                 return error(new Failure("INVALID_HUD_QUERY"));
             }
@@ -1311,11 +1311,7 @@ final class StudioTools {
 
     private static CallToolResult hudResponse(StudioQueue.Request slot, Map<String, Object> result) {
         slot.check();
-        var json = GAME_OBJECT_JSON.valueToTree(result);
-        checkHudSize(json);
-        if (GAME_OBJECT_JSON.writeValueAsBytes(json).length > 512 * 1024) {
-            throw new Failure("DATA_LIMIT");
-        }
+        boundHud(result, 512);
         slot.check();
         return CallToolResult.builder().structuredContent(result).build();
     }
@@ -1380,6 +1376,11 @@ final class StudioTools {
         }
     }
 
+    private static CallToolResult hudError(String code, String reason) {
+        return CallToolResult.builder().isError(true).addTextContent(code + ". " + reason)
+                .structuredContent(Map.of("code", code, "reason", reason)).build();
+    }
+
     private static CallToolResult hudError(String code) {
         String reason = switch (code) {
             case "NO_PROJECT" -> "Open a Studio project first.";
@@ -1399,8 +1400,7 @@ final class StudioTools {
             case "HUD_RESOURCES_UNAVAILABLE" -> "Check the HUD resources in Studio before listing options again.";
             default -> "Call inspect_hud with {} again and rediscover the current references.";
         };
-        return CallToolResult.builder().isError(true).addTextContent(code + ". " + reason)
-                .structuredContent(Map.of("code", code, "reason", reason)).build();
+        return hudError(code, reason);
     }
 
     private void registerGameObjects(McpServer.StreamableSyncSpecification server, Map<String, ?> pagination) {
@@ -1931,8 +1931,7 @@ final class StudioTools {
         if (reason == null) {
             return hudError(code);
         }
-        return CallToolResult.builder().isError(true).addTextContent(code + ". " + reason)
-                .structuredContent(Map.of("code", code, "reason", reason)).build();
+        return hudError(code, reason);
     }
 
     private void registerViewport(McpServer.StreamableSyncSpecification server) {

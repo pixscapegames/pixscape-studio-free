@@ -54,6 +54,29 @@ public class StudioMcpServerTest {
                 HudSchema.parseCapture(Map.of("hudRef", "h", "expectedRevision", 1.5)));
     }
 
+    @Test
+    public void internalDiagnosticsStayOutOfDirectAndStagedSdkResponses() throws Exception {
+        String diagnostic = "private-path-" + UUID.randomUUID();
+        try (var server = StudioMcpServer.start(true, token, 0, Runnable::run, () -> {
+            throw new IllegalStateException(diagnostic);
+        }, messages::add)) {
+            var transport = HttpClientStreamableHttpTransport.builder("http://127.0.0.1:" + server.port())
+                    .endpoint("/mcp").addHttpRequestCustomizer((builder, method, uri, body, context) ->
+                            builder.header("Authorization", "Bearer " + token)).build();
+            try (var client = McpClient.sync(transport).build()) {
+                client.initialize();
+                for (String name : List.of("get_scene", "inspect_hud")) {
+                    var reply = client.callTool(new CallToolRequest(name, Map.of(), null));
+                    assertEquals(Boolean.TRUE, reply.isError());
+                    var data = (Map<?, ?>) reply.structuredContent();
+                    assertEquals(name.equals("get_scene") ? "OUTCOME_UNKNOWN" : "HUD_READ_FAILED", data.get("code"));
+                    assertFalse(reply.toString().contains(diagnostic));
+                    assertFalse(reply.toString().contains("IllegalStateException"));
+                }
+            }
+        }
+    }
+
     private final String token = UUID.randomUUID().toString();
     private final ArrayList<String> messages = new ArrayList<>();
 

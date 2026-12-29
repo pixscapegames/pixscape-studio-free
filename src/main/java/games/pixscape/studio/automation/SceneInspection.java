@@ -179,7 +179,7 @@ record SceneInspection(SceneEditorContext context, String sceneRef, StudioAutoma
 
     private List<Map<String, Object>> summaries(List<Row> rows, Page page) {
         rows.sort(ORDER);
-        return rows.stream().skip(page.offset()).limit(page.limit()).map(this::summary).toList();
+        return rows.stream().skip(page.offset()).limit(page.limit()).map(row -> Map.copyOf(summary(row))).toList();
     }
 
     void reference(Map<String, Object> out, String key, int id) {
@@ -226,6 +226,7 @@ record SceneInspection(SceneEditorContext context, String sceneRef, StudioAutoma
         return Map.copyOf(out);
     }
 
+    // Build locally and freeze only the final row, after any detail fields have been added.
     private Map<String, Object> summary(Row row) {
         int id = row.id();
         var out = new LinkedHashMap<String, Object>();
@@ -262,7 +263,7 @@ record SceneInspection(SceneEditorContext context, String sceneRef, StudioAutoma
                 }
             }
         }
-        return Map.copyOf(out);
+        return out;
     }
 
     private void visibility(Map<String, Object> out, String key, int id) {
@@ -614,7 +615,7 @@ record SceneInspection(SceneEditorContext context, String sceneRef, StudioAutoma
 
     Map<String, Object> entity(String ref) {
         int id = resolveEntity(ref);
-        var detail = new LinkedHashMap<>(summary(row(id)));
+        var detail = summary(row(id));
         var transform = world().getMapper(TransformComponent.class).getSafe(id, null);
         if (transform != null) {
             detail.put("origin", new Position(transform.originX, transform.originY));

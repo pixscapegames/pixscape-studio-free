@@ -103,10 +103,9 @@ public class StudioAutomationTest {
     private boolean idle = true;
     private boolean normal = true;
     private boolean panning;
-    private boolean failOnce;
     private int moves;
 
-    private CanvasView canvas() {
+    private CanvasView canvas(RuntimeException... failures) {
         com.badlogic.gdx.utils.GdxNativesLoader.load();
         camera.viewportWidth = 800;
         camera.viewportHeight = 600;
@@ -118,9 +117,8 @@ public class StudioAutomationTest {
             camera.position.set(pose.x(), pose.y(), 0);
             camera.zoom = pose.zoom();
             camera.update();
-            if (failOnce) {
-                failOnce = false;
-                throw new IllegalStateException("Refresh failed");
+            if (moves <= failures.length) {
+                throw failures[moves - 1];
             }
         });
     }
@@ -196,14 +194,35 @@ public class StudioAutomationTest {
 
     @Test
     public void failedCameraRefreshRestoresThePoseAndRequiresReinspection() {
-        var client = client(canvas());
+        var refresh = new IllegalStateException("Refresh failed");
+        var client = client(canvas(refresh));
         var scene = client.scene(page).sceneRef();
         var original = client.viewport(scene);
-        failOnce = true;
-        assertEquals("OUTCOME_UNKNOWN", assertThrows(Failure.class,
-                () -> client.setViewport(scene, original.viewId(), 17, -19, 2d)).getMessage());
+        var failure = assertThrows(Failure.class,
+                () -> client.setViewport(scene, original.viewId(), 17, -19, 2d));
+        assertEquals("OUTCOME_UNKNOWN", failure.getMessage());
+        assertSame(refresh, failure.getCause());
+        assertEquals(original.x(), camera.position.x, 0);
+        assertEquals(original.y(), camera.position.y, 0);
+        assertEquals(original.zoom(), camera.zoom, 0);
         assertEquals(2, moves);
         assertEquals(original.canvas(), client.viewport(scene).canvas());
+        assertNotEquals(original.viewId(), client.viewport(scene).viewId());
+    }
+
+    @Test
+    public void failedCameraRestorationRetainsBothCausesAndInvalidatesTheView() {
+        var refresh = new IllegalStateException("Refresh failed");
+        var restore = new IllegalStateException("Restore failed");
+        var client = client(canvas(refresh, restore));
+        var scene = client.scene(page).sceneRef();
+        var original = client.viewport(scene);
+        var failure = assertThrows(Failure.class,
+                () -> client.setViewport(scene, original.viewId(), 17, -19, 2d));
+        assertEquals("OUTCOME_UNKNOWN", failure.getMessage());
+        assertSame(restore, failure.getCause());
+        assertArrayEquals(new Throwable[]{refresh}, restore.getSuppressed());
+        assertEquals(2, moves);
         assertNotEquals(original.viewId(), client.viewport(scene).viewId());
     }
 
@@ -373,7 +392,11 @@ public class StudioAutomationTest {
         assertEquals(one, studio.entities(read, filter, new Page(0, 1)));
         assertEquals("INVALID_REFERENCE", assertThrows(Failure.class, () -> studio.move(edit, ref)).getMessage());
         var children = studio.entities(read, new Filter(edit.layerRef(), null, "child"), page);
-        var detail = (Map<?, ?>) studio.entity(read, (String) first(children, "entities").get("entityRef")).get("entity");
+        var childRow = first(children, "entities");
+        var detail = (Map<?, ?>) studio.entity(read, (String) childRow.get("entityRef")).get("entity");
+        assertThrows(UnsupportedOperationException.class, childRow::clear);
+        assertThrows(UnsupportedOperationException.class, detail::clear);
+        assertFalse(childRow.containsKey("clip"));
         assertEquals(new Position(35, 0), detail.get("worldPosition"));
         assertEquals(new Position(5, 0), detail.get("localPosition"));
         assertEquals("walk", detail.get("clip"));

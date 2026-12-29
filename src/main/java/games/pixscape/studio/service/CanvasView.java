@@ -197,7 +197,14 @@ public final class CanvasView {
             throw new IllegalStateException("Canvas projection unavailable after move");
         } catch (RuntimeException failure) {
             invalidate();
-            apply.accept(before);
+            try {
+                apply.accept(before);
+            } catch (RuntimeException | Error recovery) {
+                if (recovery != failure) {
+                    recovery.addSuppressed(failure);
+                }
+                throw recovery;
+            }
             throw failure;
         }
     }

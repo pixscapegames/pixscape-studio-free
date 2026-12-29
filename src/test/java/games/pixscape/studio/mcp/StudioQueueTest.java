@@ -11,6 +11,49 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.Assert.*;
 
 public class StudioQueueTest {
+    @Test
+    public void directAndStagedFailuresRetainTheirCausesAndKeepExplicitRefusals() {
+        var defect = new IllegalStateException("Private diagnostic");
+        var refusal = new Failure("INVALID_REFERENCE");
+        try (var queue = new StudioQueue(Runnable::run, Duration.ofSeconds(5))) {
+            var direct = assertThrows(Failure.class, () -> queue.call(() -> {
+                throw defect;
+            }));
+            var read = assertThrows(Failure.class, () -> queue.publication("test", slot -> slot.studio(() -> {
+                throw defect;
+            })));
+            var commit = assertThrows(Failure.class, () -> queue.publication("test", slot -> slot.commit(guard -> {
+                guard.run();
+                throw defect;
+            })));
+            for (var failure : java.util.List.of(direct, read, commit)) {
+                assertEquals("OUTCOME_UNKNOWN", failure.getMessage());
+                assertSame(defect, failure.getCause());
+            }
+            assertSame(refusal, assertThrows(Failure.class, () -> queue.publication("test", slot -> slot.studio(() -> {
+                throw refusal;
+            }))));
+            assertEquals(42, queue.call(() -> 42));
+        }
+    }
+
+    @Test(timeout = 10000)
+    public void fatalPublicationErrorEscapesOnStudioThreadAndWakesCaller() throws Exception {
+        var posted = new CompletableFuture<Runnable>();
+        var fatal = new AssertionError("Fatal diagnostic");
+        try (var queue = new StudioQueue(posted::complete, Duration.ofSeconds(5))) {
+            var caller = CompletableFuture.supplyAsync(() -> assertThrows(Failure.class,
+                    () -> queue.publication("test", slot -> slot.studio(() -> {
+                        throw fatal;
+                    }))));
+            var task = posted.get();
+            assertSame(fatal, assertThrows(AssertionError.class, task::run));
+            var failure = caller.get();
+            assertEquals("OUTCOME_UNKNOWN", failure.getMessage());
+            assertSame(fatal, failure.getCause());
+        }
+    }
+
     @Test(timeout = 10000)
     public void runningGuardRejectsRevocationBeforeCommit() {
         var live = new java.util.concurrent.atomic.AtomicBoolean(true);

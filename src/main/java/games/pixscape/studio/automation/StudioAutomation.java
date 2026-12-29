@@ -528,24 +528,14 @@ public final class StudioAutomation {
         require(!context.isDisposed() && context.isInitialized() && context.isActive()
                 && ready.test(context) && (inspection || normal.getAsBoolean())
                 && context.historyManager().isIdle(), "BUSY");
-        if (owner.get() != document || generation != context.generation() || attachment != context.attachCount()) {
+        boolean changedScene = owner.get() != document || generation != context.generation()
+                || attachment != context.attachCount();
+        if (changedScene) {
             owner = new WeakReference<>(document);
             generation = context.generation();
             attachment = context.attachCount();
             sceneRef = reference();
             layerStable = -1;
-            last = null;
-            associationPreview = null;
-            physicsPreview = null;
-            bodyPreview = null;
-            shapePreview = null;
-            jointPreview = null;
-            pendingDrop = null;
-            pendingPublication = null;
-            pendingMove = null;
-            preview = null;
-            layerPreview = null;
-            spatialPreview = null;
             tiledVolumes.clear();
             tiledPages.clear();
             physicsShapes.clear();
@@ -567,7 +557,7 @@ public final class StudioAutomation {
         }
         // Native Undo and Redo can also fail while the head and applied revision stay unchanged.
         long failures = context.historyManager().getRecoveryFailures();
-        if (recoveryFailures != failures) {
+        if (changedScene || recoveryFailures != failures) {
             recoveryFailures = failures;
             last = null;
             associationPreview = null;
@@ -645,9 +635,10 @@ public final class StudioAutomation {
             }
         }
         String title = document.title().replace('\\', '/');
+        var inspection = inspection(context);
         return new Scene(title.substring(title.lastIndexOf('/') + 1), sceneRef, history.getMutationRevision(),
-                activeLayer(context), List.copyOf(sprites), page.offset, page.limit, count,
-                history.getCursor(), document.isDirty(), inspection(context).total(),
+                inspection.active(), List.copyOf(sprites), page.offset, page.limit, count,
+                history.getCursor(), document.isDirty(), inspection.total(),
                 context.layerService().getLayerUIs().size, context.sceneSubmode().name(), viewport.getAsBoolean());
     }
 
@@ -2794,7 +2785,9 @@ public final class StudioAutomation {
             var after = canvas.move(target);
             return new ViewChange(before, new Viewport(before.sceneRef, before.revision, after), true);
         } catch (RuntimeException failure) {
-            throw new Failure("OUTCOME_UNKNOWN");
+            var uncertain = new Failure("OUTCOME_UNKNOWN");
+            uncertain.initCause(failure);
+            throw uncertain;
         }
     }
 
