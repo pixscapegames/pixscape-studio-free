@@ -17,7 +17,9 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -93,10 +95,26 @@ public final class AnimationImportService {
         }
     }
 
-    private static Source catalogFrame(Path project, AssetMetaDatabase db, int id, long bytes) throws IOException {
+    // Each pass checks its own directories. No filesystem observation survives a wait as proof of freshness.
+    private static final class SourceDirectories {
+        private final HashMap<Path, Object> keys = new HashMap<>();
+
+        Object key(Path file) throws IOException {
+            Path parent = file.getParent();
+            Object key = keys.get(parent);
+            if (key == null) {
+                key = directoryKey(parent);
+                keys.put(parent, key);
+            }
+            return key;
+        }
+    }
+
+    private static Source catalogFrame(Path project, AssetMetaDatabase db, int id, long bytes,
+                                       SourceDirectories directories) throws IOException {
         Path path = catalogPng(project, db, id, "INVALID_ANIMATION");
         String relative = db.findById(id).sourceRelPath();
-        Object key = directoryKey(path.getParent());
+        Object key = directories.key(path);
         budget(bytes + attributes(path).size(), 0);
         var image = decode(path, path.getFileName().toString(), relative).image();
         return new Source(path, key, image);
@@ -133,9 +151,16 @@ public final class AnimationImportService {
             require(!request.images.isEmpty() && request.images.size() <= 256);
             long bytes = 0;
             long pixels = 0;
+            var directories = new SourceDirectories();
+            var decoded = new HashMap<Integer, Source>();
             for (int id : request.images) {
                 running();
-                var source = catalogFrame(project, db, id, bytes);
+                var source = decoded.get(id);
+                if (source == null) {
+                    source = catalogFrame(project, db, id, bytes, directories);
+                    decoded.put(id, source);
+                }
+                // Repetitions still consume the full byte and pixel budgets.
                 var image = source.image;
                 bytes += image.bytes();
                 pixels += (long) image.width() * image.height();
@@ -249,13 +274,15 @@ public final class AnimationImportService {
             this.approval = approval;
         }
 
-        private byte[] verified(Source source) throws IOException {
-            running();
-            if (!directoryKey(source.path.getParent()).equals(source.parentKey)
-                    || !identity(attributes(source.path)).equals(source.image.fileKey())) {
+        private byte[] verified(Source source, SourceDirectories directories) throws IOException {
+            if (!directories.key(source.path).equals(source.parentKey)) {
                 throw new Rejected("STALE_IMPORT");
             }
-            byte[] data = bounded(source.path, MAX_BYTES);
+            var checked = attributes(source.path);
+            if (!identity(checked).equals(source.image.fileKey())) {
+                throw new Rejected("STALE_IMPORT");
+            }
+            byte[] data = bounded(source.path, MAX_BYTES, checked);
             if (!digest(data).equals(source.image.hash())) {
                 throw new Rejected("STALE_IMPORT");
             }
@@ -263,14 +290,30 @@ public final class AnimationImportService {
         }
 
         void prepare() throws IOException {
+            var directories = new SourceDirectories();
             Sheet sheet = approval.spec.sheet;
             if (sheet == null) {
+                // Retain verified bytes only for repeated sources, never across the handoff to Studio.
+                var seen = new HashSet<Source>();
+                var repeated = new HashMap<Source, byte[]>();
                 for (Source source : approval.sources) {
-                    write(verified(source));
+                    if (!seen.add(source)) {
+                        repeated.put(source, null);
+                    }
+                }
+                for (Source source : approval.sources) {
+                    running();
+                    byte[] data = repeated.get(source);
+                    if (data == null) {
+                        data = verified(source, directories);
+                        repeated.replace(source, data);
+                    }
+                    write(data, source.image.width(), source.image.height());
                 }
                 return;
             }
-            byte[] data = verified(approval.sources.getFirst());
+            running();
+            byte[] data = verified(approval.sources.getFirst(), directories);
             var source = new Pixmap(data, 0, data.length);
             try {
                 for (int i = 0; i < approval.frames.size(); i++) {
@@ -285,7 +328,9 @@ public final class AnimationImportService {
                         } finally {
                             png.dispose();
                         }
-                        write(bytes.toByteArray());
+                        byte[] frame = bytes.toByteArray();
+                        var size = validateImage(frame, "PNG");
+                        write(frame, size.width(), size.height());
                     } finally {
                         tile.dispose();
                     }
@@ -295,18 +340,17 @@ public final class AnimationImportService {
             }
         }
 
-        private void write(byte[] bytes) throws IOException {
+        private void write(byte[] bytes, int width, int height) throws IOException {
             encoded += bytes.length;
             budget(encoded, 0);
             int index = manifest.size();
+            require(approval.frames.get(index).equals(new Size(width, height)));
             String file = StudioAnimationAssets.frameFileName(target.getFileName().toString(), index);
             Path prepared = folder.resolve(file);
             Frame frame = new Frame(prepared, target.resolve(file), digest(bytes));
             manifest.add(frame);
+            // The input bytes have been validated. Studio verifies every staged file after the queue wait.
             prepareFile(prepared, bytes, frame.hash);
-            var image = decode(prepared, file, approval.spec.name).image();
-            require(approval.frames.get(index).equals(new Size(image.width(), image.height()))
-                    && image.hash().equals(frame.hash));
         }
 
         @Override
@@ -315,10 +359,10 @@ public final class AnimationImportService {
             if (!directoryKey(target.getParent()).equals(approval.animationsKey)) {
                 throw new Rejected("STALE_IMPORT");
             }
-            for (Source source : approval.sources) {
-                if (!directoryKey(source.path.getParent()).equals(source.parentKey)
-                        || !identity(attributes(source.path)).equals(source.image.fileKey())
-                        || !matches(source.path, source.image.hash())) {
+            var directories = new SourceDirectories();
+            for (Source source : new LinkedHashSet<>(approval.sources)) {
+                if (!directories.key(source.path).equals(source.parentKey)
+                        || !matches(source.path, source.image.hash(), source.image.fileKey())) {
                     throw new Rejected("STALE_IMPORT");
                 }
             }

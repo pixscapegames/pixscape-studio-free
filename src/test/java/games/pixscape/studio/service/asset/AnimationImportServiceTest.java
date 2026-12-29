@@ -132,6 +132,65 @@ public class AnimationImportServiceTest {
     }
 
     @Test
+    public void repeatedFramesStillConsumeThePixelBudget() throws Exception {
+        int id = image("wide", 1024);
+        db.save(new FileHandle(catalog.toFile()));
+        var spec = new Spec("Hero", null, java.util.Collections.nCopies(171, id), 12, null, null);
+        assertEquals("IMPORT_SIZE_LIMIT", assertThrows(Rejected.class, () -> preview(spec)).getMessage());
+        clean();
+    }
+
+    @Test
+    public void repeatedSourceIsRecheckedAfterEachHandoffEvenWithTheSameSizeAndTimestamp() throws Exception {
+        int first = image("first", 64);
+        int second = image("second", 64);
+        db.save(new FileHandle(catalog.toFile()));
+        var before = Files.readAllBytes(catalog);
+        var approval = preview(new Spec("Hero", null, List.of(first, second, first), 12, null, null));
+        Path source = project.resolve(db.findById(first).sourceRelPath());
+        var timestamp = Files.getLastModifiedTime(source);
+        byte[] bytes = Files.readAllBytes(source);
+        try (var stage = AnimationImportService.stage(input, snapshot(), approval)) {
+            bytes[bytes.length / 2] ^= 1;
+            Files.write(source, bytes);
+            Files.setLastModifiedTime(source, timestamp);
+            assertEquals("STALE_IMPORT", assertThrows(Rejected.class, () -> stage.publish(db, project)).getMessage());
+            assertEquals("STALE_IMPORT", assertThrows(Rejected.class,
+                    () -> AnimationImportService.stage(input, snapshot(), approval)).getMessage());
+            assertFalse(Files.exists(stage.target));
+            assertArrayEquals(bytes, Files.readAllBytes(source));
+        }
+        assertEquals(2, db.size());
+        assertArrayEquals(before, Files.readAllBytes(catalog));
+        clean();
+    }
+
+    @Test
+    public void replacementOfOneRepeatedFrameIsNeverPublishedOrDeleted() throws Exception {
+        int id = image("icon", 64);
+        db.save(new FileHandle(catalog.toFile()));
+        var before = Files.readAllBytes(catalog);
+        var approval = preview(new Spec("Hero", null, List.of(id, id), 12, null, null));
+        try (var stage = AnimationImportService.stage(input, snapshot(), approval)) {
+            Path first = stage.folder.resolve(StudioAnimationAssets.frameFileName("Hero__a2", 0));
+            Path second = stage.folder.resolve(StudioAnimationAssets.frameFileName("Hero__a2", 1));
+            assertFalse(Files.isSameFile(first, second));
+            byte[] replacement = Files.readAllBytes(second);
+            var timestamp = Files.getLastModifiedTime(second);
+            replacement[replacement.length / 2] ^= 1;
+            Files.write(second, replacement);
+            Files.setLastModifiedTime(second, timestamp);
+            // Cleanup cannot claim the changed file, even after the publication was refused.
+            assertEquals("OUTCOME_UNKNOWN", assertThrows(Rejected.class,
+                    () -> stage.publish(db, project)).getMessage());
+            assertFalse(Files.exists(stage.target));
+            assertArrayEquals(replacement, Files.readAllBytes(second));
+        }
+        assertEquals(1, db.size());
+        assertArrayEquals(before, Files.readAllBytes(catalog));
+    }
+
+    @Test
     public void rejectsAmbiguousSourceNamesGridRemainderAndWrongFormats() throws Exception {
         for (String name : List.of("NUL", "a__a2", "x/y", "x.", "a:b")) {
             assertThrows(Rejected.class, () -> preview(new Spec(name, GRID, null, 12, null, null)));

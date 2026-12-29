@@ -214,12 +214,20 @@ public final class ImageImportSource {
     static Input decode(Path path, String file, String logical) throws IOException {
         int dot = file.lastIndexOf('.');
         var before = attributes(path);
-        byte[] bytes = bounded(path, MAX_BYTES);
+        byte[] bytes = bounded(path, MAX_BYTES, before);
         if (!identity(before).equals(identity(attributes(path)))) {
             throw new Rejected("STALE_IMPORT");
         }
         String extension = file.substring(dot + 1);
         String format = extension.equalsIgnoreCase("png") ? "PNG" : "JPEG";
+        var size = validateImage(bytes, format);
+        return new Input(new Image(file, logical, extension, format, size.width(), size.height(),
+                bytes.length, digest(bytes), identity(before)), bytes);
+    }
+
+    record Dimensions(int width, int height) {}
+
+    static Dimensions validateImage(byte[] bytes, String format) throws IOException {
         try (var input = new MemoryCacheImageInputStream(new ByteArrayInputStream(bytes))) {
             var reader = ImageIO.getImageReadersByFormatName(format).next();
             try {
@@ -246,8 +254,7 @@ public final class ImageImportSource {
                 } finally {
                     pixels.dispose();
                 }
-                return new Input(new Image(file, logical, extension, format, width, height,
-                        bytes.length, digest(bytes), identity(before)), bytes);
+                return new Dimensions(width, height);
             } finally {
                 reader.dispose();
             }
@@ -291,7 +298,11 @@ public final class ImageImportSource {
     }
 
     static byte[] bounded(Path path, int limit) throws IOException {
-        long size = attributes(path).size();
+        return bounded(path, limit, attributes(path));
+    }
+
+    static byte[] bounded(Path path, int limit, BasicFileAttributes checked) throws IOException {
+        long size = checked.size();
         if (size < 1 || size > limit) {
             throw new Rejected("IMPORT_SIZE_LIMIT");
         }
@@ -310,8 +321,16 @@ public final class ImageImportSource {
     }
 
     static boolean matches(Path path, String expected) throws IOException {
+        return matches(path, expected, null);
+    }
+
+    static boolean matches(Path path, String expected, Object expectedKey) throws IOException {
+        var checked = attributes(path);
+        if (expectedKey != null && !expectedKey.equals(identity(checked))) {
+            return false;
+        }
         var hash = sha256();
-        long size = attributes(path).size();
+        long size = checked.size();
         if (size > MAX_BYTES) {
             return false;
         }

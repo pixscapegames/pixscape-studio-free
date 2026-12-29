@@ -168,7 +168,7 @@ public final class ImageImportService {
 
         private record Prepared(Path path, Object key, String hash) {
             void verify() throws IOException {
-                if (!key.equals(identity(attributes(path))) || !matches(path, hash)) {
+                if (!matches(path, hash, key)) {
                     throw new IOException("Import file ownership changed");
                 }
             }
