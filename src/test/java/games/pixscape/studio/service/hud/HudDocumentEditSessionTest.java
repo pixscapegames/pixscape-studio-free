@@ -145,6 +145,109 @@ public class HudDocumentEditSessionTest {
     }
 
     @Test
+    public void retainedNestedEditsAndPreviewsCannotRewriteThePublishedTreeOrHistory() {
+        var source = new HudDocumentV1(new HudNode("grid", HudNodeKind.TABLE));
+        source.root.table = new HudTableLayout();
+        source.root.table.columns = 1;
+        var row = new HudTableRow();
+        source.root.table.rows.add(row);
+        var cell = new HudTableCell();
+        row.cells.add(cell);
+        cell.id = "slot";
+        cell.constraints.uniformX = true;
+        cell.constraints.padLeft = 1.25f;
+        cell.content = new HudNode("choices", HudNodeKind.LIST);
+        cell.content.list = new HudListData();
+        cell.content.list.items.add("first");
+        cell.content.list.selectedIndex = 0;
+        var codec = new HudDocumentCodec();
+        String initial = codec.write(source);
+        var session = session(source);
+        var retained = new AtomicReference<HudDocumentV1>();
+        var preview = new AtomicReference<HudDocumentV1>();
+        session.bindActivePreview((asset, candidate, validation) -> {
+            assertEquals(codec.write(validation.validatedDocument().document()), codec.write(candidate));
+            preview.set(candidate);
+        });
+        session.edit("Add choice", candidate -> {
+            retained.set(candidate);
+            candidate.root.table.rows.get(0).cells.get(0).content.list.items.add("second");
+            return candidate;
+        });
+        assertEquals(initial, codec.write(source));
+        cell.content.list.items.add("second");
+        String expected = codec.write(source);
+        assertEquals(expected, codec.write(retained.get()));
+        retained.get().root.table.rows.get(0).cells.get(0).content.list.items.clear();
+        assertEquals(expected, codec.write(preview.get()));
+        preview.get().root.table.rows.get(0).cells.get(0).constraints.padLeft = 99f;
+        assertEquals(1.25f, retained.get().root.table.rows.get(0).cells.get(0).constraints.padLeft, 0f);
+        session.document().root.table.rows.clear();
+        assertEquals(expected, codec.write(session.document()));
+        assertTrue(session.undo());
+        assertEquals(initial, codec.write(session.document()));
+        assertTrue(session.redo());
+        assertEquals(expected, codec.write(session.document()));
+    }
+
+    @Test
+    public void unchangedSnapshotSkipsInstallationAndUndoDoesNotReviveAnOldProposal() {
+        var session = session(HudLayoutAuthoring.newScreenDocument());
+        var installs = new AtomicInteger();
+        session.bindActivePreview((asset, candidate, validation) -> installs.incrementAndGet());
+        session.edit("Unchanged", candidate -> candidate);
+        assertEquals(0, installs.get());
+        assertEquals(0, session.currentRevision());
+        assertEquals(0, session.historySize());
+
+        var edit = new HudPropertyEdit("root", false, java.util.List.of(HudPropertyEdit.VISIBLE.set(false)));
+        var plan = session.properties("Hide", edit, null, 1, true, null, null);
+        session.properties("Hide", edit, null, 1, false, plan, null);
+        assertTrue(session.undo());
+        assertThrows(HudEditRejectedException.class,
+                () -> session.properties("Hide", edit, null, 1, false, plan, null));
+        assertTrue(session.canRedo());
+        assertEquals(2, installs.get());
+        assertFalse(session.isDirty());
+    }
+
+    @Test
+    public void dialogInWindowFieldIsRejectedBeforeInstallationAndKeepsRedo() {
+        var session = session(document("root"));
+        var installs = new AtomicInteger();
+        session.bindActivePreview((asset, candidate, validation) -> installs.incrementAndGet());
+        session.edit("Window", candidate -> {
+            HudLayoutAuthoring.addChild(candidate, "root", HudNodeKind.WINDOW);
+            candidate.root.children.get(0).node.window.title = "Settings";
+            return candidate;
+        });
+        session.edit("Dialog", candidate -> {
+            String id = HudLayoutAuthoring.addChild(candidate, "root", HudNodeKind.DIALOG);
+            HudLayoutAuthoring.addDialogResultButton(candidate, id, HudNodeKind.TEXT_BUTTON);
+            candidate.root.children.get(1).node.dialog.title = "Confirm";
+            return candidate;
+        });
+        assertTrue(session.undo());
+        session.markSaved();
+        long revision = session.currentRevision();
+
+        assertThrows(HudEditRejectedException.class, () -> session.edit("Wrong payload", candidate -> {
+            candidate.root.children.get(0).node.window = new HudDialogData();
+            return candidate;
+        }));
+
+        assertEquals(3, installs.get());
+        assertEquals(revision, session.currentRevision());
+        assertFalse(session.isDirty());
+        assertEquals("Settings", session.document().root.children.get(0).node.window.title);
+        assertTrue(session.canRedo());
+        assertTrue(session.redo());
+        var dialog = session.document().root.children.get(1).node.dialog;
+        assertEquals("Confirm", dialog.title);
+        assertEquals(1, dialog.resultButtons.size());
+    }
+
+    @Test
     public void publishedEditIsIndependentOfRetainedMutationAndPreviewInputs() {
         var session = session(document("root"));
         var mutation = new AtomicReference<HudDocumentV1>();

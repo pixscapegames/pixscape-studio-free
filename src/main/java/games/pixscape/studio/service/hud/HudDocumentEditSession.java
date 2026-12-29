@@ -157,9 +157,9 @@ public final class HudDocumentEditSession implements AutoCloseable {
     public HudDocumentEditSession(HudScreenAsset asset, HudDocumentV1 initialDocument) {
         this.asset = copyAsset(Objects.requireNonNull(asset, "asset"));
         this.asset.validate();
-        HudDocumentV1 isolated = copy(Objects.requireNonNull(initialDocument, "initialDocument"));
+        HudDocumentV1 isolated = HudDocumentCopies.copy(Objects.requireNonNull(initialDocument, "initialDocument"));
         authoredDocument = validateStructural(isolated).validatedDocument();
-        states.add(new State(0L, "Initial", serialize(isolated), this.asset.skinId, Selection.NATIVE));
+        states.add(new State(0L, "Initial", codec.writeCompact(isolated), this.asset.skinId, Selection.NATIVE));
         savedRevision = 0L;
     }
 
@@ -174,7 +174,7 @@ public final class HudDocumentEditSession implements AutoCloseable {
      * Returns a defensive document snapshot; all changes must use {@link #edit(String, Mutation)}.
      */
     public HudDocumentV1 document() {
-        return copy(requirePublished().document());
+        return HudDocumentCopies.copy(requirePublished().document());
     }
 
     /**
@@ -371,8 +371,7 @@ public final class HudDocumentEditSession implements AutoCloseable {
         Objects.requireNonNull(mutation, "mutation");
         HudDocumentV1 candidate;
         try {
-            // The current history snapshot already encodes the published document.
-            candidate = mutation.apply(deserialize(currentState().serializedDocument()));
+            candidate = mutation.apply(HudDocumentCopies.copy(authoredDocument.document()));
         } catch (HudEditRejectedException failure) {
             throw failure;
         } catch (RuntimeException failure) {
@@ -381,17 +380,18 @@ public final class HudDocumentEditSession implements AutoCloseable {
         if (candidate == null) {
             throw new HudEditRejectedException("HUD edit '" + label + "' must return a document.");
         }
-        candidate = copy(candidate);
+        // The mutation may keep its input or return another externally owned tree.
+        candidate = HudDocumentCopies.copy(candidate);
         HudValidationResult structural = validateStructural(candidate);
         if (resources != null) validateResources(candidate, resources);
 
-        String serialized = serialize(candidate);
+        String serialized = codec.writeCompact(candidate);
         return new Prepared(candidate, structural, serialized, !serialized.equals(currentState().serializedDocument()));
     }
 
     private void commit(String label, Prepared prepared, Selection policy) {
         State next = new State(nextRevision, label.trim(), prepared.serialized, asset.skinId, policy);
-        installPreview(asset, next, prepared.structural, policy);
+        installPreview(asset, prepared.structural, policy);
         nextRevision++;
         while (states.size() > cursor + 1) states.remove(states.size() - 1);
         states.add(next);
@@ -431,7 +431,7 @@ public final class HudDocumentEditSession implements AutoCloseable {
             return;
         }
 
-        HudDocumentV1 candidateDocument = copy(authoredDocument.document());
+        HudDocumentV1 candidateDocument = HudDocumentCopies.copy(authoredDocument.document());
         HudValidationResult structural = validateStructural(candidateDocument);
         if (preview != null) {
             preview.accept(candidateDocument, structural);
@@ -439,8 +439,8 @@ public final class HudDocumentEditSession implements AutoCloseable {
             return;
         }
         Selection policy = guard == null ? Selection.NATIVE : Selection.PRESERVE;
-        State next = new State(nextRevision, label.trim(), serialize(candidateDocument), candidateAsset.skinId, policy);
-        installPreview(candidateAsset, next, structural, policy);
+        State next = new State(nextRevision, label.trim(), codec.writeCompact(candidateDocument), candidateAsset.skinId, policy);
+        installPreview(candidateAsset, structural, policy);
         nextRevision++;
         while (states.size() > cursor + 1) {
             states.remove(states.size() - 1);
@@ -486,11 +486,11 @@ public final class HudDocumentEditSession implements AutoCloseable {
     private boolean moveTo(int nextCursor, HistoryNavigation navigation) {
         long previousRevision = currentState().revision();
         State nextState = states.get(nextCursor);
-        HudDocumentV1 candidate = deserialize(nextState.serializedDocument());
+        HudDocumentV1 candidate = codec.read(nextState.serializedDocument());
         HudScreenAsset candidateAsset = copyAsset(asset);
         candidateAsset.skinId = nextState.skinId();
         HudValidationResult structural = validateStructural(candidate);
-        installPreview(candidateAsset, nextState, structural,
+        installPreview(candidateAsset, structural,
                 navigation == HistoryNavigation.UNDO ? currentState().selection.inverse() : nextState.selection);
         cursor = nextCursor;
         asset.skinId = candidateAsset.skinId;
@@ -501,7 +501,7 @@ public final class HudDocumentEditSession implements AutoCloseable {
         return true;
     }
 
-    private void installPreview(HudScreenAsset candidateAsset, State target,
+    private void installPreview(HudScreenAsset candidateAsset,
                                 HudValidationResult structural, Selection policy) {
         if (activePreview == null) {
             if (guard != null) {
@@ -513,7 +513,8 @@ public final class HudDocumentEditSession implements AutoCloseable {
         installing = true;
         try {
             // The installer may retain its own mutable copy, including on rejected navigation.
-            activePreview.installCandidate(copyAsset(candidateAsset), deserialize(target.serializedDocument()), structural);
+            activePreview.installCandidate(copyAsset(candidateAsset),
+                    HudDocumentCopies.copy(structural.validatedDocument().document()), structural);
         } catch (HudEditRejectedException failure) {
             throw failure;
         } catch (RuntimeException failure) {
@@ -538,18 +539,6 @@ public final class HudDocumentEditSession implements AutoCloseable {
 
     private State currentState() {
         return states.get(cursor);
-    }
-
-    private String serialize(HudDocumentV1 document) {
-        return codec.write(document);
-    }
-
-    private HudDocumentV1 deserialize(String serialized) {
-        return codec.read(serialized);
-    }
-
-    private HudDocumentV1 copy(HudDocumentV1 document) {
-        return codec.read(codec.write(document));
     }
 
     private static HudScreenAsset copyAsset(HudScreenAsset source) {
@@ -613,7 +602,6 @@ public final class HudDocumentEditSession implements AutoCloseable {
             throw new IllegalStateException("HUD preview installation in progress.");
         }
         if (authoredDocument == null) {
-            // Preserve the codec's rejection of snapshot reads after close.
             throw new IllegalArgumentException("HUD document is required.");
         }
         return authoredDocument;
