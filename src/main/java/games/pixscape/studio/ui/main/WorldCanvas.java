@@ -1461,7 +1461,14 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
                 boolean typing = isTextEditingFocus(focus);
                 boolean ctrl = inputState.isCtrl();
 
-                // Let the dedicated native HUD test Stage own keyboard focus and shortcuts.
+                if (ctrl && keycode == Input.Keys.S) {
+                    app.saveActiveDocumentWithProgress(null,
+                            failure -> Dialogs.showOKDialog(app.getUiStage(), "Save failed",
+                                    PreviewLaunchSupport.userMessageFor(failure)));
+                    return true;
+                }
+
+                // The HUD test Stage owns the remaining keyboard shortcuts.
                 // Studio dialogs/fields still have priority because uiStage dispatches them first.
                 if (app.hudTestModeActive()) return false;
 
@@ -1487,12 +1494,6 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
                 }
                 if (ctrl && keycode == Input.Keys.Y) {
                     app.redoActiveDocument();
-                    return true;
-                }
-                if (ctrl && keycode == Input.Keys.S) {
-                    app.saveActiveDocumentWithProgress(null,
-                            failure -> Dialogs.showOKDialog(app.getUiStage(), "Save failed",
-                                    PreviewLaunchSupport.userMessageFor(failure)));
                     return true;
                 }
 

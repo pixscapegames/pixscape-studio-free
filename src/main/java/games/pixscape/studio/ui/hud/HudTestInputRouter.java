@@ -1,6 +1,7 @@
 package games.pixscape.studio.ui.hud;
 
 import com.badlogic.gdx.Gdx;
+import com.badlogic.gdx.Input;
 import com.badlogic.gdx.InputAdapter;
 import com.badlogic.gdx.math.Vector2;
 import com.badlogic.gdx.scenes.scene2d.Actor;
@@ -27,6 +28,11 @@ public final class HudTestInputRouter extends InputAdapter {
     public boolean keyDown(int keycode) {
         Stage stage = session.testStage();
         if (stage == null || studioStage.getKeyboardFocus() != null) return false;
+        // Leave Save to the active document shortcut on the Studio stage.
+        if (keycode == Input.Keys.S && (Gdx.input.isKeyPressed(Input.Keys.CONTROL_LEFT)
+                || Gdx.input.isKeyPressed(Input.Keys.CONTROL_RIGHT))) {
+            return false;
+        }
         stage.keyDown(keycode);
         return true;
     }
