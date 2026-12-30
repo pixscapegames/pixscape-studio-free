@@ -102,6 +102,7 @@ public class PropertiesPanel extends DockablePanel {
     private boolean transformTitleDirty;
     private boolean spatialPreviewDirty;
     private final TileAssetProperties tileAssetProperties;
+    private long sceneRevisionAtTileEdit;
     private final AnimationAssetProperties animationAssetProperties;
     private final TileAnimationProperties tileAnimationProperties;
     private final ResourceAssetProperties resourceAssetProperties;
@@ -148,13 +149,16 @@ public class PropertiesPanel extends DockablePanel {
                 () -> games.pixscape.studio.io.StudioFs.requireStudioProjectDir(
                                 games.pixscape.studio.configuration.ProjectConfig.getInstance())
                         .child(games.pixscape.studio.io.StudioFs.FILE_ASSETS_JSON),
-                database -> app.getCanvas().publishAssetMetaDatabase(database),
+                database -> {
+                    app.getCanvas().publishAssetMetaDatabase(database);
+                    rememberSceneRevision();
+                },
                 assetId -> app.getCanvas().getAssetVisualResolver().resolveFirst(assetId, null));
         animationAssetProperties = new AnimationAssetProperties(app.getSceneService()::getAssetMetaDatabase,
                 assetId -> games.pixscape.studio.ui.asset.AnimationAssetClipsEditor.show(app, assetId, getStage()));
 
         resourceAssetProperties = new ResourceAssetProperties(app, this::leaveAssetInspection);
-        tileAnimationProperties = new TileAnimationProperties(app);
+        tileAnimationProperties = new TileAnimationProperties(app, this::rememberSceneRevision);
         hudLayerAssetProperties = new ResourceAssetProperties(app, this::restoreCurrentCanvasProperties);
 
         VisScrollPane scroller = new VisScrollPane(contentHolder);
@@ -171,6 +175,11 @@ public class PropertiesPanel extends DockablePanel {
         app.getEditorDocumentManager().addListener(new EditorDocumentManager.Listener() {
             @Override
             public void documentActivated(OpenEditorDocument previous, OpenEditorDocument current) {
+                // The new document owns shortcuts immediately, even before its first frame.
+                if (inspectedTileProperties() != null || inspectedTileAnimationProperties() != null) {
+                    tileAssetProperties.finishEditing();
+                    clearContent();
+                }
                 showDocumentType(current != null ? current.type() : null);
             }
         });
@@ -650,8 +659,8 @@ public class PropertiesPanel extends DockablePanel {
             gameObjectMode = type == EditorDocumentType.GAME_OBJECT;
             return;
         }
-        if (pendingView == PendingView.TILE_ASSET || pendingView == PendingView.ANIMATION_ASSET
-                || pendingView == PendingView.RESOURCE_ASSET) {
+        if (pendingView == PendingView.TILE_ASSET || pendingView == PendingView.TILE_ANIMATION
+                || pendingView == PendingView.ANIMATION_ASSET || pendingView == PendingView.RESOURCE_ASSET) {
             pendingView = PendingView.SCENE;
         }
         if (type == null) {
@@ -915,9 +924,38 @@ public class PropertiesPanel extends DockablePanel {
         }
     }
 
+    private void rememberSceneRevision() {
+        if (app.getEditorDocumentManager().activeDocument() instanceof SceneEditorDocument scene) {
+            sceneRevisionAtTileEdit = scene.context().historyManager().getMutationRevision();
+        }
+    }
+
+    public games.pixscape.studio.document.HistoryActions activeTileHistory() {
+        // A scene command (including Delete from a menu) can precede the selection event by a frame.
+        if (app.getEditorDocumentManager().activeDocument() instanceof SceneEditorDocument scene
+                && scene.context().historyManager().getMutationRevision() != sceneRevisionAtTileEdit) {
+            return null;
+        }
+        if (inspectedTileProperties() != null && tileAssetProperties.isEditing()) {
+            return tileAssetProperties;
+        }
+        return inspectedTileAnimationProperties() != null && tileAnimationProperties.isEditing()
+                ? tileAnimationProperties : null;
+    }
+
+    public void resumeCanvasEditing() {
+        tileAssetProperties.finishEditing();
+        if (inspectedTileAnimationProperties() != null) {
+            tileAnimationProperties.finishEditing();
+        }
+    }
+
     public void inspectAsset(games.pixscape.studio.ui.asset.AssetNode node) {
         // One arbitration rule for all browser selections, including folder navigation.
-        if (inspectedTileAnimationProperties() != null && tileAnimationProperties.isEditing()) return;
+        if (inspectedTileAnimationProperties() != null && tileAnimationProperties.isEditing()) {
+            return;
+        }
+        tileAssetProperties.finishEditing();
         if (node == null) {
             leaveAssetInspection();
             return;

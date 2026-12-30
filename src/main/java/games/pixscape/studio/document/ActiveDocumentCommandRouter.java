@@ -6,7 +6,7 @@ import java.util.function.Consumer;
 /**
  * Routes document commands from menus/shortcuts to the exact active document.
  */
-public final class ActiveDocumentCommandRouter {
+public final class ActiveDocumentCommandRouter implements HistoryActions {
     public interface SceneCommands {
         void save(SceneEditorDocument document, Runnable onSuccess, Consumer<Throwable> onFailure);
 
@@ -70,6 +70,27 @@ public final class ActiveDocumentCommandRouter {
         if (onSuccess != null) onSuccess.run();
     }
 
+    @Override
+    public boolean canUndo() {
+        var active = manager.activeDocument();
+        if (active instanceof HudScreenEditorDocument hud) {
+            return hud.editSession().canUndo();
+        }
+        return active instanceof ContextEditorDocument world && !world.isClosed()
+                && world.context().historyManager().canUndo();
+    }
+
+    @Override
+    public boolean canRedo() {
+        var active = manager.activeDocument();
+        if (active instanceof HudScreenEditorDocument hud) {
+            return hud.editSession().canRedo();
+        }
+        return active instanceof ContextEditorDocument world && !world.isClosed()
+                && world.context().historyManager().canRedo();
+    }
+
+    @Override
     public boolean undo() {
         OpenEditorDocument active = manager.activeDocument();
         if (active instanceof HudScreenEditorDocument hud) return hud.editSession().undo();
@@ -77,6 +98,7 @@ public final class ActiveDocumentCommandRouter {
         return active instanceof SceneEditorDocument scene && sceneCommands.undo(scene);
     }
 
+    @Override
     public boolean redo() {
         OpenEditorDocument active = manager.activeDocument();
         if (active instanceof HudScreenEditorDocument hud) return hud.editSession().redo();

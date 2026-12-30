@@ -261,6 +261,202 @@ public class ResourceAssetInspectorGlTest {
     }
 
     @Test
+    public void tileSelectionRoutesShortcutsAndMenuToTheMapWithoutUndoingSharedProperties() throws Exception {
+        withStudio(900, (studio, root) -> {
+            var file = project(studio, root.child("tile-history"));
+            int[] tiles = tileFixtures(file.parent());
+            var assets = file.parent().child("assets.json");
+            var db = AssetMetaDatabase.load(assets);
+            var set = db.registerIfAbsent(AssetType.TILESET, "tiles/water", null, AssetMeta.AssetScope.USER);
+            for (int i = 0; i < tiles.length; i++) {
+                var tile = (games.pixscape.studio.asset.TileAssetMeta) db.findById(tiles[i]);
+                tile.tilesetId = set.id();
+                tile.sheetIndex = i;
+                tile.properties.putInt("cost", 1);
+            }
+            db.save(assets);
+            open(studio, file);
+            var bar = (TopMenuBar) field(studio, "topMenuBar");
+            bar.beginProject();
+            studio.render();
+            var canvas = studio.getCanvas();
+            var context = studio.getSceneEditorContext();
+            int layer = canvas.getEditorOps().addTiledMap(context.selectionService().getActivelayerId(),
+                    8, 8, games.pixscape.runtime.tiled.TiledProjection.ORTHO, 16, 16, 8);
+            studio.render();
+            studio.render();
+            var map = context.world().getMapper(games.pixscape.runtime.component.TiledLayerComponent.class).get(layer);
+            var scene = context.historyManager();
+            scene.clear();
+            var tree = (FolderTreeView) field(studio.getAssetsPanel(), "treeView");
+            tree.selectFolder(new AssetNode(AssetNode.Kind.FOLDER, AssetNode.Root.TILES, "water", "water", null));
+            clickActor(studio, tileActor(studio, tiles[0]));
+            var inspector = studio.inspectedTileProperties();
+            var first = (games.pixscape.studio.asset.TileAssetMeta) studio.getSceneService().getAssetMeta(tiles[0]);
+            editTileCost(studio, 7);
+            assertEquals(7, first.properties.getInt("cost", -1));
+            historyKey(com.badlogic.gdx.Input.Keys.Z);
+            assertEquals(1, first.properties.getInt("cost", -1));
+            historyKey(com.badlogic.gdx.Input.Keys.Y);
+            assertEquals(7, first.properties.getInt("cost", -1));
+            byte[] committed = assets.readBytes();
+
+            withKey(com.badlogic.gdx.Input.Keys.CONTROL_LEFT, () -> clickActor(studio, tileActor(studio, tiles[0])));
+            assertNull(studio.getAssetsPanel().getSelectedAssetNode());
+            assertNull(studio.inspectedTileProperties());
+            assertEquals(tiles[0], canvas.getTiledPaintService().getActiveTileAssetId());
+            assertFalse(studio.undoActiveDocument());
+            assertArrayEquals(committed, assets.readBytes());
+            clickActor(studio, tileActor(studio, tiles[1]));
+            assertSame(inspector, studio.inspectedTileProperties());
+            assertTrue(inspector.canUndo());
+            assertFalse(studio.undoActiveDocument());
+            assertArrayEquals(committed, assets.readBytes());
+            var brush = (games.pixscape.studio.service.tiled.TiledMutationController) field(canvas, "tiledMutationController");
+            brush.beginStroke(layer);
+            brush.updateStroke(map, 1, 1, canvas.getTiledPaintService().getActiveTileAssetId(), (byte) 0);
+            brush.commitStroke();
+            assertEquals(tiles[1], map.data.getTile(1, 1));
+            // Navigation before pointer release must invalidate the captured cell values.
+            brush.beginStroke(layer);
+            brush.updateStroke(map, 1, 1, tiles[0], (byte) 0);
+            historyKey(com.badlogic.gdx.Input.Keys.Z);
+            assertFalse(brush.isActive());
+            brush.commitStroke();
+            assertEquals(0, map.data.getTile(1, 1));
+            assertTrue(scene.canRedo());
+            brush.beginStroke(layer);
+            brush.updateStroke(map, 1, 1, tiles[0], (byte) 0);
+            historyKey(com.badlogic.gdx.Input.Keys.Y);
+            assertFalse(brush.isActive());
+            brush.commitStroke();
+            assertEquals(tiles[1], map.data.getTile(1, 1));
+            assertEquals(1, scene.getCursor());
+            var edit = (com.kotcrab.vis.ui.widget.Menu) field(bar, "editMenu");
+            clickActor(studio, edit.openButton);
+            clickActor(studio, (Actor) field(bar, "undo"));
+            assertEquals(0, map.data.getTile(1, 1));
+            clickActor(studio, edit.openButton);
+            clickActor(studio, (Actor) field(bar, "redo"));
+            assertEquals(tiles[1], map.data.getTile(1, 1));
+            assertEquals(7, first.properties.getInt("cost", -1));
+            assertArrayEquals(committed, assets.readBytes());
+
+            var service = studio.getSceneService();
+            int animation = service.createEmptyTileAnimation("Ripples");
+            studio.inspectTileAnimation(animation);
+            historyKey(com.badlogic.gdx.Input.Keys.Z);
+            assertEquals(0, map.data.getTile(1, 1));
+            assertTrue(scene.canRedo());
+            canvas.getTiledPaintService().setActiveTileAssetId(animation);
+            studio.editTileAnimation(animation);
+            historyKey(com.badlogic.gdx.Input.Keys.Z);
+            studio.render();
+            assertNull(service.findTileAnimationProjectDef(animation));
+            assertFalse(canvas.getTiledPaintService().hasActiveTile());
+            assertFalse(studio.undoActiveDocument());
+            clickActor(studio, edit.openButton);
+            clickActor(studio, (Actor) field(bar, "redo"));
+            assertNotNull(service.findTileAnimationProjectDef(animation));
+            assertTrue(scene.canRedo());
+            studio.render();
+            clickActor(studio, studio.inspectedTileAnimationProperties().findActor("tileAnimationEdit"));
+            historyKey(com.badlogic.gdx.Input.Keys.Y);
+            assertEquals(tiles[1], map.data.getTile(1, 1));
+
+            // A shortcut may follow tab activation in the same frame.
+            var documents = studio.getEditorDocumentManager();
+            var key = documents.activeKey();
+            studio.openHudScreen("hud/Screen");
+            studio.render();
+            tree.selectFolder(new AssetNode(AssetNode.Kind.FOLDER, AssetNode.Root.TILES, "water", "water", null));
+            clickActor(studio, tileActor(studio, tiles[0]));
+            editTileCost(studio, 11);
+            byte[] updated = assets.readBytes();
+            documents.activate(key);
+            assertTrue(studio.undoActiveDocument());
+            assertEquals(0, map.data.getTile(1, 1));
+            assertEquals(11, first.properties.getInt("cost", -1));
+            assertArrayEquals(updated, assets.readBytes());
+            assertTrue(studio.redoActiveDocument());
+            studio.openHudScreen("hud/Screen");
+            studio.editTileAnimation(animation);
+            documents.activate(key);
+            assertTrue(studio.undoActiveDocument());
+            assertEquals(0, map.data.getTile(1, 1));
+            assertNotNull(service.findTileAnimationProjectDef(animation));
+
+            studio.render();
+            studio.render();
+            tree.selectFolder(new AssetNode(AssetNode.Kind.FOLDER, AssetNode.Root.TILES, "water", "water", null));
+            clickActor(studio, tileActor(studio, tiles[0]));
+            editTileCost(studio, 12);
+            byte[] beforeDelete = assets.readBytes();
+            int cursor = scene.getCursor();
+            var input = Gdx.input.getInputProcessor();
+            input.keyDown(com.badlogic.gdx.Input.Keys.FORWARD_DEL);
+            input.keyUp(com.badlogic.gdx.Input.Keys.FORWARD_DEL);
+            assertEquals(cursor + 1, scene.getCursor());
+            historyKey(com.badlogic.gdx.Input.Keys.Z);
+            assertEquals(cursor, scene.getCursor());
+            assertEquals(12, first.properties.getInt("cost", -1));
+            assertArrayEquals(beforeDelete, assets.readBytes());
+        });
+    }
+
+    private static void editTileCost(StudioApplicationAdapter studio, int value) throws Exception {
+        studio.inspectedTileProperties().findActor("editTileCustomProperties").fire(new ChangeListener.ChangeEvent());
+        var dialog = studio.getUiStage().getActors().peek();
+        var row = ((Array<?>) field(dialog, "rows")).first();
+        ((com.kotcrab.vis.ui.widget.VisTextField) field(row, "numberField")).setText(Integer.toString(value));
+        studio.getUiStage().act(1);
+        clickActor(studio, buttonWithText(dialog, "Apply"));
+        studio.getUiStage().act(1);
+        studio.getUiStage().act(0);
+        studio.getUiStage().act(0);
+        assertNull(dialog.getStage());
+    }
+
+    private static void historyKey(int key) throws Exception {
+        withKey(com.badlogic.gdx.Input.Keys.CONTROL_LEFT, () -> {
+            var input = Gdx.input.getInputProcessor();
+            input.keyDown(key);
+            input.keyUp(key);
+        });
+    }
+
+    @Test
+    public void animationHistoryCannotRestoreFramesFromARemovedTileset() throws Exception {
+        withStudio((studio, root) -> {
+            var file = project(studio, root.child("missing-frames"));
+            int[] tiles = tileFixtures(file.parent());
+            var assets = file.parent().child("assets.json");
+            var db = AssetMetaDatabase.load(assets);
+            var set = db.registerIfAbsent(AssetType.TILESET, "tiles/water", null, AssetMeta.AssetScope.USER);
+            for (int tile : tiles) {
+                ((games.pixscape.studio.asset.TileAssetMeta) db.findById(tile)).tilesetId = set.id();
+            }
+            db.save(assets);
+            open(studio, file);
+            var service = studio.getSceneService();
+            int id = service.createEmptyTileAnimation("Ripples");
+            service.insertTileAnimationFrames(id, 0, tiles);
+            service.removeFramesFromTileAnimation(id, new int[]{0, 1});
+            service.deleteTilesetDirectory("water");
+            var history = service.tileAnimationHistory();
+            long before = history.getMutationRevision();
+            var definitions = file.parent().child(games.pixscape.runtime.helper.RuntimeFs.FILE_TILE_ANIMATIONS_JSON);
+            byte[] saved = definitions.readBytes();
+            studio.editTileAnimation(id);
+            assertFalse(studio.undoActiveDocument());
+            assertEquals(before, history.getMutationRevision());
+            assertTrue(history.canUndo());
+            assertEquals(0, service.findTileAnimationProjectDef(id).frameAssetIds.length);
+            assertArrayEquals(saved, definitions.readBytes());
+        });
+    }
+
+    @Test
     public void tileAnimationBrowserStillDropsTheAnimationIntoTheSelectedMap() throws Exception {
         withStudio(1000, (studio, root) -> {
             var file = project(studio, root.child("animation-scene-drop"));
@@ -318,6 +514,29 @@ public class ResourceAssetInspectorGlTest {
                 for (int y = 0; y < 32; y++) for (int x = 0; x < 32; x++) if (map.data.getTile(x, y) == id) found++;
                 assertEquals(1, found);
                 assertArrayEquals(tiles, service.findTileAnimationProjectDef(id).frameAssetIds);
+
+                assertTrue(studio.undoActiveDocument());
+                long revision = context.historyManager().getMutationRevision();
+                studio.editTileAnimation(id);
+                frameClick(studio, 0, false);
+                deleteKey(studio);
+                assertEquals(tiles.length - 1, service.findTileAnimationProjectDef(id).frameAssetIds.length);
+                deleteKey(studio); // The sequence still owns Delete with no frame selected.
+                assertEquals(cursor, context.historyManager().getCursor());
+                assertEquals(mapId, context.selectionService().getTiledMapEditingTargetEntityId());
+                historyKey(com.badlogic.gdx.Input.Keys.Z);
+                assertArrayEquals(tiles, service.findTileAnimationProjectDef(id).frameAssetIds);
+                assertTrue(studio.undoActiveDocument());
+                assertTrue(studio.undoActiveDocument());
+                assertNull(service.findTileAnimationProjectDef(id));
+                studio.render();
+                clickActor(studio, studio.inspectedTileAnimationProperties().findActor("tileAnimationEdit"));
+                assertFalse(studio.redoActiveDocument());
+                assertEquals(cursor, context.historyManager().getCursor());
+                assertEquals(revision, context.historyManager().getMutationRevision());
+                assertTrue(context.historyManager().canRedo());
+                assertEquals(0, map.data.getTile(map.data.worldToTileX(worldPoint.x, worldPoint.y),
+                        map.data.worldToTileY(worldPoint.x, worldPoint.y)));
             } finally {
                 Gdx.input = input;
                 stage.cancelTouchFocus();

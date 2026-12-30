@@ -46,7 +46,11 @@ public class ActiveDocumentCommandRouterTest {
             document.editSession().markSaved();
         }, unexpectedGameObjectCommands());
 
+        assertTrue(router.canUndo());
+        assertFalse(router.canRedo());
         assertTrue(router.undo());
+        assertFalse(router.canUndo());
+        assertTrue(router.canRedo());
         assertEquals(0f, hudB.document().root.actor.width, 0f);
         assertEquals(10f, hudA.document().root.actor.width, 0f);
         router.save(null, failOnError());
@@ -55,12 +59,16 @@ public class ActiveDocumentCommandRouterTest {
         assertTrue(hudA.isDirty());
 
         manager.activate(hudA.key());
+        assertTrue(router.canUndo());
+        assertFalse(router.canRedo());
         assertTrue(router.undo());
         assertEquals(0f, hudA.document().root.actor.width, 0f);
         assertTrue(router.redo());
         assertEquals(10f, hudA.document().root.actor.width, 0f);
 
         manager.activate(scene.key());
+        assertFalse(router.canUndo());
+        assertFalse(router.canRedo());
         assertTrue(router.undo());
         assertSame(scene, sceneUndo.get());
         router.save(() -> {

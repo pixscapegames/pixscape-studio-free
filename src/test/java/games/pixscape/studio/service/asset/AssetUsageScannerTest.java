@@ -3,6 +3,8 @@ package games.pixscape.studio.service.asset;
 import com.artemis.BaseSystem;
 import com.artemis.World;
 import com.artemis.WorldConfiguration;
+import com.badlogic.gdx.Gdx;
+import com.badlogic.gdx.backends.headless.HeadlessFiles;
 import com.badlogic.gdx.files.FileHandle;
 import games.pixscape.runtime.component.AnimationComponent;
 import games.pixscape.runtime.component.AssetRefComponent;
@@ -19,6 +21,7 @@ import games.pixscape.studio.configuration.SceneMeta;
 import games.pixscape.studio.document.HudScreenEditorDocument;
 import games.pixscape.studio.io.StudioFs;
 import games.pixscape.studio.service.hud.HudDocumentPersistenceService;
+import games.pixscape.studio.service.tiled.TileCatalogEditRejectedException;
 import org.junit.Test;
 
 import java.nio.file.Files;
@@ -417,6 +420,36 @@ public class AssetUsageScannerTest {
         project.child("hud/" + name + ".hudscreen").writeString(
                 "{\"skinId\":\"" + skinId.replace("\\", "\\\\") + "\"}",
                 false, "UTF-8");
+    }
+
+    @Test
+    public void missingOrInvalidSceneBlocksTileAnimationRemovalUntilReferencesCanBeChecked() throws Exception {
+        ProjectConfig cfg = projectConfig();
+        Path scenes = Path.of(cfg.projectDirectoryPath, StudioFs.DIR_SCENES);
+        Files.writeString(scenes.resolve(cfg.getSceneMeta("Main").getFile()), "{}");
+        String other = cfg.getSceneMeta("Other").getFile();
+        var previousFiles = Gdx.files;
+        try {
+            Gdx.files = new HeadlessFiles();
+            var missing = assertThrows(TileCatalogEditRejectedException.class,
+                    () -> AssetUsageScanner.scanTileAnimation(cfg, 42, List.of()));
+            assertTrue(missing.getMessage().contains("Other"));
+            assertTrue(missing.getMessage().contains(other));
+            assertTrue(missing.getCause() instanceof java.nio.file.NoSuchFileException);
+            for (String value : List.of("null", "{}", "[]", "\"invalid\"")) {
+                Files.writeString(scenes.resolve(other), """
+                        {"entities":{"a":{"components":{"TiledLayerComponent":{"tileAssetIds":[0,%s]}}}}}
+                        """.formatted(value));
+                var invalid = assertThrows(TileCatalogEditRejectedException.class,
+                        () -> AssetUsageScanner.scanTileAnimation(cfg, 42, List.of()));
+                assertTrue(invalid.getMessage().contains(other));
+                assertTrue(invalid.getMessage().contains("tileAssetIds[1]"));
+            }
+            Files.writeString(scenes.resolve(other), "{}");
+            assertFalse(AssetUsageScanner.scanTileAnimation(cfg, 42, List.of()).used());
+        } finally {
+            Gdx.files = previousFiles;
+        }
     }
 
     private static ProjectConfig projectConfig() throws Exception {

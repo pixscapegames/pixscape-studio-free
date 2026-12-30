@@ -55,7 +55,9 @@ public final class AssetsPanel extends DockablePanel {
 
         thumbsView.setTileSelectionListener(node -> {
             notifyAssetSelection(node);
-            if (app.getCanvas().getAttachedSceneContext() == null) return;
+            if (node == null || app.getCanvas().getAttachedSceneContext() == null) {
+                return;
+            }
             var tiledPaintService = app.getCanvas().getTiledPaintService();
             if (node.kind == AssetNode.Kind.TILED_ANIMATION) {
                 tiledPaintService.setActiveTileAssetId(node.tileAnimationId);
@@ -80,11 +82,11 @@ public final class AssetsPanel extends DockablePanel {
     }
 
     static int tileAssetIdForSelection(AssetNode node) {
-        return node != null
-                && node.root == AssetNode.Root.TILES
-                && node.kind == AssetNode.Kind.IMAGE
-                ? node.assetId
-                : -1;
+        return isTileImage(node) ? node.assetId : -1;
+    }
+
+    static boolean isTileImage(AssetNode node) {
+        return node != null && node.root == AssetNode.Root.TILES && node.kind == AssetNode.Kind.IMAGE;
     }
 
     public AssetNode getSelectedAssetNode() {

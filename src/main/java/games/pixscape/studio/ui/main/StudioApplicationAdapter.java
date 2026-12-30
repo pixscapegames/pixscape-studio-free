@@ -44,6 +44,7 @@ import games.pixscape.studio.helper.RenderRebindHelper;
 import games.pixscape.studio.helper.ShapeHelper;
 import games.pixscape.studio.helper.StudioHomeBootstrap;
 import games.pixscape.studio.io.StudioFs;
+import games.pixscape.studio.io.TileCatalogWriteException;
 import games.pixscape.studio.logging.StudioLogCapture;
 import games.pixscape.studio.logging.StudioLogLevel;
 import games.pixscape.studio.mcp.McpController;
@@ -56,10 +57,13 @@ import games.pixscape.studio.service.StudioEditingModeService;
 import games.pixscape.studio.service.entitygraph.EntityGraphCaptureService;
 import games.pixscape.studio.service.gameobject.GameObjectAssetService;
 import games.pixscape.studio.service.hud.HudDocumentPersistenceService;
+import games.pixscape.studio.service.hud.HudEditRejectedException;
 import games.pixscape.studio.service.hud.HudEditorSession;
 import games.pixscape.studio.service.hud.HudImageAuthoringService;
 import games.pixscape.studio.service.hud.SceneHudAssociationService;
 import games.pixscape.studio.service.runtimeavailability.SceneHudRuntimePreparationService;
+import games.pixscape.studio.service.tiled.TileCatalogEditRejectedException;
+import games.pixscape.studio.service.tiled.TiledMutationRejectedException;
 import games.pixscape.studio.ui.StudioStage;
 import games.pixscape.studio.ui.asset.AssetsPanel;
 import games.pixscape.studio.ui.asset.dnd.DragPayload;
@@ -915,28 +919,49 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
         editorCommandRouter.save(onSuccess, onFailure);
     }
 
-    public boolean undoActiveDocument() {
-        if (studioEditingModeService != null && studioEditingModeService.isHudTestMode()) return false;
-        try {
-            if (inspectedTileProperties() != null) return inspectedTileProperties().undo();
-            if (inspectedTileAnimationProperties() != null) return inspectedTileAnimationProperties().undo();
-            return editorCommandRouter.undo();
-        } catch (RuntimeException failure) {
-            showHudCommandFailure(failure);
+    HistoryActions activeHistory() {
+        if (hudTestModeActive()) {
+            return null;
         }
-        return false;
+        var document = editorDocumentManager.activeDocument();
+        if (propertiesPanel != null && (document == null || document instanceof SceneEditorDocument)) {
+            var catalog = propertiesPanel.activeTileHistory();
+            if (catalog != null) {
+                return catalog;
+            }
+        }
+        return editorCommandRouter;
+    }
+
+    void resumeCanvasEditing() {
+        propertiesPanel.resumeCanvasEditing();
+    }
+
+    public boolean undoActiveDocument() {
+        return navigateHistory(false);
     }
 
     public boolean redoActiveDocument() {
-        if (studioEditingModeService != null && studioEditingModeService.isHudTestMode()) return false;
-        try {
-            if (inspectedTileProperties() != null) return inspectedTileProperties().redo();
-            if (inspectedTileAnimationProperties() != null) return inspectedTileAnimationProperties().redo();
-            return editorCommandRouter.redo();
-        } catch (RuntimeException failure) {
-            showHudCommandFailure(failure);
+        return navigateHistory(true);
+    }
+
+    private boolean navigateHistory(boolean redo) {
+        var history = activeHistory();
+        if (history == null || !(redo ? history.canRedo() : history.canUndo())) {
+            return false;
         }
-        return false;
+        try {
+            return redo ? history.redo() : history.undo();
+        } catch (TileCatalogWriteException failure) {
+            Dialogs.showOKDialog(uiStage, "Tiled save failed", failure.getMessage());
+            return false;
+        } catch (TiledMutationRejectedException | TileCatalogEditRejectedException failure) {
+            Dialogs.showOKDialog(uiStage, "Tiled edit rejected", failure.getMessage());
+            return false;
+        } catch (HudEditRejectedException failure) {
+            showHudCommandFailure(failure);
+            return false;
+        }
     }
 
     private void showHudCommandFailure(Throwable failure) {
@@ -1754,6 +1779,10 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
                 && !previewActive && studioEditingModeService.allowsWorldEditingActions()
                 && !canvas.editingTransform()
                 && !hasVisibleModalDialog(uiStage.getRoot());
+    }
+
+    boolean historyShortcutBlocked() {
+        return hasVisibleModalDialog(uiStage.getRoot());
     }
 
     private static boolean hasVisibleModalDialog(Actor actor) {

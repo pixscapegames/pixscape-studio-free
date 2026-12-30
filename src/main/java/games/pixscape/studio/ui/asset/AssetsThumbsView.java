@@ -767,10 +767,12 @@ public final class AssetsThumbsView extends VisTable {
 
         tile.add(contentActor).size(tileSize, tileSize).top().left();
 
-        Tooltip tip = new Tooltip.Builder(node.tooltipText(), Align.left)
-                .target(tile)
-                .build();
-        tip.setAppearDelayTime(0f);
+        if (!AssetsPanel.isTileImage(node)) {
+            Tooltip tip = new Tooltip.Builder(node.tooltipText(), Align.left)
+                    .target(tile)
+                    .build();
+            tip.setAppearDelayTime(0f);
+        }
 
         grid.add(tile).pad(TILE_PAD).top().left();
 
@@ -944,7 +946,8 @@ public final class AssetsThumbsView extends VisTable {
         selectionAnchorIndex = clickedIndex;
         refreshSelectionVisuals();
 
-        if (selectionListener != null && selectedNode != null) {
+        // A Ctrl-click can explicitly deselect the last thumbnail.
+        if (selectionListener != null) {
             selectionListener.accept(selectedNode);
         }
     }

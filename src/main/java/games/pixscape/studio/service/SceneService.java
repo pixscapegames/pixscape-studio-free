@@ -56,6 +56,8 @@ import games.pixscape.studio.service.entitygraph.EntityGraphInstantiationService
 import games.pixscape.studio.io.StudioFs;
 import games.pixscape.studio.io.StudioIO;
 import games.pixscape.studio.io.TileAnimationsIO;
+import games.pixscape.studio.io.TileCatalogWriteException;
+import games.pixscape.studio.service.tiled.TileCatalogEditRejectedException;
 import games.pixscape.studio.scene.SceneEditorContext;
 import games.pixscape.studio.service.asset.*;
 import games.pixscape.studio.service.asset.TilesetAssetImportService.TilesetAtlasImportRequest;
@@ -3322,14 +3324,18 @@ public final class SceneService {
 
             private void apply(boolean present) {
                 if (ProjectConfig.getInstance() != cfg) throw new IllegalStateException("The project has changed.");
-                if (!present && AssetUsageScanner.scanTileAnimation(cfg, id, openSceneContexts().values()).used())
-                    throw new IllegalStateException("This animation is used by a scene.");
+                if (!present && AssetUsageScanner.scanTileAnimation(cfg, id, openSceneContexts().values()).used()) {
+                    throw new TileCatalogEditRejectedException("This animation is used by a scene.");
+                }
                 TileAnimationsMetaDatabase candidate = TileAnimationsIO.createEmpty();
                 for (var existing : tileAnimationsMetaDatabase.animations)
                     if (existing.id != id) candidate.animations.add(existing);
                 if (present) candidate.animations.add(copyTileAnimation(def, def.frameAssetIds, def.frameDurationsMs));
-                TileAnimationsIO.save(candidate, tileAnimationsFile);
+                saveTileAnimationEdit(candidate, tileAnimationsFile);
                 tileAnimationsMetaDatabase = candidate;
+                if (!present) {
+                    canvas.clearRemovedTileAnimationBrush(id);
+                }
                 reloadTileAnimationRegistryFromProjectData();
                 markTileAnimationSaveRequired();
                 refreshAssetsPanel();
@@ -3411,9 +3417,7 @@ public final class SceneService {
         boolean runtimeAvailabilityChanged = removeRuntimeAvailabilityTiledAnimationReferences(cfg, tileAnimationId);
         markCurrentSceneSaveRequired();
 
-        if (canvas.getTiledPaintService().getActiveTileAssetId() == tileAnimationId) {
-            canvas.getTiledPaintService().setActiveTileAssetId(-1);
-        }
+        canvas.clearRemovedTileAnimationBrush(tileAnimationId);
 
         persistRuntimeAvailabilityChange(cfg, runtimeAvailabilityChanged);
         tileAnimationHistory().resetAfterIrreversibleChange();
@@ -3449,7 +3453,7 @@ public final class SceneService {
 
         TileAnimationProjectDefData def = findTileAnimationProjectDef(tileAnimationId);
         if (def == null) {
-            throw new IllegalStateException("Tiled animation not found.");
+            throw new TileCatalogEditRejectedException("Tiled animation not found.");
         }
 
         if (def.frameAssetIds == null || def.frameDurationsMs == null) {
@@ -3481,7 +3485,7 @@ public final class SceneService {
     public void moveFramesInTileAnimation(int id, int[] indices, int destination, TileAnimationProjectDefData expected) {
         var def = findTileAnimationProjectDef(id);
         if (def == null || expected == null || def != expected)
-            throw new IllegalStateException("Animation changed during the drag. Move cancelled.");
+            throw new TileCatalogEditRejectedException("Animation changed during the drag. Move cancelled.");
         if (indices == null || indices.length == 0) return;
         int length = def.frameAssetIds.length;
         boolean[] moving = new boolean[length];
@@ -3519,7 +3523,7 @@ public final class SceneService {
 
         TileAnimationProjectDefData def = findTileAnimationProjectDef(tileAnimationId);
         if (def == null) {
-            throw new IllegalStateException("Tiled animation not found.");
+            throw new TileCatalogEditRejectedException("Tiled animation not found.");
         }
 
         if (def.frameDurationsMs == null || frameIndex < 0 || frameIndex >= def.frameDurationsMs.length) {
@@ -3599,15 +3603,25 @@ public final class SceneService {
             private void apply(TileAnimationProjectDefData expected, TileAnimationProjectDefData value) {
                 if (ProjectConfig.getInstance() != project) throw new IllegalStateException("The project has changed.");
                 TileAnimationProjectDefData current = findTileAnimationProjectDef(value.id);
-                if (current == null) throw new IllegalStateException("Tile animation was deleted.");
+                if (current == null) {
+                    throw new TileCatalogEditRejectedException("Tile animation was deleted.");
+                }
                 if (!java.util.Arrays.equals(current.frameAssetIds, expected.frameAssetIds)
-                        || !java.util.Arrays.equals(current.frameDurationsMs, expected.frameDurationsMs))
-                    throw new IllegalStateException("Tile animation changed since this edit. Its newer sequence was preserved.");
+                        || !java.util.Arrays.equals(current.frameDurationsMs, expected.frameDurationsMs)) {
+                    throw new TileCatalogEditRejectedException("Tile animation changed since this edit. Its newer sequence was preserved.");
+                }
+                // Undo or Redo may restore frames from a tileset removed since the original edit.
+                for (int tileId : value.frameAssetIds) {
+                    if (!(assetMetaDatabase.findById(tileId) instanceof TileAssetMeta)) {
+                        throw new TileCatalogEditRejectedException("Tile " + tileId
+                                + " is unavailable. The animation was left unchanged.");
+                    }
+                }
                 TileAnimationsMetaDatabase candidate = TileAnimationsIO.createEmpty();
                 for (var def : tileAnimationsMetaDatabase.animations)
                     candidate.animations.add(def.id == value.id ? copyTileAnimation(current, value.frameAssetIds, value.frameDurationsMs) : def);
                 // Validate and persist before publishing. A failed write leaves the live definition unchanged.
-                TileAnimationsIO.save(candidate, StudioFs.requireStudioProjectDir(project).child(RuntimeFs.FILE_TILE_ANIMATIONS_JSON));
+                saveTileAnimationEdit(candidate, StudioFs.requireStudioProjectDir(project).child(RuntimeFs.FILE_TILE_ANIMATIONS_JSON));
                 tileAnimationsMetaDatabase = candidate;
                 reloadTileAnimationRegistryFromProjectData();
                 markTileAnimationSaveRequired();
@@ -3618,6 +3632,14 @@ public final class SceneService {
                 } else refreshAssetsPanel();
             }
         });
+    }
+
+    private static void saveTileAnimationEdit(TileAnimationsMetaDatabase candidate, FileHandle file) {
+        try {
+            TileAnimationsIO.save(candidate, file);
+        } catch (RuntimeException failure) {
+            throw TileCatalogWriteException.diagnose(file, failure);
+        }
     }
 
     private static TileAnimationProjectDefData copyTileAnimation(TileAnimationProjectDefData def, int[] frames, int[] durations) {

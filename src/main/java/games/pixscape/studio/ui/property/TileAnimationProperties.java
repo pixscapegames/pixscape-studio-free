@@ -16,7 +16,10 @@ import com.badlogic.gdx.utils.IntSet;
 import com.badlogic.gdx.utils.Scaling;
 import com.kotcrab.vis.ui.widget.*;
 import games.pixscape.studio.asset.*;
+import games.pixscape.studio.document.HistoryActions;
 import games.pixscape.studio.io.StudioFs;
+import games.pixscape.studio.io.TileCatalogWriteException;
+import games.pixscape.studio.service.tiled.TileCatalogEditRejectedException;
 import games.pixscape.studio.service.StandaloneTextureCache;
 import games.pixscape.studio.ui.asset.AnimatedThumbnail;
 import games.pixscape.studio.ui.asset.dnd.DragContext;
@@ -29,7 +32,7 @@ import games.pixscape.studio.ui.widget.SimpleTextField;
 /**
  * Immediate edits through SceneService commands. This view owns actors, never cached textures.
  */
-public final class TileAnimationProperties extends VisTable {
+public final class TileAnimationProperties extends VisTable implements HistoryActions {
     private final StudioApplicationAdapter app;
     private final VisTable details;
     private final VisLabel status = new VisLabel();
@@ -43,6 +46,7 @@ public final class TileAnimationProperties extends VisTable {
     private PopupMenu contextMenu;
     private int id = -1;
     private boolean editing;
+    private final Runnable onEdit;
     private TileAnimationProjectDefData displayed;
     private AnimatedThumbnail preview;
     private com.badlogic.gdx.scenes.scene2d.ui.Container<AnimatedThumbnail> previewFrame;
@@ -55,9 +59,10 @@ public final class TileAnimationProperties extends VisTable {
     private final Vector2 movePointer = new Vector2();
     private int moveDestination = -1;
 
-    TileAnimationProperties(StudioApplicationAdapter app) {
+    TileAnimationProperties(StudioApplicationAdapter app, Runnable onEdit) {
         super(true);
         this.app = app;
+        this.onEdit = onEdit;
         top().left();
         var section = new CollapsibleVisTable(true);
         details = section.content();
@@ -73,8 +78,9 @@ public final class TileAnimationProperties extends VisTable {
                     event.stop();
                     return true;
                 }
-                if (!editing || keycode != Input.Keys.FORWARD_DEL || getStage().getKeyboardFocus() != sequence)
+                if (keycode != Input.Keys.FORWARD_DEL || !ownsSequenceFocus(getStage().getKeyboardFocus())) {
                     return false;
+                }
                 event.stop();
                 deleteSelected();
                 return true;
@@ -82,8 +88,9 @@ public final class TileAnimationProperties extends VisTable {
 
             @Override
             public boolean keyUp(InputEvent event, int keycode) {
-                if (!editing || keycode != Input.Keys.FORWARD_DEL || getStage().getKeyboardFocus() != sequence)
+                if (keycode != Input.Keys.FORWARD_DEL || !ownsSequenceFocus(getStage().getKeyboardFocus())) {
                     return false;
+                }
                 event.stop();
                 return true;
             }
@@ -94,6 +101,33 @@ public final class TileAnimationProperties extends VisTable {
 
     public boolean isEditing() {
         return editing;
+    }
+
+    public boolean ownsSequenceFocus(Actor focus) {
+        return editing && focus == sequence;
+    }
+
+    void finishEditing() {
+        if (editing) {
+            setEditing(false);
+        }
+    }
+
+    private void setEditing(boolean edit) {
+        if (editing && getStage() != null) {
+            getStage().setKeyboardFocus(null);
+        }
+        editing = edit;
+        if (edit) {
+            onEdit.run();
+        }
+        selected.clear();
+        anchor = -1;
+        if (displayed == null) {
+            app.reloadAssetInspection();
+        } else {
+            rebuild();
+        }
     }
 
     public int assetId() {
@@ -125,8 +159,15 @@ public final class TileAnimationProperties extends VisTable {
         anchor = -1;
         id = target;
         editing = edit;
-        displayed = null;
-        return refresh();
+        displayed = app.getSceneService().findTileAnimationProjectDef(id);
+        if (displayed == null) {
+            return false;
+        }
+        if (edit) {
+            onEdit.run();
+        }
+        rebuild();
+        return true;
     }
 
     /**
@@ -135,7 +176,17 @@ public final class TileAnimationProperties extends VisTable {
     boolean reload() {
         var previous = displayed;
         var next = app.getSceneService().findTileAnimationProjectDef(id);
-        if (next == null) return false;
+        if (next == null) {
+            // Undo of creation reloads Assets before history moves the command to Redo.
+            if (!editing || (app.getSceneService().tileAnimationHistory().isIdle() && !canRedo())) {
+                return false;
+            }
+            if (previous != null) {
+                displayed = null;
+                rebuild();
+            }
+            return true;
+        }
         if (previous != null && !java.util.Arrays.equals(previous.frameAssetIds, next.frameAssetIds)) {
             selected.clear();
             anchor = -1;
@@ -147,7 +198,9 @@ public final class TileAnimationProperties extends VisTable {
 
     public boolean refresh() {
         TileAnimationProjectDefData next = app.getSceneService().findTileAnimationProjectDef(id);
-        if (next == null) return false;
+        if (next == null) {
+            return editing && displayed == null && canRedo();
+        }
         if (displayed == next) return true;
         if (displayed != null && displayed.baseTileAssetId == next.baseTileAssetId
                 && java.util.Objects.equals(displayed.name, next.name)
@@ -170,6 +223,20 @@ public final class TileAnimationProperties extends VisTable {
         return true;
     }
 
+    private void addEditButton() {
+        // UI navigation action, not an ECS-bound field.
+        VisTextButton edit = new VisTextButton(editing ? "Done" : "Edit");
+        edit.setName("tileAnimationEdit");
+        edit.addListener(new ChangeListener() {
+            @Override
+            public void changed(ChangeEvent event, Actor actor) {
+                // Done is a user validation boundary; replacing a target is not.
+                setEditing(!editing);
+            }
+        });
+        details.add(edit).left().padTop(4).padBottom(4).row();
+    }
+
     private void rebuild() {
         clearMove();
         closeMenu();
@@ -181,6 +248,12 @@ public final class TileAnimationProperties extends VisTable {
         previewFrame = null;
         details.clearChildren();
         details.add(new VisLabel("TILE ANIMATION")).center().row();
+        if (displayed == null) {
+            sequence.setItems(new Array<>(), null);
+            details.add(new VisLabel("Animation creation undone")).left().row();
+            addEditButton();
+            return;
+        }
         VisLabel name = new VisLabel(displayed.name);
         name.setName("tileAnimationName");
         name.setWrap(true);
@@ -204,21 +277,7 @@ public final class TileAnimationProperties extends VisTable {
             previewFrame.setClip(true);
             details.add(previewFrame).growX().height(120).row();
         }
-        // UI navigation action, not an ECS-bound field.
-        VisTextButton edit = new VisTextButton(editing ? "Done" : "Edit");
-        edit.setName("tileAnimationEdit");
-        edit.addListener(new ChangeListener() {
-            @Override
-            public void changed(ChangeEvent event, Actor actor) {
-                // Done is a user validation boundary; replacing a target is not.
-                if (editing && getStage() != null) getStage().setKeyboardFocus(null);
-                editing = !editing;
-                selected.clear();
-                anchor = -1;
-                rebuild();
-            }
-        });
-        details.add(edit).left().padTop(4).padBottom(4).row();
+        addEditButton();
         Array<Actor> rows = new Array<>();
         for (int i = 0; i < displayed.frameAssetIds.length; i++) rows.add(frameRow(i, textures.get(i)));
         VisLabel empty = editing && rows.isEmpty() ? new VisLabel("Drop tiles here") : null;
@@ -334,16 +393,17 @@ public final class TileAnimationProperties extends VisTable {
                 int destination = moveDestination;
                 clearMove();
                 if (source == null || destination < 0) return;
-                try {
-                    app.getSceneService().moveFramesInTileAnimation(id, indices, destination, source);
-                    refresh();
-                    selected.clear();
-                    for (int i = 0; i < indices.length; i++) selected.add(destination + i);
-                    anchor = destination;
-                    refreshSelection();
-                    if (getStage() != null) getStage().setKeyboardFocus(sequence);
-                } catch (RuntimeException failure) {
-                    status.setText(failure.getMessage());
+                if (!runEdit(() -> app.getSceneService().moveFramesInTileAnimation(id, indices, destination, source))) {
+                    return;
+                }
+                selected.clear();
+                for (int i = 0; i < indices.length; i++) {
+                    selected.add(destination + i);
+                }
+                anchor = destination;
+                refreshSelection();
+                if (getStage() != null) {
+                    getStage().setKeyboardFocus(sequence);
                 }
             }
         };
@@ -418,17 +478,27 @@ public final class TileAnimationProperties extends VisTable {
         return actor;
     }
 
-    private void runEdit(Runnable edit) {
-        if (!editing) return;
+    private boolean runEdit(Runnable edit) {
+        if (!editing) {
+            return false;
+        }
+        var history = app.getSceneService().tileAnimationHistory();
+        long before = history.getMutationRevision();
         try {
             edit.run();
-            refresh();
-            status.setText("");
         } catch (NumberFormatException failure) {
             status.setText("Enter a positive duration in milliseconds.");
-        } catch (RuntimeException failure) {
+            return false;
+        } catch (IllegalArgumentException | TileCatalogEditRejectedException | TileCatalogWriteException failure) {
             status.setText(failure.getMessage());
+            return false;
         }
+        if (history.getMutationRevision() != before) {
+            onEdit.run();
+        }
+        refresh();
+        status.setText("");
+        return true;
     }
 
     private Actor thumbnail(Texture texture) {

@@ -1481,19 +1481,28 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
                         && (keycode == Input.Keys.Z || keycode == Input.Keys.W || keycode == Input.Keys.Y))
                     actorShadowRectangleEditor.cancel();
 
+                if (HudDeleteKeyGate.isDeleteKey(keycode)) {
+                    var animation = app.inspectedTileAnimationProperties();
+                    if (animation != null && animation.ownsSequenceFocus(focus)) {
+                        // Let the sequence handle its own Delete, even when no frames are selected.
+                        return false;
+                    }
+                }
                 if (hudDeleteKeyGate.keyDown(keycode,
                         () -> !typing && !ctrl && app.deleteFocusedHudNode(focus))) {
                     event.stop();
                     return true;
                 }
 
-                // Document commands are routed by the active tab, not by the World/HUD mode.
-                if (ctrl && ((keycode == Input.Keys.Z) || keycode == Input.Keys.W)) {
-                    app.undoActiveDocument();
-                    return true;
-                }
-                if (ctrl && keycode == Input.Keys.Y) {
-                    app.redoActiveDocument();
+                if (ctrl && (keycode == Input.Keys.Z || keycode == Input.Keys.W || keycode == Input.Keys.Y)) {
+                    if (typing || app.historyShortcutBlocked()) {
+                        return false;
+                    }
+                    if (keycode == Input.Keys.Y) {
+                        app.redoActiveDocument();
+                    } else {
+                        app.undoActiveDocument();
+                    }
                     return true;
                 }
 
@@ -1503,14 +1512,12 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
                     return !typing;
                 }
 
-                if (!typing && keycode == Input.Keys.ESCAPE && tiledMutationController.isActive()) {
-                    tiledMutationController.cancel();
-                    tiledPreviewService.clear();
+                if (!typing && keycode == Input.Keys.ESCAPE && (rectActive || tiledMutationController.isActive())) {
+                    cancelTiledGesture();
                     gizmoSystem.refreshOverlayMouse();
                     return true;
                 }
 
-                // --- Undo / Redo : ALWAYS active, even while typing ---
                 if (ctrl) {
                     if (!typing && keycode == Input.Keys.C) {
                         clipboardService.copySelection();
@@ -1640,6 +1647,7 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
                 int rawX = Gdx.input.getX(pointer);
                 int rawY = Gdx.input.getY(pointer);
                 if (button == Input.Buttons.LEFT) {
+                    app.resumeCanvasEditing();
                     inputState.touchDown(rawX, rawY, pointer, button);
                     PickingSystem picking = world().getSystem(PickingSystem.class);
                     // This stage shares the render camera. Use the queued event's world point:
@@ -1735,6 +1743,7 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
                                 int button) {
 
                 if (event.isTouchFocusCancel()) {
+                    cancelTiledGesture();
                     PickingSystem picking = sceneEditorContext != null && sceneEditorContext.isInitialized()
                             ? world().getSystem(PickingSystem.class) : null;
                     if (picking != null) {
@@ -2514,6 +2523,7 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
         int gy = tiled.data.worldToTileY(tmpWorldPos.x, tmpWorldPos.y);
         if (!tiled.data.isInside(gx, gy)) return;
 
+        app.resumeCanvasEditing();
         tiledPaintService.setActiveTileAssetId(assetId);
         consumeTiledMutationResult(tiledMutationController.commitRectangle(
                 mapEntityId,
@@ -2988,6 +2998,8 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
     }
 
     private void clearHistorySubSelections() {
+        // A pending stroke captured cells before this navigation. Never publish it on release.
+        cancelTiledGesture();
         physicsSelectionService().clearSelectionOnly();
         if (spatialBlockSelectionService().cornerProfile().active()) {
             spatialBlockSelectionService().cornerProfile().cancelGesture();
@@ -3071,6 +3083,15 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
 
     public SpatialTileSelectionService getSpatialTileSelectionService() {
         return spatialTileSelectionService();
+    }
+
+    /** A catalog removal invalidates that brush in every scene, including inactive tabs. */
+    public void clearRemovedTileAnimationBrush(int animationId) {
+        for (SceneBinding binding : sceneBindings.values()) {
+            if (binding.tiledPaintService.getActiveTileAssetId() == animationId) {
+                binding.tiledPaintService.setActiveTileAssetId(-1);
+            }
+        }
     }
 
     public TiledPaintService getTiledPaintService() {

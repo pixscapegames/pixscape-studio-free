@@ -27,7 +27,6 @@ import games.pixscape.studio.configuration.EditorSettings;
 import games.pixscape.studio.configuration.ProjectConfig;
 import games.pixscape.studio.document.EditorDocumentManager;
 import games.pixscape.studio.document.EditorDocumentType;
-import games.pixscape.studio.document.HudScreenEditorDocument;
 import games.pixscape.studio.document.OpenEditorDocument;
 import games.pixscape.studio.event.EventFlow;
 import games.pixscape.studio.service.TmxDestination;
@@ -750,7 +749,7 @@ public class TopMenuBar extends MenuBar {
         boolean worldAllowed = projectActive
                 && app.getCanvas().getStudioEditingModeService().allowsWorldEditingActions();
         OpenEditorDocument active = app.getEditorDocumentManager().activeDocument();
-        boolean hudActive = projectActive && active instanceof HudScreenEditorDocument;
+        var history = projectActive ? app.activeHistory() : null;
         refreshWidgetsAvailability(widgetsMenuItem, app.getEditorDocumentManager(), projectActive);
         refreshLayersAvailability(layersMenuItem, app.getEditorDocumentManager());
         var tileProperties = app.inspectedTileProperties();
@@ -765,10 +764,8 @@ public class TopMenuBar extends MenuBar {
         cut.setDisabled(!worldAllowed);
         copy.setDisabled(!worldAllowed);
         paste.setDisabled(!worldAllowed);
-        undo.setDisabled(tileProperties != null ? !tileProperties.canUndo() : tileAnimation != null ? !tileAnimation.canUndo() : hudActive
-                ? !((HudScreenEditorDocument) active).editSession().canUndo() : !worldAllowed);
-        redo.setDisabled(tileProperties != null ? !tileProperties.canRedo() : tileAnimation != null ? !tileAnimation.canRedo() : hudActive
-                ? !((HudScreenEditorDocument) active).editSession().canRedo() : !worldAllowed);
+        undo.setDisabled(history == null || !history.canUndo());
+        redo.setDisabled(history == null || !history.canRedo());
     }
 
     static void refreshWidgetsAvailability(CheckBoxMenuItem item,

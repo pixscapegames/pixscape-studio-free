@@ -40,8 +40,18 @@ public final class TiledLayerTileIds {
         if (size < 0 || size > items.size) throw new IllegalArgumentException("Invalid tileAssetIds size.");
         int index = 0;
         for (JsonValue item = items.child; index < size; item = item.next, index++) {
-            int id = item.asInt();
-            if (id > 0) consumer.accept(id);
+            if (item.isNull() || !item.isValue()) {
+                throw new IllegalArgumentException("Expected an integer at tileAssetIds[" + index + "].");
+            }
+            int id;
+            try {
+                id = item.asInt();
+            } catch (NumberFormatException invalid) {
+                throw new IllegalArgumentException("Expected an integer at tileAssetIds[" + index + "].", invalid);
+            }
+            if (id > 0) {
+                consumer.accept(id);
+            }
         }
     }
 }

@@ -9,6 +9,7 @@ import com.badlogic.gdx.utils.Array;
 import com.badlogic.gdx.utils.IntSet;
 import com.badlogic.gdx.utils.JsonReader;
 import com.badlogic.gdx.utils.JsonValue;
+import com.badlogic.gdx.utils.SerializationException;
 import games.pixscape.runtime.component.AnimationComponent;
 import games.pixscape.runtime.component.AssetRefComponent;
 import games.pixscape.runtime.component.ParticleEmitterComponent;
@@ -28,9 +29,14 @@ import games.pixscape.studio.document.HudScreenEditorDocument;
 import games.pixscape.studio.io.StudioFs;
 import games.pixscape.studio.io.TiledLayerTileIds;
 import games.pixscape.studio.scene.SceneEditorContext;
+import games.pixscape.studio.service.tiled.TileCatalogEditRejectedException;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.file.AccessDeniedException;
+import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.Collection;
 import java.util.List;
@@ -296,14 +302,17 @@ public final class AssetUsageScanner {
         FileHandle scenesDir = StudioFs.requireScenesDir(cfg);
         for (String name : cfg.getSceneNames()) {
             SceneMeta meta = cfg.getSceneMeta(name);
+            if (meta == null || meta.getFile() == null || meta.getFile().isBlank()) {
+                throw new TileCatalogEditRejectedException("Scene '" + name + "' has no file name. "
+                        + "Check the project configuration and try again.");
+            }
+            FileHandle file = scenesDir.child(meta.getFile());
+            JsonValue scene = readSceneForTileUsage(file, name);
             try {
-                if (meta == null || meta.getFile() == null || meta.getFile().isBlank()) {
-                    throw new IllegalStateException("Missing scene file name.");
-                }
-                JsonValue scene = new JsonReader().parse(scenesDir.child(meta.getFile()));
                 scanSavedTileCells(scene, name, ids, acc);
-            } catch (RuntimeException ex) {
-                throw new IllegalStateException("Cannot read scene '" + name + "' to check tile references.", ex);
+            } catch (IllegalArgumentException invalid) {
+                throw new TileCatalogEditRejectedException("Check scene '" + name + "' in " + file.path()
+                        + " and try again.\n" + invalid.getMessage(), invalid);
             }
         }
         // An open tab and its last save can each contain cells absent from the other.
@@ -314,6 +323,23 @@ public final class AssetUsageScanner {
             }
         }
         return acc.toReport();
+    }
+
+    private static JsonValue readSceneForTileUsage(FileHandle file, String name) {
+        try (var reader = Files.newBufferedReader(file.file().toPath())) {
+            return new JsonReader().parse(reader);
+        } catch (NoSuchFileException missing) {
+            throw new TileCatalogEditRejectedException("Scene file missing for '" + name + "'. Restore "
+                    + file.path() + " and try again.", missing);
+        } catch (AccessDeniedException | SecurityException denied) {
+            throw new TileCatalogEditRejectedException("Access denied for scene '" + name + "'. Check access to "
+                    + file.path() + " and try again.", denied);
+        } catch (IOException | SerializationException failure) {
+            // JsonReader wraps errors raised while reading the stream as well as JSON syntax errors.
+            Throwable detail = failure.getCause() instanceof IOException io ? io : failure;
+            throw new TileCatalogEditRejectedException("Cannot read scene '" + name
+                    + "' to check tile references. Check " + file.path() + " and try again.\n" + detail, failure);
+        }
     }
 
     private void scanCurrentLoadedScene(AssetMeta assetMeta, UsageAccumulator acc) {
