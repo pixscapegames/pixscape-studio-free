@@ -81,14 +81,16 @@ public final class TiledBrushCommand implements Command, OutcomeAwareCommand {
         }
         ProjectConfig cfg = ProjectConfig.getInstance();
         String sceneTag = cfg != null ? cfg.canonicalSceneTagCurrent() : null;
-        IntSet uniqueAssetIds = null;
-        if (sceneTag != null && sceneService != null) {
-            uniqueAssetIds = collectTileIds(after, replay);
-        }
+        IntSet ids = sceneTag != null && sceneService != null ? collectTileIds(after, replay) : null;
         SpatialBlocksComponent blocks = world.getMapper(SpatialBlocksComponent.class).getSafe(entityId, null);
         TiledSpatialMutationPlanner.Result result =
                 planner.validateAndCommit(entityId, comp.data, blocks, plan, after, comp.lightingDescriptions,
-                        () -> EditTileLightingDescriptionsCommand.validate(world, comp, blocks, comp.lightingDescriptions));
+                        () -> EditTileLightingDescriptionsCommand.validate(world, comp, blocks, comp.lightingDescriptions),
+                        () -> {
+                            if (ids != null && !ids.isEmpty() && sceneService.includeAtlasTiles(sceneTag, ids)) {
+                                sceneService.requestAsyncPack(sceneTag);
+                            }
+                        });
         if (!result.accepted()) throw new TiledMutationRejectedException(result.rejection());
 
         TileAnimationLookup lookup = sceneService != null ? sceneService.getTileAnimationRegistry() : null;
@@ -111,15 +113,6 @@ public final class TiledBrushCommand implements Command, OutcomeAwareCommand {
         }
         if (sceneService != null) {
             sceneService.requestTiledFallbackValidation();
-        }
-        if (uniqueAssetIds != null) {
-            boolean needsPack = false;
-            for (var it = uniqueAssetIds.iterator(); it.hasNext; ) {
-                needsPack |= sceneService.includeAtlasAsset(sceneTag, it.next());
-            }
-            if (needsPack) {
-                sceneService.requestAsyncPack(sceneTag);
-            }
         }
     }
 

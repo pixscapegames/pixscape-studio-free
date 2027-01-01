@@ -32,6 +32,7 @@ import games.pixscape.runtime.component.LayerComponent;
 import games.pixscape.runtime.component.ParticleEmitterComponent;
 import games.pixscape.runtime.component.TiledLayerComponent;
 import games.pixscape.runtime.gameobject.GameObjectAsset;
+import games.pixscape.runtime.loading.SceneLoadingInvocationStrategy;
 import games.pixscape.runtime.loading.WorldBootstrapResult;
 import games.pixscape.runtime.loading.WorldConfigFactory;
 import games.pixscape.runtime.profiling.FrameSystemProfiler;
@@ -487,6 +488,10 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
             return;
         }
         context.synchronizeAtlasPublication(revision, () -> {
+            // A compatible drop may have joined this pack before its first Artemis tick.
+            if (context.world().getInvocationStrategy() instanceof SceneLoadingInvocationStrategy strategy) {
+                strategy.synchronizeEntitySubscriptions();
+            }
             RenderRebindHelper.rebindAfterPreparedSnapshot(this, tag, assetVisualResolver);
             var tiled = context.world().getMapper(TiledLayerComponent.class);
             var entities = context.world().getAspectSubscriptionManager()

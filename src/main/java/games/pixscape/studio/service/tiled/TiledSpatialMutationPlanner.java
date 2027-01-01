@@ -1,5 +1,6 @@
 package games.pixscape.studio.service.tiled;
 
+import com.badlogic.gdx.utils.GdxRuntimeException;
 import com.badlogic.gdx.utils.IntSet;
 import games.pixscape.runtime.component.spatial.SpatialBlocksComponent;
 import games.pixscape.runtime.spatial.SpatialBlockData;
@@ -13,7 +14,7 @@ import games.pixscape.studio.service.spatial.SpatialStructureTopology;
  * Shared preflight and atomic publication boundary for tiled mutations affecting Spatial V3.
  */
 public final class TiledSpatialMutationPlanner {
-    public enum Status {ACCEPTED, REJECTED_LINKED_ANCHOR, REJECTED_SPATIAL_POST_STATE}
+    public enum Status {ACCEPTED, REJECTED_LINKED_ANCHOR, REJECTED_SPATIAL_POST_STATE, REJECTED_RESOURCES}
 
     public static final class Result {
         private final Status status;
@@ -83,12 +84,12 @@ public final class TiledSpatialMutationPlanner {
 
     public Result validateAndCommit(int layerEntityId, TiledLayerData map, SpatialBlocksComponent blocks,
                                     TiledMutationPlan plan, boolean after, com.badlogic.gdx.utils.Array<games.pixscape.runtime.render.lighting.TileSurfaceDescription> lightingDescriptions) {
-        return validateAndCommit(layerEntityId, map, blocks, plan, after, lightingDescriptions, null);
+        return validateAndCommit(layerEntityId, map, blocks, plan, after, lightingDescriptions, null, null);
     }
 
     public Result validateAndCommit(int layerEntityId, TiledLayerData map, SpatialBlocksComponent blocks,
                                     TiledMutationPlan plan, boolean after, com.badlogic.gdx.utils.Array<games.pixscape.runtime.render.lighting.TileSurfaceDescription> lightingDescriptions,
-                                    Runnable validateLighting) {
+                                    Runnable validateLighting, Runnable prepareResources) {
         Result linked = preflight(plan, blocks, after);
         if (!linked.accepted()) return linked;
         if (plan == null || plan.isEmpty()) return accepted();
@@ -115,6 +116,16 @@ public final class TiledSpatialMutationPlanner {
                 if (validateLighting == null)
                     throw new IllegalArgumentException("Native tile resources are required to validate lighting");
                 validateLighting.run();
+            }
+            // Preparation can still fail. Keep the staged cells rollbackable until it succeeds.
+            if (prepareResources != null) {
+                try {
+                    prepareResources.run();
+                } catch (IllegalArgumentException | IllegalStateException | GdxRuntimeException failure) {
+                    return new Result(Status.REJECTED_RESOURCES, new TiledSpatialMutationRejection(
+                            TiledSpatialMutationRejection.Kind.RESOURCES, plan.size(), 0, -1, -1,
+                            failure.getMessage(), failure));
+                }
             }
             map.commitAtomicMutation();
             open = false;

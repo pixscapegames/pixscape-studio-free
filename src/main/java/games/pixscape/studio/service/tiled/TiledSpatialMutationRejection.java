@@ -4,7 +4,7 @@ package games.pixscape.studio.service.tiled;
  * Actionable authoring rejection for a complete tiled mutation.
  */
 public final class TiledSpatialMutationRejection {
-    public enum Kind {LINKED_ANCHOR, SPATIAL_POST_STATE}
+    public enum Kind {LINKED_ANCHOR, SPATIAL_POST_STATE, RESOURCES}
 
     private final Kind kind;
     private final int affectedCellCount;
@@ -55,6 +55,9 @@ public final class TiledSpatialMutationRejection {
     }
 
     public String userMessage() {
+        if (kind == Kind.RESOURCES) {
+            return "Cannot prepare tile images. The map is unchanged.\n\n" + detail;
+        }
         if (kind == Kind.LINKED_ANCHOR) {
             return "Cannot erase " + affectedCellCount + " tile" + (affectedCellCount == 1 ? "" : "s")
                     + " because " + (affectedCellCount == 1 ? "it is" : "they are") + " used by "

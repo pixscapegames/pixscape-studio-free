@@ -479,7 +479,7 @@ public final class SceneService {
                 return true;
             }
 
-            return tiledExportIsStale(cfg, new FileHandle(runtimeRoot.toFile()), scenes, scenesDir);
+            return sceneExportIsStale(cfg, new FileHandle(runtimeRoot.toFile()), scenes, scenesDir);
         } catch (RuntimeException | IOException ex) {
             return true;
         }
@@ -522,7 +522,7 @@ public final class SceneService {
                 && Files.mismatch(authored, exported) == -1L;
     }
 
-    private static boolean tiledExportIsStale(ProjectConfig cfg, FileHandle runtime, JsonValue scenes,
+    private static boolean sceneExportIsStale(ProjectConfig cfg, FileHandle runtime, JsonValue scenes,
                                                String scenesDir) {
         FileHandle project = cfg.projectDirectoryPath == null ? null : new FileHandle(cfg.projectDirectoryPath);
         var exported = TiledSceneDependencies.index(TileAnimationsIO.load(runtime.child(RuntimeFs.FILE_TILE_ANIMATIONS_JSON)));
@@ -540,14 +540,18 @@ public final class SceneService {
             if (name == null || name.isBlank()) return true;
             FileHandle file = runtime.child(scenesDir).child(name);
             if (!file.exists() || file.length() == 0) return true;
-            if (authored) {
-                file = project.child(StudioFs.DIR_SCENES).child(RuntimeFs.filenameOnly(entry.value.getFile()));
+            FileHandle source = authored
+                    ? project.child(StudioFs.DIR_SCENES).child(RuntimeFs.filenameOnly(entry.value.getFile()))
+                    : file;
+            var graph = new JsonReader().parse(source);
+            if (authored && !RuntimeExport.projectRuntimeScene(graph).equals(file.readString("UTF-8"))) {
+                return true;
             }
             var dependencies = new TiledSceneDependencies(entry.key, definitions, assets);
-            dependencies.collect(new JsonReader().parse(file), null);
+            dependencies.collect(graph, null);
             dependencies.availability(entry.value.runtimeAvailability);
             var descriptor = runtime.child(RuntimeFs.DIR_ATLASES).child(cfg.canonicalSceneTag(entry.key) + ".atlas");
-            if (authored && !SceneAtlasCoverage.coversTiles(descriptor, dependencies.tiles())) {
+            if (authored && !SceneAtlasCoverage.covers(descriptor, dependencies.sources(project))) {
                 return true;
             }
             required.addAll(dependencies.tiles());
@@ -1852,21 +1856,17 @@ public final class SceneService {
         }
     }
 
-    /** A first additive edit needs the existing membership, subsequent drops only contribute their own paths. */
+    /** An installed binding can outlive its removal from the pending pack. Ask the projection. */
     public boolean includeAtlasAsset(String tag, int id) {
-        if (tag == null || id <= 0 || atlasStudioService.resolveBinding(id, tag) != null) {
+        if (tag == null || id <= 0) {
             return false;
         }
         var asset = assetMetaDatabase.findById(id);
-        var tiles = new IntSet();
+        if (asset instanceof TileAssetMeta || tileAnimationsById.containsKey(id)) {
+            return includeAtlasTiles(tag, IntSet.with(id));
+        }
         Set<String> paths = new HashSet<>();
-        if (asset instanceof TileAssetMeta) {
-            tiles.add(id);
-        } else if (tileAnimationsById.containsKey(id)) {
-            var dependencies = new TiledSceneDependencies(tag, tileAnimationsById, assetMetaDatabase);
-            dependencies.cell(id);
-            tiles = dependencies.tiles();
-        } else if (asset instanceof AnimationAssetMeta animation) {
+        if (asset instanceof AnimationAssetMeta animation) {
             paths = canvas.getAssetVisualResolver().placementFrames(animation);
             if (paths.isEmpty()) {
                 throw new IllegalArgumentException("Missing frames for " + animation.sourceRelPath());
@@ -1874,7 +1874,15 @@ public final class SceneService {
         } else {
             SceneAtlasInputService.addSource(StudioFs.requireStudioProjectDir(ProjectConfig.getInstance()), asset, paths, id);
         }
-        return includeAtlasSources(tag, WorldAtlasPacker.sources(paths, assetMetaDatabase, tiles));
+        return includeAtlasPaths(tag, paths);
+    }
+
+    public boolean includeAtlasTiles(String tag, IntSet ids) {
+        var dependencies = new TiledSceneDependencies(tag, tileAnimationsById, assetMetaDatabase);
+        for (var it = ids.iterator(); it.hasNext; ) {
+            dependencies.cell(it.next());
+        }
+        return includeAtlasSources(tag, WorldAtlasPacker.sources(Set.of(), assetMetaDatabase, dependencies.tiles()));
     }
 
     public boolean includeAtlasPaths(String tag, Set<String> paths) {

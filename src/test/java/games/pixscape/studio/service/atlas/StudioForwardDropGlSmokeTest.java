@@ -13,6 +13,14 @@ public class StudioForwardDropGlSmokeTest {
 
     @Test
     public void realCanvasDropsWhilePackingIsBlocked() {
+        runCheck(check -> check.run(pages()));
+    }
+
+    interface Scenario {
+        void run(StudioForwardDropGlCheck check) throws Exception;
+    }
+
+    static void runCheck(Scenario scenario) {
         final Throwable[] failure = {null};
         Lwjgl3ApplicationConfiguration config = new Lwjgl3ApplicationConfiguration();
         config.setInitialVisible(false);
@@ -26,7 +34,7 @@ public class StudioForwardDropGlSmokeTest {
             public void create() {
                 try {
                     check = new StudioForwardDropGlCheck();
-                    check.run(pages());
+                    scenario.run(check);
                 } catch (Throwable error) {
                     failure[0] = error;
                 } finally {

@@ -18,7 +18,7 @@ public class SceneServiceSaveProgressContractTest {
 
         assertTrue(methodBody.contains("\"Preparing save...\""));
         assertTrue(methodBody.contains("\"Saving project file...\""));
-        assertTrue(methodBody.contains("\"Checking atlas inputs...\""));
+        assertTrue(methodBody.contains("\"Preparing WORLD atlas...\""));
         assertTrue(methodBody.contains("\"Rebuilding tiled sparse data...\""));
         assertTrue(methodBody.contains("\"Saving scene...\""));
         assertTrue(methodBody.contains("\"Saving tiled animations...\""));

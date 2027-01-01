@@ -37,13 +37,16 @@ public final class SceneAtlasCoverage {
         }
     }
 
-    public static boolean coversTiles(FileHandle atlas, com.badlogic.gdx.utils.IntSet tiles) {
-        if (tiles.isEmpty()) {
+    public static boolean covers(FileHandle atlas, List<WorldAtlasPacker.Source> sources) {
+        if (sources.isEmpty()) {
             return true;
         }
-        var missing = new com.badlogic.gdx.utils.IntSet(tiles);
+        var missing = new HashSet<WorldAtlasPacker.Key>();
+        for (var source : sources) {
+            missing.add(source.key());
+        }
         for (var region : new TextureAtlasData(atlas, atlas.parent(), false).getRegions()) {
-            missing.remove(WorldAtlasPacker.assetId(region.name));
+            missing.remove(new WorldAtlasPacker.Key(region.name, region.index));
         }
         return missing.isEmpty();
     }

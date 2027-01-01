@@ -1371,8 +1371,227 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         assertEquals("Preview metadata follows the saved scene's animation membership", expected, found);
     }
 
-    /** Use Preview's actual Save entry point; control only event-loop and worker scheduling. */
+    void readdBeforePublication() throws Exception {
+        var fixture = initialize(1);
+        var db = fixture.db();
+        var canvas = app.getCanvas();
+        var atlas = canvas.getAtlasService();
+        var ops = canvas.getEditorOps();
+        var executor = fixture.executor();
+        var scene = app.getSceneService();
+        var history = canvas.getHistoryManager();
+        var context = canvas.getAttachedSceneContext();
+        String tag = context.sceneIdentity();
+        int a = ops.createStandaloneSprite(imageName(db, "image"), -80, 0);
+        int witness = ops.createStandaloneSprite(imageName(db, "background"), 0, 0);
+        frame(canvas);
+        publish(executor, atlas);
+        long revision = atlas.publicationRevision(tag);
+        history.execute(new games.pixscape.studio.history.commands.ReplaceSpriteTextureCommand(
+                context.world(), history.historyIds(), a, db.findByLogicalPath("spark").id(),
+                canvas.getAssetVisualResolver(), scene::getAssetMeta, entity -> {
+                    canvas.getGpuSnapshotManager().markDirty(tag, "sprite-texture-replacement");
+                    scene.refreshSceneTextureAtlas(context.world(), context.sceneMeta(), tag);
+                }));
+        protectedBundle = null; // The inspector deliberately invalidates the snapshot on replacement.
+        frame(canvas);
+        protect(canvas);
+        clock.addAndGet(AsyncAtlasRepackCoordinator.PACK_DEBOUNCE_MS);
+        atlas.updateAsyncPack();
+        ControlledAtlasExecutor.join(executor.startNext(), 120000);
+        var red = WorldAtlasPacker.colorKey(imageName(db, "image"));
+        assertFalse(atlas.inputService().capture(fixture.root(), tag).sources().stream()
+                .anyMatch(source -> source.key().equals(red)));
+        int again = ops.createStandaloneSprite(imageName(db, "image"), 80, 0);
+        atlas.applyIfPackReady();
+        assertEquals("B alone must not publish after A returns", revision, atlas.publicationRevision(tag));
+        assertTrue(AtlasStudioService.isRepackRequired(fixture.root(), tag));
+        frame(canvas);
+        assertPending(canvas, a);
+        long generation = atlas.currentPackGeneration();
+        clock.addAndGet(AsyncAtlasRepackCoordinator.PACK_DEBOUNCE_MS);
+        atlas.updateAsyncPack();
+        ControlledAtlasExecutor.join(executor.startNext(), 120000);
+        int compatible = ops.createStandaloneSprite(imageName(db, "background"), 160, 0);
+        assertEquals("Compatible drops share the queued pack", generation, atlas.currentPackGeneration());
+        assertTrue("A is visible before publication", (pixel(canvas, again) >>> 24) > 100);
+        publish(executor, atlas);
+        frame(canvas);
+        assertEquals(revision + 1, atlas.publicationRevision(tag));
+        var plan = atlas.inputService().publishedPlan(fixture.root(), tag);
+        assertPixel(plan, red, 0xffff0000);
+        assertPixel(plan, WorldAtlasPacker.colorKey(imageName(db, "spark")), 0xffffff00);
+        assertPixel(plan, WorldAtlasPacker.colorKey(imageName(db, "background")), 0xff0000ff);
+        assertPacked(canvas, again);
+        assertPacked(canvas, a);
+        assertPacked(canvas, witness);
+        assertPacked(canvas, compatible);
+    }
+
+    void brushPreparation() throws Exception {
+        var fixture = initialize(1);
+        var canvas = app.getCanvas();
+        var atlas = canvas.getAtlasService();
+        var history = canvas.getHistoryManager();
+        int layer = canvas.getLayerService().getLayerEntity(0);
+        int map = canvas.getEditorOps().addTiledMap(layer, 2, 2, TiledProjection.ORTHO, 32, 32, 2);
+        var tiled = canvas.getEcsWorld().getMapper(TiledLayerComponent.class).get(map);
+        var controller = (games.pixscape.studio.service.tiled.TiledMutationController)
+                field(WorldCanvas.class, "tiledMutationController").get(canvas);
+        int tile = fixture.db().findByLogicalPath("tile").id();
+        int second = fixture.db().findByLogicalPath("tile-frame").id();
+        canvas.getEditorOps().createGameObject(50, 80);
+        history.undo();
+        canvas.getAttachedSceneContext().markSaved();
+        int revision = tiled.data.contentRevision();
+        int cursor = history.getCursor();
+        long mutations = history.getMutationRevision();
+        long generation = atlas.currentPackGeneration();
+        long publication = atlas.publicationRevision("scene1");
+        assertTrue(history.canRedo());
+        var marker = fixture.root().child("atlases/scene1.repack-required");
+        marker.writeString("occupied", false);
+        Runnable stage = () -> {
+            controller.beginStroke(map);
+            controller.updateStroke(tiled, 0, 0, tile, (byte) 0);
+            controller.updateStroke(tiled, 0, 1, tile, (byte) 0);
+            controller.updateStroke(tiled, 1, 1, second, (byte) 0);
+        };
+        stage.run();
+        var refused = controller.commitStroke();
+        assertEquals(games.pixscape.studio.service.tiled.TiledMutationController.Status.REJECTED, refused.status());
+        assertTrue(refused.rejection().detail(), refused.rejection().detail().contains("WORLD marker"));
+        assertEquals(0, tiled.data.getTile(0, 1));
+        assertEquals(0, tiled.data.getTile(0, 0));
+        assertEquals(0, tiled.data.getTile(1, 1));
+        assertEquals(revision, tiled.data.contentRevision());
+        assertEquals(cursor, history.getCursor());
+        assertEquals(mutations, history.getMutationRevision());
+        assertFalse(canvas.getAttachedSceneContext().isDirty());
+        assertTrue(history.canRedo());
+        assertEquals(generation, atlas.currentPackGeneration());
+        assertEquals(publication, atlas.publicationRevision("scene1"));
+        assertEquals("occupied", marker.readString());
+        assertTrue(marker.delete());
+        stage.run();
+        assertEquals(games.pixscape.studio.service.tiled.TiledMutationController.Status.ACCEPTED,
+                controller.commitStroke().status());
+        assertTrue(history.isDirty());
+        assertEquals(revision + 1, tiled.data.contentRevision());
+        assertEquals(cursor + 1, history.getCursor());
+        assertFalse(history.canRedo());
+        assertEquals(tile, tiled.data.getTile(0, 0));
+        assertEquals(second, tiled.data.getTile(0, 1));
+        assertEquals(second, tiled.data.getTile(1, 1));
+        var original = fixture.root().child(fixture.db().findById(second).sourceRelPath());
+        var bytes = original.readBytes();
+        assertTrue(original.delete());
+        publish(fixture.executor(), atlas, false);
+        assertNotNull(atlas.lastPackCompletion().failure());
+        assertEquals(publication, atlas.publicationRevision("scene1"));
+        original.writeBytes(bytes, false);
+        history.undo();
+        assertEquals(0, tiled.data.getTile(0, 0));
+        assertEquals(0, tiled.data.getTile(1, 1));
+        history.redo();
+        assertEquals(tile, tiled.data.getTile(0, 0));
+        assertEquals(second, tiled.data.getTile(0, 1));
+        assertEquals(second, tiled.data.getTile(1, 1));
+    }
+
+    void previewAfterTabSave() throws Exception {
+        var fixture = initialize(1);
+        var canvas = app.getCanvas();
+        var scene = app.getSceneService();
+        var docs = app.getEditorDocumentManager();
+        var cfg = ProjectConfig.getInstance();
+        var atlas = canvas.getAtlasService();
+        var ops = canvas.getEditorOps();
+        var root = fixture.root();
+        root.child("export").mkdirs();
+        ops.createStandaloneSprite(imageName(fixture.db(), "background"), -80, 0);
+        frame(canvas);
+        saveForPreview(canvas, fixture.executor());
+        var runtime = root.child("export").child(RuntimeExport.RUNTIME_DIR_NAME);
+        var graph = runtime.child("scenes/scene1.json");
+        var descriptor = runtime.child("atlases/scene1.atlas");
+        String v1 = graph.readString();
+        String image = imageName(fixture.db(), "image");
+        String region = WorldAtlasPacker.colorKey(image).name();
+        assertFalse(descriptor.readString().contains(region));
+        ops.createStandaloneSprite(image, 12345, 0);
+        frame(canvas);
+        var document = (games.pixscape.studio.document.SceneEditorDocument) docs.activeDocument();
+        runSave(canvas, fixture.executor(), (done, fail) -> scene.saveSceneDocumentWithProgress(document, () -> {
+            docs.closeNow(document.key());
+            done.run();
+        }, fail));
+        scene.changeSceneNow("Preview");
+        assertFalse(scene.requiresSaveBeforeLeavingCurrentScene());
+        assertTrue(root.child("scenes/scene1.json").readString().contains("12345"));
+        assertEquals(v1, graph.readString());
+        long generation = atlas.currentPackGeneration();
+        var prepare = games.pixscape.studio.ui.preview.PreviewLauncher.class.getDeclaredMethod(
+                "preparePreviewExport", ProjectConfig.class, FileHandle.class);
+        prepare.setAccessible(true);
+        var launches = new java.util.ArrayList<String>();
+        Runnable launch = () -> {
+            try {
+                prepare.invoke(null, cfg, runtime);
+                launches.add(graph.readString());
+            } catch (ReflectiveOperationException error) {
+                throw new AssertionError(error);
+            }
+        };
+        // A delivery failure after the tab write must not start a player or replace V1.
+        var catalog = root.child("assets.json");
+        var saved = catalog.readBytes();
+        catalog.writeString("{", false);
+        try {
+            assertTrue(scene.requiresSaveBeforePreview());
+            var errors = new java.util.ArrayList<Throwable>();
+            runSave(canvas, fixture.executor(), (done, fail) ->
+                    scene.saveProjectAndCurrentSceneWithProgress(app.getUiStage(), launch, error -> {
+                        errors.add(error);
+                        done.run();
+                    }));
+            assertEquals(1, errors.size());
+            assertTrue(launches.isEmpty());
+            assertEquals(v1, graph.readString());
+            assertFalse(descriptor.readString().contains(region));
+            assertTrue(root.child("scenes/scene1.json").readString().contains("12345"));
+        } finally {
+            catalog.writeBytes(saved, false);
+        }
+        assertFalse(scene.requiresSaveBeforeLeavingCurrentScene());
+        for (int click = 1; click <= 2; click++) {
+            if (scene.requiresSaveBeforePreview()) {
+                assertEquals("Unchanged Preview must reuse V2", 1, click);
+                runSave(canvas, fixture.executor(), (done, fail) ->
+                        scene.saveProjectAndCurrentSceneWithProgress(app.getUiStage(), () -> {
+                            launch.run();
+                            done.run();
+                        }, fail));
+            } else {
+                launch.run();
+            }
+            assertEquals(click, launches.size());
+            assertTrue("Reader received V1 instead of V2", launches.getLast().contains("12345"));
+            assertTrue(descriptor.readString().contains(region));
+            assertEquals(generation, atlas.currentPackGeneration());
+        }
+    }
+
+    /** Drive the real Save steps with only event-loop and worker scheduling controlled. */
     private void saveForPreview(WorldCanvas canvas, ControlledAtlasExecutor executor) throws Exception {
+        runSave(canvas, executor, (done, fail) ->
+                app.getSceneService().saveProjectAndCurrentSceneWithProgress(app.getUiStage(), done, fail));
+        frame(canvas);
+        protect(canvas);
+    }
+
+    private void runSave(WorldCanvas canvas, ControlledAtlasExecutor executor,
+                         java.util.function.BiConsumer<Runnable, java.util.function.Consumer<Throwable>> start) throws Exception {
         var originalApp = Gdx.app;
         var callbacks = new java.util.concurrent.ConcurrentLinkedQueue<Runnable>();
         boolean[] completed = {false};
@@ -1388,8 +1607,7 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
                 });
         protectedBundle = null; // Save publication legitimately replaces the snapshot.
         try {
-            app.getSceneService().saveProjectAndCurrentSceneWithProgress(app.getUiStage(),
-                    () -> completed[0] = true, error -> failure[0] = error);
+            start.accept(() -> completed[0] = true, error -> failure[0] = error);
             for (int turn = 0; turn < 200 && !completed[0] && failure[0] == null; turn++) {
                 int pending = callbacks.size();
                 for (int i = 0; i < pending; i++) {
@@ -1408,8 +1626,6 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         } finally {
             Gdx.app = originalApp;
         }
-        frame(canvas);
-        protect(canvas);
     }
 
     @Override

@@ -101,18 +101,25 @@ public class SceneServicePreviewSaveGuardContractTest {
         ProjectConfig cfg = projectConfig(exportRoot);
         writeUsableRuntimeExport(exportRoot);
         String tag = cfg.canonicalSceneTag("Main");
-        Path studioInput = Path.of(cfg.projectDirectoryPath, "atlases", "input", tag);
-        Path packInput = Files.createTempDirectory("preview-car-pack-input");
-        Path runtimeAtlases = exportRoot.resolve(RuntimeExport.RUNTIME_DIR_NAME).resolve("atlases");
-        Files.createDirectories(studioInput);
-        Files.createDirectories(runtimeAtlases);
-        writePng(studioInput.resolve("driver__a1698.png"), 0xff00ff00);
-        writePng(studioInput.resolve("car__a1697.png"), 0xff267bd9);
-        writePng(packInput.resolve("driver__a1698.png"), 0xff00ff00);
+        var studio = new com.badlogic.gdx.files.FileHandle(cfg.projectDirectoryPath);
+        var catalog = new games.pixscape.studio.asset.AssetMetaDatabase();
+        var car = catalog.registerIfAbsent(games.pixscape.studio.asset.AssetType.IMAGE, "car",
+                "orig/images/car__a1.png", games.pixscape.studio.asset.AssetMeta.AssetScope.USER);
+        catalog.save(studio.child("assets.json"));
+        String graph = """
+                {"entities":{"0":{"components":{"AssetRefComponent":{"assetId":%d}}}}}
+                """.formatted(car.id());
+        studio.child("scenes/scene1.json").writeString(graph, false);
+        var runtime = exportRoot.resolve(RuntimeExport.RUNTIME_DIR_NAME);
+        Files.writeString(runtime.resolve("scenes/scene1.json"),
+                RuntimeExport.projectRuntimeScene(new com.badlogic.gdx.utils.JsonReader().parse(graph)));
+        Path packInput = Files.createTempDirectory("preview-car-pack");
+        Path runtimeAtlases = Files.createDirectories(runtime.resolve("atlases"));
+        writePng(packInput.resolve("driver__a2.png"), 0xff00ff00);
         TexturePacker.process(new TexturePacker.Settings(), packInput.toString(), runtimeAtlases.toString(), tag);
 
         assertTrue(SceneService.isRuntimeExportMissingOrUnusableForPreview(cfg));
-        writePng(packInput.resolve("car__a1697.png"), 0xff267bd9);
+        writePng(packInput.resolve("car__a1.png"), 0xff267bd9);
         TexturePacker.process(new TexturePacker.Settings(), packInput.toString(), runtimeAtlases.toString(), tag);
         assertFalse(SceneService.isRuntimeExportMissingOrUnusableForPreview(cfg));
     }
@@ -123,16 +130,16 @@ public class SceneServicePreviewSaveGuardContractTest {
         ProjectConfig cfg = projectConfig(exportRoot);
         writeUsableRuntimeExport(exportRoot);
         String tag = cfg.canonicalSceneTag("Main");
-        Path studioInput = Path.of(cfg.projectDirectoryPath, "atlases", "input", tag);
+        Path original = Path.of(cfg.projectDirectoryPath, "orig", "images");
         Path runtimeAtlases = exportRoot.resolve(RuntimeExport.RUNTIME_DIR_NAME).resolve("atlases");
-        Files.createDirectories(studioInput);
+        Files.createDirectories(original);
         Files.createDirectories(runtimeAtlases);
-        writePng(studioInput.resolve("A.png"), 0xffff0000);
-        TexturePacker.process(new TexturePacker.Settings(), studioInput.toString(),
+        writePng(original.resolve("A.png"), 0xffff0000);
+        TexturePacker.process(new TexturePacker.Settings(), original.toString(),
                 runtimeAtlases.toString(), tag);
         assertFalse(SceneService.isRuntimeExportMissingOrUnusableForPreview(cfg));
 
-        writePng(studioInput.resolve("A.png"), 0xff267bd9);
+        writePng(original.resolve("A.png"), 0xff267bd9);
         AtlasStudioService atlasService = new AtlasStudioService(null);
         try {
             atlasService.markRepackRequired(new com.badlogic.gdx.files.FileHandle(

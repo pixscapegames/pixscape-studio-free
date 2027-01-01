@@ -230,7 +230,7 @@ public final class RuntimeExport {
             }
 
             FileHandle outScene = runtimeScenesDir.child(sm.file);
-            JsonValue root = sanitizeArtemisSceneJson(in, outScene, RUNTIME_EXCLUDED_COMPONENTS);
+            JsonValue root = sanitizeArtemisSceneJson(in, outScene);
             var required = new TiledSceneDependencies(e.key, index, assets);
             required.collect(root, components -> {
                 JsonValue animation = components.get("AnimationComponent");
@@ -715,9 +715,14 @@ public final class RuntimeExport {
     // Artemis JSON sanitizing
     // ---------------------------------------------------------------------
 
-    private static JsonValue sanitizeArtemisSceneJson(FileHandle inFile,
-                                                 FileHandle outFile,
-                                                 ObjectSet<String> studioOnlyComponents) {
+    /** Apply the same Studio-to-player projection to the parsed graph for export and Preview. */
+    public static String projectRuntimeScene(JsonValue root) {
+        exportLayerNames(root);
+        removeStudioOnlyArtemisComponents(root, RUNTIME_EXCLUDED_COMPONENTS);
+        return root.prettyPrint(JsonWriter.OutputType.json, 120);
+    }
+
+    private static JsonValue sanitizeArtemisSceneJson(FileHandle inFile, FileHandle outFile) {
         String serialized = inFile.readString("UTF-8");
         games.pixscape.runtime.loading.SceneLoader.validateMapLightingConvention(serialized, inFile.path());
         ContentLayerValidator.validateSerializedScene(serialized, "Scene '" + inFile.path() + "'");
@@ -732,12 +737,9 @@ public final class RuntimeExport {
             throw new GdxRuntimeException("Invalid scene json (null): " + inFile.path());
         }
 
-        exportLayerNames(root);
-        removeStudioOnlyArtemisComponents(root, studioOnlyComponents);
-
         outFile.parent().mkdirs();
         try {
-            String pretty = root.prettyPrint(JsonWriter.OutputType.json, 120);
+            String pretty = projectRuntimeScene(root);
             StudioIO.writeAtomic(outFile, out -> {
                 byte[] bytes = pretty.getBytes(StandardCharsets.UTF_8);
                 out.write(bytes);
