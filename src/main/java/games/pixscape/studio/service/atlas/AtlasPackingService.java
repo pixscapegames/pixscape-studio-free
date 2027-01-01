@@ -2,14 +2,21 @@ package games.pixscape.studio.service.atlas;
 
 import com.badlogic.gdx.files.FileHandle;
 import com.badlogic.gdx.graphics.g2d.TextureAtlas.TextureAtlasData;
-import com.badlogic.gdx.tools.texturepacker.ImageProcessor;
 import com.badlogic.gdx.tools.texturepacker.TexturePacker;
 import games.pixscape.runtime.hud.HudTextureProfile;
+import games.pixscape.runtime.service.NormalMapAtlas;
+import games.pixscape.studio.helper.InternalAssets;
+import games.pixscape.studio.service.ProjectFileCleanupService;
+import games.pixscape.studio.service.atlas.WorldAtlasPacker.Key;
+import games.pixscape.studio.service.atlas.WorldAtlasPacker.Source;
 
 import java.io.IOException;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Set;
 
 /**
- * One TexturePacker configuration authority for generated Studio atlases.
+ * Packing policy for prepared WORLD and HUD inputs.
  */
 public final class AtlasPackingService {
     private AtlasPackingService() {
@@ -19,30 +26,69 @@ public final class AtlasPackingService {
         packScene(inputDir, outputDir, atlasName, null);
     }
 
-    static void packScene(FileHandle inputDir, FileHandle outputDir, String atlasName,
-                          TexturePacker.ProgressListener progress) {
-        TexturePacker packer = new TexturePacker(inputDir.file(), fixedPageSettings()) {
-            @Override
-            protected ImageProcessor newImageProcessor(Settings settings) {
-                return new AliasImageProcessor(settings);
+    static void packScene(FileHandle inputDir, FileHandle outputDir, String atlasName, AtlasPackProgress progress) {
+        packScene(SceneAtlasCoverage.snapshot(inputDir), outputDir, atlasName, progress, null, Set.of());
+    }
+
+    static Source colorSource(String name) {
+        return new Source(SceneAtlasCoverage.InputFile.key(name), Path.of(name), null);
+    }
+
+    static Source normalSource(int id) {
+        return new Source(new Key(NormalMapAtlas.PREFIX + id, -1),
+                Path.of(NormalMapAtlas.PREFIX + "normal__a" + id + ".png"), null);
+    }
+
+    static WorldAtlasPacker.Result packScene(SceneAtlasCoverage.InputSnapshot input, FileHandle output,
+                                             String tag, AtlasPackProgress progress,
+                                             WorldAtlasPacker.Plan previous, Set<Path> changed) {
+        if (tag.isBlank() || tag.contains("/") || tag.contains("\\") || tag.contains(":")) {
+            throw new IllegalArgumentException("Invalid WORLD atlas name: " + tag);
+        }
+        var sources = new ArrayList<Source>();
+        var colors = input.directory();
+        for (var file : input.files()) {
+            if (file.relativePath().startsWith(NormalMapAtlas.PREFIX)) {
+                throw new IllegalArgumentException("Reserved normal path: " + file.relativePath());
             }
-        };
-        if (progress != null) {
-            packer.setProgressListener(progress);
+            if (!file.relativePath().equals(InternalAssets.WHITE_PIXEL_REGION + ".png")) {
+                sources.add(colorSource(file.relativePath()));
+            }
         }
-        for (var input : SceneAtlasCoverage.snapshot(inputDir).files()) {
-            if (input.relativePath().startsWith(games.pixscape.runtime.service.NormalMapAtlas.PREFIX))
-                throw new IllegalArgumentException("Reserved normal path: " + input.relativePath());
-            packer.addImage(inputDir.child(input.relativePath()).file());
+        var normals = NormalAtlasPackingService.input(colors);
+        var manifest = normals.child("sources.tsv");
+        if (manifest.exists()) {
+            for (String line : manifest.readString("UTF-8").lines().toList()) {
+                if (!line.isBlank()) {
+                    String[] pair = line.split("\t", 2);
+                    int id = Integer.parseInt(pair[0]);
+                    if (pair.length != 2 || !input.containsColor(pair[1])
+                            || !pair[1].toLowerCase(java.util.Locale.ROOT).endsWith("__a" + id + ".png")) {
+                        throw new IllegalArgumentException("Invalid WORLD normal/color pair: " + line);
+                    }
+                    sources.add(normalSource(id));
+                }
+            }
         }
-        NormalAtlasPackingService.addNormals(inputDir, packer, null);
-        // TexturePacker.pack appends to existing descriptors. Replace only this scene in the candidate.
-        for (FileHandle previous : outputDir.list()) {
-            if (!previous.isDirectory() && games.pixscape.studio.service.ProjectFileCleanupService.isSceneAtlasFile(atlasName, previous.name())
-                    && !previous.delete())
-                throw new IllegalStateException("Cannot replace scene atlas file " + previous);
+        games.pixscape.studio.io.AtomicDirectoryPublication.rejectSymlinks(output.file().toPath());
+        // Isolated export candidates may already contain the copied color set.
+        for (FileHandle file : output.list()) {
+            if (!file.isDirectory() && ProjectFileCleanupService.isSceneAtlasFile(tag, file.name()) && !file.delete()) {
+                throw new IllegalStateException("Cannot replace scene atlas file " + file);
+            }
         }
-        packer.pack(outputDir.file(), atlasName);
+        output.mkdirs();
+        var producer = previous == null ? new WorldAtlasPacker(tag, new WorldAtlasPacker.Format(2048, 2048, Integer.MAX_VALUE))
+                : previous.producer();
+        try {
+            var target = new WorldAtlasPacker.Target(output.file().toPath().toRealPath(),
+                    source -> NormalMapAtlas.isEmbedded(source.key().name())
+                            ? normals.file().toPath().resolve(source.path().getFileName())
+                            : colors.file().toPath().resolve(source.path()), progress);
+            return producer.pack(sources, changed, previous, target);
+        } catch (IOException failure) {
+            throw new IllegalStateException("Cannot pack WORLD atlas " + tag, failure);
+        }
     }
 
     public static void packHud(FileHandle inputDir, FileHandle outputDir, String atlasName,

@@ -34,6 +34,11 @@ final class AtlasInputFileSync {
     static AtlasInputSyncResult sync(FileHandle projectDir, FileHandle inputDir,
                                      Set<String> requiredProjectRelativePaths,
                                      boolean failOnMissingSource, boolean compareContent) {
+        return sync(projectDir, inputDir, requiredProjectRelativePaths, failOnMissingSource, compareContent, null);
+    }
+
+    static AtlasInputSyncResult sync(FileHandle projectDir, FileHandle inputDir, Set<String> requiredProjectRelativePaths,
+                                     boolean failOnMissingSource, boolean compareContent, java.util.function.Consumer<String> replacing) {
         if (projectDir == null) throw new IllegalArgumentException("projectDir is null");
         if (inputDir == null) throw new IllegalArgumentException("inputDir is null");
         Set<String> required = requiredProjectRelativePaths != null
@@ -57,6 +62,9 @@ final class AtlasInputFileSync {
                 try {
                     if (!dest.exists() || java.nio.file.Files.mismatch(
                             source.file().toPath(), dest.file().toPath()) != -1) {
+                        if (replacing != null) {
+                            replacing.accept(dest.name());
+                        }
                         source.copyTo(dest);
                         copied++;
                     }

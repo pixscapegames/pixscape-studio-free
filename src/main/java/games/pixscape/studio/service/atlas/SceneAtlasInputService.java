@@ -28,6 +28,7 @@ import games.pixscape.studio.service.entitygraph.EntityGraph;
 import games.pixscape.studio.service.entitygraph.EntityGraphEntry;
 import games.pixscape.studio.service.gameobject.GameObjectAssetService;
 
+import java.nio.file.Path;
 import java.util.HashSet;
 import java.util.Set;
 
@@ -38,11 +39,35 @@ public final class SceneAtlasInputService {
     // Save/Preview retains deferred inputs covered by a compatible candidate. Authoritative
     // membership still removes requests whose entities have been undone or deleted.
     private final java.util.Map<String, Set<String>> deferredAnimations = new java.util.HashMap<>();
-    private final java.util.Map<String, Long> inputRevisions = new java.util.HashMap<>();
+    private final java.util.Map<String, SceneInputs> inputs = new java.util.HashMap<>();
+
+    private static final class SceneInputs {
+        long revision;
+        final Set<Path> changed = new HashSet<>();
+        WorldAtlasPacker.Result accepted;
+
+        void replacingColor(String name) {
+            if (accepted != null && name.toLowerCase(java.util.Locale.ROOT).endsWith(".png")) {
+                replacing(AtlasPackingService.colorSource(name));
+            }
+        }
+
+        void replacing(WorldAtlasPacker.Source source) {
+            // New regions are always read at worker start, including additions during debounce.
+            if (accepted != null && accepted.plan().regions().containsKey(source.key())) {
+                changed.add(source.path());
+                revision++;
+            }
+        }
+    }
+
+    private SceneInputs inputs(String key) {
+        return inputs.computeIfAbsent(key, ignored -> new SceneInputs());
+    }
 
     void clearProject() {
         deferredAnimations.clear();
-        inputRevisions.clear();
+        inputs.clear();
     }
 
     private static String scope(FileHandle project, String tag) {
@@ -57,21 +82,40 @@ public final class SceneAtlasInputService {
         if (!deferredAnimations.computeIfAbsent(key, ignored -> new HashSet<>()).add(relativeDirectory)) {
             return false;
         }
-        inputRevisions.merge(key, 1L, Long::sum);
+        inputs(key).revision++;
         return true;
     }
 
-    record InputRequest(FileHandle project, String tag, Set<String> animations, long revision) {
+    record InputRequest(FileHandle project, String tag, Set<String> animations, long revision,
+                        WorldAtlasPacker.Result accepted, Set<Path> changed) {
     }
 
     InputRequest capture(FileHandle project, String tag) {
         String key = scope(project, tag);
+        var state = inputs(key);
         return new InputRequest(project, tag, Set.copyOf(deferredAnimations.getOrDefault(key, Set.of())),
-                inputRevisions.getOrDefault(key, 0L));
+                state.revision, state.accepted, Set.copyOf(state.changed));
     }
 
     boolean isCurrent(InputRequest request) {
-        return request.revision() == inputRevisions.getOrDefault(scope(request.project(), request.tag()), 0L);
+        var state = inputs.get(scope(request.project(), request.tag()));
+        return state != null && request.revision() == state.revision && request.accepted() == state.accepted;
+    }
+
+    void accept(FileHandle project, String tag, WorldAtlasPacker.Result result) {
+        if (result == null) {
+            return;
+        }
+        var state = inputs(scope(project, tag));
+        state.accepted = result.withFilesAt(project.child(StudioFs.DIR_ATLASES).file().toPath().toAbsolutePath().normalize());
+        state.changed.clear();
+    }
+
+    void forgetReplacedPages(FileHandle project, String tag) {
+        var state = inputs.get(scope(project, tag));
+        if (state != null && state.accepted != null) {
+            state.accepted = state.accepted.withFilesAt(null);
+        }
     }
 
     void published(InputRequest request) {
@@ -223,11 +267,18 @@ public final class SceneAtlasInputService {
                 if (!source.exists())
                     throw new IllegalArgumentException("Imported color resource is missing: " + source);
                 FileHandle dest = input.child(source.name());
+                inputs(scope(project, tag)).replacingColor(dest.name());
                 source.copyTo(dest);
                 if (!dest.equals(oldInput) && !oldInput.delete())
                     throw new IllegalStateException("Cannot retire changed atlas input: " + oldInput);
             }
         }
+    }
+
+    public AtlasInputSyncResult syncNormals(FileHandle project, String tag, AssetMetaDatabase db, Set<String> required) {
+        var state = inputs(scope(project, tag));
+        return NormalAtlasPackingService.sync(project, inputDir(project, tag), db, required,
+                id -> state.replacing(AtlasPackingService.normalSource(id)));
     }
 
     public AtlasInputSyncResult syncSceneAtlasInput(ProjectConfig cfg,
@@ -265,15 +316,16 @@ public final class SceneAtlasInputService {
             materialized = new HashSet<>(required);
             materialized.removeAll(deferred);
         }
-        AtlasInputSyncResult colors = AtlasInputFileSync.sync(projectDir, live, materialized, false, true);
-        AtlasInputSyncResult normals = NormalAtlasPackingService.sync(projectDir, live, assetDb, required);
+        AtlasInputSyncResult colors = AtlasInputFileSync.sync(projectDir, live, materialized, false, true,
+                inputs(key)::replacingColor);
+        AtlasInputSyncResult normals = syncNormals(projectDir, sceneTag, assetDb, required);
         // Rechecking membership is not a mutation. Keep the captured revision through
         // publication, including frames already owned by the generation's private inputs.
         boolean superseded = !retain && deferredAnimations.remove(key) != null;
         var result = new AtlasInputSyncResult(colors.changed() || normals.changed() || superseded,
                 colors.copiedCount() + normals.copiedCount(), colors.deletedCount() + normals.deletedCount());
         if (result.changed()) {
-            inputRevisions.merge(key, 1L, Long::sum);
+            inputs(key).revision++;
         }
         Gdx.app.log(TAG,
                 "Atlas input synced: scene=" + sceneTag
@@ -639,7 +691,11 @@ public final class SceneAtlasInputService {
         AtlasInputFileSync.ensureInternalWhitePixel(inputDir);
 
         FileHandle dest = inputDir.child(source.name());
-        return AtlasInputFileSync.copyIfDifferent(source, dest);
+        if (!AtlasInputFileSync.copyIfDifferent(source, dest)) {
+            return false;
+        }
+        inputs(scope(projectDir, sceneTag)).replacingColor(dest.name());
+        return true;
     }
 
     public boolean ensureAnimationDirInInput(ProjectConfig cfg,
@@ -669,6 +725,7 @@ public final class SceneAtlasInputService {
 
             FileHandle dest = inputDir.child(child.name());
             if (AtlasInputFileSync.copyIfDifferent(child, dest)) {
+                inputs(scope(projectDir, sceneTag)).replacingColor(dest.name());
                 copied++;
             }
         }

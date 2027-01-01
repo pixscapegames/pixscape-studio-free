@@ -102,6 +102,27 @@ public final class WorldAtlasPacker {
             occupancy = (double) occupied / ((long) pages.size() * owner.format.width() * owner.format.height());
         }
 
+        // Studio publishes by copying the candidate and then discards its directory.
+        private Plan(Plan candidate, Path directory) {
+            owner = candidate.owner;
+            regions = candidate.regions;
+            occupancy = candidate.occupancy;
+            if (directory == null) {
+                // A failed replacement with no rollback preserves placement, not file identity.
+                descriptor = null;
+                pages = Map.of();
+            } else {
+                descriptor = directory.resolve(candidate.descriptor.getFileName());
+                var installed = new HashMap<Integer, Path>();
+                candidate.pages.forEach((id, file) -> installed.put(id, directory.resolve(file.getFileName())));
+                pages = Map.copyOf(installed);
+            }
+        }
+
+        WorldAtlasPacker producer() {
+            return owner;
+        }
+
         public Map<Key, Region> regions() {
             return regions;
         }
@@ -123,22 +144,36 @@ public final class WorldAtlasPacker {
     public record Result(Plan plan, int reads, long bytesRead, int encoded, long bytesWritten, long planning,
                          long reading, long decoding, long matching, long composing, long encoding, long writing,
                          long validation, long total) {
+        Result withFilesAt(Path directory) {
+            return new Result(new Plan(plan, directory), reads, bytesRead, encoded, bytesWritten, planning, reading,
+                    decoding, matching, composing, encoding, writing, validation, total);
+        }
     }
 
-    private final Path project;
-    private final Path workspace;
+    record Target(Path directory, java.util.function.Function<Source, Path> resolve, AtlasPackProgress progress) {
+    }
+
+    private final Target detached;
     private final String tag;
     private final Format format;
 
     /** Use one producer per project, scene and private workspace. It never writes to the project. */
     public WorldAtlasPacker(Path project, Path workspace, String tag, Format format) throws IOException {
-        this.project = project.toRealPath();
-        this.workspace = workspace.toRealPath();
-        if (tag.isBlank() || this.workspace.startsWith(this.project) || !Files.isDirectory(this.workspace)) {
+        var root = project.toRealPath();
+        var output = workspace.toRealPath();
+        if (tag.isBlank() || output.startsWith(root) || !Files.isDirectory(output)) {
             throw new IllegalArgumentException("Expected a scene tag and a private WORLD directory outside " + project);
         }
         this.tag = tag;
         this.format = Objects.requireNonNull(format);
+        detached = new Target(output, source -> root.resolve(source.path()), null);
+    }
+
+    /** Studio provides its private input and output directories for each generation. */
+    WorldAtlasPacker(String tag, Format format) {
+        this.tag = tag;
+        this.format = format;
+        detached = null;
     }
 
     /** Resolve the output of SceneAtlasInputService without materializing an input directory. */
@@ -196,14 +231,21 @@ public final class WorldAtlasPacker {
      * Keep invalidations until success. A changed document pose alone does not invalidate source pixels.
      */
     public Result pack(Collection<Source> sources, Set<Path> changed, Plan previous) throws IOException {
+        return pack(sources, changed, previous, Objects.requireNonNull(detached));
+    }
+
+    Result pack(Collection<Source> sources, Set<Path> changed, Plan previous, Target target) throws IOException {
         long start = System.nanoTime();
+        var progress = target.progress();
+        Path workspace = target.directory();
+        boolean named = detached == null;
         if (previous != null && previous.owner != this) {
             throw new IllegalArgumentException("Foreign WORLD plan for " + tag);
         }
         Map<Key, Region> before = previous == null ? Map.of() : previous.regions;
         var inputs = new TreeMap<Key, Source>();
         inputs.put(WHITE.key(), WHITE);
-        var images = new WorldAtlasImages(project);
+        var images = new WorldAtlasImages(target.resolve());
         boolean same = previous != null;
         for (Source source : sources) {
             if (inputs.putIfAbsent(source.key(), source) != null) {
@@ -214,46 +256,67 @@ public final class WorldAtlasPacker {
                 same = false;
             }
         }
-        if (same && before.size() == inputs.size()) {
+        Map<Key, Region> regions = before;
+        if (!same || before.size() != inputs.size()) {
+            var pixels = new HashMap<Key, Pixels>();
+            int count = 0;
+            for (Source source : inputs.values()) {
+                checkInterrupted();
+                Region old = before.get(source.key());
+                boolean trusted = old != null && old.source().equals(source) && !changed.contains(source.path());
+                pixels.put(source.key(), trusted ? old.pixels() : images.inspect(source, source == WHITE));
+                if (progress != null && source != WHITE) {
+                    progress.reading(++count, sources.size());
+                }
+            }
+            if (progress != null) {
+                progress.placing();
+            }
+            var slots = new WorldAtlasLayout(format).place(before, pixels);
+            regions = new LinkedHashMap<>();
+            for (var entry : inputs.entrySet()) {
+                Key key = entry.getKey();
+                regions.put(key, new Region(entry.getValue(), pixels.get(key), slots.get(key)));
+            }
+        }
+        boolean unchanged = regions.equals(before);
+        if (!named && unchanged) {
             return images.result(previous, start);
         }
-
-        var pixels = new HashMap<Key, Pixels>();
-        for (Source source : inputs.values()) {
-            Region old = before.get(source.key());
-            boolean trusted = old != null && old.source().equals(source) && !changed.contains(source.path());
-            pixels.put(source.key(), trusted ? old.pixels() : images.inspect(source, source == WHITE));
-        }
-        var slots = new WorldAtlasLayout(format).place(before, pixels);
-        var regions = new LinkedHashMap<Key, Region>();
         var pages = new TreeMap<Integer, List<Region>>();
-        for (var entry : inputs.entrySet()) {
-            Key key = entry.getKey();
-            var region = new Region(entry.getValue(), pixels.get(key), slots.get(key));
-            regions.put(key, region);
+        for (Key key : inputs.keySet()) {
+            var region = regions.get(key);
             pages.computeIfAbsent(region.slot().page(), k -> new ArrayList<>()).add(region);
         }
-        if (regions.equals(before)) {
-            return images.result(previous, start);
-        }
-        Set<Integer> dirty = changedPages(before, regions);
+        Set<Integer> dirty = unchanged ? Set.of() : changedPages(before, regions);
         var files = new TreeMap<Integer, Path>();
         var created = new ArrayList<Path>();
         try {
             var text = new StringBuilder();
             for (var page : pages.entrySet()) {
+                checkInterrupted();
                 int id = page.getKey();
-                Path file;
-                if (dirty.contains(id)) {
+                int number = files.size() + 1;
+                String name = named ? (number == 1 ? tag : tag + "-" + number) : null;
+                if (progress != null) {
+                    progress.page(number, pages.size());
+                }
+                Path file = previous == null ? null : previous.pages.get(id);
+                if (file == null || dirty.contains(id) || named && Files.notExists(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
                     byte[] data = images.compose(format, page.getValue(), WHITE, before);
-                    file = images.write(workspace, ".png", data, created);
-                } else {
-                    file = previous.pages.get(id);
+                    file = images.write(workspace, name, ".png", data, created);
+                } else if (named) {
+                    file = reuse(file, workspace.resolve(name + ".png"));
+                    created.add(file);
                 }
                 files.put(id, file);
                 describe(text, file, page.getValue());
             }
-            Path descriptor = images.write(workspace, ".atlas", text.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8), created);
+            checkInterrupted();
+            if (progress != null) {
+                progress.verifying();
+            }
+            Path descriptor = images.write(workspace, named ? tag : null, ".atlas", text.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8), created);
             long validation = System.nanoTime();
             var data = new TextureAtlasData(new FileHandle(descriptor.toFile()), new FileHandle(workspace.toFile()), false);
             if (data.getRegions().size != regions.size() || data.getPages().size != pages.size()) {
@@ -272,6 +335,24 @@ public final class WorldAtlasPacker {
                 }
             }
             throw failure;
+        }
+    }
+
+    private static void checkInterrupted() {
+        if (Thread.currentThread().isInterrupted()) {
+            throw new java.util.concurrent.CancellationException("WORLD packing interrupted");
+        }
+    }
+
+    private static Path reuse(Path page, Path destination) throws IOException {
+        if (!page.equals(page.toRealPath()) || !Files.isRegularFile(page)) {
+            throw new IOException("Unexpected WORLD page: " + page);
+        }
+        try {
+            return Files.createLink(destination, page);
+        } catch (UnsupportedOperationException | java.nio.file.FileSystemException unsupported) {
+            // Filesystems without hard links still require a self-contained candidate.
+            return Files.copy(page, destination);
         }
     }
 

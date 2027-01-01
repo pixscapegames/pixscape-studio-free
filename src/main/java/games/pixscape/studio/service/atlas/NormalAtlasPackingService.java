@@ -24,6 +24,11 @@ public final class NormalAtlasPackingService {
     }
 
     public static AtlasInputSyncResult sync(FileHandle project, FileHandle colors, AssetMetaDatabase db, Set<String> requiredPaths) {
+        return sync(project, colors, db, requiredPaths, null);
+    }
+
+    static AtlasInputSyncResult sync(FileHandle project, FileHandle colors, AssetMetaDatabase db,
+                                     Set<String> requiredPaths, java.util.function.IntConsumer replacing) {
         FileHandle normals = input(colors);
         normals.mkdirs();
         Set<String> required = new HashSet<>();
@@ -42,6 +47,9 @@ public final class NormalAtlasPackingService {
             FileHandle dest = normals.child(name);
             try {
                 if (!dest.exists() || java.nio.file.Files.mismatch(source.file().toPath(), dest.file().toPath()) != -1) {
+                    if (replacing != null) {
+                        replacing.accept(tile.id());
+                    }
                     source.copyTo(dest);
                     copied++;
                 }

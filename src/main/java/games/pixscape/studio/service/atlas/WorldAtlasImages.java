@@ -31,7 +31,7 @@ import java.util.Map;
 
 /** Request-local images only. No decoded buffers are retained by a plan. */
 final class WorldAtlasImages {
-    private final Path project;
+    private final java.util.function.Function<Source, Path> resolve;
     private final Map<Path, BufferedImage> decoded = new HashMap<>();
     private long reads;
     private long bytes;
@@ -44,8 +44,8 @@ final class WorldAtlasImages {
     private int encoded;
     long validation;
 
-    WorldAtlasImages(Path project) {
-        this.project = project;
+    WorldAtlasImages(java.util.function.Function<Source, Path> resolve) {
+        this.resolve = resolve;
     }
 
     Result result(Plan plan, long start) {
@@ -70,7 +70,7 @@ final class WorldAtlasImages {
         BufferedImage image = decoded.get(path);
         if (image == null) {
             long start = System.nanoTime();
-            byte[] data = Files.readAllBytes(project.resolve(path));
+            byte[] data = Files.readAllBytes(resolve.apply(source));
             bytes += data.length;
             reads += System.nanoTime() - start;
             start = System.nanoTime();
@@ -205,9 +205,10 @@ final class WorldAtlasImages {
         return result;
     }
 
-    Path write(Path workspace, String suffix, byte[] data, List<Path> created) throws IOException {
+    Path write(Path workspace, String name, String suffix, byte[] data, List<Path> created) throws IOException {
         long start = System.nanoTime();
-        Path file = Files.createTempFile(workspace, "world-", suffix);
+        Path file = name == null ? Files.createTempFile(workspace, "world-", suffix)
+                : Files.createFile(workspace.resolve(name + suffix));
         created.add(file);
         Files.write(file, data);
         writing += System.nanoTime() - start;

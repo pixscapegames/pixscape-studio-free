@@ -9,6 +9,9 @@ import games.pixscape.studio.helper.RenderRebindHelper;
 import games.pixscape.studio.io.StudioFs;
 import games.pixscape.studio.ui.main.WorldCanvas;
 
+import java.nio.file.Path;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 
@@ -29,21 +32,30 @@ public final class SceneAtlasLoaderService {
      */
     public static void packSceneAtlas(ProjectConfig cfg,
                                       String canonicalTag,
-                                      FileHandle projectDir) {
+                                      FileHandle projectDir,
+                                      SceneAtlasInputService inputs) {
         FileHandle atlasesRoot = projectDir.child(StudioFs.DIR_ATLASES);
         atlasesRoot.mkdirs();
 
-        AtlasStudioService.repackImportedScenes(cfg, projectDir, java.util.Set.of(canonicalTag), () -> {
-                }, () -> {
-                },
-                SceneAtlasLoaderService::packSceneAtlasToDirectory);
+        AtlasStudioService.repackImportedScenes(cfg, projectDir, Set.of(canonicalTag), () -> {}, () -> {},
+                inputs, ignored -> {});
+    }
+
+    public static void packSceneAtlas(ProjectConfig cfg, String tag, FileHandle project) {
+        packSceneAtlas(cfg, tag, project, new SceneAtlasInputService());
     }
 
     public static SceneAtlasCoverage.Validation packSceneAtlasToDirectory(ProjectConfig cfg,
                                                                           String canonicalTag,
                                                                           FileHandle projectDir,
                                                                           FileHandle outputDir) {
-        if (cfg != null && canonicalTag != null && cfg.getSceneMeta(canonicalTag) != null) {
+        return packSceneAtlasToDirectory(cfg, canonicalTag, projectDir, outputDir, null);
+    }
+
+    static SceneAtlasCoverage.Validation packSceneAtlasToDirectory(ProjectConfig cfg, String canonicalTag,
+            FileHandle projectDir, FileHandle outputDir, SceneAtlasInputService inputs) {
+        // Publication supplies a canonical tag even if another scene uses it as a display name.
+        if (inputs == null && cfg != null && canonicalTag != null && cfg.getSceneMeta(canonicalTag) != null) {
             String remapped = cfg.canonicalSceneTag(canonicalTag);
             if (remapped != null && !remapped.equals(canonicalTag)) {
                 canonicalTag = remapped;
@@ -65,29 +77,42 @@ public final class SceneAtlasLoaderService {
                 InternalAssets.copyWhitePixelTo(whitePixel);
             }
 
-            final String packedTag = canonicalTag;
-            SceneAtlasCoverage.Validation validation = packWithInputSnapshot(
-                    inputDir, outputDir.child(canonicalTag + ".atlas"), canonicalTag,
-                    () -> AtlasPackingService.packScene(inputDir, outputDir, packedTag));
+            var request = inputs == null ? null : inputs.capture(projectDir, canonicalTag);
+            var validation = pack(inputDir, canonicalTag, outputDir, null, request,
+                    request == null ? Set.of() : request.changed());
             Gdx.app.log("SceneAtlasLoader", "Scene atlas packed: scene=" + canonicalTag);
             return validation;
         }
     }
 
-    static SceneAtlasCoverage.Validation packWithInputSnapshot(
-            FileHandle inputDir, FileHandle atlasFile, String sceneTag, Runnable pack) {
-        SceneAtlasCoverage.InputSnapshot before = SceneAtlasCoverage.snapshot(inputDir);
-        pack.run();
-        SceneAtlasCoverage.InputSnapshot after = SceneAtlasCoverage.snapshot(inputDir);
-        if (!before.sameFiles(after)) throw new InputsChangedDuringPackException(sceneTag);
-        return SceneAtlasCoverage.validate(before, atlasFile);
+    static SceneAtlasCoverage.Validation packWithInputSnapshot(FileHandle inputDir, FileHandle atlasFile,
+            String sceneTag, java.util.function.Function<SceneAtlasCoverage.InputSnapshot, WorldAtlasPacker.Result> pack) {
+        var before = SceneAtlasCoverage.snapshot(inputDir);
+        var result = pack.apply(before);
+        if (!before.sameFiles(SceneAtlasCoverage.snapshot(inputDir))) {
+            throw new InputsChangedDuringPackException(sceneTag);
+        }
+        var checked = SceneAtlasCoverage.validate(before, atlasFile);
+        return new SceneAtlasCoverage.Validation(before, checked.atlas(), checked.pages(), result);
     }
 
-    /** Generation-local inputs are already complete; this worker never reads mutable project state. */
-    static SceneAtlasCoverage.Validation packPreparedInputs(FileHandle input, String tag, FileHandle output,
-                                                            AtlasPackProgress progress) {
+    /** Only the deferred frames overlay new pixels. Copying the other inputs is not an edit. */
+    static SceneAtlasCoverage.Validation packPreparedInputs(SceneAtlasInputService.PreparedInputs inputs,
+                                                            FileHandle output, AtlasPackProgress progress) {
+        var changed = new HashSet<>(inputs.request.changed());
+        for (var animation : inputs.sources) {
+            for (var frame : animation.files()) {
+                changed.add(Path.of(frame.relativePath()));
+            }
+        }
+        return pack(inputs.candidate, inputs.request.tag(), output, progress, inputs.request, changed);
+    }
+
+    private static SceneAtlasCoverage.Validation pack(FileHandle input, String tag, FileHandle output,
+            AtlasPackProgress progress, SceneAtlasInputService.InputRequest request, Set<Path> changed) {
+        var previous = request == null || request.accepted() == null ? null : request.accepted().plan();
         return packWithInputSnapshot(input, output.child(tag + ".atlas"), tag,
-                () -> AtlasPackingService.packScene(input, output, tag, progress));
+                snapshot -> AtlasPackingService.packScene(snapshot, output, tag, progress, previous, changed));
     }
 
     /**

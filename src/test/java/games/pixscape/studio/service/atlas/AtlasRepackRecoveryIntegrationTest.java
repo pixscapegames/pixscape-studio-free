@@ -6,8 +6,13 @@ import com.badlogic.gdx.backends.headless.HeadlessApplication;
 import com.badlogic.gdx.backends.headless.HeadlessApplicationConfiguration;
 import com.badlogic.gdx.files.FileHandle;
 import com.badlogic.gdx.graphics.g2d.TextureAtlas.TextureAtlasData;
+import games.pixscape.studio.asset.AssetMeta.AssetScope;
+import games.pixscape.studio.asset.AssetMetaDatabase;
+import games.pixscape.studio.asset.AssetType;
+import games.pixscape.studio.asset.TileAssetMeta;
 import games.pixscape.studio.configuration.ProjectConfig;
 import games.pixscape.studio.io.StudioIO;
+import games.pixscape.studio.service.ProjectFileCleanupService;
 import org.junit.BeforeClass;
 import org.junit.Rule;
 import org.junit.Test;
@@ -15,7 +20,9 @@ import org.junit.rules.TemporaryFolder;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.Assert.*;
@@ -91,6 +98,176 @@ public class AtlasRepackRecoveryIntegrationTest {
         } finally {
             ProjectConfig.setInstance(previous);
         }
+    }
+
+    @Test
+    public void publishedSceneReusesOnePlanAcrossSyncAsyncAndRejectedImports() throws Exception {
+        var project = new FileHandle(temporaryFolder.newFolder("two-pages"));
+        var atlas = project.child("atlases/scene.atlas");
+        var first = project.child("orig/a__a1.png");
+        var second = project.child("orig/b__a2.png");
+        var old = ProjectConfig.getInstance();
+        var config = new ProjectConfig();
+        config.projectDirectoryPath = project.path();
+        var executor = new ControlledAtlasExecutor();
+        var request = new AtomicReference<SceneAtlasInputService.InputRequest>();
+        var rejectAfterCopy = new AtomicBoolean();
+        var service = new AtlasStudioService(null, (tag, generation, reason) ->
+                AtlasStudioService.packAsyncToTemp(request.get(), generation, false,
+                        new AtlasPackProgress()), executor, () -> 0L, (artifact, root) -> {
+            ProjectFileCleanupService.deleteSceneAtlasFiles(project, "scene");
+            AtlasStudioService.copyAtlasArtifactToFinalDir(artifact, root);
+            if (rejectAfterCopy.get()) {
+                throw new IllegalStateException("Rejected after file replacement");
+            }
+        });
+        var inputs = service.inputService();
+        Runnable sync = () -> inputs.syncSceneAtlasInput(config, "scene", project, Set.of("orig/a__a1.png", "orig/b__a2.png"));
+        ProjectConfig.setInstance(config);
+        try {
+            largeTile(first, 0xffff0000);
+            largeTile(second, 0xff00ff00);
+            service.repackImportedScenes(config, project, Set.of("scene"), sync, () -> {});
+            var initial = inputs.capture(project, "scene").accepted();
+            assertEquals(2, initial.encoded());
+            assertEquals(2, initial.reads());
+            assertEquals(0xffff0000, regionPixel(atlas, "a__a1"));
+            assertEquals(0xff00ff00, regionPixel(atlas, "b__a2"));
+            var other = new WorldAtlasPacker.Key("b__a2", -1);
+            var position = initial.plan().regions().get(other).slot();
+            assertEquals(1, position.page());
+            var unchanged = atlas.sibling("scene-2.png").readBytes();
+
+            SceneAtlasLoaderService.packSceneAtlas(config, "scene", project, inputs);
+            var same = inputs.capture(project, "scene").accepted();
+            assertEquals(0, same.reads());
+            assertEquals(0, same.encoded());
+            assertArrayEquals(unchanged, atlas.sibling("scene-2.png").readBytes());
+            assertEquals(0xff00ff00, regionPixel(atlas, "b__a2"));
+
+            long timestamp = first.lastModified();
+            largeTile(first, 0xff0000ff);
+            assertTrue(first.file().setLastModified(timestamp));
+            AtlasStudioService.validateTilesetImportCandidate(first.parent(), java.util.List.of(first.name()));
+            assertSame(same, inputs.capture(project, "scene").accepted());
+            sync.run();
+            request.set(inputs.capture(project, "scene"));
+            service.requestAsyncPack("scene");
+            service.updateAsyncPack();
+            executor.runNext();
+            assertSame(same, inputs.capture(project, "scene").accepted());
+            service.applyIfPackReady();
+            assertNull(service.lastPackCompletion().failure());
+            var updated = inputs.capture(project, "scene").accepted();
+            assertEquals(1, updated.encoded());
+            assertEquals(1, updated.reads());
+            assertEquals(position, updated.plan().regions().get(other).slot());
+            assertArrayEquals(unchanged, atlas.sibling("scene-2.png").readBytes());
+            assertEquals(0xff0000ff, regionPixel(atlas, "a__a1"));
+            assertEquals(0xff00ff00, regionPixel(atlas, "b__a2"));
+
+            largeTile(first, 0xffffff00);
+            sync.run();
+            assertThrows(IllegalStateException.class, () -> service.repackImportedScenes(config, project,
+                    Set.of("scene"), () -> {}, () -> {
+                        throw new IllegalStateException("Rejected resources");
+                    }));
+            assertSame(updated, inputs.capture(project, "scene").accepted());
+            assertEquals(0xff0000ff, regionPixel(atlas, "a__a1"));
+            SceneAtlasLoaderService.packSceneAtlas(config, "scene", project, inputs);
+            assertEquals(1, inputs.capture(project, "scene").accepted().encoded());
+            assertEquals(0xffffff00, regionPixel(atlas, "a__a1"));
+            assertEquals(0xff00ff00, regionPixel(atlas, "b__a2"));
+
+            // A late refusal can leave the rejected pixels behind the accepted page names.
+            rejectAfterCopy.set(true);
+            largeTile(first, 0xffff0000);
+            sync.run();
+            request.set(inputs.capture(project, "scene"));
+            service.requestAsyncPack("scene");
+            service.updateAsyncPack();
+            executor.runNext();
+            service.applyIfPackReady();
+            assertEquals("Rejected after file replacement", service.lastPackCompletion().failure().getMessage());
+            assertEquals(0xffff0000, regionPixel(atlas, "a__a1"));
+            largeTile(first, 0xffffff00);
+            sync.run();
+            SceneAtlasLoaderService.packSceneAtlas(config, "scene", project, inputs);
+            assertEquals(0xffffff00, regionPixel(atlas, "a__a1"));
+            assertEquals(position, inputs.capture(project, "scene").accepted().plan().regions().get(other).slot());
+
+            // A second new sprite arrives after capture but before the worker starts.
+            rejectAfterCopy.set(false);
+            writePng(project.child("orig/c.png"), 0xff123456);
+            writePng(project.child("orig/d.png"), 0xff654321);
+            assertTrue(inputs.ensureImageInInput(config, "scene", "orig/c.png"));
+            request.set(inputs.capture(project, "scene"));
+            service.requestAsyncPack("scene");
+            long generation = service.currentPackGeneration();
+            assertTrue(inputs.ensureImageInInput(config, "scene", "orig/d.png"));
+            service.updateAsyncPack();
+            executor.runNext();
+            service.applyIfPackReady();
+            assertEquals(generation, service.currentPackGeneration());
+            assertEquals(generation, service.lastPackCompletion().generation());
+            assertNull(service.lastPackCompletion().failure());
+            assertEquals(0xff123456, regionPixel(atlas, "c"));
+            assertEquals(0xff654321, regionPixel(atlas, "d"));
+        } finally {
+            service.disposeAsyncPack();
+            ProjectConfig.setInstance(old);
+        }
+    }
+
+    @Test
+    public void replacingEvenTheSameNormalAfterCaptureInvalidatesTheWaitingWorker() throws Exception {
+        var root = new FileHandle(temporaryFolder.newFolder());
+        var db = new AssetMetaDatabase();
+        var tile = (TileAssetMeta) db.registerIfAbsent(AssetType.TILE, "tiles/a", "a__a1.png", AssetScope.USER);
+        tile.normalSourceRelPath = "normal.png";
+        var inputs = new SceneAtlasInputService();
+        var cold = inputs.capture(root, "scene");
+        writePng(root.child("atlases/input/scene/" + tile.sourceRelPath()), 0xffffffff);
+        writePng(root.child(tile.normalSourceRelPath), 0xff0000ff);
+        assertTrue(inputs.syncNormals(root, "scene", db, null).changed());
+        assertTrue(inputs.isCurrent(cold));
+        SceneAtlasLoaderService.packSceneAtlas(new ProjectConfig(), "scene", root, inputs);
+        for (int color : new int[]{0xff123456, 0xff654321}) {
+            var waiting = inputs.capture(root, "scene");
+            writePng(root.child(tile.normalSourceRelPath), color);
+            assertTrue(inputs.syncNormals(root, "scene", db, null).changed());
+            try (var prepared = SceneAtlasInputService.prepare(waiting)) {
+                assertTrue(prepared.filesCurrent());
+                assertFalse(inputs.isCurrent(waiting));
+            }
+        }
+        var latest = inputs.capture(root, "scene");
+        assertFalse(inputs.syncNormals(root, "scene", db, null).changed());
+        assertTrue(inputs.isCurrent(latest));
+    }
+
+    @Test
+    public void canonicalTagCannotBeRedirectedByAnotherSceneName() throws Exception {
+        var project = new FileHandle(temporaryFolder.newFolder("tags"));
+        var config = new ProjectConfig();
+        config.createSceneMeta("Main");
+        config.createSceneMeta("scene1");
+        assertEquals("scene1", config.canonicalSceneTag("Main"));
+        assertEquals("scene2", config.canonicalSceneTag("scene1"));
+        writePng(project.child("atlases/input/scene1/a.png"), 0xffff0000);
+        writePng(project.child("atlases/input/scene2/b.png"), 0xff0000ff);
+        var inputs = new SceneAtlasInputService();
+        SceneAtlasLoaderService.packSceneAtlas(config, "scene1", project, inputs);
+        assertFalse(project.child("atlases/scene2.atlas").exists());
+        assertEquals(0xffff0000, regionPixel(project.child("atlases/scene1.atlas"), "a"));
+        assertNull(inputs.capture(project, "scene2").accepted());
+    }
+
+    private static void largeTile(FileHandle file, int color) throws Exception {
+        file.parent().mkdirs();
+        var image = new BufferedImage(1024, 1024, BufferedImage.TYPE_INT_ARGB);
+        image.setRGB(4, 4, color);
+        ImageIO.write(image, "png", file.file());
     }
 
     private static boolean save(Harness harness, FileHandle source, FileHandle input,

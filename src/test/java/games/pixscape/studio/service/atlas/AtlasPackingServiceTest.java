@@ -17,7 +17,7 @@ public class AtlasPackingServiceTest {
     public TemporaryFolder temporaryFolder = new TemporaryFolder();
 
     @Test
-    public void pageStartsBeforeEncodingAndSurvivesNestedRectangleCompletion() throws Exception {
+    public void pageStartsBeforeEncodingAndReportsOnlyCompleteWrites() throws Exception {
         FileHandle input = new FileHandle(temporaryFolder.newFolder("images"));
         FileHandle output = new FileHandle(temporaryFolder.newFolder("pages"));
         for (int i = 0; i < 3; i++) {
@@ -28,8 +28,16 @@ public class AtlasPackingServiceTest {
         var events = new java.util.ArrayList<AtlasPackProgress.Sample>();
         var progress = new AtlasPackProgress() {
             @Override
-            public void end() {
-                super.end();
+            void reading(int done, int total) {
+                super.reading(done, total);
+                if (done == total) {
+                    events.add(latest());
+                }
+            }
+
+            @Override
+            void page(int number, int total) {
+                super.page(number, total);
                 var sample = latest();
                 events.add(sample);
                 if (sample.phase() == Phase.PAGE) {
@@ -90,13 +98,14 @@ public class AtlasPackingServiceTest {
         writeSolidPng(input.child("driver.png"), 0xff00ff00);
         try {
             SceneAtlasLoaderService.packWithInputSnapshot(input, obsolete.child("scene.atlas"),
-                    "scene", () -> {
-                        AtlasPackingService.packScene(input, obsolete, "scene");
+                    "scene", snapshot -> {
+                        var result = AtlasPackingService.packScene(snapshot, obsolete, "scene", null, null, java.util.Set.of());
                         try {
                             writeSolidPng(input.child("car.png"), 0xff267bd9);
                         } catch (Exception failure) {
                             throw new IllegalStateException(failure);
                         }
+                        return result;
                     });
             fail("A pack cannot publish an atlas for changed inputs");
         } catch (SceneAtlasLoaderService.InputsChangedDuringPackException expected) {
@@ -104,7 +113,7 @@ public class AtlasPackingServiceTest {
         }
         assertFalse(SceneAtlasCoverage.coversInput(input, obsolete.child("scene.atlas")));
         SceneAtlasLoaderService.packWithInputSnapshot(input, current.child("scene.atlas"),
-                "scene", () -> AtlasPackingService.packScene(input, current, "scene"));
+                "scene", snapshot -> AtlasPackingService.packScene(snapshot, current, "scene", null, null, java.util.Set.of()));
         assertTrue(SceneAtlasCoverage.coversInput(input, current.child("scene.atlas")));
     }
 

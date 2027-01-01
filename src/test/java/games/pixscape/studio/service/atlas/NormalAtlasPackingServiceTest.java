@@ -2,10 +2,12 @@ package games.pixscape.studio.service.atlas;
 
 import com.badlogic.gdx.files.FileHandle;
 import com.badlogic.gdx.graphics.g2d.TextureAtlas.TextureAtlasData;
+import games.pixscape.runtime.service.NormalMapAtlas;
 import games.pixscape.studio.asset.AssetMeta.AssetScope;
 import games.pixscape.studio.asset.AssetMetaDatabase;
 import games.pixscape.studio.asset.AssetType;
 import games.pixscape.studio.asset.TileAssetMeta;
+import games.pixscape.studio.helper.InternalAssets;
 import org.junit.Assert;
 import org.junit.Rule;
 import org.junit.Test;
@@ -13,6 +15,7 @@ import org.junit.rules.TemporaryFolder;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
+import java.util.HashSet;
 import java.util.Set;
 
 public class NormalAtlasPackingServiceTest {
@@ -23,8 +26,13 @@ public class NormalAtlasPackingServiceTest {
     public void reopeningColorOnlySceneNeedsNoNormalManifest() throws Exception {
         FileHandle root = new FileHandle(temp.newFolder());
         var db = new AssetMetaDatabase();
-        Assert.assertFalse(AtlasStudioService.prepareSceneNormals(root, "scene1", Set.of(), db));
-        Assert.assertFalse(AtlasStudioService.prepareSceneNormals(root, "scene1", Set.of(), db));
+        var service = new AtlasStudioService(null);
+        try {
+            Assert.assertFalse(service.prepareSceneNormals(root, "scene1", Set.of(), db));
+            Assert.assertFalse(service.prepareSceneNormals(root, "scene1", Set.of(), db));
+        } finally {
+            service.disposeAsyncPack();
+        }
         Assert.assertFalse(root.child("atlases/input/scene1.normals/sources.tsv").exists());
     }
 
@@ -86,11 +94,18 @@ public class NormalAtlasPackingServiceTest {
         Assert.assertTrue(SceneAtlasCoverage.coversInput(colors, descriptor));
         TextureAtlasData data = new TextureAtlasData(descriptor, out, false);
         Assert.assertEquals(1, data.getPages().size);
-        Assert.assertEquals(4, data.getRegions().size);
+        var names = new HashSet<>(Set.of("tile__a1", "tile__a2", NormalMapAtlas.PREFIX + "1",
+                NormalMapAtlas.PREFIX + "2", InternalAssets.WHITE_PIXEL_REGION));
+        Assert.assertEquals(names.size(), data.getRegions().size);
         BufferedImage page = ImageIO.read(data.getPages().first().textureFile.file());
         Assert.assertEquals(2048, page.getWidth());
         for (var r : data.getRegions()) {
-            if (games.pixscape.runtime.service.NormalMapAtlas.isEmbedded(r.name)) {
+            Assert.assertTrue(r.name, names.remove(r.name));
+            if (InternalAssets.WHITE_PIXEL_REGION.equals(r.name)) {
+                Assert.assertEquals(1, r.width);
+                Assert.assertEquals(1, r.height);
+                Assert.assertEquals(0xffffffff, page.getRGB(r.left, r.top));
+            } else if (NormalMapAtlas.isEmbedded(r.name)) {
                 int expected = r.name.endsWith("/1") ? 0xff12abef : 0xffed3412;
                 Assert.assertEquals(expected, page.getRGB(r.left + 5, r.top));
                 Assert.assertEquals(expected, page.getRGB(r.left - 1, r.top));
@@ -99,6 +114,21 @@ public class NormalAtlasPackingServiceTest {
                 Assert.assertEquals(128, page.getRGB(r.left + 8, r.top + 8) >>> 24);
                 Assert.assertEquals(0, page.getRGB(r.left, r.top) >>> 24);
             }
+        }
+    }
+
+    @Test
+    public void worldRejectsTruncatedOrMissingColorInNormalManifest() throws Exception {
+        var colors = new FileHandle(temp.newFolder());
+        var normals = NormalAtlasPackingService.input(colors);
+        normals.mkdirs();
+        var image = new BufferedImage(4, 4, BufferedImage.TYPE_INT_ARGB);
+        ImageIO.write(image, "png", colors.child("tile__a1.png").file());
+        ImageIO.write(image, "png", normals.child("normal__a1.png").file());
+        for (String line : new String[]{"1", "1\tabsent__a1.png"}) {
+            normals.child("sources.tsv").writeString(line, false);
+            var output = new FileHandle(temp.newFolder());
+            Assert.assertThrows(IllegalArgumentException.class, () -> AtlasPackingService.packScene(colors, output, "scene"));
         }
     }
 

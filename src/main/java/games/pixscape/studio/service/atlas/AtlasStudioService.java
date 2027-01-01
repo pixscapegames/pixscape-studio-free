@@ -159,7 +159,7 @@ public final class AtlasStudioService extends AtlasRuntimeService {
     /**
      * Cold Scene activation: prepare newly declared normal resources without repacking color pages.
      */
-    public static boolean prepareSceneNormals(FileHandle project, String tag, java.util.Set<String> required,
+    public boolean prepareSceneNormals(FileHandle project, String tag, java.util.Set<String> required,
                                            games.pixscape.studio.asset.AssetMetaDatabase db) {
         long diagnosticStarted = games.pixscape.studio.service.StartupDiagnostics.start();
         FileHandle root = project.child(StudioFs.DIR_ATLASES), colors = root.child(StudioFs.DIR_INPUT).child(tag);
@@ -185,7 +185,7 @@ public final class AtlasStudioService extends AtlasRuntimeService {
         FileHandle candidate = null;
         boolean publishing = false;
         try {
-            var change = NormalAtlasPackingService.sync(project, colors, db, required);
+            var change = inputService.syncNormals(project, tag, db, required);
             FileHandle manifest = input.child("sources.tsv");
             boolean declared = manifest.exists() && !manifest.readString("UTF-8").isBlank();
             FileHandle descriptor = root.child(tag + games.pixscape.runtime.service.NormalMapAtlas.SUFFIX + ".atlas");
@@ -247,11 +247,7 @@ public final class AtlasStudioService extends AtlasRuntimeService {
                                      java.util.function.Consumer<String> progress) {
         if (hasAsyncPackQueuedOrRunningFor(null))
             throw new IllegalStateException("An atlas publication is pending; review the import after it completes.");
-        repackImportedScenes(cfg, project, tags, synchronizeInputs, acceptResources,
-                (config, tag, root, output) -> {
-                    progress.accept("Packing scene " + tag + "...");
-                    return SceneAtlasLoaderService.packSceneAtlasToDirectory(config, tag, root, output);
-                });
+        repackImportedScenes(cfg, project, tags, synchronizeInputs, acceptResources, inputService, progress);
     }
 
     @FunctionalInterface
@@ -260,7 +256,9 @@ public final class AtlasStudioService extends AtlasRuntimeService {
     }
 
     static void repackImportedScenes(ProjectConfig cfg, FileHandle project, java.util.Set<String> tags,
-                                     Runnable synchronizeInputs, Runnable acceptResources, ImportScenePacker packer) {
+                                     Runnable synchronizeInputs, Runnable acceptResources, ImportScenePacker packer,
+                                     SceneAtlasInputService inputs) {
+        var packed = new HashMap<String, WorldAtlasPacker.Result>();
         FileHandle atlasRoot = project.child(StudioFs.DIR_ATLASES);
         Map<String, com.badlogic.gdx.utils.Array<ProjectFileCleanupService.FileSnapshotEntry>> oldPages = new HashMap<>();
         Map<String, com.badlogic.gdx.utils.Array<ProjectFileCleanupService.FileSnapshotEntry>> oldInputs = new HashMap<>();
@@ -278,12 +276,18 @@ public final class AtlasStudioService extends AtlasRuntimeService {
             for (String tag : tags) {
                 FileHandle output = games.pixscape.studio.io.AtomicDirectoryPublication.createCandidate(atlasRoot.child(tag));
                 outputs.put(tag, output);
-                packer.pack(cfg, tag, project, output);
+                var checked = packer.pack(cfg, tag, project, output);
+                if (inputs != null) {
+                    packed.put(tag, checked.packing());
+                }
             }
             publicationStarted = true;
             for (String tag : tags) {
                 ProjectFileCleanupService.deleteSceneAtlasFiles(project, tag);
-                for (FileHandle file : outputs.get(tag).list()) file.copyTo(atlasRoot.child(file.name()));
+                for (FileHandle file : outputs.get(tag).list()) {
+                    requireRemoved(atlasRoot.child(file.name()));
+                    file.copyTo(atlasRoot.child(file.name()));
+                }
             }
             // Required cleanup still belongs to the reversible part of the import.
             for (FileHandle output : outputs.values())
@@ -306,6 +310,9 @@ public final class AtlasStudioService extends AtlasRuntimeService {
                     ProjectFileCleanupService.restoreDirectoryFromSnapshot(atlasRoot.child(StudioFs.DIR_INPUT).child(tag), oldInputs.get(tag));
                     ProjectFileCleanupService.restoreDirectoryFromSnapshot(NormalAtlasPackingService.input(atlasRoot.child(StudioFs.DIR_INPUT).child(tag)), oldNormalInputs.get(tag));
                 } catch (RuntimeException rollbackFailure) {
+                    if (publicationStarted && inputs != null) {
+                        inputs.forgetReplacedPages(project, tag);
+                    }
                     failure.addSuppressed(rollbackFailure);
                 }
             }
@@ -320,6 +327,22 @@ public final class AtlasStudioService extends AtlasRuntimeService {
                 }
             }
         }
+        // Only the entire accepted batch can become a source of reusable pages.
+        packed.forEach((tag, result) -> inputs.accept(project, tag, result));
+    }
+
+    static void repackImportedScenes(ProjectConfig cfg, FileHandle project, java.util.Set<String> tags,
+                                     Runnable synchronizeInputs, Runnable acceptResources, ImportScenePacker packer) {
+        repackImportedScenes(cfg, project, tags, synchronizeInputs, acceptResources, packer, null);
+    }
+
+    static void repackImportedScenes(ProjectConfig cfg, FileHandle project, java.util.Set<String> tags,
+                                     Runnable synchronizeInputs, Runnable acceptResources,
+                                     SceneAtlasInputService inputs, java.util.function.Consumer<String> progress) {
+        repackImportedScenes(cfg, project, tags, synchronizeInputs, acceptResources, (config, tag, root, output) -> {
+            progress.accept("Packing scene " + tag + "...");
+            return SceneAtlasLoaderService.packSceneAtlasToDirectory(config, tag, root, output, inputs);
+        }, inputs);
     }
 
     private StudioAssetVisualResolver assetVisualResolver;
@@ -553,7 +576,7 @@ public final class AtlasStudioService extends AtlasRuntimeService {
         }
     }
 
-    private ScenePrepared packAsyncToTemp(
+    static ScenePrepared packAsyncToTemp(
             SceneAtlasInputService.InputRequest request,
             long generation,
             boolean normalMaps, AtlasPackProgress progress
@@ -576,7 +599,7 @@ public final class AtlasStudioService extends AtlasRuntimeService {
             progress.preparingInputs();
             inputs = SceneAtlasInputService.prepare(request);
             SceneAtlasCoverage.Validation validation = SceneAtlasLoaderService.packPreparedInputs(
-                    inputs.candidate, sceneTag, outputDir, progress);
+                    inputs, outputDir, progress);
 
             FileHandle atlasFile = outputDir.child(sceneTag + ".atlas");
             FileHandle pngFile = outputDir.child(sceneTag + ".png");
@@ -712,6 +735,7 @@ public final class AtlasStudioService extends AtlasRuntimeService {
                 if (artifact.inputs != null) {
                     inputPublication = artifact.inputs.publish();
                 }
+                replacementRoot = atlasesDir;
                 preparedPublisher.publish(artifact, atlasesDir);
                 completePublishedPack(tag, generation, publishedValidation(artifact, currentInput,
                         atlasesDir.child(tag + ".atlas")), projectDir);
@@ -719,6 +743,7 @@ public final class AtlasStudioService extends AtlasRuntimeService {
                     inputPublication.commit();
                     inputService.published(artifact.inputs.request);
                 }
+                inputService.accept(projectDir, tag, artifact.validation.packing());
                 return;
             }
             GpuSnapshotManager snapshotManager = canvas.getGpuSnapshotManager();
@@ -798,12 +823,17 @@ public final class AtlasStudioService extends AtlasRuntimeService {
             // the World currently displayed merely because it shares this render surface.
             canvas.synchronizeAtlasPublication(artifact.contextOwner);
             completePublishedPack(tag, generation, publishedValidation, projectDir);
+            inputService.accept(projectDir, tag, artifact.validation.packing());
         } catch (RuntimeException | Error failure) {
             if (replacingFiles && !runtimePublished) try {
                 ProjectFileCleanupService.deleteSceneAtlasFiles(replacementRoot.parent(), tag);
                 ProjectFileCleanupService.restoreAtlasPagesFromSnapshot(replacementRoot, previousPageFiles);
+                replacementRoot = null;
             } catch (RuntimeException rollbackFailure) {
                 failure.addSuppressed(rollbackFailure);
+            }
+            if (replacementRoot != null) {
+                inputService.forgetReplacedPages(replacementRoot.parent(), tag);
             }
             validatedAtlases.remove(tag);
             lastCompletion = new PackCompletion(tag, generation, failure);
@@ -875,14 +905,21 @@ public final class AtlasStudioService extends AtlasRuntimeService {
         return ns / 1_000_000f;
     }
 
-    private static void copyAtlasArtifactToFinalDir(ScenePrepared artifact,
-                                                    FileHandle atlasesDir) {
+    // A reused candidate page may still share a file with the old publication if deletion failed.
+    private static void requireRemoved(FileHandle target) {
+        if (!java.nio.file.Files.notExists(target.file().toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            throw new IllegalStateException("Cannot replace existing atlas file: " + target);
+        }
+    }
+
+    static void copyAtlasArtifactToFinalDir(ScenePrepared artifact, FileHandle atlasesDir) {
         String tag = artifact.sceneTag();
 
         for (FileHandle child : artifact.outputDir().list()) {
             if (child == null || child.isDirectory()) continue;
             String name = child.name();
             if (ProjectFileCleanupService.isSceneAtlasFile(tag, name)) {
+                requireRemoved(atlasesDir.child(name));
                 child.copyTo(atlasesDir.child(name));
             }
         }

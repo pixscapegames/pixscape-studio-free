@@ -26,11 +26,29 @@ public final class SceneAtlasCoverage {
     }
 
     public record InputFile(String relativePath, FileStamp stamp) {
+        static WorldAtlasPacker.Key key(String relativePath) {
+            String name = relativePath.substring(0, relativePath.length() - 4);
+            int index = -1;
+            int separator = name.lastIndexOf('_');
+            if (separator >= 0 && separator + 1 < name.length()) {
+                String suffix = name.substring(separator + 1);
+                if (suffix.matches("[0-9]+")) {
+                    index = Integer.parseInt(suffix);
+                    name = name.substring(0, separator);
+                }
+            }
+            return new WorldAtlasPacker.Key(name, index);
+        }
     }
 
     public record InputSnapshot(FileHandle directory, List<InputFile> files, List<FileStamp> normalFiles) {
         public InputSnapshot(FileHandle directory, List<InputFile> files) {
             this(directory, files, List.of());
+        }
+
+        boolean containsColor(String name) {
+            return java.util.Collections.binarySearch(files, new InputFile(name, null),
+                    java.util.Comparator.comparing(InputFile::relativePath)) >= 0;
         }
 
         public boolean sameFiles(InputSnapshot other) {
@@ -41,7 +59,11 @@ public final class SceneAtlasCoverage {
     /**
      * Region coverage and file stamps from one successful descriptor parse.
      */
-    public record Validation(InputSnapshot input, FileStamp atlas, List<FileStamp> pages) {
+    public record Validation(InputSnapshot input, FileStamp atlas, List<FileStamp> pages, WorldAtlasPacker.Result packing) {
+        public Validation(InputSnapshot input, FileStamp atlas, List<FileStamp> pages) {
+            this(input, atlas, pages, null);
+        }
+
         public boolean stillCurrent(InputSnapshot currentInput, FileHandle currentAtlas) {
             if (!input.sameFiles(currentInput) || !atlas.equals(FileStamp.of(currentAtlas))) return false;
             for (FileStamp page : pages) {
@@ -154,17 +176,8 @@ public final class SceneAtlasCoverage {
         }
         for (InputFile inputFile : input.files()) {
             String relative = inputFile.relativePath();
-            String name = relative.substring(0, relative.length() - 4);
-            int index = -1;
-            int separator = name.lastIndexOf('_');
-            if (separator >= 0 && separator + 1 < name.length()) {
-                String suffix = name.substring(separator + 1);
-                if (suffix.matches("[0-9]+")) {
-                    index = Integer.parseInt(suffix);
-                    name = name.substring(0, separator);
-                }
-            }
-            if (!packed.contains(key(name, index))
+            var region = InputFile.key(relative);
+            if (!packed.contains(key(region.name(), region.index()))
                     && !isFullyTransparent(input.directory().child(relative))) {
                 throw new IllegalStateException("Scene atlas omits input region '" + relative
                         + "': " + atlasFile.path());

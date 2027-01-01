@@ -746,7 +746,7 @@ public final class SceneService {
             saveProjectAndCurrentScene();
 
             app.getEditorDocumentManager().openScene(canonicalTag, meta.getName(), context);
-            SceneAtlasLoaderService.packSceneAtlas(cfg, canonicalTag, projectDir);
+            SceneAtlasLoaderService.packSceneAtlas(cfg, canonicalTag, projectDir, sceneAtlasInputService);
             refreshAssetsPanel();
             app.getBottomBar().refreshSelectBox();
 
@@ -2173,11 +2173,7 @@ public final class SceneService {
             return;
         }
 
-        SceneAtlasLoaderService.packSceneAtlas(
-                plan.cfg(),
-                canonicalTag,
-                plan.studioDir()
-        );
+        SceneAtlasLoaderService.packSceneAtlas(plan.cfg(), canonicalTag, plan.studioDir(), sceneAtlasInputService);
 
         SceneAtlasLoaderService.loadSceneAtlas(
                 plan.cfg(),
@@ -2421,11 +2417,7 @@ public final class SceneService {
             return;
         }
 
-        SceneAtlasLoaderService.packSceneAtlas(
-                cfg,
-                canonicalTag,
-                projectDir
-        );
+        SceneAtlasLoaderService.packSceneAtlas(cfg, canonicalTag, projectDir, sceneAtlasInputService);
 
         reloadAtlasAndRebind(cfg, canonicalTag, projectDir);
         atlasStudioService.clearRepackRequired(projectDir, canonicalTag);
@@ -4245,8 +4237,7 @@ public final class SceneService {
                             sceneAtlasInputService.syncSceneAtlasInput(cfg, tag, project, required, assetMetaDatabase);
                         } else {
                             sceneAtlasInputService.refreshImportedColorInputs(project, tag, replacements);
-                            games.pixscape.studio.service.atlas.NormalAtlasPackingService.sync(project,
-                                    project.child(StudioFs.DIR_ATLASES).child(StudioFs.DIR_INPUT).child(tag), assetMetaDatabase, null);
+                            sceneAtlasInputService.syncNormals(project, tag, assetMetaDatabase, null);
                         }
                     }
                 }, () -> {
