@@ -8,6 +8,7 @@ import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.files.FileHandle;
 import com.badlogic.gdx.graphics.g2d.ParticleEffect;
 import com.badlogic.gdx.graphics.g2d.ParticleEmitter;
+import com.badlogic.gdx.graphics.g2d.TextureAtlas;
 import com.badlogic.gdx.utils.IntSet;
 import games.pixscape.runtime.component.AnimationComponent;
 import games.pixscape.runtime.component.AssetRefComponent;
@@ -47,14 +48,17 @@ public final class SceneAtlasInputService {
         WorldAtlasPacker.Result accepted;
 
         void replacingColor(String name) {
-            if (accepted != null && name.toLowerCase(java.util.Locale.ROOT).endsWith(".png")) {
+            if (name.toLowerCase(java.util.Locale.ROOT).endsWith(".png")) {
                 replacing(AtlasPackingService.colorSource(name));
             }
         }
 
         void replacing(WorldAtlasPacker.Source source) {
             // New regions are always read at worker start, including additions during debounce.
-            if (accepted != null && accepted.plan().regions().containsKey(source.key())) {
+            if (accepted == null) {
+                // A copy before installation must not be trusted as part of the old publication.
+                changed.add(source.path());
+            } else if (accepted.plan().regions().containsKey(source.key())) {
                 changed.add(source.path());
                 revision++;
             }
@@ -100,6 +104,29 @@ public final class SceneAtlasInputService {
     boolean isCurrent(InputRequest request) {
         var state = inputs.get(scope(request.project(), request.tag()));
         return state != null && request.revision() == state.revision && request.accepted() == state.accepted;
+    }
+
+    public void resumeInstalled(FileHandle project, String tag, TextureAtlas atlas) {
+        String key = scope(project, tag);
+        var state = inputs(key);
+        // Never replace a live plan, including one whose page files were explicitly forgotten.
+        if (state.accepted != null) {
+            return;
+        }
+        var descriptor = project.child(StudioFs.DIR_ATLASES).child(tag + ".atlas");
+        if (atlas == null || !descriptor.exists()) {
+            Gdx.app.log(TAG, "No installed WORLD atlas for " + tag);
+        } else if (!state.changed.isEmpty() || deferredAnimations.containsKey(key)
+                || AtlasStudioService.isRepackRequired(inputDir(project, tag))) {
+            Gdx.app.log(TAG, "WORLD inputs pending before opening " + tag);
+        } else {
+            try {
+                state.accepted = AtlasPackingService.worldProducer(tag).resume(
+                        descriptor.file().toPath().toAbsolutePath().normalize(), atlas);
+            } catch (IllegalArgumentException incompatible) {
+                Gdx.app.log(TAG, "Cannot resume WORLD " + tag + ": " + incompatible.getMessage());
+            }
+        }
     }
 
     /** Only the last accepted publication can establish which pixels its descriptor names. */

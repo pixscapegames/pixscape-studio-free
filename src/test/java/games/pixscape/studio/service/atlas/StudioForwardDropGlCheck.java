@@ -492,8 +492,127 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
     }
 
     /** Authors and saves a mixed scene before the measured asynchronous open. */
+    void verifyColdEdits() throws Exception {
+        var fixture = initialize(2);
+        var root = fixture.root();
+        var db = fixture.db();
+        var canvas = app.getCanvas();
+        var service = canvas.getAtlasService();
+        var scene = app.getSceneService();
+        var inputs = service.inputService();
+        String tag = "scene1";
+        for (String logical : new String[]{"image", "benchmark", "background", "spark", "page-1"}) {
+            canvas.getEditorOps().createStandaloneSprite(imageName(db, logical), -10000, -10000);
+        }
+        frame(canvas);
+        publish(fixture.executor(), service);
+        protectedBundle = null;
+        SceneService.saveScene(canvas.getEcsWorld(), root.child("scenes/scene1.json"), false);
+        var file = root.child("project.json");
+        root.child("export").mkdirs();
+        ProjectConfig.ProjectIO.saveProject(ProjectConfig.getInstance(), file);
+        scene.unloadProjectToEmptyEditor();
+        assertNull(inputs.capture(root, tag).accepted());
+        scene.tryOpenProject(file, "classic").ifPresent(error -> { throw new AssertionError(error.cause()); });
+        var cfg = ProjectConfig.getInstance();
+        var cold = inputs.capture(root, tag).accepted();
+        assertNotNull(cold);
+        assertEquals(2, cold.plan().pages().size());
+        assertNull(inputs.capture(root, "scene2").accepted());
+        scene.saveProjectAndCurrentScene();
+        assertSame("Unchanged Save skips WORLD", cold, inputs.capture(root, tag).accepted());
+
+        var red = AtlasPackingService.colorSource(imageName(db, "image")).key();
+        var alias = AtlasPackingService.colorSource(imageName(db, "benchmark")).key();
+        var blue = AtlasPackingService.colorSource(imageName(db, "background")).key();
+        var yellow = AtlasPackingService.colorSource(imageName(db, "spark")).key();
+        var initial = cold.plan().regions();
+        assertEquals(initial.get(red).slot(), initial.get(alias).slot());
+        assertNotEquals(initial.get(blue).slot(), initial.get(yellow).slot());
+        assertNotEquals(initial.get(blue).pixels(), initial.get(yellow).pixels());
+
+        assertTrue(inputs.ensureImageInInput(cfg, tag, db.findByLogicalPath("later").sourceRelPath()));
+        service.markRepackRequired(root, tag);
+        SceneAtlasLoaderService.packSceneAtlas(cfg, tag, root, inputs);
+        var first = inputs.capture(root, tag).accepted();
+        assertEquals(1, first.encoded());
+        assertEquals(2, first.plan().pages().size());
+        initial.forEach((key, region) -> assertEquals(region.slot(), first.plan().regions().get(key).slot()));
+        assertPixel(first.plan(), blue, 0xff0000ff);
+        assertPixel(first.plan(), yellow, 0xffffff00);
+        assertPixel(first.plan(), red, 0xffff0000);
+
+        String path = db.findByLogicalPath("benchmark").sourceRelPath();
+        png(root.child(path), Color.GREEN);
+        assertTrue(inputs.ensureImageInInput(cfg, tag, path));
+        inputs.resumeInstalled(root, tag, service.getAtlas(tag));
+        assertNull(inputs.publishedPlan(root, tag));
+        SceneAtlasLoaderService.packSceneAtlas(cfg, tag, root, inputs);
+        var split = inputs.publishedPlan(root, tag);
+        assertEquals(initial.get(red).slot(), split.regions().get(red).slot());
+        assertPixel(split, red, 0xffff0000);
+        assertPixel(split, alias, 0xff00ff00);
+        assertTrue(root.child("atlases/input/scene1/" + imageName(db, "benchmark")).delete());
+        SceneAtlasLoaderService.packSceneAtlas(cfg, tag, root, inputs);
+        var removed = inputs.publishedPlan(root, tag);
+        assertFalse(removed.regions().containsKey(alias));
+        assertPixel(removed, red, 0xffff0000);
+
+        png(root.child("huge.png"), Color.GRAY, 2046);
+        assertTrue(inputs.ensureImageInInput(cfg, tag, "huge.png"));
+        SceneAtlasLoaderService.packSceneAtlas(cfg, tag, root, inputs);
+        var bigger = inputs.capture(root, tag).accepted();
+        assertEquals(3, bigger.plan().pages().size());
+        assertEquals(1, bigger.encoded());
+        assertEquals(1, bigger.reads());
+        inputs.forgetReplacedPages(root, tag);
+        inputs.resumeInstalled(root, tag, service.getAtlas(tag));
+        assertTrue(inputs.capture(root, tag).accepted().plan().pages().isEmpty());
+        service.markRepackRequired(root, tag);
+        scene.tryOpenProject(file, "recovery").ifPresent(error -> { throw new AssertionError(error.cause()); });
+        assertNull(inputs.capture(root, tag).accepted());
+        scene.saveProjectAndCurrentScene();
+        assertNotNull(inputs.publishedPlan(root, tag));
+
+        // A forced pack of an empty scene never visits an external source.
+        SceneAtlasLoaderService.packSceneAtlas(cfg, "scene2", root);
+        service.load("scene2", root.child("atlases/scene2.atlas"));
+        inputs.resumeInstalled(root, "scene2", service.getAtlas("scene2"));
+        assertEquals(1, inputs.publishedPlan(root, "scene2").regions().size());
+        service.markRepackRequired(root, "scene2");
+        SceneAtlasLoaderService.packSceneAtlas(cfg, "scene2", root, inputs);
+        var empty = inputs.capture(root, "scene2").accepted();
+        assertEquals(0, empty.encoded());
+        assertPixel(empty.plan(), empty.plan().regions().keySet().iterator().next(), 0xffffffff);
+    }
+
+    private static void assertPixel(WorldAtlasPacker.Plan plan, WorldAtlasPacker.Key key, int argb) throws Exception {
+        var slot = plan.regions().get(key).slot();
+        var image = javax.imageio.ImageIO.read(plan.pages().get(slot.page()).toFile());
+        assertEquals(argb, image.getRGB(slot.x(), slot.y()));
+    }
+
+    void verifyReopenedNormal(FileHandle file) throws Exception {
+        var scene = app.getSceneService();
+        var service = app.getCanvas().getAtlasService();
+        var db = scene.getAssetMetaDatabase();
+        var tile = (TileAssetMeta) db.findByLogicalPath("tile");
+        var root = file.parent();
+        png(root.child(tile.normalSourceRelPath), Color.GREEN);
+        assertTrue(service.prepareSceneNormals(root, "scene1", null, db));
+        assertTrue(root.child("atlases/scene1.normals.atlas").exists());
+
+        scene.tryOpenProject(file, "normal").ifPresent(error -> { throw new AssertionError(error.cause()); });
+        var inputs = service.inputService();
+        assertNotNull(service.resolveNormal(tile.id(), "scene1"));
+        assertNull(inputs.capture(root, "scene1").accepted());
+        SceneAtlasLoaderService.packSceneAtlas(ProjectConfig.getInstance(), "scene1", root, inputs);
+        assertFalse(root.child("atlases/scene1.normals.atlas").exists());
+        assertPixel(inputs.publishedPlan(root, "scene1"), AtlasPackingService.normalSource(tile.id()).key(), 0xff00ff00);
+    }
+
     public FileHandle prepareProjectOpeningFixture() throws Exception {
-        Fixture fixture = initialize(1);
+        Fixture fixture = initialize(2);
         var canvas = app.getCanvas();
         var db = fixture.db();
         var scene = app.getSceneService();
@@ -501,6 +620,7 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         cfg.getCurrentSceneMeta().useNormalMaps = true;
         int layer = canvas.getLayerService().getLayerEntity(0);
         var ops = canvas.getEditorOps();
+        ops.createStandaloneSprite(imageName(db, "page-1"), -10000, -10000);
         ops.createStandaloneSprite(imageName(db, "image"), -90, -50);
         ops.createAnimationSprite("walk", 90, -50);
         ops.createParticleEffect("spark.p", -90, 60);

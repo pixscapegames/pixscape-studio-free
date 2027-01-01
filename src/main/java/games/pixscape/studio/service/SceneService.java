@@ -2556,15 +2556,12 @@ public final class SceneService {
                 rebindTiles();
                 canvas.refreshProjectBoundServices(true);
             }
-            StartupDiagnostics.record("render-runtime", diagnosticStarted);
-            return;
+        } else {
+            SceneAtlasLoaderService.loadSceneAtlas(cfg, canonicalTag, projectDir, canvas);
+            rebindTiles();
+            canvas.refreshProjectBoundServices();
         }
-
-        SceneAtlasLoaderService.loadSceneAtlas(cfg, canonicalTag, projectDir, canvas);
-
-        rebindTiles();
-
-        canvas.refreshProjectBoundServices();
+        sceneAtlasInputService.resumeInstalled(projectDir, canonicalTag, atlasStudioService.getAtlas(canonicalTag));
         games.pixscape.studio.service.StartupDiagnostics.record("render-runtime", diagnosticStarted);
 
     }

@@ -1,7 +1,9 @@
 package games.pixscape.studio.service.atlas;
 
 import com.badlogic.gdx.files.FileHandle;
+import com.badlogic.gdx.graphics.g2d.TextureAtlas;
 import com.badlogic.gdx.graphics.g2d.TextureAtlas.TextureAtlasData;
+import com.badlogic.gdx.graphics.glutils.FileTextureData;
 import games.pixscape.runtime.service.NormalMapAtlas;
 import games.pixscape.studio.asset.AnimationAssetMeta;
 import games.pixscape.studio.asset.AssetMeta.AssetScope;
@@ -70,12 +72,18 @@ public final class WorldAtlasPacker {
     public record Slot(int page, int x, int y, int width, int height) {
     }
 
-    public record Pixels(int width, int height, String identity) {
+    // Until a page is composed, only aliases at the same installed slot share unknown pixels.
+    public record Pixels(int width, int height, String identity, Slot unverified) {
+        public Pixels(int width, int height, String identity) {
+            this(width, height, Objects.requireNonNull(identity), null);
+        }
+
         long area() {
             return (long) width * height;
         }
     }
 
+    /** The source is bound by key from the first request after loading. */
     public record Region(Source source, Pixels pixels, Slot slot) {
     }
 
@@ -176,6 +184,56 @@ public final class WorldAtlasPacker {
         detached = null;
     }
 
+    /** Extract only descriptor values. Texture iteration order is unrelated to page numbering. */
+    Result resume(Path descriptor, TextureAtlas atlas) {
+        var pages = new TreeMap<Integer, Path>();
+        var ids = new HashMap<com.badlogic.gdx.graphics.Texture, Integer>();
+        int count = atlas.getTextures().size;
+        var expected = new HashMap<Path, Integer>();
+        for (int id = 0; id < count; id++) {
+            expected.put(descriptor.resolveSibling((id == 0 ? tag : tag + "-" + (id + 1)) + ".png"), id);
+        }
+        for (var texture : atlas.getTextures()) {
+            if (!(texture.getTextureData() instanceof FileTextureData data)
+                    || texture.getWidth() != format.width() || texture.getHeight() != format.height()) {
+                throw new IllegalArgumentException("Unsupported WORLD page");
+            }
+            Path path = data.getFileHandle().file().toPath().toAbsolutePath().normalize();
+            Integer id = expected.remove(path);
+            if (id == null) {
+                throw new IllegalArgumentException("Unexpected WORLD page " + path);
+            }
+            pages.put(id, path);
+            ids.put(texture, id);
+        }
+        var regions = new HashMap<Key, Region>();
+        var slots = new HashMap<Slot, Pixels>();
+        boolean embeddedNormals = false;
+        for (var r : atlas.getRegions()) {
+            embeddedNormals |= NormalMapAtlas.isEmbedded(r.name);
+            var key = new Key(r.name, r.index);
+            Integer id = ids.get(r.getTexture());
+            if (id == null || r.rotate || r.degrees != 0 || r.offsetX != 0 || r.offsetY != 0
+                    || r.originalWidth != r.getRegionWidth() || r.originalHeight != r.getRegionHeight()
+                    || r.names != null || regions.containsKey(key)) {
+                throw new IllegalArgumentException("Unsupported WORLD region " + key);
+            }
+            var slot = new Slot(id, r.getRegionX(), r.getRegionY(), r.originalWidth, r.originalHeight);
+            var pixels = slots.computeIfAbsent(slot, s -> new Pixels(s.width(), s.height(), null, s));
+            regions.put(key, new Region(key.equals(WHITE.key()) ? WHITE : null, pixels, slot));
+        }
+        // A separate publication can supersede embedded pixels without rewriting WORLD.
+        if (embeddedNormals && !Files.notExists(descriptor.resolveSibling(tag + NormalMapAtlas.SUFFIX + ".atlas"))) {
+            throw new IllegalArgumentException("Separate normal atlas may override embedded normals");
+        }
+        var white = regions.get(WHITE.key());
+        if (white == null || white.slot().width() != 1 || white.slot().height() != 1) {
+            throw new IllegalArgumentException("Missing WORLD white pixel");
+        }
+        WorldAtlasLayout.checkSlots(format, count, slots.keySet());
+        return new Result(new Plan(this, regions, pages, descriptor), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    }
+
     /** Resolve the output of SceneAtlasInputService without materializing an input directory. */
     public static List<Source> sources(Set<String> projected, AssetMetaDatabase catalog) {
         var result = new ArrayList<Source>();
@@ -263,7 +321,8 @@ public final class WorldAtlasPacker {
             for (Source source : inputs.values()) {
                 checkInterrupted();
                 Region old = before.get(source.key());
-                boolean trusted = old != null && old.source().equals(source) && !changed.contains(source.path());
+                boolean trusted = old != null && !changed.contains(source.path())
+                        && (old.source() == null ? source.cut() == null : source.equals(old.source()));
                 pixels.put(source.key(), trusted ? old.pixels() : images.inspect(source, source == WHITE));
                 if (progress != null && source != WHITE) {
                     progress.reading(++count, sources.size());
@@ -303,7 +362,10 @@ public final class WorldAtlasPacker {
                 }
                 Path file = previous == null ? null : previous.pages.get(id);
                 if (file == null || dirty.contains(id) || named && Files.notExists(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
-                    byte[] data = images.compose(format, page.getValue(), WHITE, before);
+                    if (regions == before) {
+                        regions = new LinkedHashMap<>(before);
+                    }
+                    byte[] data = images.compose(format, page.getValue(), WHITE, before, regions);
                     file = images.write(workspace, name, ".png", data, created);
                 } else if (named) {
                     file = reuse(file, workspace.resolve(name + ".png"));

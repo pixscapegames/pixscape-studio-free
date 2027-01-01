@@ -34,6 +34,9 @@ public class StudioProjectOpeningPixelsGlTest {
             public void create() {
                 try {
                     check = new StudioForwardDropGlCheck();
+                    check.verifyColdEdits();
+                    check.close();
+                    check = new StudioForwardDropGlCheck();
                     file = check.prepareProjectOpeningFixture();
                     open();
                 } catch (Throwable ex) {
@@ -61,11 +64,15 @@ public class StudioProjectOpeningPixelsGlTest {
                         assertEquals(pass % 2 == 0 ? AtlasFilter.Linear : AtlasFilter.Nearest,
                                 ProjectConfig.getInstance().sceneAtlasMagFilter);
                         check.verifyOpenedScenePixels();
+                        var atlas = check.application().getCanvas().getAtlasService();
+                        assertEquals(2, atlas.getAtlas("scene1").getTextures().size);
+                        assertNotNull("Cold WORLD plan", atlas.inputService().capture(file.parent(), "scene1").accepted());
                         verified = true;
                     }
                     if (complete) {
                         assertTrue(verified);
                         if (++pass == 4) {
+                            check.verifyReopenedNormal(file);
                             Gdx.app.exit();
                         } else {
                             ProjectConfig candidate = ProjectConfig.ProjectIO.loadProject(file);

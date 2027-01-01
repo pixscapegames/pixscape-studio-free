@@ -100,6 +100,33 @@ final class WorldAtlasLayout {
         return pages.computeIfAbsent(id, Page::new).tryPlace(w, h);
     }
 
+    static void checkSlots(Format format, int count, java.util.Set<Slot> slots) {
+        var ordered = new ArrayList<>(slots);
+        ordered.sort(Comparator.comparingInt(Slot::page).thenComparingInt(Slot::x));
+        int page = -1;
+        var active = new ArrayList<Rect>();
+        for (var slot : ordered) {
+            if (slot.page() != page) {
+                page++;
+                if (slot.page() != page) {
+                    throw new IllegalArgumentException("Empty WORLD page");
+                }
+                active.clear();
+            }
+            Rect area = Rect.around(slot);
+            active.removeIf(r -> r.endX <= area.x);
+            if (slot.width() < 1 || slot.height() < 1 || area.x < 0 || area.y < 0
+                    || area.endX > format.width() || area.endY > format.height()
+                    || active.stream().anyMatch(r -> r.y < area.endY && area.y < r.endY)) {
+                throw new IllegalArgumentException("Invalid WORLD borders at " + slot);
+            }
+            active.add(area);
+        }
+        if (page + 1 != count) {
+            throw new IllegalArgumentException("Empty WORLD page");
+        }
+    }
+
     // Maximal free rectangles may overlap. Only distinct occupied slots count towards occupancy.
     private record Rect(int x, int y, int endX, int endY) {
         static Rect around(Slot s) {

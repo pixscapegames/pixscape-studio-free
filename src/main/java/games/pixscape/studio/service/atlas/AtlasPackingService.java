@@ -30,6 +30,10 @@ public final class AtlasPackingService {
         packScene(SceneAtlasCoverage.snapshot(inputDir), outputDir, atlasName, progress, null, Set.of());
     }
 
+    static WorldAtlasPacker worldProducer(String tag) {
+        return new WorldAtlasPacker(tag, new WorldAtlasPacker.Format(2048, 2048, Integer.MAX_VALUE));
+    }
+
     static Source colorSource(String name) {
         return new Source(SceneAtlasCoverage.InputFile.key(name), Path.of(name), null);
     }
@@ -78,7 +82,7 @@ public final class AtlasPackingService {
             }
         }
         output.mkdirs();
-        var producer = previous == null ? new WorldAtlasPacker(tag, new WorldAtlasPacker.Format(2048, 2048, Integer.MAX_VALUE))
+        var producer = previous == null ? worldProducer(tag)
                 : previous.producer();
         try {
             var target = new WorldAtlasPacker.Target(output.file().toPath().toRealPath(),

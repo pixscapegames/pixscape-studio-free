@@ -25,7 +25,6 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 
@@ -150,14 +149,16 @@ final class WorldAtlasImages {
         return output;
     }
 
-    byte[] compose(Format format, List<Region> regions, Source white, Map<Key, Region> before) throws IOException {
+    byte[] compose(Format format, List<Region> regions, Source white, Map<Key, Region> before,
+                   Map<Key, Region> candidate) throws IOException {
         long start = System.nanoTime();
         var page = new BufferedImage(format.width(), format.height(), BufferedImage.TYPE_INT_ARGB);
         int[] pixels = ((DataBufferInt) page.getRaster().getDataBuffer()).getData();
-        var used = new HashSet<Slot>();
+        var used = new HashMap<Slot, Pixels>();
         for (Region region : regions) {
             Slot s = region.slot();
-            if (!used.add(s)) {
+            boolean unknown = region.pixels().identity() == null;
+            if (!unknown && used.putIfAbsent(s, region.pixels()) != null) {
                 continue;
             }
             composing += System.nanoTime() - start;
@@ -169,7 +170,20 @@ final class WorldAtlasImages {
             // A reused Pixels instance was not inspected in this request. A newly read representative
             // must still match its slot before it can stand for all the aliases sharing that slot.
             var old = before.get(region.source().key());
-            if (old != null && old.pixels() == region.pixels() && region.source() != white) {
+            if (unknown) {
+                // Check every member before certifying a previously unverified alias group.
+                var verified = pixels(image);
+                var other = used.putIfAbsent(s, verified);
+                if (other != null && !other.equals(verified)) {
+                    throw new IOException("WORLD alias changed, reimport required: " + region.source().path());
+                }
+                candidate.put(region.source().key(), new Region(region.source(), verified, s));
+                matching += System.nanoTime() - start;
+                start = System.nanoTime();
+                if (other != null) {
+                    continue;
+                }
+            } else if (old != null && old.pixels() == region.pixels() && region.source() != white) {
                 if (!AliasImageProcessor.aliasKey(image).equals(region.pixels().identity())) {
                     throw new IOException("WORLD source changed, reimport required: " + region.source().path());
                 }
