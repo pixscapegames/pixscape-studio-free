@@ -1,0 +1,351 @@
+package games.pixscape.studio.service.atlas;
+
+import com.badlogic.gdx.files.FileHandle;
+import com.badlogic.gdx.graphics.g2d.TextureAtlas.TextureAtlasData;
+import games.pixscape.runtime.service.NormalMapAtlas;
+import games.pixscape.studio.asset.AnimationAssetMeta;
+import games.pixscape.studio.asset.AssetMeta.AssetScope;
+import games.pixscape.studio.asset.AssetMetaDatabase;
+import games.pixscape.studio.asset.AssetType;
+import games.pixscape.studio.asset.TileAssetMeta;
+import games.pixscape.studio.helper.InternalAssets;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.regex.Pattern;
+
+/** Detached WORLD producer. Only the returned plan commits the new set to its caller. */
+public final class WorldAtlasPacker {
+    private static final Pattern INDEX = Pattern.compile("(.+)_([0-9]+)");
+    private static final Pattern ASSET = Pattern.compile(".*__a([0-9]+)");
+    private static final Source WHITE = new Source(new Key(InternalAssets.WHITE_PIXEL_REGION, -1), Path.of(InternalAssets.WHITE_PIXEL_FILE), null);
+
+    public record Format(int width, int height, int maxPages) {
+        public Format {
+            if (width < 3 || height < 3 || (long) width * height > Integer.MAX_VALUE / 4 || maxPages < 1) {
+                throw new IllegalArgumentException("Invalid WORLD page dimensions or layer limit");
+            }
+        }
+    }
+
+    public record Key(String name, int index) implements Comparable<Key> {
+        public Key {
+            if (name.isBlank() || !name.equals(name.strip()) || name.contains(":") || name.contains("\n")
+                    || name.contains("\r") || index < -1) {
+                throw new IllegalArgumentException("Invalid WORLD region " + name + " index " + index);
+            }
+        }
+
+        @Override
+        public int compareTo(Key other) {
+            int names = name.compareTo(other.name);
+            return names == 0 ? Integer.compare(index, other.index) : names;
+        }
+    }
+
+    /** Source pixels in authored top-left coordinates. A null cut means the entire original. */
+    public record Cut(int x, int y, int width, int height) {
+    }
+
+    public record Source(Key key, Path path, Cut cut) {
+        public Source {
+            Objects.requireNonNull(key);
+            if (path.getRoot() != null || path.startsWith("..") || !path.equals(path.normalize()) || path.toString().isBlank()) {
+                throw new IllegalArgumentException("Expected a project-relative source: " + path);
+            }
+        }
+    }
+
+    public record Slot(int page, int x, int y, int width, int height) {
+    }
+
+    public record Pixels(int width, int height, String identity) {
+        long area() {
+            return (long) width * height;
+        }
+    }
+
+    public record Region(Source source, Pixels pixels, Slot slot) {
+    }
+
+    public static final class Plan {
+        private final WorldAtlasPacker owner;
+        private final Map<Key, Region> regions;
+        private final Map<Integer, Path> pages;
+        private final Path descriptor;
+        private final double occupancy;
+
+        Plan(WorldAtlasPacker owner, Map<Key, Region> regions, Map<Integer, Path> pages, Path descriptor) {
+            this.owner = owner;
+            this.regions = Map.copyOf(regions);
+            this.pages = Map.copyOf(pages);
+            this.descriptor = descriptor;
+            var unique = new HashSet<Slot>();
+            long occupied = 0;
+            for (Region region : regions.values()) {
+                Slot slot = region.slot();
+                if (unique.add(slot)) {
+                    occupied += (slot.width() + 2L) * (slot.height() + 2L);
+                }
+            }
+            occupancy = (double) occupied / ((long) pages.size() * owner.format.width() * owner.format.height());
+        }
+
+        public Map<Key, Region> regions() {
+            return regions;
+        }
+
+        public Map<Integer, Path> pages() {
+            return pages;
+        }
+
+        public Path descriptor() {
+            return descriptor;
+        }
+
+        public double occupancy() {
+            return occupancy;
+        }
+    }
+
+    /** Timings in nanoseconds. Matching checks reloaded page neighbours. Validation reads only the new descriptor. */
+    public record Result(Plan plan, int reads, long bytesRead, int encoded, long bytesWritten, long planning,
+                         long reading, long decoding, long matching, long composing, long encoding, long writing,
+                         long validation, long total) {
+    }
+
+    private final Path project;
+    private final Path workspace;
+    private final String tag;
+    private final Format format;
+
+    /** Use one producer per project, scene and private workspace. It never writes to the project. */
+    public WorldAtlasPacker(Path project, Path workspace, String tag, Format format) throws IOException {
+        this.project = project.toRealPath();
+        this.workspace = workspace.toRealPath();
+        if (tag.isBlank() || this.workspace.startsWith(this.project) || !Files.isDirectory(this.workspace)) {
+            throw new IllegalArgumentException("Expected a scene tag and a private WORLD directory outside " + project);
+        }
+        this.tag = tag;
+        this.format = Objects.requireNonNull(format);
+    }
+
+    /** Resolve the output of SceneAtlasInputService without materializing an input directory. */
+    public static List<Source> sources(Set<String> projected, AssetMetaDatabase catalog) {
+        var result = new ArrayList<Source>();
+        var frames = new HashMap<Integer, Set<Integer>>();
+        for (String relative : projected) {
+            Path path = Path.of(relative);
+            String filename = path.getFileName().toString();
+            int dot = filename.lastIndexOf('.');
+            if (dot <= 0) {
+                throw new IllegalArgumentException("Expected an image file: " + relative);
+            }
+            String name = filename.substring(0, dot);
+            String portable = relative.replace('\\', '/');
+            int slash = portable.lastIndexOf('/');
+            var owner = slash < 0 ? null : catalog.findUniqueBySourceRelPath(portable.substring(0, slash), AssetType.ANIMATION);
+            if (owner instanceof AnimationAssetMeta animation) {
+                var indexed = INDEX.matcher(name);
+                int index = indexed.matches() ? Integer.parseInt(indexed.group(2)) : -1;
+                if (index < 0 || index >= animation.frameCount || assetId(indexed.group(1)) != animation.id()
+                        || !filename.substring(dot).equalsIgnoreCase(".png")
+                        || !frames.computeIfAbsent(animation.id(), k -> new HashSet<>()).add(index)) {
+                    throw new IllegalArgumentException("Invalid or duplicate frame for asset " + animation.id() + ": " + relative);
+                }
+                result.add(new Source(new Key(indexed.group(1), index), path, null));
+                continue;
+            }
+            // Particle emitters look up exact basenames, including trailing digits, even for internal images.
+            var meta = catalog.findUniqueBySourceRelPath(portable);
+            if (meta instanceof AnimationAssetMeta) {
+                throw new IllegalArgumentException("Expected a frame directory for animation asset " + meta.id() + ": " + relative);
+            }
+            int id = assetId(name);
+            boolean namedImage = id < 0 && meta != null && meta.type() == AssetType.IMAGE && meta.scope == AssetScope.INTERNAL;
+            if ((meta != null && !namedImage && id != meta.id()) || (meta == null && id > 0 && catalog.findById(id) != null)) {
+                throw new IllegalArgumentException("Inconsistent WORLD asset identity: " + relative);
+            }
+            result.add(new Source(new Key(name, -1), path, null));
+            if (meta instanceof TileAssetMeta tile && tile.normalSourceRelPath != null) {
+                result.add(new Source(new Key(NormalMapAtlas.PREFIX + id, -1), Path.of(tile.normalSourceRelPath), null));
+            }
+        }
+        frames.forEach((id, indices) -> {
+            var animation = (AnimationAssetMeta) catalog.findById(id);
+            if (indices.size() != animation.frameCount) {
+                throw new IllegalArgumentException("Incomplete WORLD animation: " + animation.sourceRelPath());
+            }
+        });
+        return List.copyOf(result);
+    }
+
+    /**
+     * Supply the complete detached projection and all project-relative paths invalidated since previous.
+     * Keep invalidations until success. A changed document pose alone does not invalidate source pixels.
+     */
+    public Result pack(Collection<Source> sources, Set<Path> changed, Plan previous) throws IOException {
+        long start = System.nanoTime();
+        if (previous != null && previous.owner != this) {
+            throw new IllegalArgumentException("Foreign WORLD plan for " + tag);
+        }
+        Map<Key, Region> before = previous == null ? Map.of() : previous.regions;
+        var inputs = new TreeMap<Key, Source>();
+        inputs.put(WHITE.key(), WHITE);
+        var images = new WorldAtlasImages(project);
+        boolean same = previous != null;
+        for (Source source : sources) {
+            if (inputs.putIfAbsent(source.key(), source) != null) {
+                throw new IllegalArgumentException("Duplicate WORLD region: " + source.key());
+            }
+            var old = before.get(source.key());
+            if (old == null || !source.equals(old.source()) || changed.contains(source.path())) {
+                same = false;
+            }
+        }
+        if (same && before.size() == inputs.size()) {
+            return images.result(previous, start);
+        }
+
+        var pixels = new HashMap<Key, Pixels>();
+        for (Source source : inputs.values()) {
+            Region old = before.get(source.key());
+            boolean trusted = old != null && old.source().equals(source) && !changed.contains(source.path());
+            pixels.put(source.key(), trusted ? old.pixels() : images.inspect(source, source == WHITE));
+        }
+        var slots = new WorldAtlasLayout(format).place(before, pixels);
+        var regions = new LinkedHashMap<Key, Region>();
+        var pages = new TreeMap<Integer, List<Region>>();
+        for (var entry : inputs.entrySet()) {
+            Key key = entry.getKey();
+            var region = new Region(entry.getValue(), pixels.get(key), slots.get(key));
+            regions.put(key, region);
+            pages.computeIfAbsent(region.slot().page(), k -> new ArrayList<>()).add(region);
+        }
+        if (regions.equals(before)) {
+            return images.result(previous, start);
+        }
+        Set<Integer> dirty = changedPages(before, regions);
+        var files = new TreeMap<Integer, Path>();
+        var created = new ArrayList<Path>();
+        try {
+            var text = new StringBuilder();
+            for (var page : pages.entrySet()) {
+                int id = page.getKey();
+                Path file;
+                if (dirty.contains(id)) {
+                    byte[] data = images.compose(format, page.getValue(), WHITE, before);
+                    file = images.write(workspace, ".png", data, created);
+                } else {
+                    file = previous.pages.get(id);
+                }
+                files.put(id, file);
+                describe(text, file, page.getValue());
+            }
+            Path descriptor = images.write(workspace, ".atlas", text.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8), created);
+            long validation = System.nanoTime();
+            var data = new TextureAtlasData(new FileHandle(descriptor.toFile()), new FileHandle(workspace.toFile()), false);
+            if (data.getRegions().size != regions.size() || data.getPages().size != pages.size()) {
+                throw new IllegalStateException("Incomplete WORLD atlas " + descriptor);
+            }
+            validate(data);
+            images.validation = System.nanoTime() - validation;
+            return images.result(new Plan(this, regions, files, descriptor), start);
+        } catch (IOException | RuntimeException | Error failure) {
+            // Nothing has escaped this request. Never retire shared pages from the previous plan.
+            for (Path own : created) {
+                try {
+                    Files.delete(own);
+                } catch (IOException cleanup) {
+                    failure.addSuppressed(cleanup);
+                }
+            }
+            throw failure;
+        }
+    }
+
+    private static int assetId(String name) {
+        if (!name.contains("__a")) {
+            return -1;
+        }
+        var match = ASSET.matcher(name);
+        int id = match.matches() ? Integer.parseInt(match.group(1)) : 0;
+        if (id <= 0) {
+            throw new IllegalArgumentException("Invalid WORLD asset ID in " + name);
+        }
+        return id;
+    }
+
+    // Read the descriptor without constructing AtlasAssetIndex, which claims Runtime-thread texture handles.
+    private void validate(TextureAtlasData data) {
+        var colors = new HashMap<Integer, TextureAtlasData.Region>();
+        for (var region : data.getRegions()) {
+            if (NormalMapAtlas.isEmbedded(region.name)) {
+                continue;
+            }
+            int id = assetId(region.name);
+            if (id > 0) {
+                var first = colors.putIfAbsent(id, region);
+                if (first != null && (!first.name.equals(region.name) || first.index == -1 || region.index == -1)) {
+                    throw new IllegalStateException("Conflicting WORLD regions for asset " + id + " in " + tag);
+                }
+            }
+        }
+        for (var region : data.getRegions()) {
+            if (NormalMapAtlas.isEmbedded(region.name)) {
+                int id = Integer.parseInt(region.name.substring(NormalMapAtlas.PREFIX.length()));
+                var color = colors.get(id);
+                if (color == null || color.index != -1 || region.index != -1 || !region.name.equals(NormalMapAtlas.PREFIX + id)) {
+                    throw new IllegalArgumentException("Unpaired WORLD normal: " + region.name);
+                }
+                if (color.originalWidth != region.width || color.originalHeight != region.height) {
+                    throw new IllegalArgumentException("Normal/color dimensions differ for asset " + id + " in " + tag);
+                }
+            }
+        }
+    }
+
+    private static Set<Integer> changedPages(Map<Key, Region> before, Map<Key, Region> after) {
+        var previous = new HashMap<Slot, Pixels>();
+        var dirty = new HashSet<Integer>();
+        for (Region r : before.values()) {
+            previous.put(r.slot(), r.pixels());
+        }
+        var visited = new HashSet<Slot>();
+        for (Region r : after.values()) {
+            if (visited.add(r.slot()) && !r.pixels().equals(previous.remove(r.slot()))) {
+                dirty.add(r.slot().page());
+            }
+        }
+        for (Slot removed : previous.keySet()) {
+            dirty.add(removed.page());
+        }
+        return dirty;
+    }
+
+    private void describe(StringBuilder text, Path file, List<Region> regions) {
+        text.append(file.getFileName()).append("\nsize:").append(format.width()).append(',').append(format.height())
+                .append("\nformat:RGBA8888\nfilter:Nearest,Nearest\nrepeat:none\n");
+        for (Region region : regions) {
+            Slot s = region.slot();
+            Key key = region.source().key();
+            text.append(key.name()).append("\nbounds:").append(s.x()).append(',').append(s.y())
+                    .append(',').append(s.width()).append(',').append(s.height()).append('\n');
+            if (key.index() != -1) {
+                text.append("index:").append(key.index()).append('\n');
+            }
+        }
+        text.append('\n');
+    }
+}
