@@ -67,7 +67,13 @@ public class RuntimeAvailabilityServiceTest {
         service.addAnimation(cfg.getSceneMeta("Main"), animation.id());
         service.addAnimation(cfg.getSceneMeta("Other"), animation.id());
 
-        assertTrue(service.removeDeletedAsset(cfg, animation));
+        for (String name : cfg.getSceneNames()) {
+            var scene = cfg.getSceneMeta(name);
+            var draft = service.draft(scene);
+            assertTrue(service.removeDeletedAssets(draft, java.util.List.of(animation)));
+            assertNotSame(scene.runtimeAvailability, draft.runtimeAvailability);
+            scene.runtimeAvailability = draft.runtimeAvailability;
+        }
 
         assertFalse(service.containsAnimation(cfg.getSceneMeta("Main"), animation.id()));
         assertFalse(service.containsAnimation(cfg.getSceneMeta("Other"), animation.id()));
@@ -86,7 +92,13 @@ public class RuntimeAvailabilityServiceTest {
 
         service.addParticle(cfg.getSceneMeta("Main"), "fire.p");
 
-        assertTrue(service.removeDeletedAsset(cfg, particle));
+        for (String name : cfg.getSceneNames()) {
+            var scene = cfg.getSceneMeta(name);
+            var draft = service.draft(scene);
+            assertEquals(name.equals("Main"), service.removeDeletedAssets(draft, java.util.List.of(particle)));
+            assertNotSame(scene.runtimeAvailability, draft.runtimeAvailability);
+            scene.runtimeAvailability = draft.runtimeAvailability;
+        }
 
         assertFalse(service.containsParticle(cfg.getSceneMeta("Main"), "fire.p"));
     }
@@ -120,7 +132,13 @@ public class RuntimeAvailabilityServiceTest {
         service.addTiledTile(cfg.getSceneMeta("Main"), grass.id());
         service.addTiledTile(cfg.getSceneMeta("Other"), rock.id());
 
-        assertTrue(service.removeDeletedTileset(cfg, db, tileset.id()));
+        for (String name : cfg.getSceneNames()) {
+            var scene = cfg.getSceneMeta(name);
+            var draft = service.draft(scene);
+            assertTrue(service.removeDeletedTileset(draft, db, tileset.id()));
+            assertNotSame(scene.runtimeAvailability, draft.runtimeAvailability);
+            scene.runtimeAvailability = draft.runtimeAvailability;
+        }
 
         assertFalse(service.listTiledTileAssetIds(cfg.getSceneMeta("Main")).contains(grass.id()));
         assertFalse(service.listTiledTileAssetIds(cfg.getSceneMeta("Other")).contains(rock.id()));

@@ -163,6 +163,7 @@ public class RuntimeExportTilesetProfilesTest {
                 AssetMeta.AssetScope.USER
         );
         crate.tilesetId = props.id();
+        RuntimeExportAnimationsTest.publishWorld(studioDir, water, grass, crate);
         crate.sheetIndex = 0;
         crate.cellX = 0;
         crate.cellY = 0;
@@ -256,6 +257,7 @@ public class RuntimeExportTilesetProfilesTest {
                 AssetMeta.AssetScope.USER
         );
         second.tilesetId = tileset.id();
+        RuntimeExportAnimationsTest.publishWorld(studioDir, first, second);
 
         db.save(new FileHandle(studioDir.resolve(StudioFs.FILE_ASSETS_JSON).toFile()));
 
@@ -331,6 +333,7 @@ public class RuntimeExportTilesetProfilesTest {
                 AssetMeta.AssetScope.USER
         );
         secondFrame.tilesetId = tileset.id();
+        RuntimeExportAnimationsTest.publishWorld(studioDir, firstFrame, secondFrame);
 
         db.save(new FileHandle(studioDir.resolve(StudioFs.FILE_ASSETS_JSON).toFile()));
 

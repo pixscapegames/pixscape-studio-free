@@ -30,12 +30,15 @@ public class SceneAtlasReimportInputTest {
         service.syncSceneAtlasInput(cfg, "scene1", project, Set.of(relative));
         FileHandle input = project.child(StudioFs.DIR_ATLASES).child(StudioFs.DIR_INPUT).child("scene1");
         FileHandle marker = input.child(".repack-required");
-        marker.writeString("", false);
+        assertTrue(AtlasStudioService.isRepackRequired(project, "scene1"));
+        assertFalse(marker.exists());
+        AtlasStudioService.clearRepackRequired(project, "scene1");
         source.writeBytes(new byte[]{5, 6, 7, 8}, false);
         assertTrue(source.file().setLastModified(1000));
         assertTrue(service.syncSceneAtlasInput(cfg, "scene1", project, Set.of(relative)).changed());
         assertArrayEquals(source.readBytes(), input.child(source.name()).readBytes());
-        assertTrue(marker.exists());
+        assertFalse(marker.exists());
+        assertTrue(AtlasStudioService.isRepackRequired(project, "scene1"));
         assertFalse(service.syncSceneAtlasInput(cfg, "scene1", project, Set.of(relative)).changed());
     }
 }

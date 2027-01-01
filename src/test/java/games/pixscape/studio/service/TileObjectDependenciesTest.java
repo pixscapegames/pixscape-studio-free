@@ -9,6 +9,8 @@ import com.badlogic.gdx.utils.JsonWriter;
 import games.pixscape.runtime.component.TiledAnimationComponent;
 import games.pixscape.runtime.component.TiledLayerComponent;
 import games.pixscape.runtime.engine.PixscapeEngine;
+import games.pixscape.runtime.gameobject.GameObjectAsset;
+import games.pixscape.runtime.gameobject.GameObjectAssetLoader;
 import games.pixscape.runtime.helper.RuntimeFs;
 import games.pixscape.runtime.loading.RuntimeProjectIO;
 import games.pixscape.runtime.service.IdentityRegistry;
@@ -68,6 +70,79 @@ public class TileObjectDependenciesTest {
     }
 
     @Test
+    public void availableModelAloneRequiresAndReusesItsTileNormal() throws Exception {
+        p.importMap("Models", "0,0,0", "");
+        p.clearDeclarations();
+        var tile = p.tile(1);
+        p.image("normal.png", 0x123456);
+        tile.normalSourceRelPath = "normal.png";
+        p.assets.save(p.dir.child(StudioFs.FILE_ASSETS_JSON));
+        var model = new GameObjectAsset();
+        model.rootSourceEntityId = 1;
+        var root = new GameObjectAsset.GameObjectEntityData();
+        root.sourceEntityId = 1;
+        root.transform = new GameObjectAsset.TransformData();
+        root.transform.scaleX = root.transform.scaleY = 1f;
+        root.gameObject = new GameObjectAsset.GameObjectData();
+        model.entities.add(root);
+        var visual = new GameObjectAsset.GameObjectEntityData();
+        visual.sourceEntityId = 2;
+        visual.parentSourceEntityId = 1;
+        visual.transform = new GameObjectAsset.TransformData();
+        visual.transform.scaleX = visual.transform.scaleY = 1f;
+        visual.assetRef = new GameObjectAsset.AssetRefData();
+        visual.assetRef.assetId = tile.id();
+        model.entities.add(visual);
+        new GameObjectAssetLoader().save(StudioFs.requireGameObjectFile(p.cfg, "available"), model);
+        p.scene().runtimeAvailability.gameObjectIds.add("gameobjects/available.gameobject");
+
+        var inputs = new SceneAtlasInputService();
+        String tag = p.cfg.canonicalSceneTagCurrent();
+        String normal = NormalMapAtlas.PREFIX + tile.id();
+        var world = p.openWorld();
+        try {
+            inputs.syncSceneAtlasInputForSave(p.cfg, world, p.assets, TileAnimationsIO.load(p.definitions));
+        } finally {
+            world.dispose();
+        }
+        SceneAtlasLoaderService.packSceneAtlas(p.cfg, tag, p.dir, inputs);
+        Runnable export = () -> RuntimeExport.exportRuntime(p.cfg, p.dir, p.output, inputs);
+        int first = encodes(export);
+        assertEquals(0xff123456, exportedPixel(tag, normal));
+        int second = encodes(export);
+        assertEquals(0xff123456, exportedPixel(tag, normal));
+        assertEquals(List.of(0, 0), List.of(first, second));
+
+        p.image("normal.png", 0x654321);
+        assertEquals(1, encodes(export));
+        assertEquals(0xff654321, exportedPixel(tag, normal));
+        inputs.syncNormals(p.dir, tag, p.assets, null);
+        SceneAtlasLoaderService.packSceneAtlas(p.cfg, tag, p.dir, inputs);
+        assertEquals(0, encodes(export));
+        assertEquals(0xff654321, exportedPixel(tag, normal));
+        assertTrue(p.dir.child("normal.png").delete());
+        var failure = assertThrows(RuntimeException.class, export::run);
+        assertTrue(failure.getMessage(), failure.getMessage().contains("Models") && failure.getMessage().contains("normal.png"));
+        assertEquals(0xff654321, exportedPixel(tag, normal));
+
+        // A newly available sprite is in the mirror but the installed descriptor still names the tile.
+        var sprite = p.assets.registerIfAbsent(games.pixscape.studio.asset.AssetType.IMAGE, "images/hero",
+                "orig/images/hero.png", games.pixscape.studio.asset.AssetMeta.AssetScope.USER);
+        String image = "orig/images/hero__a" + sprite.id() + ".png";
+        p.assets.updateSourceRelPath(sprite.id(), image);
+        p.image(image, 0x334455);
+        p.assets.save(p.dir.child(StudioFs.FILE_ASSETS_JSON));
+        visual.assetRef.assetId = sprite.id();
+        new GameObjectAssetLoader().save(StudioFs.requireGameObjectFile(p.cfg, "available"), model);
+        assertTrue(inputs.ensureImageInInput(p.cfg, tag, image));
+        var interrupted = assertThrows(RuntimeException.class, p::export);
+        assertTrue(interrupted.getMessage(), interrupted.getMessage().contains("Models")
+                && interrupted.getMessage().contains("sprite ID " + sprite.id()));
+        assertEquals(0xff654321, exportedPixel(tag, normal));
+        assertTrue(AtlasStudioService.isRepackRequired(p.dir, tag));
+    }
+
+    @Test
     public void publishedNormalsAreCopiedOnceAndIndependentChangesAreRebuilt() throws Exception {
         p.importMap("Test", "0,0,0", "", 2);
         var tile = p.tile(1);
@@ -121,6 +196,87 @@ public class TileObjectDependenciesTest {
         } finally {
             service.disposeAsyncPack();
         }
+    }
+
+    @Test
+    public void markedCellsWithoutDescriptorAreRebuiltPrivately() throws Exception {
+        p.importMap("Cells", "2,0,0", "");
+        String tag = p.cfg.canonicalSceneTagCurrent();
+        var tile = p.tile(1);
+        var service = new AtlasStudioService(null);
+        try {
+            SceneAtlasLoaderService.packSceneAtlas(p.cfg, tag, p.dir, service.inputService());
+            service.markRepackRequired(p.dir, tag);
+            assertTrue(p.dir.child("atlases/" + tag + ".atlas").delete());
+            p.image(tile.sourceRelPath(), 0x552299);
+            assertEquals(1, encodes(p::export));
+            assertEquals(0xff552299, exportedPixel(tag, "1__a" + tile.id()));
+            assertTrue(AtlasStudioService.isRepackRequired(p.dir, tag));
+        } finally {
+            service.disposeAsyncPack();
+        }
+    }
+
+    @Test
+    public void interruptedSharedReimportCannotDeliverTheOldColorOrAcknowledgeAnotherScene() throws Exception {
+        p.importMap("Closed", "0,0,0", "", 2);
+        String closed = p.cfg.canonicalSceneTagCurrent();
+        p.importMap("Open", "0,0,0", "", 2);
+        String open = p.cfg.canonicalSceneTagCurrent();
+        var tile = p.tile(1);
+        String color = "1__a" + tile.id();
+        var before = new AtlasStudioService(null);
+        try {
+            for (String tag : List.of(open, closed)) {
+                SceneAtlasLoaderService.packSceneAtlas(p.cfg, tag, p.dir, before.inputService());
+                if (tag.equals(closed)) {
+                    assertTrue(p.dir.child("atlases/input/" + tag).deleteDirectory());
+                    var white = games.pixscape.studio.helper.InternalAssets.WHITE_PIXEL_REGION + ".png";
+                    games.pixscape.studio.helper.InternalAssets.copyWhitePixelTo(p.dir.child("atlases/input/" + tag + "/" + white));
+                    var cold = new SceneAtlasInputService();
+                    assertFalse(cold.prepareImportedColorRefresh(p.cfg, p.dir, Set.of(tile.sourceRelPath())).contains(tag));
+                } else {
+                    before.markRepackRequired(p.dir, tag);
+                }
+                assertTrue(AtlasStudioService.isRepackRequired(p.dir, tag));
+            }
+            // Retry after a first interruption, while a previously accepted plan is still in memory.
+            var inputs = before.inputService();
+            assertTrue(inputs.prepareImportedColorRefresh(p.cfg, p.dir, Set.of(tile.sourceRelPath())).isEmpty());
+            p.image(tile.sourceRelPath(), 0x552299);
+            inputs.resumeInstalled(p.dir, open, null);
+            p.image("extra.png", 0x123456);
+            assertTrue(inputs.ensureImageInInput(p.cfg, open, "extra.png"));
+            assertThrows(IllegalStateException.class, () -> SceneAtlasLoaderService.packSceneAtlas(p.cfg, open, p.dir, inputs));
+            assertTrue(AtlasStudioService.isRepackRequired(p.dir, open));
+        } finally {
+            before.disposeAsyncPack();
+        }
+        var fresh = new SceneAtlasInputService();
+        Runnable export = () -> RuntimeExport.exportRuntime(p.cfg, p.dir, p.output, fresh);
+        assertEquals(2, encodes(export));
+        for (String tag : List.of(open, closed)) {
+            assertEquals(0xff552299, exportedPixel(tag, color));
+            assertTrue(AtlasStudioService.isRepackRequired(p.dir, tag));
+            assertFalse(AtlasStudioService.isRepackRequired(p.runtime, tag));
+        }
+        for (String tag : List.of(open, closed)) {
+            p.cfg.setCurrentSceneByName(tag.equals(open) ? "Open" : "Closed");
+            var world = p.openWorld();
+            try {
+                fresh.syncSceneAtlasInputForSave(p.cfg, world, p.assets, TileAnimationsIO.load(p.definitions));
+            } finally {
+                world.dispose();
+            }
+            SceneAtlasLoaderService.packSceneAtlas(p.cfg, tag, p.dir, fresh);
+            assertFalse(AtlasStudioService.isRepackRequired(p.dir, tag));
+            if (tag.equals(open)) {
+                assertTrue(AtlasStudioService.isRepackRequired(p.dir, closed));
+                assertEquals(1, encodes(export));
+            }
+        }
+        assertEquals(0, encodes(export));
+        assertEquals(0xff552299, exportedPixel(closed, color));
     }
 
     @Test

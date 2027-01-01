@@ -110,6 +110,9 @@ public final class SceneAtlasLoaderService {
 
     private static SceneAtlasCoverage.Validation pack(FileHandle input, String tag, FileHandle output,
             AtlasPackProgress progress, SceneAtlasInputService.InputRequest request, Set<Path> changed) {
+        if (request != null && request.needsSync()) {
+            throw new IllegalStateException("Save scene " + tag + " to synchronize interrupted WORLD inputs.");
+        }
         var previous = request == null || request.accepted() == null ? null : request.accepted().plan();
         return packWithInputSnapshot(input, output.child(tag + ".atlas"), tag,
                 snapshot -> AtlasPackingService.packScene(snapshot, output, tag, progress, previous, changed));

@@ -40,6 +40,9 @@ public class TilesetImportDialogGlSmokeTest {
         cfg.projectDirectoryPath = root.path();
         cfg.projectFileName = "test.json";
         cfg.createSceneMeta("Main");
+        cfg.createSceneMeta("Independent");
+        cfg.setCurrentSceneByName("Main");
+        root.child("scenes/scene2.json").writeString("{}", false);
         root.child("scenes/scene1.json").writeString("{}", false);
         ProjectConfig.setInstance(cfg);
         Throwable[] failure = {null};
@@ -138,7 +141,8 @@ public class TilesetImportDialogGlSmokeTest {
                                 assertEquals(initialHandle, tileHandle());
                                 assertSame(initialLoadedAtlas, studio.getCanvas().getAtlasService().getAtlas("scene1"));
                                 assertArrayEquals(initialAtlas, root.child("atlases/scene1.png").readBytes());
-                                assertFalse(root.child("atlases/input/scene1/.repack-required").exists());
+                                assertFalse(games.pixscape.studio.service.atlas.AtlasStudioService.isRepackRequired(root, "scene1"));
+                                assertFalse(games.pixscape.studio.service.atlas.AtlasStudioService.isRepackRequired(root, "scene2"));
                                 assertEquals(0xff0000ff, sampleTile());
                                 ((TilesetAssetMeta) db.findById(set)).offsetX = 17;
                                 png(sheet, 16, 8, 0x00ff00ff);
@@ -163,7 +167,8 @@ public class TilesetImportDialogGlSmokeTest {
                                 assertTrue("The UI must draw while the worker packs", framesWhileBusy > 2);
                                 assertTrue(progressFrames > 2);
                                 assertFalse(root.child("atlases/scene1.atlas").readString().contains("_n"));
-                                assertFalse(root.child("atlases/input/scene1/.repack-required").exists());
+                                assertFalse(games.pixscape.studio.service.atlas.AtlasStudioService.isRepackRequired(root, "scene1"));
+                                assertFalse(games.pixscape.studio.service.atlas.AtlasStudioService.isRepackRequired(root, "scene2"));
                                 // Reproduce the old publication defect: packed refs keep disposed page handles until chunks are dirtied.
                                 int oldHandle = tileHandle();
                                 var oldPage = games.pixscape.runtime.service.TextureRegistry.getByHandle(oldHandle);

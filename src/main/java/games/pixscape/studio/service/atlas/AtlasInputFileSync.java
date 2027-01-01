@@ -46,7 +46,7 @@ final class AtlasInputFileSync {
 
         inputDir.mkdirs();
         ensureInternalWhitePixel(inputDir);
-        int deleted = cleanupUnusedInputFiles(inputDir, requiredFileNames(required));
+        int deleted = cleanupUnusedInputFiles(inputDir, requiredFileNames(required), replacing);
         int copied = 0;
         for (String relPath : required) {
             if (relPath == null || relPath.isBlank()) continue;
@@ -59,21 +59,28 @@ final class AtlasInputFileSync {
             }
             FileHandle dest = inputDir.child(source.name());
             if (compareContent) {
-                try {
-                    if (!dest.exists() || java.nio.file.Files.mismatch(
-                            source.file().toPath(), dest.file().toPath()) != -1) {
-                        if (replacing != null) {
-                            replacing.accept(dest.name());
-                        }
-                        source.copyTo(dest);
-                        copied++;
-                    }
-                } catch (java.io.IOException failure) {
-                    throw new IllegalStateException("Unable to compare HUD atlas input: " + relPath, failure);
+                if (copyChanged(source, dest, replacing)) {
+                    copied++;
                 }
             } else if (copyIfDifferent(source, dest)) copied++;
         }
         return new AtlasInputSyncResult(deleted > 0 || copied > 0, copied, deleted);
+    }
+
+    static boolean copyChanged(FileHandle source, FileHandle dest, java.util.function.Consumer<String> replacing) {
+        try {
+            if (dest.exists() && java.nio.file.Files.mismatch(
+                    source.file().toPath(), dest.file().toPath()) == -1) {
+                return false;
+            }
+        } catch (java.io.IOException failure) {
+            throw new IllegalStateException("Unable to compare atlas input: " + source, failure);
+        }
+        if (replacing != null) {
+            replacing.accept(dest.name());
+        }
+        source.copyTo(dest);
+        return true;
     }
 
     static void ensureInternalWhitePixel(FileHandle inputDir) {
@@ -98,18 +105,25 @@ final class AtlasInputFileSync {
         return names;
     }
 
-    private static int cleanupUnusedInputFiles(FileHandle inputDir, Set<String> requiredNames) {
+    private static int cleanupUnusedInputFiles(FileHandle inputDir, Set<String> requiredNames,
+                                               java.util.function.Consumer<String> replacing) {
         if (!inputDir.exists()) return 0;
         int deleted = 0;
         for (FileHandle child : inputDir.list()) {
             if (child == null) continue;
             if (child.isDirectory()) {
                 if (!INTERNAL_DIR.equals(child.name())) {
+                    if (replacing != null) {
+                        replacing.accept(child.name());
+                    }
                     child.deleteDirectory();
                     deleted++;
                 }
             } else if (games.pixscape.studio.io.StudioFs.isImageFile(child.name())
                     && !requiredNames.contains(child.name())) {
+                if (replacing != null) {
+                    replacing.accept(child.name());
+                }
                 child.delete();
                 deleted++;
             }

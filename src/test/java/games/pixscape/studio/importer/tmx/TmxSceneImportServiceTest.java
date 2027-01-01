@@ -1835,6 +1835,23 @@ public class TmxSceneImportServiceTest {
     }
 
     @Test
+    public void markerConflictDoesNotInterruptRollbackOfAnimatedImport() throws Exception {
+        Harness h = harness("tmx-marker-conflict");
+        var marker = h.projectDir.child("atlases/scene2.repack-required");
+        marker.writeString("foreign", false);
+        var animations = h.projectDir.child(RuntimeFs.FILE_TILE_ANIMATIONS_JSON);
+        var previous = animations.exists() ? animations.readBytes() : null;
+        var result = h.importer().importScene(request(animatedTileTmx(h, "animated.tmx", "1,2,0,0"), "Animated"));
+        assertTrue(result.rollbackAttempted());
+        assertFalse(result.rollbackSucceeded());
+        assertEquals(1, result.failure().getSuppressed().length);
+        assertEquals("foreign", marker.readString());
+        assertEquals("Main", h.cfg.getCurrentSceneName());
+        assertEquals(0, h.db.size());
+        assertArrayEquals(previous, animations.exists() ? animations.readBytes() : null);
+    }
+
+    @Test
     public void importSceneCreatesTiledAnimationMetadataAndMapsAnimatedCells() throws Exception {
         Harness h = harness("tmx-import-tile-animation");
         FileHandle tmx = animatedTileTmx(h, "animated.tmx", "1,2,0,0");

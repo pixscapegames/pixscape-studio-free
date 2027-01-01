@@ -20,7 +20,8 @@ public final class TiledSceneDependencies {
     private final IntSet tiles = new IntSet();
     private final IntSet animations = new IntSet();
     private final IntMap<String> origins = new IntMap<>();
-    private boolean tileObjects;
+    private final IntSet classicAnimations = new IntSet();
+    private final java.util.Set<String> effects = new java.util.HashSet<>();
 
     public TiledSceneDependencies(String scene, IntMap<TileAnimationProjectDefData> definitions,
                                   AssetMetaDatabase catalog) {
@@ -49,21 +50,58 @@ public final class TiledSceneDependencies {
         return animations;
     }
 
-    public boolean hasTileObjects() {
-        return tileObjects;
+    public IntSet classicAnimations() {
+        return classicAnimations;
     }
 
-    public void validateRegions(FileHandle project, IntSet packed) {
-        for (var it = tiles.iterator(); it.hasNext; ) {
+    void effect(String path) {
+        if (path != null && !path.isBlank()) {
+            effects.add(path);
+        }
+    }
+
+    public void collectParticleImages(FileHandle project, Consumer<String> add) {
+        for (String effect : effects) {
+            try {
+                SceneAtlasInputService.collectParticleImages(project, effect, add);
+            } catch (RuntimeException failure) {
+                throw new GdxRuntimeException(scene + " particle effect " + effect + ": " + failure.getMessage(), failure);
+            }
+        }
+    }
+
+    public boolean requiresAtlas() {
+        return origins.size != 0 || classicAnimations.size != 0;
+    }
+
+    public void validateRegions(FileHandle project, IntSet packed, IntMap<IntSet> frames) {
+        for (var it = classicAnimations.iterator(); it.hasNext; ) {
             int id = it.next();
-            TileAssetMeta tile = (TileAssetMeta) catalog.findById(id);
-            String path = tile.sourceRelPath();
+            var indices = frames.get(id);
+            if (!(catalog.findById(id) instanceof AnimationAssetMeta animation)
+                    || indices == null || indices.size != animation.frameCount) {
+                throw new GdxRuntimeException(scene + " incomplete atlas for animation ID " + id);
+            }
+            for (int i = 0; i < animation.frameCount; i++) {
+                if (!indices.contains(i)) {
+                    throw new GdxRuntimeException(scene + " missing frame " + i + " for animation ID " + id);
+                }
+            }
+        }
+        for (var entry : origins) {
+            int id = entry.key;
+            AssetMeta asset = catalog.findById(id);
+            if (asset instanceof ImageAssetMeta && packed.contains(id)) {
+                continue;
+            }
+            String kind = asset instanceof TileAssetMeta ? "tile" : "sprite";
+            String path = asset.sourceRelPath();
             FileHandle source = path == null ? null : project.child(path);
             if (source == null || !source.exists() || source.length() == 0) {
-                throw new GdxRuntimeException(origins.get(id) + " missing source for tile ID " + id + " at " + path);
+                throw new GdxRuntimeException(entry.value + " missing source for " + kind + " ID " + id + " at " + path);
             }
             if (!packed.contains(id) && !SceneAtlasCoverage.isFullyTransparent(source)) {
-                throw new GdxRuntimeException(origins.get(id) + " missing atlas region for tile ID " + id);
+                throw new GdxRuntimeException(entry.value + " missing atlas region for " + kind + " ID " + id);
             }
         }
     }
@@ -79,13 +117,18 @@ public final class TiledSceneDependencies {
             if (animation != null) {
                 entityAnimation(animation.getInt("animationId", -1), entity);
             }
+            var emitter = components.get("ParticleEmitterComponent");
+            if (emitter != null) {
+                effect(emitter.getString("effectPath", null));
+            }
             JsonValue ref = components.get("AssetRefComponent");
             if (ref != null && catalog != null) {
                 int id = ref.getInt("assetId", -1);
                 AssetMeta asset = catalog.findById(id);
                 if (asset instanceof TileAssetMeta) {
-                    tileObjects = true;
                     tile(id, scene + " entity " + entity);
+                } else if (asset instanceof ImageAssetMeta && animation == null) {
+                    origins.put(id, scene + " entity " + entity);
                 } else if (animation != null || (id > 0 && asset == null)) {
                     throw new GdxRuntimeException(scene + " entity " + entity + " has invalid asset ID " + id);
                 }
@@ -105,12 +148,22 @@ public final class TiledSceneDependencies {
     }
 
     void entityAnimation(int id, String entity) {
-        tileObjects = true;
         animation(id, scene + " entity " + entity);
+    }
+
+    public void availableVisual(int id) {
+        if (catalog.findById(id) instanceof TileAssetMeta) {
+            tile(id, scene + " Runtime Availability");
+        } else if (catalog.findById(id) instanceof ImageAssetMeta) {
+            origins.put(id, scene + " Runtime Availability");
+        }
     }
 
     public void availability(SceneRuntimeAvailabilityData data) {
         if (data == null) return;
+        if (data.particleEffectPaths != null) {
+            data.particleEffectPaths.forEach(this::effect);
+        }
         if (data.tiledTileAssetIds != null) {
             for (Integer id : data.tiledTileAssetIds) {
                 if (id != null && id > 0) tile(id, scene);

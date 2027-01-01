@@ -34,6 +34,12 @@ public class StudioProjectOpeningPixelsGlTest {
             public void create() {
                 try {
                     check = new StudioForwardDropGlCheck();
+                    check.verifyMutation(true);
+                    check.close();
+                    check = new StudioForwardDropGlCheck();
+                    check.verifyMutation(false);
+                    check.close();
+                    check = new StudioForwardDropGlCheck();
                     check.verifyColdEdits();
                     check.close();
                     check = new StudioForwardDropGlCheck();

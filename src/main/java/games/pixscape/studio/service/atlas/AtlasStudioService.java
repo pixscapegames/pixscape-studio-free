@@ -298,13 +298,16 @@ public final class AtlasStudioService extends AtlasRuntimeService {
             outputs.clear();
             acceptResources.run();
             for (String tag : tags) {
-                FileHandle marker = atlasRoot.child(StudioFs.DIR_INPUT).child(tag).child(REPACK_REQUIRED_FILE);
-                if (marker.exists() && !marker.delete())
-                    throw new IllegalStateException("Cannot clear atlas repack marker: " + tag);
+                clearRepackRequired(project, tag);
             }
         } catch (RuntimeException | Error failure) {
             operationFailure = failure;
             for (String tag : oldInputs.keySet()) {
+                try {
+                    requireRepack(project, tag);
+                } catch (RuntimeException markerFailure) {
+                    failure.addSuppressed(markerFailure);
+                }
                 try {
                     if (publicationStarted) {
                         ProjectFileCleanupService.deleteSceneAtlasFiles(project, tag);
@@ -537,28 +540,63 @@ public final class AtlasStudioService extends AtlasRuntimeService {
      * A marker survives failed work and restart; atlas region names cannot prove pixel freshness.
      */
     public void markRepackRequired(FileHandle projectDir, String tag) {
-        FileHandle marker = repackMarker(projectDir, tag);
-        if (!marker.exists()) {
-            marker.parent().mkdirs();
-            marker.writeString("", false, "UTF-8");
-        }
+        requireRepack(projectDir, tag);
         validatedAtlases.remove(tag);
     }
 
-    public void clearRepackRequired(FileHandle projectDir, String tag) {
-        FileHandle marker = repackMarker(projectDir, tag);
-        if (marker.exists() && !marker.delete()) {
-            throw new IllegalStateException("Unable to clear atlas repack requirement: " + marker.path());
+    private static FileHandle repackMarker(FileHandle project, String tag) {
+        if (tag.isBlank() || tag.contains("/") || tag.contains("\\") || tag.contains(":")
+                || tag.equals(".") || tag.equals("..")) {
+            throw new IllegalArgumentException("Invalid scene tag: " + tag);
+        }
+        return project.child(StudioFs.DIR_ATLASES).child(tag + REPACK_REQUIRED_FILE);
+    }
+
+    private static FileHandle oldMarker(FileHandle project, String tag) {
+        return project.child(StudioFs.DIR_ATLASES).child(StudioFs.DIR_INPUT).child(tag).child(REPACK_REQUIRED_FILE);
+    }
+
+    public static boolean isRepackRequired(FileHandle project, String tag) {
+        return repackMarker(project, tag).exists() || oldMarker(project, tag).exists();
+    }
+
+    static void requireRepack(FileHandle project, String tag) {
+        var marker = repackMarker(project, tag);
+        var legacy = oldMarker(project, tag);
+        if (Files.exists(legacy.file().toPath(), LinkOption.NOFOLLOW_LINKS)) {
+            checkMarker(legacy);
+        }
+        if (!marker.exists()) {
+            games.pixscape.studio.io.AtomicDirectoryPublication.rejectSymlinks(marker.file().toPath());
+            marker.parent().mkdirs();
+            try {
+                Files.createFile(marker.file().toPath());
+            } catch (IOException failure) {
+                throw new IllegalStateException("Cannot mark WORLD for repacking: " + marker, failure);
+            }
+        } else {
+            checkMarker(marker);
         }
     }
 
-    private static FileHandle repackMarker(FileHandle projectDir, String tag) {
-        return projectDir.child(StudioFs.DIR_ATLASES).child(StudioFs.DIR_INPUT)
-                .child(tag).child(REPACK_REQUIRED_FILE);
+    private static void checkMarker(FileHandle marker) {
+        var path = marker.file().toPath();
+        games.pixscape.studio.io.AtomicDirectoryPublication.rejectSymlinks(path);
+        if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) || marker.length() != 0) {
+            throw new IllegalStateException("Unexpected file at WORLD marker: " + marker);
+        }
     }
 
-    public static boolean isRepackRequired(FileHandle inputDir) {
-        return inputDir != null && inputDir.child(REPACK_REQUIRED_FILE).exists();
+    public static void clearRepackRequired(FileHandle project, String tag) {
+        var marker = repackMarker(project, tag);
+        for (var file : java.util.List.of(oldMarker(project, tag), marker)) {
+            if (file.exists()) {
+                checkMarker(file);
+                if (!file.delete()) {
+                    throw new IllegalStateException("Cannot clear WORLD marker: " + file);
+                }
+            }
+        }
     }
 
     /**
@@ -566,7 +604,9 @@ public final class AtlasStudioService extends AtlasRuntimeService {
      */
     public boolean coversCurrentInput(String tag, FileHandle inputDir, FileHandle atlasFile) {
         try {
-            if (isRepackRequired(inputDir)) return false;
+            if (isRepackRequired(atlasFile.parent().parent(), tag)) {
+                return false;
+            }
             SceneAtlasCoverage.InputSnapshot current = SceneAtlasCoverage.snapshot(inputDir);
             SceneAtlasCoverage.Validation cached = validatedAtlases.get(tag);
             if (cached != null && cached.stillCurrent(current, atlasFile)) return true;
@@ -740,7 +780,7 @@ public final class AtlasStudioService extends AtlasRuntimeService {
                 }
                 replacementRoot = atlasesDir;
                 preparedPublisher.publish(artifact, atlasesDir);
-                completePublishedPack(tag, generation, publishedValidation(artifact, currentInput,
+                completePublishedPack(tag, generation, artifact, publishedValidation(artifact, currentInput,
                         atlasesDir.child(tag + ".atlas")), projectDir);
                 if (inputPublication != null) {
                     inputPublication.commit();
@@ -825,7 +865,7 @@ public final class AtlasStudioService extends AtlasRuntimeService {
             // Inactive owners catch up during attach, before their first render. Never touch
             // the World currently displayed merely because it shares this render surface.
             canvas.synchronizeAtlasPublication(artifact.contextOwner);
-            completePublishedPack(tag, generation, publishedValidation, projectDir);
+            completePublishedPack(tag, generation, artifact, publishedValidation, projectDir);
             inputService.accept(projectDir, tag, artifact.validation.packing());
         } catch (RuntimeException | Error failure) {
             if (replacingFiles && !runtimePublished) try {
@@ -877,9 +917,13 @@ public final class AtlasStudioService extends AtlasRuntimeService {
                 SceneAtlasCoverage.snapshot(input), validation.atlas(), validation.pages());
     }
 
-    private void completePublishedPack(String tag, long generation,
+    private void completePublishedPack(String tag, long generation, ScenePrepared artifact,
                                        SceneAtlasCoverage.Validation validation,
                                        FileHandle projectDir) {
+        if (generation != repackCoordinator.currentGeneration()
+                || (artifact.inputs != null && !inputService.isCurrent(artifact.inputs.request))) {
+            throw new IllegalStateException("Superseded WORLD publication: " + tag);
+        }
         clearRepackRequired(projectDir, tag);
         validatedAtlases.put(tag, validation);
         lastCompletion = new PackCompletion(tag, generation, null);

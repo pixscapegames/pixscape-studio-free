@@ -22,6 +22,9 @@ import games.pixscape.runtime.tiled.TiledProjection;
 import games.pixscape.studio.asset.*;
 import games.pixscape.studio.batch.TextureArrayMeshBatchStudio;
 import games.pixscape.studio.configuration.ProjectConfig;
+import games.pixscape.studio.configuration.RuntimeExport;
+import games.pixscape.studio.io.StudioFs;
+import games.pixscape.studio.ui.asset.ImportDialog;
 import games.pixscape.studio.history.commands.EditLightingCommand;
 import games.pixscape.studio.service.SceneService;
 import games.pixscape.studio.service.StudioGlTestScope;
@@ -584,6 +587,240 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         var empty = inputs.capture(root, "scene2").accepted();
         assertEquals(0, empty.encoded());
         assertPixel(empty.plan(), empty.plan().regions().keySet().iterator().next(), 0xffffffff);
+
+        var marker = root.child("atlases/" + tag + ".repack-required");
+        marker.writeString("foreign", false);
+        var projectFile = scene.getStudioProjectFile();
+        var saved = projectFile.readBytes();
+        int later = db.findByLogicalPath("later").id();
+        assertThrows(IllegalStateException.class, () -> scene.addRuntimeAvailableSprite(later));
+        assertFalse(ProjectConfig.getInstance().getCurrentSceneMeta().runtimeAvailability.spriteAssetIds.contains(later));
+        assertThrows(IllegalStateException.class, () -> scene.addRuntimeAvailableSprite(later));
+        assertArrayEquals(saved, projectFile.readBytes());
+        assertEquals("foreign", marker.readString());
+        assertTrue(marker.delete());
+        scene.saveProjectAndCurrentScene();
+        assertFalse(ProjectConfig.ProjectIO.loadProject(projectFile).getCurrentSceneMeta().runtimeAvailability.spriteAssetIds.contains(later));
+
+        // Unlike a rejected new declaration, a deleted asset must stay removed after reopening.
+        var current = ProjectConfig.getInstance();
+        current.getCurrentSceneMeta().runtimeAvailability.spriteAssetIds.add(later);
+        ProjectConfig.ProjectIO.saveProject(current, projectFile);
+        assertTrue(inputs.ensureImageInInput(current, tag, db.findByLogicalPath("later").sourceRelPath()));
+        // A missing model fails derived synchronization after the catalogue edit.
+        current.getCurrentSceneMeta().runtimeAvailability.gameObjectIds.add("gameobjects/missing.gameobject");
+        var failure = assertThrows(RuntimeException.class, () -> scene.deleteProjectAssets(Array.with(later)));
+        assertTrue(failure.getMessage(), failure.getMessage().contains("missing.gameobject"));
+        assertNull(scene.getAssetMetaDatabase().findById(later));
+        assertFalse(ProjectConfig.ProjectIO.loadProject(projectFile).getCurrentSceneMeta().runtimeAvailability.spriteAssetIds.contains(later));
+    }
+
+    void verifyMutation(boolean reimport) throws Exception {
+        var fixture = initialize(1);
+        var root = fixture.root();
+        var cfg = ProjectConfig.getInstance();
+        root.child("export").mkdirs();
+        for (String name : new String[]{"Preview", "Stored", "Independent"}) {
+            if (cfg.getSceneMeta(name) == null) {
+                cfg.createSceneMeta(name);
+            }
+            root.child("scenes/" + cfg.getSceneMeta(name).getFile()).writeString("{}", false);
+        }
+        cfg.setCurrentSceneByName("Preview");
+        if (reimport) {
+            verifySheet(fixture, cfg);
+        } else {
+            verifyRemovals(fixture, cfg);
+        }
+    }
+
+    private void verifySheet(Fixture fixture, ProjectConfig cfg) throws Exception {
+        var root = fixture.root();
+        var scene = app.getSceneService();
+        var inputs = app.getCanvas().getAtlasService().inputService();
+        var sheet = new ImportDialog.ImportItem(root.child("strip.png"));
+        sheet.type = ImportDialog.ImportType.SPRITESHEET;
+        sheet.tileWidth = sheet.tileHeight = 4;
+        writeStrip(sheet.file, Color.RED, Color.BLUE);
+        scene.importAssets(Array.with(sheet));
+        var asset = (AnimationAssetMeta) fixture.db().findByLogicalPath(StudioFs.PREFIX_ANIMATIONS + "strip");
+        int id = asset.id();
+        cfg.getSceneMeta("Stored").runtimeAvailability.animationAssetIds.add(id);
+        var file = scene.getStudioProjectFile();
+        ProjectConfig.ProjectIO.saveProject(cfg, file);
+        var frames = new java.util.HashSet<String>();
+        for (var image : root.child(asset.sourceRelPath()).list()) {
+            frames.add(asset.sourceRelPath() + "/" + image.name());
+        }
+        assertEquals(2, frames.size());
+        inputs.syncSceneAtlasInput(cfg, "scene2", root, frames, fixture.db());
+        SceneAtlasLoaderService.packSceneAtlas(cfg, "scene2", root, inputs);
+        SceneAtlasLoaderService.packSceneAtlas(cfg, "scene3", root, inputs);
+        var captured = inputs.capture(root, "scene2");
+        var independent = root.child("atlases/scene3.png").readBytes();
+        var output = root.child("export");
+        RuntimeExport.exportRuntime(cfg, root, output, inputs);
+        var atlas = output.child(RuntimeExport.RUNTIME_DIR_NAME).child("atlases/scene2.atlas");
+        assertStrip(atlas, 0xffff0000, 0xff0000ff);
+        var valid = atlas.sibling("scene2.png").readBytes();
+        var descriptor = atlas.readBytes();
+        writeStrip(sheet.file, Color.GREEN, Color.YELLOW);
+        var marker = root.child("atlases/scene2.repack-required");
+        marker.writeString("foreign", false);
+        var catalog = root.child("assets.json").readBytes();
+        var original = root.child(frames.iterator().next());
+        var pixels = original.readBytes();
+        var earlier = new ImportDialog.ImportItem(root.child("earlier.png"));
+        png(earlier.file, Color.BLUE);
+        earlier.type = ImportDialog.ImportType.IMAGE;
+        var selection = Array.with(earlier, sheet);
+        assertThrows(IllegalStateException.class, () -> scene.importAssets(selection));
+        var error = new java.util.concurrent.atomic.AtomicReference<Throwable>();
+        scene.importAssetsWithProgress(selection, null, () -> fail("Expected marker conflict"), error::set);
+        assertTrue(error.get() instanceof IllegalStateException);
+        assertEquals("foreign", marker.readString());
+        assertNull(scene.getAssetMetaDatabase().findByLogicalPath(StudioFs.PREFIX_IMAGES + "earlier"));
+        assertArrayEquals(catalog, root.child("assets.json").readBytes());
+        assertArrayEquals(pixels, original.readBytes());
+        assertTrue(marker.delete());
+        scene.importAssets(Array.with(sheet));
+        assertEquals(id, AssetMetaDatabase.load(root.child("assets.json")).findByLogicalPath(StudioFs.PREFIX_ANIMATIONS + "strip").id());
+        var reopened = ProjectConfig.ProjectIO.loadProject(file);
+        var fresh = new SceneAtlasInputService();
+        try {
+            RuntimeExport.exportRuntime(reopened, root, output, fresh);
+            assertStrip(atlas, 0xff00ff00, 0xffffff00);
+            fail("Expected an explicit refusal until Stored is saved");
+        } catch (RuntimeException failure) {
+            assertTrue(failure.getMessage(), failure.getMessage().contains("Stored") && failure.getMessage().contains("strip")
+                    && failure.getMessage().contains("Save"));
+        }
+        assertArrayEquals(valid, atlas.sibling("scene2.png").readBytes());
+        assertArrayEquals(descriptor, atlas.readBytes());
+        assertTrue(AtlasStudioService.isRepackRequired(root, "scene2"));
+        assertFalse(inputs.isCurrent(captured));
+        assertFalse(AtlasStudioService.isRepackRequired(root, "scene3"));
+        assertFalse(AtlasStudioService.isRepackRequired(root, "scene1"));
+        reopened.setCurrentSceneByName("Stored");
+        var world = new com.artemis.World();
+        try {
+            fresh.resumeInstalled(root, "scene2", null);
+            fresh.syncSceneAtlasInputForSave(reopened, world, AssetMetaDatabase.load(root.child("assets.json")), new TileAnimationsMetaDatabase());
+        } finally {
+            world.dispose();
+        }
+        SceneAtlasLoaderService.packSceneAtlas(reopened, "scene2", root, fresh);
+        assertFalse(AtlasStudioService.isRepackRequired(root, "scene2"));
+        RuntimeExport.exportRuntime(reopened, root, output, fresh);
+        assertStrip(atlas, 0xff00ff00, 0xffffff00);
+        assertArrayEquals(independent, root.child("atlases/scene3.png").readBytes());
+    }
+
+    private static void writeStrip(FileHandle file, Color first, Color second) {
+        var pixels = new Pixmap(8, 4, Pixmap.Format.RGBA8888);
+        try {
+            pixels.setColor(first);
+            pixels.fill();
+            pixels.setColor(second);
+            pixels.fillRectangle(4, 0, 4, 4);
+            PixmapIO.writePNG(file, pixels);
+        } finally {
+            pixels.dispose();
+        }
+    }
+
+    private static void assertStrip(FileHandle file, int... colors) throws Exception {
+        var atlas = new com.badlogic.gdx.graphics.g2d.TextureAtlas.TextureAtlasData(file, file.parent(), false);
+        int count = 0;
+        for (var region : atlas.getRegions()) {
+            if (region.index >= 0) {
+                var image = javax.imageio.ImageIO.read(region.page.textureFile.file());
+                assertEquals(colors[region.index], image.getRGB(region.left, region.top));
+                count++;
+            }
+        }
+        assertEquals(colors.length, count);
+    }
+
+    private void verifyRemovals(Fixture fixture, ProjectConfig cfg) throws Exception {
+        var scene = app.getSceneService();
+        var root = fixture.root();
+        var db = fixture.db();
+        var first = db.findByLogicalPath("later");
+        var last = db.findByLogicalPath("image");
+        var active = cfg.getCurrentSceneMeta().runtimeAvailability;
+        var closed = cfg.getSceneMeta("Stored").runtimeAvailability;
+        active.spriteAssetIds.add(first.id());
+        closed.spriteAssetIds.add(last.id());
+        var project = scene.getStudioProjectFile();
+        ProjectConfig.ProjectIO.saveProject(cfg, project);
+        var marker = root.child("atlases/scene2.repack-required");
+        marker.writeString("foreign", false);
+        var original = root.child(first.sourceRelPath()).readBytes();
+        var other = root.child(last.sourceRelPath()).readBytes();
+        var catalog = root.child("assets.json").readBytes();
+        var saved = project.readBytes();
+        var selected = Array.with(first.id(), last.id());
+        assertThrows(IllegalStateException.class, () -> scene.deleteProjectAssets(selected));
+        assertTrue(AtlasStudioService.isRepackRequired(root, "scene1"));
+        assertArrayEquals(original, root.child(first.sourceRelPath()).readBytes());
+        assertArrayEquals(other, root.child(last.sourceRelPath()).readBytes());
+        assertArrayEquals(catalog, root.child("assets.json").readBytes());
+        assertArrayEquals(saved, project.readBytes());
+        assertNotNull(scene.getAssetMetaDatabase().findById(first.id()));
+        assertNotNull(scene.getAssetMetaDatabase().findById(last.id()));
+        assertTrue(cfg.getCurrentSceneMeta().runtimeAvailability.spriteAssetIds.contains(first.id()));
+        assertTrue(cfg.getSceneMeta("Stored").runtimeAvailability.spriteAssetIds.contains(last.id()));
+        assertTrue(ProjectConfig.ProjectIO.loadProject(project).getSceneMeta("Stored").runtimeAvailability.spriteAssetIds.contains(last.id()));
+        assertEquals("foreign", marker.readString());
+        assertTrue(marker.delete());
+        scene.deleteProjectAssets(selected);
+        var reopened = ProjectConfig.ProjectIO.loadProject(project);
+        assertFalse(reopened.getCurrentSceneMeta().runtimeAvailability.spriteAssetIds.contains(first.id()));
+        assertFalse(reopened.getSceneMeta("Stored").runtimeAvailability.spriteAssetIds.contains(last.id()));
+        assertFalse(root.child(first.sourceRelPath()).exists());
+        assertFalse(root.child(last.sourceRelPath()).exists());
+        assertTrue(AtlasStudioService.isRepackRequired(root, "scene2"));
+        assertFalse(AtlasStudioService.isRepackRequired(root, "scene3"));
+
+        var animation = scene.createEmptyTileAnimation("conflict");
+        cfg.getSceneMeta("Stored").runtimeAvailability.tiledAnimationIds.add(animation);
+        ProjectConfig.ProjectIO.saveProject(cfg, project);
+        var definitions = root.child(games.pixscape.runtime.helper.RuntimeFs.FILE_TILE_ANIMATIONS_JSON);
+        var before = definitions.readBytes();
+        marker.writeString("foreign", false);
+        assertThrows(IllegalStateException.class, () -> scene.deleteTileAnimation(animation));
+        assertNotNull(scene.findTileAnimationProjectDef(animation));
+        assertArrayEquals(before, definitions.readBytes());
+        assertTrue(ProjectConfig.ProjectIO.loadProject(project).getSceneMeta("Stored").runtimeAvailability.tiledAnimationIds.contains(animation));
+        assertEquals("foreign", marker.readString());
+        assertTrue(marker.delete());
+        scene.deleteTileAnimation(animation);
+        assertNull(scene.findTileAnimationProjectDef(animation));
+        assertFalse(ProjectConfig.ProjectIO.loadProject(project).getSceneMeta("Stored").runtimeAvailability.tiledAnimationIds.contains(animation));
+
+        var assets = scene.getAssetMetaDatabase();
+        var set = assets.registerIfAbsent(AssetType.TILESET, StudioFs.PREFIX_TILES + "unused", null, AssetMeta.AssetScope.USER);
+        var tile = (TileAssetMeta) assets.registerIfAbsent(AssetType.TILE, StudioFs.PREFIX_TILES + "unused/tile",
+                StudioFs.DIR_ORIG_TILES + "/unused/tile.png", AssetMeta.AssetScope.USER);
+        tile.tilesetId = set.id();
+        var image = root.child(tile.sourceRelPath());
+        png(image, Color.GREEN);
+        assets.save(root.child("assets.json"));
+        cfg.getSceneMeta("Stored").runtimeAvailability.tiledTileAssetIds.add(tile.id());
+        ProjectConfig.ProjectIO.saveProject(cfg, project);
+        marker.writeString("foreign", false);
+        assertThrows(IllegalStateException.class, () -> scene.deleteTilesetDirectory("unused"));
+        assertTrue(image.exists());
+        assertNotNull(assets.findById(tile.id()));
+        assertNotNull(AssetMetaDatabase.load(root.child("assets.json")).findById(set.id()));
+        assertTrue(ProjectConfig.ProjectIO.loadProject(project).getSceneMeta("Stored").runtimeAvailability.tiledTileAssetIds.contains(tile.id()));
+        assertEquals("foreign", marker.readString());
+        assertTrue(marker.delete());
+        scene.deleteTilesetDirectory("unused");
+        assertFalse(image.exists());
+        assertFalse(ProjectConfig.ProjectIO.loadProject(project).getSceneMeta("Stored").runtimeAvailability.tiledTileAssetIds.contains(tile.id()));
+        assertFalse(AtlasStudioService.isRepackRequired(root, "scene3"));
     }
 
     private static void assertPixel(WorldAtlasPacker.Plan plan, WorldAtlasPacker.Key key, int argb) throws Exception {
@@ -606,7 +843,11 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         var inputs = service.inputService();
         assertNotNull(service.resolveNormal(tile.id(), "scene1"));
         assertNull(inputs.capture(root, "scene1").accepted());
+        assertTrue(AtlasStudioService.isRepackRequired(root, "scene1"));
+        inputs.syncSceneAtlasInputForSave(ProjectConfig.getInstance(), app.getCanvas().getEcsWorld(),
+                scene.getAssetMetaDatabase(), games.pixscape.studio.io.TileAnimationsIO.createEmpty());
         SceneAtlasLoaderService.packSceneAtlas(ProjectConfig.getInstance(), "scene1", root, inputs);
+        assertFalse(AtlasStudioService.isRepackRequired(root, "scene1"));
         assertFalse(root.child("atlases/scene1.normals.atlas").exists());
         assertPixel(inputs.publishedPlan(root, "scene1"), AtlasPackingService.normalSource(tile.id()).key(), 0xff00ff00);
     }

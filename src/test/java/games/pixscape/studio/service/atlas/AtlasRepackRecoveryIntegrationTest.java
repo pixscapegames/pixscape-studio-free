@@ -39,6 +39,64 @@ public class AtlasRepackRecoveryIntegrationTest {
     }
 
     @Test
+    public void eitherMarkerSurvivesRefusalAndOnlyItsOwnPublicationClearsBoth() throws Exception {
+        var project = new FileHandle(temporaryFolder.newFolder());
+        var cfg = new ProjectConfig();
+        cfg.projectDirectoryPath = project.path();
+        var input = project.child("atlases/input/scene");
+        writePng(input.child("a.png"), 0xffff0000);
+        var legacy = input.child(".repack-required");
+        var foreign = project.child("atlases/scene.repack-required.bak");
+        foreign.writeString("keep", false);
+        AtlasStudioService.requireRepack(project, "other");
+        for (int version = 1; version <= 3; version++) {
+            if ((version & 1) != 0) {
+                legacy.writeString("", false);
+            }
+            if ((version & 2) != 0) {
+                AtlasStudioService.requireRepack(project, "scene");
+            }
+            assertTrue(AtlasStudioService.isRepackRequired(project, "scene"));
+            var fresh = new SceneAtlasInputService();
+            assertNull(fresh.capture(project, "scene").accepted());
+            assertThrows(IllegalStateException.class, () -> AtlasStudioService.repackImportedScenes(
+                    cfg, project, Set.of("scene"), () -> {}, () -> {
+                        throw new IllegalStateException("publication refused");
+                    }, fresh, ignored -> {}));
+            assertTrue(AtlasStudioService.isRepackRequired(project, "scene"));
+            SceneAtlasLoaderService.packSceneAtlas(cfg, "scene", project, fresh);
+            assertFalse(legacy.exists());
+            assertFalse(marker(project).exists());
+            assertTrue(AtlasStudioService.isRepackRequired(project, "other"));
+            assertNotNull(fresh.publishedPlan(project, "scene"));
+            assertEquals("keep", foreign.readString());
+        }
+    }
+
+    @Test
+    public void markerWriteFailurePrecedesColorReplacement() throws Exception {
+        var project = new FileHandle(temporaryFolder.newFolder());
+        var cfg = new ProjectConfig();
+        cfg.projectDirectoryPath = project.path();
+        var source = project.child("orig/a.png");
+        var input = project.child("atlases/input/scene/a.png");
+        writePng(source, 0xffff0000);
+        writePng(input, 0xff0000ff);
+        var before = input.readBytes();
+        marker(project).writeString("foreign", false);
+        var inputs = new SceneAtlasInputService();
+        assertThrows(IllegalStateException.class, () -> inputs.ensureImageInInput(cfg, "scene", "orig/a.png"));
+        assertArrayEquals(before, input.readBytes());
+        assertEquals("foreign", marker(project).readString());
+        assertTrue(marker(project).delete());
+        var foreign = input.parent().child(".repack-required/keep");
+        foreign.writeString("untouched", false);
+        assertThrows(IllegalStateException.class, () -> inputs.syncSceneAtlasInput(cfg, "scene", project, Set.of("orig/a.png")));
+        assertEquals("untouched", foreign.readString());
+        assertArrayEquals(before, input.readBytes());
+    }
+
+    @Test
     public void failedSameNamePixelChangeRepacksAfterRestartThenSkips() throws Exception {
         ProjectConfig previous = ProjectConfig.getInstance();
         FileHandle project = new FileHandle(temporaryFolder.newFolder("project"));
@@ -193,6 +251,7 @@ public class AtlasRepackRecoveryIntegrationTest {
             executor.runNext();
             service.applyIfPackReady();
             assertEquals("Rejected after file replacement", service.lastPackCompletion().failure().getMessage());
+            assertTrue(marker(project).exists());
             assertEquals(0xffff0000, regionPixel(atlas, "a__a1"));
             largeTile(first, 0xffffff00);
             sync.run();
@@ -301,7 +360,7 @@ public class AtlasRepackRecoveryIntegrationTest {
     }
 
     private static FileHandle marker(FileHandle project) {
-        return project.child("atlases/input/scene/.repack-required");
+        return project.child("atlases/scene.repack-required");
     }
 
     private static int regionPixel(FileHandle atlas, String name) throws Exception {

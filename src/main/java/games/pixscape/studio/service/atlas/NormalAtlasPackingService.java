@@ -33,7 +33,7 @@ public final class NormalAtlasPackingService {
     }
 
     static AtlasInputSyncResult sync(FileHandle project, FileHandle colors, AssetMetaDatabase db,
-                                     Set<String> requiredPaths, java.util.function.IntConsumer replacing) {
+                                     Set<String> requiredPaths, java.util.function.Consumer<Integer> replacing) {
         FileHandle normals = input(colors);
         normals.mkdirs();
         Set<String> required = new HashSet<>();
@@ -65,13 +65,21 @@ public final class NormalAtlasPackingService {
         }
         for (FileHandle file : normals.list())
             if (file.extension().equalsIgnoreCase("png") && !required.contains(file.name())) {
-                if (!file.delete()) throw new IllegalStateException("Cannot retire unused normal input: " + file);
+                if (replacing != null) {
+                    replacing.accept(null);
+                }
+                if (!file.delete()) {
+                    throw new IllegalStateException("Cannot retire unused normal input: " + file);
+                }
                 deleted++;
             }
         FileHandle list = normals.child("sources.tsv");
         String data = manifest.toString();
         // An absent manifest and an empty manifest both mean no normal inputs.
         if (list.exists() ? !list.readString("UTF-8").equals(data) : !data.isEmpty()) {
+            if (replacing != null && copied == 0 && deleted == 0) {
+                replacing.accept(null);
+            }
             list.writeString(data, false, "UTF-8");
             copied++;
         }

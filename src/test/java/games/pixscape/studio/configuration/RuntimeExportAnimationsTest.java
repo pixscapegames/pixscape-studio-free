@@ -18,6 +18,26 @@ import static org.junit.Assert.*;
 
 public class RuntimeExportAnimationsTest {
 
+    static void publishWorld(Path studio, AssetMeta... assets) throws Exception {
+        var input = new FileHandle(studio.resolve("atlases/input/scene1").toFile());
+        input.mkdirs();
+        var pixel = new java.awt.image.BufferedImage(2, 2, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        for (var asset : assets) {
+            int count = asset instanceof AnimationAssetMeta animation ? animation.frameCount : 1;
+            for (int i = 0; i < count; i++) {
+                String name = "test__a" + asset.id() + (asset instanceof AnimationAssetMeta ? "_" + i : "") + ".png";
+                var path = studio.resolve(asset.sourceRelPath());
+                if (asset instanceof AnimationAssetMeta) {
+                    path = path.resolve(name);
+                }
+                Files.createDirectories(path.getParent());
+                javax.imageio.ImageIO.write(pixel, "png", path.toFile());
+                new FileHandle(path.toFile()).copyTo(input.child(name));
+            }
+        }
+        games.pixscape.studio.service.atlas.AtlasPackingService.packScene(input, input.parent().parent(), "scene1");
+    }
+
     @Test
     public void exportRuntimeWritesAnimationMetadataJsonMatchingRuntimeContract() throws Exception {
         Path studioDir = Files.createTempDirectory("pixscape-studio-export-animations-studio");
@@ -52,6 +72,7 @@ public class RuntimeExportAnimationsTest {
         db.save(new FileHandle(studioDir.resolve(StudioFs.FILE_ASSETS_JSON).toFile()));
         cfg.getCurrentSceneMeta().runtimeAvailability.animationAssetIds.add(animation.id());
 
+        publishWorld(studioDir, animation);
         RuntimeExport.exportRuntime(cfg, new FileHandle(studioDir.toFile()), new FileHandle(userDir.toFile()));
 
         FileHandle out = new FileHandle(userDir.resolve(RuntimeExport.RUNTIME_DIR_NAME).resolve("animations.json").toFile());
@@ -83,6 +104,18 @@ public class RuntimeExportAnimationsTest {
         assertNull(definition.clip("idle").anchorY());
         assertEquals(0f, definition.clip("run").anchorX(), 0f);
         assertEquals(0f, definition.clip("run").anchorY(), 0f);
+
+        // A restart before publication must not replace the good delivery with a white-only atlas.
+        var valid = out.parent().child("atlases/scene1.atlas").readBytes();
+        var source = new FileHandle(studioDir.toFile());
+        var empty = source.child("empty");
+        empty.mkdirs();
+        games.pixscape.studio.service.atlas.AtlasPackingService.packScene(empty, source.child("atlases"), "scene1");
+        source.child("atlases/scene1.repack-required").writeString("", false);
+        var failure = assertThrows(RuntimeException.class, () -> RuntimeExport.exportRuntime(cfg, source,
+                new FileHandle(userDir.toFile())));
+        assertTrue(failure.getMessage(), failure.getMessage().contains("Main") && failure.getMessage().contains("animation ID"));
+        assertArrayEquals(valid, out.parent().child("atlases/scene1.atlas").readBytes());
     }
 
     @Test
@@ -155,8 +188,6 @@ public class RuntimeExportAnimationsTest {
         cfg.exportRootPathDir = userDir.toString();
         cfg.createSceneMeta("Main");
         SceneMeta scene = cfg.getCurrentSceneMeta();
-        scene.runtimeAvailability.spriteAssetIds.add(10);
-        scene.runtimeAvailability.animationAssetIds.add(11);
         scene.runtimeAvailability.particleEffectPaths.add("impact.p");
         scene.runtimeAvailability.gameObjectIds.add("gameobjects/enemy.gameobject");
         var gameObject = new games.pixscape.runtime.gameobject.GameObjectAsset();
@@ -194,7 +225,15 @@ public class RuntimeExportAnimationsTest {
                 AssetMeta.AssetScope.USER
         );
         tile.tilesetId = tileset.id();
+        var image = db.registerIfAbsent(AssetType.IMAGE, "hero", "orig/hero.png", AssetMeta.AssetScope.USER);
+        var walk = (AnimationAssetMeta) db.registerIfAbsent(AssetType.ANIMATION, "walk", "orig/walk", AssetMeta.AssetScope.USER);
+        walk.frameCount = 2;
+        walk.fps = 10f;
+        walk.currentClip = "walk";
+        walk.clips.put("walk", new AnimationClipMeta(0, 1));
         db.save(new FileHandle(studioDir.resolve(StudioFs.FILE_ASSETS_JSON).toFile()));
+        scene.runtimeAvailability.spriteAssetIds.add(image.id());
+        scene.runtimeAvailability.animationAssetIds.add(walk.id());
         scene.runtimeAvailability.tiledTileAssetIds.add(tile.id());
         var definitions = TileAnimationsIO.createEmpty();
         var declared = new TileAnimationProjectDefData();
@@ -204,6 +243,11 @@ public class RuntimeExportAnimationsTest {
         declared.frameDurationsMs = new int[]{250};
         definitions.animations.add(declared);
         TileAnimationsIO.save(definitions, new FileHandle(studioDir.resolve(RuntimeFs.FILE_TILE_ANIMATIONS_JSON).toFile()));
+        publishWorld(studioDir, image, walk, tile);
+        String spark = "test__a" + image.id() + ".png";
+        Files.copy(studioDir.resolve(image.sourceRelPath()),
+                Files.createDirectories(studioDir.resolve(StudioFs.DIR_ORIG_IMAGES)).resolve(spark));
+        RuntimeExportParticleLightingTest.effect(studioDir, "impact.p", spark);
 
         RuntimeExport.exportRuntime(cfg, new FileHandle(studioDir.toFile()), new FileHandle(userDir.toFile()));
 
@@ -213,8 +257,8 @@ public class RuntimeExportAnimationsTest {
                 .get("Main");
         JsonValue availability = exportedScene.get("runtimeAvailability");
 
-        assertEquals(10, availability.get("sprites").get(0).asInt());
-        assertEquals(11, availability.get("animations").get(0).asInt());
+        assertEquals(image.id(), availability.get("sprites").get(0).asInt());
+        assertEquals(walk.id(), availability.get("animations").get(0).asInt());
         assertEquals("impact.p", availability.get("particles").get(0).asString());
         assertEquals("gameobjects/enemy.gameobject",
                 availability.get("gameObjects").get(0).asString());
@@ -227,6 +271,12 @@ public class RuntimeExportAnimationsTest {
         assertEquals(0f, exportedScene.getFloat("ambientMulR"), 0.0001f);
         assertEquals(0f, exportedScene.getFloat("ambientMulG"), 0.0001f);
         assertEquals(0f, exportedScene.getFloat("ambientMulB"), 0.0001f);
+        var valid = out.readBytes();
+        scene.runtimeAvailability.animationAssetIds.add(999);
+        var failure = assertThrows(RuntimeException.class, () -> RuntimeExport.exportRuntime(cfg,
+                new FileHandle(studioDir.toFile()), new FileHandle(userDir.toFile())));
+        assertTrue(failure.getMessage(), failure.getMessage().contains("Main") && failure.getMessage().contains("999"));
+        assertArrayEquals(valid, out.readBytes());
     }
 
     @Test

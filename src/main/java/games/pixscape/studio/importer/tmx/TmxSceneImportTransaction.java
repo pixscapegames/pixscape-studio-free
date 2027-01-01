@@ -58,15 +58,16 @@ final class TmxSceneImportTransaction {
                 origImagesSnapshot
         );
 
-        if (createdSceneTag != null && !createdSceneTag.isBlank()) {
-            ProjectFileCleanupService.deleteSceneAtlasFiles(projectDir, createdSceneTag);
-            ProjectFileCleanupService.deleteSceneAtlasInput(projectDir, createdSceneTag);
-        }
-
         ProjectFileCleanupService.restoreFileFromSnapshot(projectFile, projectSnapshot);
         ProjectFileCleanupService.restoreFileFromSnapshot(assetsFile, assetsSnapshot);
         ProjectFileCleanupService.restoreFileFromSnapshot(tileAnimationsFile, tileAnimationsSnapshot);
         restoreAssetDbFromSnapshot();
+
+        if (createdSceneTag != null && !createdSceneTag.isBlank()) {
+            games.pixscape.studio.service.atlas.AtlasStudioService.clearRepackRequired(projectDir, createdSceneTag);
+            ProjectFileCleanupService.deleteSceneAtlasFiles(projectDir, createdSceneTag);
+            ProjectFileCleanupService.deleteSceneAtlasInput(projectDir, createdSceneTag);
+        }
     }
 
     private void rollbackConfig(String createdSceneName) {

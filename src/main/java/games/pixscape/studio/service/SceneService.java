@@ -474,7 +474,7 @@ public final class SceneService {
                 FileHandle atlasInput = new FileHandle(Path.of(cfg.projectDirectoryPath)
                         .resolve(StudioFs.DIR_ATLASES).resolve(StudioFs.DIR_INPUT)
                         .resolve(sceneTag).toFile());
-                if (AtlasStudioService.isRepackRequired(atlasInput)
+                if (AtlasStudioService.isRepackRequired(new FileHandle(cfg.projectDirectoryPath), sceneTag)
                         || (atlasInput.exists() && !games.pixscape.studio.service.atlas.SceneAtlasCoverage.coversInput(
                         atlasInput,
                         new FileHandle(runtimeRoot.resolve(RuntimeFs.DIR_ATLASES)
@@ -1901,99 +1901,51 @@ public final class SceneService {
     }
 
     public boolean addRuntimeAvailableGameObject(String gameObjectId) {
-        ProjectConfig cfg = ProjectConfig.getInstance();
-        SceneMeta meta = cfg != null ? cfg.getCurrentSceneMeta() : null;
-        boolean changed = runtimeAvailabilityService.addGameObject(meta, gameObjectId);
-        persistRuntimeAvailabilityChange(cfg, changed);
-        return changed;
+        return changeRuntimeAvailability(meta -> runtimeAvailabilityService.addGameObject(meta, gameObjectId));
     }
 
     public boolean addRuntimeAvailableSprite(int assetId) {
-        ProjectConfig cfg = ProjectConfig.getInstance();
-        SceneMeta meta = cfg != null ? cfg.getCurrentSceneMeta() : null;
-        boolean changed = runtimeAvailabilityService.addSprite(meta, assetId);
-        persistRuntimeAvailabilityChange(cfg, changed);
-        return changed;
+        return changeRuntimeAvailability(meta -> runtimeAvailabilityService.addSprite(meta, assetId));
     }
 
     public boolean removeRuntimeAvailableSprite(int assetId) {
-        ProjectConfig cfg = ProjectConfig.getInstance();
-        SceneMeta meta = cfg != null ? cfg.getCurrentSceneMeta() : null;
-        boolean changed = runtimeAvailabilityService.removeSprite(meta, assetId);
-        persistRuntimeAvailabilityChange(cfg, changed);
-        return changed;
+        return changeRuntimeAvailability(meta -> runtimeAvailabilityService.removeSprite(meta, assetId));
     }
 
     public boolean addRuntimeAvailableAnimation(int assetId) {
-        ProjectConfig cfg = ProjectConfig.getInstance();
-        SceneMeta meta = cfg != null ? cfg.getCurrentSceneMeta() : null;
-        boolean changed = runtimeAvailabilityService.addAnimation(meta, assetId);
-        persistRuntimeAvailabilityChange(cfg, changed);
-        return changed;
+        return changeRuntimeAvailability(meta -> runtimeAvailabilityService.addAnimation(meta, assetId));
     }
 
     public boolean removeRuntimeAvailableAnimation(int assetId) {
-        ProjectConfig cfg = ProjectConfig.getInstance();
-        SceneMeta meta = cfg != null ? cfg.getCurrentSceneMeta() : null;
-        boolean changed = runtimeAvailabilityService.removeAnimation(meta, assetId);
-        persistRuntimeAvailabilityChange(cfg, changed);
-        return changed;
+        return changeRuntimeAvailability(meta -> runtimeAvailabilityService.removeAnimation(meta, assetId));
     }
 
     public boolean addRuntimeAvailableParticle(String effectPath) {
-        ProjectConfig cfg = ProjectConfig.getInstance();
-        SceneMeta meta = cfg != null ? cfg.getCurrentSceneMeta() : null;
-        boolean changed = runtimeAvailabilityService.addParticle(meta, effectPath);
-        persistRuntimeAvailabilityChange(cfg, changed);
-        return changed;
+        return changeRuntimeAvailability(meta -> runtimeAvailabilityService.addParticle(meta, effectPath));
     }
 
     public boolean removeRuntimeAvailableParticle(String effectPath) {
-        ProjectConfig cfg = ProjectConfig.getInstance();
-        SceneMeta meta = cfg != null ? cfg.getCurrentSceneMeta() : null;
-        boolean changed = runtimeAvailabilityService.removeParticle(meta, effectPath);
-        persistRuntimeAvailabilityChange(cfg, changed);
-        return changed;
+        return changeRuntimeAvailability(meta -> runtimeAvailabilityService.removeParticle(meta, effectPath));
     }
 
     public boolean removeRuntimeAvailableGameObject(String gameObjectId) {
-        ProjectConfig cfg = ProjectConfig.getInstance();
-        SceneMeta meta = cfg != null ? cfg.getCurrentSceneMeta() : null;
-        boolean changed = runtimeAvailabilityService.removeGameObject(meta, gameObjectId);
-        persistRuntimeAvailabilityChange(cfg, changed);
-        return changed;
+        return changeRuntimeAvailability(meta -> runtimeAvailabilityService.removeGameObject(meta, gameObjectId));
     }
 
     public boolean addRuntimeAvailableTiledAnimation(int tileAnimationId) {
-        ProjectConfig cfg = ProjectConfig.getInstance();
-        SceneMeta meta = cfg != null ? cfg.getCurrentSceneMeta() : null;
-        boolean changed = runtimeAvailabilityService.addTiledAnimation(meta, tileAnimationId);
-        persistRuntimeAvailabilityChange(cfg, changed);
-        return changed;
+        return changeRuntimeAvailability(meta -> runtimeAvailabilityService.addTiledAnimation(meta, tileAnimationId));
     }
 
     public boolean removeRuntimeAvailableTiledAnimation(int tileAnimationId) {
-        ProjectConfig cfg = ProjectConfig.getInstance();
-        SceneMeta meta = cfg != null ? cfg.getCurrentSceneMeta() : null;
-        boolean changed = runtimeAvailabilityService.removeTiledAnimation(meta, tileAnimationId);
-        persistRuntimeAvailabilityChange(cfg, changed);
-        return changed;
+        return changeRuntimeAvailability(meta -> runtimeAvailabilityService.removeTiledAnimation(meta, tileAnimationId));
     }
 
     public boolean addRuntimeAvailableTiledTile(int tileAssetId) {
-        ProjectConfig cfg = ProjectConfig.getInstance();
-        SceneMeta meta = cfg != null ? cfg.getCurrentSceneMeta() : null;
-        boolean changed = runtimeAvailabilityService.addTiledTile(meta, tileAssetId);
-        persistRuntimeAvailabilityChange(cfg, changed);
-        return changed;
+        return changeRuntimeAvailability(meta -> runtimeAvailabilityService.addTiledTile(meta, tileAssetId));
     }
 
     public boolean removeRuntimeAvailableTiledTile(int tileAssetId) {
-        ProjectConfig cfg = ProjectConfig.getInstance();
-        SceneMeta meta = cfg != null ? cfg.getCurrentSceneMeta() : null;
-        boolean changed = runtimeAvailabilityService.removeTiledTile(meta, tileAssetId);
-        persistRuntimeAvailabilityChange(cfg, changed);
-        return changed;
+        return changeRuntimeAvailability(meta -> runtimeAvailabilityService.removeTiledTile(meta, tileAssetId));
     }
 
     public void deleteProjectAssets(Array<Integer> assetIds) {
@@ -2008,9 +1960,8 @@ public final class SceneService {
 
         FileHandle projectDir = StudioFs.requireStudioProjectDir(cfg);
         FileHandle assetsFile = projectDir.child(StudioFs.FILE_ASSETS_JSON);
-        assetMetaDatabase = AssetMetaDatabase.load(assetsFile);
-
-        Array<AssetMeta> metasToDelete = resolveAssetsForDeletion(assetIds);
+        var catalog = AssetMetaDatabase.load(assetsFile);
+        Array<AssetMeta> metasToDelete = resolveAssetsForDeletion(assetIds, catalog);
         if (metasToDelete.size == 0) {
             return;
         }
@@ -2025,7 +1976,7 @@ public final class SceneService {
         AssetUsageScanner usageScanner = new AssetUsageScanner(
                 requiresLiveScene ? sceneContext().world() : null,
                 cfg,
-                assetMetaDatabase,
+                catalog,
                 app.getEditorDocumentManager().documents().stream()
                         .filter(HudScreenEditorDocument.class::isInstance)
                         .map(HudScreenEditorDocument.class::cast).toList()
@@ -2037,10 +1988,11 @@ public final class SceneService {
             }
         }
 
-        boolean runtimeAvailabilityChanged = false;
+        var removals = prepareAvailabilityRemoval(cfg, scene ->
+                runtimeAvailabilityService.removeDeletedAssets(scene, metasToDelete));
+        assetMetaDatabase = catalog;
         for (AssetMeta meta : metasToDelete) {
             deleteAssetSource(projectDir, meta);
-            runtimeAvailabilityChanged |= runtimeAvailabilityService.removeDeletedAsset(cfg, meta);
             assetMetaDatabase.removeById(meta.id());
         }
 
@@ -2049,12 +2001,12 @@ public final class SceneService {
         StandaloneTextureCache.clear(true);
         canvas.invalidateStandaloneAssetVisuals();
 
-        persistRuntimeAvailabilityChange(cfg, runtimeAvailabilityChanged);
+        persistRuntimeAvailabilityRemoval(cfg, removals);
         refreshAssetsPanel();
         app.getHudEditorSession().refreshAssetOptions();
     }
 
-    private Array<AssetMeta> resolveAssetsForDeletion(Array<Integer> assetIds) {
+    private Array<AssetMeta> resolveAssetsForDeletion(Array<Integer> assetIds, AssetMetaDatabase catalog) {
         Array<AssetMeta> metas = new Array<>();
         HashSet<Integer> seen = new HashSet<>();
 
@@ -2063,7 +2015,7 @@ public final class SceneService {
                 continue;
             }
 
-            AssetMeta meta = assetMetaDatabase.findById(assetId);
+            AssetMeta meta = catalog.findById(assetId);
             if (meta == null) {
                 throw new IllegalStateException("Asset metadata not found for id: " + assetId);
             }
@@ -2126,32 +2078,68 @@ public final class SceneService {
         return message.toString();
     }
 
-    private void persistRuntimeAvailabilityChange(ProjectConfig cfg, boolean changed) {
-        if (!changed || cfg == null || cfg.getCurrentSceneMeta() == null) {
-            return;
+    private boolean changeRuntimeAvailability(java.util.function.Predicate<SceneMeta> change) {
+        var cfg = ProjectConfig.getInstance();
+        var scene = cfg == null ? null : cfg.getCurrentSceneMeta();
+        if (scene == null) {
+            return false;
         }
-
+        var previous = runtimeAvailabilityService.data(scene);
+        var draft = runtimeAvailabilityService.draft(scene);
+        if (!change.test(draft)) {
+            return false;
+        }
+        scene.runtimeAvailability = draft.runtimeAvailability;
+        AtlasInputSyncResult sync;
+        try {
+            sync = sceneAtlasInputService.syncSceneAtlasInputForSave(
+                    cfg, sceneContext().world(), assetMetaDatabase, tileAnimationsMetaDatabase);
+        } catch (RuntimeException failure) {
+            scene.runtimeAvailability = previous;
+            throw failure;
+        }
         markCurrentSceneSaveRequired();
         saveProjectFile(cfg);
+        requestAvailabilityPack(cfg, sync);
+        return true;
+    }
 
-        String canonicalTag = cfg.canonicalSceneTagCurrent();
-        if (canonicalTag == null || canonicalTag.isBlank()) {
+    private Map<SceneMeta, SceneRuntimeAvailabilityData> prepareAvailabilityRemoval(
+            ProjectConfig cfg, java.util.function.Predicate<SceneMeta> remove) {
+        var project = StudioFs.requireStudioProjectDir(cfg);
+        var removals = new LinkedHashMap<SceneMeta, SceneRuntimeAvailabilityData>();
+        for (String name : cfg.getSceneNames()) {
+            var scene = cfg.getSceneMeta(name);
+            var draft = runtimeAvailabilityService.draft(scene);
+            if (remove.test(draft)) {
+                removals.put(scene, draft.runtimeAvailability);
+            }
+        }
+        for (var scene : removals.keySet()) {
+            sceneAtlasInputService.requireInputSync(project, cfg.canonicalSceneTagFor(scene));
+        }
+        return removals;
+    }
+
+    private void persistRuntimeAvailabilityRemoval(ProjectConfig cfg, Map<SceneMeta, SceneRuntimeAvailabilityData> removals) {
+        if (removals.isEmpty()) {
             return;
         }
+        removals.forEach((scene, data) -> scene.runtimeAvailability = data);
+        // The catalog deletion has already committed. Persist the matching references
+        // even if maintenance of the derived atlas subsequently fails.
+        markCurrentSceneSaveRequired();
+        saveProjectFile(cfg);
+        if (removals.containsKey(cfg.getCurrentSceneMeta())) {
+            requestAvailabilityPack(cfg, sceneAtlasInputService.syncSceneAtlasInputForSave(
+                    cfg, sceneContext().world(), assetMetaDatabase, tileAnimationsMetaDatabase));
+        }
+    }
 
-        AtlasInputSyncResult syncResult = sceneAtlasInputService.syncSceneAtlasInputForSave(
-                cfg,
-                sceneContext().world(),
-                assetMetaDatabase,
-                tileAnimationsMetaDatabase
-        );
-
-        if (syncResult.changed()) {
-            atlasStudioService.markRepackRequired(StudioFs.requireStudioProjectDir(cfg), canonicalTag);
-            atlasStudioService.requestAsyncPack(
-                    canonicalTag,
-                    AsyncAtlasRepackCoordinator.RepackReason.GENERIC
-            );
+    private void requestAvailabilityPack(ProjectConfig cfg, AtlasInputSyncResult sync) {
+        if (sync.changed()) {
+            atlasStudioService.requestAsyncPack(cfg.canonicalSceneTagCurrent(),
+                    AsyncAtlasRepackCoordinator.RepackReason.GENERIC);
         }
     }
 
@@ -2164,9 +2152,6 @@ public final class SceneService {
         if (canonicalTag == null || canonicalTag.isBlank()) return;
 
         AtlasInputSyncResult syncResult = syncSceneAtlasInputForSave(plan);
-        if (atlasInputsChanged(syncResult)) {
-            atlasStudioService.markRepackRequired(plan.studioDir(), canonicalTag);
-        }
 
         if (shouldSkipSaveAtlasRepack(plan, syncResult)) {
             logSaveAtlasRepackSkipped(canonicalTag);
@@ -2181,7 +2166,6 @@ public final class SceneService {
                 plan.studioDir(),
                 canvas
         );
-        atlasStudioService.clearRepackRequired(plan.studioDir(), canonicalTag);
     }
 
     private void maybeRepackAtlasAsync(SaveExecutionPlan plan,
@@ -2204,9 +2188,6 @@ public final class SceneService {
 
         AtlasInputSyncResult syncResult = atlasStudioService.syncForAsyncSave(
                 plan.source(), assetMetaDatabase, tileAnimationsMetaDatabase);
-        if (atlasInputsChanged(syncResult)) {
-            atlasStudioService.markRepackRequired(plan.studioDir(), canonicalTag);
-        }
 
         if (shouldSkipSaveAtlasRepack(plan, syncResult)) {
             progress.update(0.60f, "Atlas unchanged");
@@ -2408,9 +2389,6 @@ public final class SceneService {
                         assetMetaDatabase,
                         tileAnimationsMetaDatabase
                 );
-        if (atlasInputsChanged(syncResult)) {
-            atlasStudioService.markRepackRequired(projectDir, canonicalTag);
-        }
 
         if (shouldSkipSaveAtlasRepack(projectDir, canonicalTag, syncResult)) {
             logSaveAtlasRepackSkipped(canonicalTag);
@@ -2420,7 +2398,6 @@ public final class SceneService {
         SceneAtlasLoaderService.packSceneAtlas(cfg, canonicalTag, projectDir, sceneAtlasInputService);
 
         reloadAtlasAndRebind(cfg, canonicalTag, projectDir);
-        atlasStudioService.clearRepackRequired(projectDir, canonicalTag);
 
         GpuSnapshotManager snapshotManager = canvas.getGpuSnapshotManager();
         if (snapshotManager != null) {
@@ -2974,6 +2951,10 @@ public final class SceneService {
             throw new IllegalStateException("Cannot delete scene: canonical atlas tag is blank.");
         }
 
+        if (AtlasStudioService.isRepackRequired(projectDir, canonicalTag)) {
+            // Validate both locations and retain the signal through deletion or rollback of the mirror.
+            atlasStudioService.markRepackRequired(projectDir, canonicalTag);
+        }
         FileHandle atlasDir = projectDir.child(StudioFs.DIR_ATLASES);
         Array<ProjectFileCleanupService.FileSnapshotEntry> atlasPageBackups =
                 ProjectFileCleanupService.snapshotAtlasPages(atlasDir, canonicalTag);
@@ -3026,6 +3007,7 @@ public final class SceneService {
                 saveProjectAndCurrentScene();
             }
 
+            AtlasStudioService.clearRepackRequired(projectDir, canonicalTag);
             StudioLog.info("Scene deleted: " + sceneName);
         } catch (RuntimeException ex) {
             throw failAfterRollback(
@@ -3399,33 +3381,19 @@ public final class SceneService {
                     + "'. Used in scenes: " + usage.sceneNames().toString(", ") + ".");
         }
 
+        var removals = prepareAvailabilityRemoval(cfg, scene ->
+                runtimeAvailabilityService.removeTiledAnimation(scene, tileAnimationId));
         tileAnimationsMetaDatabase.animations.removeValue(toRemove, true);
         TileAnimationsIO.save(tileAnimationsMetaDatabase, tileAnimationsFile);
 
         reloadTileAnimationRegistryFromProjectData();
-        boolean runtimeAvailabilityChanged = removeRuntimeAvailabilityTiledAnimationReferences(cfg, tileAnimationId);
         markCurrentSceneSaveRequired();
 
         canvas.clearRemovedTileAnimationBrush(tileAnimationId);
 
-        persistRuntimeAvailabilityChange(cfg, runtimeAvailabilityChanged);
+        persistRuntimeAvailabilityRemoval(cfg, removals);
         tileAnimationHistory().resetAfterIrreversibleChange();
         refreshAssetsPanel();
-    }
-
-    private boolean removeRuntimeAvailabilityTiledAnimationReferences(ProjectConfig cfg, int tileAnimationId) {
-        if (cfg == null || tileAnimationId <= 0) {
-            return false;
-        }
-
-        boolean changed = false;
-        for (com.badlogic.gdx.utils.ObjectMap.Entry<String, SceneMeta> entry : cfg.getScenesMap()) {
-            if (entry == null || entry.value == null) continue;
-            changed |= runtimeAvailabilityService.removeTiledAnimation(entry.value, tileAnimationId);
-        }
-
-        // Runtime availability is updated in metadata; atlas inputs remain scene-local until scene-world loading supports multi-scene sync.
-        return changed;
     }
 
     public void removeFrameFromTileAnimation(int tileAnimationId, int frameIndex) {
@@ -3714,6 +3682,7 @@ public final class SceneService {
         ProjectConfig cfg = ProjectConfig.getInstance();
         if (cfg == null) return;
 
+        prepareSpritesheetReplacements(cfg, items);
         AssetImportContext ctx = prepareAssetImportContext(cfg);
 
         int importedCount = 0;
@@ -3748,6 +3717,15 @@ public final class SceneService {
 
     public void importAssetsWithProgress(Array<ImportDialog.ImportItem> items, Stage stage,
                                          Runnable complete, java.util.function.Consumer<Throwable> failure) {
+        // Check the whole selection before dispatch. Each item still rechecks after async tileset work.
+        if (items.size > 1) {
+            try {
+                prepareSpritesheetReplacements(ProjectConfig.getInstance(), items);
+            } catch (RuntimeException error) {
+                failure.accept(error);
+                return;
+            }
+        }
         class ImportQueue {
             int index;
 
@@ -4178,7 +4156,6 @@ public final class SceneService {
                 new com.badlogic.gdx.utils.Json().toJson(previousAnimations != null
                         ? previousAnimations : TileAnimationsIO.load(animationFile))) : null;
         var openScenes = inputs.openScenes();
-        java.util.Set<String> repackTags = new java.util.LinkedHashSet<>();
         java.util.Set<Integer> changed = new java.util.HashSet<>(plan.matches().values());
         changed.addAll(plan.removed());
         java.util.Set<String> previousPaths = new java.util.HashSet<>();
@@ -4190,13 +4167,14 @@ public final class SceneService {
                 previousById.put(id, meta.sourceRelPath());
             }
         }
-        for (var entry : inputs.requiredPaths().entrySet())
-            if (entry.getValue().stream().anyMatch(previousPaths::contains)) repackTags.add(entry.getKey());
-        for (String name : cfg.getSceneNames()) {
-            String tag = cfg.canonicalSceneTag(name);
-            if (sceneAtlasInputService.containsImportedColorInput(project, tag, previousPaths)) repackTags.add(tag);
-            // This marker also protects closed Scenes whose disposable inputs have not been materialized.
-            if (!previousPaths.isEmpty()) atlasStudioService.markRepackRequired(project, tag);
+        var repackTags = sceneAtlasInputService.prepareImportedColorRefresh(cfg, project, previousPaths);
+        for (var entry : inputs.requiredPaths().entrySet()) {
+            if (entry.getValue().stream().anyMatch(previousPaths::contains)) {
+                repackTags.add(entry.getKey());
+            }
+        }
+        for (String tag : repackTags) {
+            atlasStudioService.markRepackRequired(project, tag);
         }
         TilesetImportResult result;
         try {
@@ -4223,7 +4201,6 @@ public final class SceneService {
                         replacements.put(entry.getValue(), current == null ? null : current.sourceRelPath());
                     }
                     for (String tag : repackTags) {
-                        atlasStudioService.markRepackRequired(project, tag);
                         SceneEditorContext context = openScenes.get(tag);
                         if (context != null) {
                             java.util.Set<String> required = new java.util.HashSet<>();
@@ -4346,8 +4323,8 @@ public final class SceneService {
             throw new IllegalStateException(message);
         }
 
-        boolean runtimeAvailabilityChanged =
-                runtimeAvailabilityService.removeDeletedTileset(cfg, assetMetaDatabase, tilesetMeta.id());
+        var removals = prepareAvailabilityRemoval(cfg, scene ->
+                runtimeAvailabilityService.removeDeletedTileset(scene, assetMetaDatabase, tilesetMeta.id()));
 
         FileHandle tilesRoot = projectDir.child(StudioFs.DIR_ORIG_TILES);
         FileHandle tilesetDir = tilesRoot.child(normalizedPath);
@@ -4368,10 +4345,33 @@ public final class SceneService {
         // Clear current tile selection if it pointed to a removed tile
         canvas.getTiledPaintService().setActiveTileAssetId(-1);
 
-        persistRuntimeAvailabilityChange(cfg, runtimeAvailabilityChanged);
+        persistRuntimeAvailabilityRemoval(cfg, removals);
         refreshAssetsPanel();
 
         StudioLog.info("Tileset deleted: " + normalizedPath);
+    }
+
+    private void prepareSpritesheetReplacements(ProjectConfig cfg, Array<ImportDialog.ImportItem> items) {
+        var frames = new HashSet<String>();
+        for (var item : items) {
+            if (item == null || item.type != ImportDialog.ImportType.SPRITESHEET
+                    || item.file == null || !item.file.exists() || !isImage(item.file)) {
+                continue;
+            }
+            String base = baseName(item.file.name());
+            if (assetMetaDatabase.findByLogicalPath(StudioFs.PREFIX_ANIMATIONS + base) instanceof AnimationAssetMeta meta) {
+                String prefix = StudioFs.importedAssetName(base, meta.id());
+                for (int i = 0; i < meta.frameCount; i++) {
+                    frames.add(StudioAnimationAssets.frameFileName(prefix, i));
+                }
+            }
+        }
+        if (!frames.isEmpty()) {
+            var project = StudioFs.requireStudioProjectDir(cfg);
+            for (String tag : sceneAtlasInputService.prepareImportedColorRefresh(cfg, project, frames)) {
+                sceneAtlasInputService.requireInputSync(project, tag);
+            }
+        }
     }
 
     private int importSpritesheetAsset(AssetImportContext ctx, ImportDialog.ImportItem item) {

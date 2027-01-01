@@ -7,15 +7,19 @@ import com.artemis.utils.IntBag;
 import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.files.FileHandle;
 import com.badlogic.gdx.graphics.g2d.ParticleEffect;
-import com.badlogic.gdx.graphics.g2d.ParticleEmitter;
 import com.badlogic.gdx.graphics.g2d.TextureAtlas;
+import com.badlogic.gdx.utils.GdxRuntimeException;
 import com.badlogic.gdx.utils.IntSet;
 import games.pixscape.runtime.component.AnimationComponent;
 import games.pixscape.runtime.component.AssetRefComponent;
 import games.pixscape.runtime.component.ParticleEmitterComponent;
 import games.pixscape.runtime.component.TiledAnimationComponent;
 import games.pixscape.runtime.component.TiledLayerComponent;
+import games.pixscape.runtime.gameobject.GameObjectAsset;
+import games.pixscape.runtime.gameobject.GameObjectAssetId;
+import games.pixscape.runtime.gameobject.GameObjectAssetLoader;
 import games.pixscape.runtime.tiled.TileChunk;
+import games.pixscape.studio.asset.AnimationAssetMeta;
 import games.pixscape.studio.asset.AssetMeta;
 import games.pixscape.studio.asset.AssetMetaDatabase;
 import games.pixscape.studio.asset.TileAnimationsMetaDatabase;
@@ -23,15 +27,15 @@ import games.pixscape.studio.asset.TileAssetMeta;
 import games.pixscape.studio.configuration.ProjectConfig;
 import games.pixscape.studio.configuration.SceneMeta;
 import games.pixscape.studio.configuration.SceneRuntimeAvailabilityData;
-import games.pixscape.studio.history.initializer.GenericEntitySnapshotData;
 import games.pixscape.studio.io.StudioFs;
 import games.pixscape.studio.service.entitygraph.EntityGraph;
-import games.pixscape.studio.service.entitygraph.EntityGraphEntry;
-import games.pixscape.studio.service.gameobject.GameObjectAssetService;
 
 import java.nio.file.Path;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.IntConsumer;
 
 public final class SceneAtlasInputService {
 
@@ -44,6 +48,7 @@ public final class SceneAtlasInputService {
 
     private static final class SceneInputs {
         long revision;
+        boolean needsSync;
         final Set<Path> changed = new HashSet<>();
         WorldAtlasPacker.Result accepted;
 
@@ -63,6 +68,30 @@ public final class SceneAtlasInputService {
                 revision++;
             }
         }
+    }
+
+    /** Recover the private tile inputs from the saved catalog if an import stopped before mirror sync. */
+    public static void recoverTileInputs(FileHandle project, FileHandle colors, Set<String> paths) {
+        AtlasInputFileSync.sync(project, colors, paths);
+    }
+
+    private static <T> Consumer<T> beforeChanges(FileHandle project, String tag, Consumer<T> record) {
+        return new Consumer<>() {
+            boolean marked;
+
+            @Override
+            public void accept(T value) {
+                if (!marked) {
+                    AtlasStudioService.requireRepack(project, tag);
+                    marked = true;
+                }
+                record.accept(value);
+            }
+        };
+    }
+
+    private Consumer<String> replacingColors(FileHandle project, String tag) {
+        return beforeChanges(project, tag, inputs(scope(project, tag))::replacingColor);
     }
 
     private SceneInputs inputs(String key) {
@@ -91,14 +120,14 @@ public final class SceneAtlasInputService {
     }
 
     record InputRequest(FileHandle project, String tag, Set<String> animations, long revision,
-                        WorldAtlasPacker.Result accepted, Set<Path> changed) {
+                        WorldAtlasPacker.Result accepted, Set<Path> changed, boolean needsSync) {
     }
 
     InputRequest capture(FileHandle project, String tag) {
         String key = scope(project, tag);
         var state = inputs(key);
         return new InputRequest(project, tag, Set.copyOf(deferredAnimations.getOrDefault(key, Set.of())),
-                state.revision, state.accepted, Set.copyOf(state.changed));
+                state.revision, state.accepted, Set.copyOf(state.changed), state.needsSync);
     }
 
     boolean isCurrent(InputRequest request) {
@@ -113,11 +142,12 @@ public final class SceneAtlasInputService {
         if (state.accepted != null) {
             return;
         }
+        // An interrupted reimport may have committed the source before refreshing the mirror.
+        state.needsSync = AtlasStudioService.isRepackRequired(project, tag);
         var descriptor = project.child(StudioFs.DIR_ATLASES).child(tag + ".atlas");
         if (atlas == null || !descriptor.exists()) {
             Gdx.app.log(TAG, "No installed WORLD atlas for " + tag);
-        } else if (!state.changed.isEmpty() || deferredAnimations.containsKey(key)
-                || AtlasStudioService.isRepackRequired(inputDir(project, tag))) {
+        } else if (state.needsSync || !state.changed.isEmpty() || deferredAnimations.containsKey(key)) {
             Gdx.app.log(TAG, "WORLD inputs pending before opening " + tag);
         } else {
             try {
@@ -134,7 +164,7 @@ public final class SceneAtlasInputService {
         String key = scope(project, tag);
         var state = inputs.get(key);
         if (state == null || state.accepted == null || !state.changed.isEmpty()
-                || deferredAnimations.containsKey(key) || AtlasStudioService.isRepackRequired(inputDir(project, tag))) {
+                || deferredAnimations.containsKey(key) || AtlasStudioService.isRepackRequired(project, tag)) {
             return null;
         }
         var plan = state.accepted.plan();
@@ -148,6 +178,7 @@ public final class SceneAtlasInputService {
         var state = inputs(scope(project, tag));
         state.accepted = result.withFilesAt(project.child(StudioFs.DIR_ATLASES).file().toPath().toAbsolutePath().normalize());
         state.changed.clear();
+        state.needsSync = false;
     }
 
     void forgetReplacedPages(FileHandle project, String tag) {
@@ -284,10 +315,52 @@ public final class SceneAtlasInputService {
         }
     }
 
-    public boolean containsImportedColorInput(FileHandle project, String tag, java.util.Set<String> previousPaths) {
-        FileHandle input = inputDir(project, tag);
-        for (String path : previousPaths) if (input.child(new FileHandle(path).name()).exists()) return true;
-        return false;
+    /** A partial refresh cannot discharge an earlier interruption or recreate missing membership. */
+    public Set<String> prepareImportedColorRefresh(ProjectConfig cfg, FileHandle project, Set<String> previousPaths) {
+        var refresh = new java.util.LinkedHashSet<String>();
+        if (previousPaths.isEmpty()) {
+            return refresh;
+        }
+        var files = new java.util.HashMap<WorldAtlasPacker.Key, String>();
+        for (String path : previousPaths) {
+            String name = new FileHandle(path).name();
+            files.put(SceneAtlasCoverage.InputFile.key(name), name);
+        }
+        for (String scene : cfg.getSceneNames()) {
+            String tag = cfg.canonicalSceneTag(scene);
+            var input = inputDir(project, tag);
+            var state = inputs.get(scope(project, tag));
+            var atlas = project.child(StudioFs.DIR_ATLASES).child(tag + ".atlas");
+            boolean materialized = files.values().stream().anyMatch(name -> input.child(name).exists());
+            if (materialized && !AtlasStudioService.isRepackRequired(project, tag)) {
+                refresh.add(tag);
+            } else if (materialized) {
+                requireInputSync(project, tag);
+            } else if (state != null && state.accepted != null) {
+                if (!java.util.Collections.disjoint(files.keySet(), state.accepted.plan().regions().keySet())) {
+                    requireInputSync(project, tag);
+                }
+            } else if (atlas.exists()) {
+                for (var region : new TextureAtlas.TextureAtlasData(atlas, atlas.parent(), false).getRegions()) {
+                    if (files.containsKey(new WorldAtlasPacker.Key(region.name, region.index))) {
+                        requireInputSync(project, tag);
+                        break;
+                    }
+                }
+            }
+        }
+        return refresh;
+    }
+
+    /** Protect a source mutation and retire any capture made before the write. */
+    public void requireInputSync(FileHandle project, String tag) {
+        AtlasStudioService.requireRepack(project, tag);
+        var state = inputs.get(scope(project, tag));
+        if (state != null) {
+            state.needsSync = true;
+            state.accepted = null;
+            state.revision++;
+        }
     }
 
     /**
@@ -295,10 +368,12 @@ public final class SceneAtlasInputService {
      */
     public void refreshImportedColorInputs(FileHandle project, String tag, java.util.Map<String, String> replacements) {
         FileHandle input = inputDir(project, tag);
+        var replacing = replacingColors(project, tag);
         for (var entry : replacements.entrySet()) {
             FileHandle oldInput = input.child(new FileHandle(entry.getKey()).name());
             if (!oldInput.exists()) continue;
             if (entry.getValue() == null) {
+                replacing.accept(oldInput.name());
                 if (!oldInput.delete())
                     throw new IllegalStateException("Cannot remove obsolete atlas input: " + oldInput);
             } else {
@@ -306,7 +381,7 @@ public final class SceneAtlasInputService {
                 if (!source.exists())
                     throw new IllegalArgumentException("Imported color resource is missing: " + source);
                 FileHandle dest = input.child(source.name());
-                inputs(scope(project, tag)).replacingColor(dest.name());
+                replacing.accept(dest.name());
                 source.copyTo(dest);
                 if (!dest.equals(oldInput) && !oldInput.delete())
                     throw new IllegalStateException("Cannot retire changed atlas input: " + oldInput);
@@ -317,7 +392,13 @@ public final class SceneAtlasInputService {
     public AtlasInputSyncResult syncNormals(FileHandle project, String tag, AssetMetaDatabase db, Set<String> required) {
         var state = inputs(scope(project, tag));
         return NormalAtlasPackingService.sync(project, inputDir(project, tag), db, required,
-                id -> state.replacing(AtlasPackingService.normalSource(id)));
+                beforeChanges(project, tag, id -> {
+                    if (id != null) {
+                        state.replacing(AtlasPackingService.normalSource(id));
+                    } else {
+                        state.revision++;
+                    }
+                }));
     }
 
     public AtlasInputSyncResult syncSceneAtlasInput(ProjectConfig cfg,
@@ -356,15 +437,17 @@ public final class SceneAtlasInputService {
             materialized.removeAll(deferred);
         }
         AtlasInputSyncResult colors = AtlasInputFileSync.sync(projectDir, live, materialized, false, true,
-                inputs(key)::replacingColor);
+                replacingColors(projectDir, sceneTag));
         AtlasInputSyncResult normals = syncNormals(projectDir, sceneTag, assetDb, required);
         // Rechecking membership is not a mutation. Keep the captured revision through
         // publication, including frames already owned by the generation's private inputs.
         boolean superseded = !retain && deferredAnimations.remove(key) != null;
-        var result = new AtlasInputSyncResult(colors.changed() || normals.changed() || superseded,
+        var state = inputs(key);
+        var result = new AtlasInputSyncResult(colors.changed() || normals.changed() || superseded || state.needsSync,
                 colors.copiedCount() + normals.copiedCount(), colors.deletedCount() + normals.deletedCount());
+        state.needsSync = false;
         if (result.changed()) {
-            inputs(key).revision++;
+            state.revision++;
         }
         Gdx.app.log(TAG,
                 "Atlas input synced: scene=" + sceneTag
@@ -442,20 +525,7 @@ public final class SceneAtlasInputService {
             }
             String effect = entry.initializer().particleEffectPath();
             if (effect != null && effects.add(effect)) {
-                var file = project.child(StudioFs.DIR_ORIG_EFFECTS).child(effect);
-                if (!file.exists() || file.isDirectory()) {
-                    throw new IllegalArgumentException("Missing particle effect " + effect);
-                }
-                var particle = new ParticleEffect();
-                particle.loadEmitters(file);
-                for (var emitter : particle.getEmitters()) {
-                    for (String image : emitter.getImagePaths()) {
-                        String path = resolveParticleImageProjectRelativePath(project, image);
-                        if (path == null || !project.child(path).exists()) {
-                            throw new IllegalArgumentException("Missing particle image " + image);
-                        }
-                    }
-                }
+                collectParticleImages(project, effect, ignored -> {});
             }
         }
         assets.addAll(dependencies.tiles());
@@ -545,86 +615,85 @@ public final class SceneAtlasInputService {
         IntSet tiledAssetIds = dependencies.tiles();
         IntSet.IntSetIterator it = tiledAssetIds.iterator();
         while (it.hasNext) addAssetMetaSourcePath(cfg, assetDb, required, it.next());
-        addRuntimeAvailabilitySourcePaths(cfg, world, scene, assetDb, required);
-        addParticleImageSourcePaths(cfg, world, required);
+        addRuntimeAvailabilitySourcePaths(cfg, scene, assetDb, required);
+        ComponentMapper<ParticleEmitterComponent> emitters = world.getMapper(ParticleEmitterComponent.class);
+        IntBag particles = world.getAspectSubscriptionManager().get(Aspect.all(ParticleEmitterComponent.class)).getEntities();
+        for (int i = 0; i < particles.size(); i++) {
+            var particle = emitters.getSafe(particles.get(i), null);
+            if (particle != null) {
+                dependencies.effect(particle.effectPath);
+            }
+        }
+        dependencies.collectParticleImages(StudioFs.requireStudioProjectDir(cfg), required::add);
         return required;
     }
 
     private void addRuntimeAvailabilitySourcePaths(ProjectConfig cfg,
-                                                   World world,
                                                    SceneMeta scene,
                                                    AssetMetaDatabase assetDb,
                                                    Set<String> required) {
         SceneRuntimeAvailabilityData availability = scene != null ? scene.runtimeAvailability : null;
         if (availability == null || required == null) return;
 
-        if (availability.spriteAssetIds != null) {
-            for (Integer assetId : availability.spriteAssetIds) {
-                if (assetId != null) {
-                    addAssetMetaSourcePath(cfg, assetDb, required, assetId);
-                }
-            }
-        }
-
-        if (availability.animationAssetIds != null) {
-            for (Integer assetId : availability.animationAssetIds) {
-                if (assetId != null) {
-                    addAssetMetaSourcePath(cfg, assetDb, required, assetId);
-                }
-            }
-        }
-
-        if (availability.particleEffectPaths != null) {
-            for (String effectPath : availability.particleEffectPaths) {
-                addParticleEffectImageSourcePaths(cfg, effectPath, required);
-            }
-        }
-
-        if (availability.gameObjectIds != null && !availability.gameObjectIds.isEmpty()) {
-            addRuntimeAvailableGameObjectSources(cfg, world, assetDb, availability, required);
-        }
+        var loader = new GameObjectAssetLoader();
+        IntConsumer add = id -> addAssetMetaSourcePath(cfg, assetDb, required, id);
+        collectAvailableAssets(scene, assetDb, name -> loader.load(StudioFs.requireGameObjectFile(cfg, name)), add, add);
     }
 
-    private void addRuntimeAvailableGameObjectSources(ProjectConfig cfg,
-                                                      World world,
-                                                      AssetMetaDatabase assetDb,
-                                                      SceneRuntimeAvailabilityData availability,
-                                                      Set<String> required) {
-        if (cfg == null || world == null || assetDb == null) return;
-
-        GameObjectAssetService gameObjectAssetService = new GameObjectAssetService(world);
-        for (String gameObjectId : availability.gameObjectIds) {
-            if (gameObjectId == null || gameObjectId.isBlank()) continue;
-
-            FileHandle gameObjectFile = StudioFs.requireGameObjectFile(cfg, gameObjectId);
-            if (!gameObjectFile.exists()) {
-                Gdx.app.error(TAG, "Missing runtime availability gameObject: " + gameObjectFile.path());
-                continue;
-            }
-
-            EntityGraph graph;
-            try {
-                graph = gameObjectAssetService.loadGameObject(gameObjectFile);
-            } catch (RuntimeException ex) {
-                Gdx.app.error(TAG, "Failed to collect runtime availability gameObject: " + gameObjectFile.path(), ex);
-                continue;
-            }
-
-            if (graph == null || graph.isEmpty()) continue;
-            for (EntityGraphEntry entry : graph.entries()) {
-                if (entry == null || entry.initializer() == null) continue;
-                GenericEntitySnapshotData snapshot = entry.initializer().toSnapshotData(entry.sourceEntityId());
-                if (snapshot == null) continue;
-                if (snapshot.hasAssetRef && snapshot.assetRefAssetId > 0) {
-                    addAssetMetaSourcePath(cfg, assetDb, required, snapshot.assetRefAssetId);
+    /** Placed instances carry their own components. Only available definitions add model dependencies. */
+    public static void collectAvailableAssets(SceneMeta scene, AssetMetaDatabase catalog,
+                                              Function<String, GameObjectAsset> resolve,
+                                              IntConsumer visual, IntConsumer animation) {
+        var data = scene.runtimeAvailability;
+        if (data == null) {
+            return;
+        }
+        String source = "Scene '" + scene.getName() + "' Runtime Availability";
+        if (data.spriteAssetIds != null) {
+            for (Integer id : data.spriteAssetIds) {
+                if (id != null && id > 0) {
+                    visual.accept(requireAvailableAsset(catalog, id, source, false));
                 }
-                if (snapshot.hasAnimation && snapshot.animationAssetIds != null) {
-                    for (int i = 0; i < snapshot.animationAssetIds.size; i++) {
-                        addAssetMetaSourcePath(cfg, assetDb, required, snapshot.animationAssetIds.get(i));
+            }
+        }
+        if (data.animationAssetIds != null) {
+            for (Integer id : data.animationAssetIds) {
+                if (id != null && id > 0) {
+                    animation.accept(requireAvailableAsset(catalog, id, source, true));
+                }
+            }
+        }
+        if (data.gameObjectIds == null) {
+            return;
+        }
+        for (String id : data.gameObjectIds) {
+            String origin = "Scene '" + scene.getName() + "' Game Object " + id;
+            GameObjectAsset model;
+            try {
+                model = resolve.apply(GameObjectAssetId.normalize(id));
+            } catch (RuntimeException failure) {
+                throw new GdxRuntimeException(origin + ": " + failure.getMessage(), failure);
+            }
+            for (var entity : model.entities) {
+                if (entity.assetRef != null) {
+                    visual.accept(requireAvailableAsset(catalog, entity.assetRef.assetId, origin, false));
+                }
+                if (entity.animation != null && entity.animation.animationAssetIds != null) {
+                    for (int i = 0; i < entity.animation.animationAssetIds.size; i++) {
+                        animation.accept(requireAvailableAsset(catalog, entity.animation.animationAssetIds.get(i), origin, true));
                     }
                 }
             }
         }
+    }
+
+    private static int requireAvailableAsset(AssetMetaDatabase catalog, int id, String origin, boolean animation) {
+        var asset = catalog.findById(id);
+        if (asset == null || (animation && !(asset instanceof AnimationAssetMeta))) {
+            throw new GdxRuntimeException(origin + " references missing or invalid "
+                    + (animation ? "animation " : "asset ") + id);
+        }
+        return id;
     }
 
     private void addAssetMetaSourcePath(ProjectConfig cfg,
@@ -653,45 +722,25 @@ public final class SceneAtlasInputService {
         }
     }
 
-    private void addParticleImageSourcePaths(ProjectConfig cfg, World world, Set<String> required) {
-        FileHandle projectDir = StudioFs.requireStudioProjectDir(cfg);
-        FileHandle effectsRoot = projectDir.child(StudioFs.DIR_ORIG_EFFECTS);
-        ComponentMapper<ParticleEmitterComponent> mParticle = world.getMapper(ParticleEmitterComponent.class);
-        IntBag particles = world.getAspectSubscriptionManager().get(Aspect.all(ParticleEmitterComponent.class)).getEntities();
-        int[] data = particles.getData();
-        for (int i = 0; i < particles.size(); i++) {
-            ParticleEmitterComponent particle = mParticle.getSafe(data[i], null);
-            if (particle == null || particle.effectPath == null || particle.effectPath.isBlank()) continue;
-            addParticleEffectImageSourcePaths(projectDir, effectsRoot.child(particle.effectPath), required);
+    static void collectParticleImages(FileHandle project, String effect, Consumer<String> add) {
+        var file = project.child(StudioFs.DIR_ORIG_EFFECTS).child(effect);
+        if (!file.exists() || file.isDirectory()) {
+            throw new IllegalArgumentException("Missing particle effect " + effect);
         }
-    }
-
-    private void addParticleEffectImageSourcePaths(ProjectConfig cfg, String effectPath, Set<String> required) {
-        if (cfg == null || effectPath == null || effectPath.isBlank()) return;
-        FileHandle projectDir = StudioFs.requireStudioProjectDir(cfg);
-        FileHandle effectFile = projectDir.child(StudioFs.DIR_ORIG_EFFECTS).child(effectPath);
-        addParticleEffectImageSourcePaths(projectDir, effectFile, required);
-    }
-
-    private void addParticleEffectImageSourcePaths(FileHandle projectDir, FileHandle effectFile, Set<String> required) {
-        if (projectDir == null || effectFile == null || required == null || !effectFile.exists()) return;
-
-        ParticleEffect effect = new ParticleEffect();
-        try {
-            effect.loadEmitters(effectFile);
-            for (ParticleEmitter emitter : effect.getEmitters()) {
-                if (emitter == null || emitter.getImagePaths() == null) continue;
-                for (String rawPath : emitter.getImagePaths()) {
-                    String rel = resolveParticleImageProjectRelativePath(projectDir, rawPath);
-                    if (rel != null && !rel.isBlank()) required.add(rel);
+        var particle = new ParticleEffect();
+        particle.loadEmitters(file);
+        for (var emitter : particle.getEmitters()) {
+            for (String image : emitter.getImagePaths()) {
+                String path = resolveParticleImageProjectRelativePath(project, image);
+                if (path == null || !project.child(path).exists()) {
+                    throw new IllegalArgumentException("Missing particle image " + image);
                 }
+                add.accept(path);
             }
-        } catch (Exception ex) {
-            Gdx.app.error(TAG, "Failed to collect particle images for atlas input: " + effectFile.path(), ex);
         }
     }
 
-    private String resolveParticleImageProjectRelativePath(FileHandle projectDir, String rawPath) {
+    private static String resolveParticleImageProjectRelativePath(FileHandle projectDir, String rawPath) {
         if (projectDir == null || rawPath == null || rawPath.isBlank()) return null;
         String normalized = rawPath.replace("\\", "/");
         if (normalized.startsWith(StudioFs.DIR_ORIG_IMAGES + "/")) return normalized;
@@ -730,11 +779,7 @@ public final class SceneAtlasInputService {
         AtlasInputFileSync.ensureInternalWhitePixel(inputDir);
 
         FileHandle dest = inputDir.child(source.name());
-        if (!AtlasInputFileSync.copyIfDifferent(source, dest)) {
-            return false;
-        }
-        inputs(scope(projectDir, sceneTag)).replacingColor(dest.name());
-        return true;
+        return AtlasInputFileSync.copyChanged(source, dest, replacingColors(projectDir, sceneTag));
     }
 
     public boolean ensureAnimationDirInInput(ProjectConfig cfg,
@@ -757,14 +802,13 @@ public final class SceneAtlasInputService {
         AtlasInputFileSync.ensureInternalWhitePixel(inputDir);
 
         int copied = 0;
-
+        var replacing = replacingColors(projectDir, sceneTag);
         for (FileHandle child : animDir.list()) {
             if (child == null || child.isDirectory()) continue;
             if (!"png".equalsIgnoreCase(child.extension())) continue;
 
             FileHandle dest = inputDir.child(child.name());
-            if (AtlasInputFileSync.copyIfDifferent(child, dest)) {
-                inputs(scope(projectDir, sceneTag)).replacingColor(dest.name());
+            if (AtlasInputFileSync.copyChanged(child, dest, replacing)) {
                 copied++;
             }
         }

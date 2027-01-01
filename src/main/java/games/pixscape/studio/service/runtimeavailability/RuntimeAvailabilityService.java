@@ -4,7 +4,6 @@ import games.pixscape.runtime.gameobject.GameObjectAssetId;
 import games.pixscape.studio.asset.AssetMeta;
 import games.pixscape.studio.asset.AssetMetaDatabase;
 import games.pixscape.studio.asset.TileAssetMeta;
-import games.pixscape.studio.configuration.ProjectConfig;
 import games.pixscape.studio.configuration.SceneMeta;
 import games.pixscape.studio.configuration.SceneRuntimeAvailabilityData;
 import games.pixscape.studio.io.StudioFs;
@@ -114,41 +113,42 @@ public final class RuntimeAvailabilityService {
         return removeInt(data(scene).tiledTileAssetIds, tileAssetId);
     }
 
-    public boolean removeDeletedAsset(ProjectConfig cfg, AssetMeta meta) {
-        if (cfg == null || meta == null || meta.type() == null) {
-            return false;
+    public SceneMeta draft(SceneMeta scene) {
+        var previous = scene.runtimeAvailability;
+        if (previous == null) {
+            return new SceneMeta(scene.getName(), scene.getFile());
         }
+        var draft = new SceneMeta(scene.getName(), scene.getFile());
+        var next = draft.runtimeAvailability;
+        next.spriteAssetIds.addAll(previous.spriteAssetIds);
+        next.animationAssetIds.addAll(previous.animationAssetIds);
+        next.particleEffectPaths.addAll(previous.particleEffectPaths);
+        next.gameObjectIds.addAll(previous.gameObjectIds);
+        next.tiledTileAssetIds.addAll(previous.tiledTileAssetIds);
+        next.tiledAnimationIds.addAll(previous.tiledAnimationIds);
+        return draft;
+    }
 
+    public boolean removeDeletedAssets(SceneMeta scene, Iterable<AssetMeta> assets) {
         boolean changed = false;
-        for (com.badlogic.gdx.utils.ObjectMap.Entry<String, SceneMeta> entry : cfg.getScenesMap()) {
-            if (entry == null || entry.value == null) continue;
-
+        for (AssetMeta meta : assets) {
             changed |= switch (meta.type()) {
-                case IMAGE -> removeSprite(entry.value, meta.id());
-                case ANIMATION -> removeAnimation(entry.value, meta.id());
-                case PARTICLE -> removeDeletedParticle(entry.value, meta.sourceRelPath());
-                case TILE -> removeTiledTile(entry.value, meta.id());
-                case TILESET -> false;
-                case FONT -> false;
-                case SKIN -> false;
+                case IMAGE -> removeSprite(scene, meta.id());
+                case ANIMATION -> removeAnimation(scene, meta.id());
+                case PARTICLE -> removeDeletedParticle(scene, meta.sourceRelPath());
+                case TILE -> removeTiledTile(scene, meta.id()) | removeSprite(scene, meta.id());
+                case TILESET, FONT, SKIN -> false;
             };
         }
         return changed;
     }
 
-    public boolean removeDeletedTileset(ProjectConfig cfg, AssetMetaDatabase assetDb, int tilesetId) {
-        if (cfg == null || assetDb == null || tilesetId <= 0) {
-            return false;
-        }
-
-        boolean changed = false;
-        for (int i = 0; i < assetDb.size(); i++) {
-            AssetMeta meta = assetDb.assetAt(i);
-            if (!(meta instanceof TileAssetMeta tileMeta)) continue;
-            if (tileMeta.tilesetId != tilesetId) continue;
-            changed |= removeDeletedAsset(cfg, tileMeta);
-        }
-        return changed;
+    public boolean removeDeletedTileset(SceneMeta scene, AssetMetaDatabase db, int tilesetId) {
+        java.util.function.Predicate<Integer> inSet = id ->
+                id != null && db.findById(id) instanceof TileAssetMeta tile && tile.tilesetId == tilesetId;
+        var declarations = data(scene);
+        boolean changed = declarations.tiledTileAssetIds.removeIf(inSet);
+        return declarations.spriteAssetIds.removeIf(inSet) || changed;
     }
 
     private boolean removeDeletedParticle(SceneMeta scene, String sourceRelPath) {

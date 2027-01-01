@@ -39,7 +39,7 @@ public class RegressionContracts013Test {
         assertTrue(reconciliation.contains("AtlasInputFileSync.sync("));
         String shared = read("src/main/java/games/pixscape/studio/service/atlas/AtlasInputFileSync.java");
         assertTrue(shared.contains("ensureInternalWhitePixel(inputDir);"));
-        assertTrue(shared.contains("cleanupUnusedInputFiles(inputDir, requiredFileNames(required))"));
+        assertTrue(shared.contains("cleanupUnusedInputFiles(inputDir, requiredFileNames(required), replacing)"));
     }
 
     @Test
@@ -67,8 +67,10 @@ public class RegressionContracts013Test {
                 "Aspect.all(AnimationComponent.class)",
                 "collectTiledReferences(world, dependencies)",
                 "dependencies.availability(scene.runtimeAvailability)",
-                "addRuntimeAvailabilitySourcePaths(cfg, world, scene, assetDb, required)",
-                "addParticleImageSourcePaths(cfg, world, required)"
+                "addRuntimeAvailabilitySourcePaths(cfg, scene, assetDb, required)",
+                "Aspect.all(ParticleEmitterComponent.class)",
+                "dependencies.effect(particle.effectPath)",
+                "dependencies.collectParticleImages(StudioFs.requireStudioProjectDir(cfg), required::add)"
         );
     }
 
@@ -110,8 +112,7 @@ public class RegressionContracts013Test {
                 "syncSceneAtlasInputForSave(plan)",
                 "shouldSkipSaveAtlasRepack(plan, syncResult)",
                 "SceneAtlasLoaderService.packSceneAtlas",
-                "SceneAtlasLoaderService.loadSceneAtlas",
-                "atlasStudioService.clearRepackRequired"
+                "SceneAtlasLoaderService.loadSceneAtlas"
         );
 
         String loader = read("src/main/java/games/pixscape/studio/service/atlas/SceneAtlasLoaderService.java");
@@ -123,7 +124,9 @@ public class RegressionContracts013Test {
         assertOrdered(publication,
                 "packer.pack(cfg, tag, project, output)",
                 "ProjectFileCleanupService.deleteSceneAtlasFiles(project, tag)",
-                "file.copyTo(atlasRoot.child(file.name()))");
+                "file.copyTo(atlasRoot.child(file.name()))",
+                "acceptResources.run()",
+                "clearRepackRequired(project, tag)");
     }
 
     @Test
