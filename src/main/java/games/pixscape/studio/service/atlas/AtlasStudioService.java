@@ -377,11 +377,14 @@ public final class AtlasStudioService extends AtlasRuntimeService {
                 if (owner == null) {
                     throw new IllegalStateException("No live Scene owns atlas publication: " + tag);
                 }
+                var snapshots = canvas.getGpuSnapshotManager();
+                boolean reuse = snapshots != null && inputService.installed(inputs, getAtlas(tag))
+                        && snapshots.canCopyLayers(tag);
                 long contextGeneration = owner.generation();
                 AtlasPackProgress progress = new AtlasPackProgress();
                 pendingPack = new PendingPack(projectOwner, owner, contextGeneration, inputs, requestedGeneration, progress);
                 return (target, generation, reason) -> {
-                    ScenePrepared prepared = packAsyncToTemp(inputs, generation, normals, progress);
+                    ScenePrepared prepared = packAsyncToTemp(inputs, generation, normals, progress, reuse);
                     prepared.projectOwner = projectOwner;
                     prepared.contextOwner = owner;
                     prepared.contextGeneration = contextGeneration;
@@ -552,6 +555,11 @@ public final class AtlasStudioService extends AtlasRuntimeService {
             long generation,
             boolean normalMaps, AtlasPackProgress progress
     ) {
+        return packAsyncToTemp(request, generation, normalMaps, progress, false);
+    }
+
+    private static ScenePrepared packAsyncToTemp(SceneAtlasInputService.InputRequest request, long generation,
+                                                 boolean normalMaps, AtlasPackProgress progress, boolean reuse) {
         String sceneTag = request.tag();
         FileHandle projectDir = request.project();
 
@@ -570,7 +578,7 @@ public final class AtlasStudioService extends AtlasRuntimeService {
             var packing = SceneAtlasLoaderService.pack(request, outputDir, progress);
             var atlasFile = outputDir.child(sceneTag + ".atlas");
             preparedPublication = PreparedAtlasPublication.prepare(sceneTag, generation, atlasFile, normalMaps,
-                    progress::prepared);
+                    progress::prepared, reuse ? packing.plan().retained : java.util.Set.of());
             progress.publishing();
 
             var result = new ScenePrepared(sceneTag, outputDir, packing, preparedPublication);
@@ -607,7 +615,6 @@ public final class AtlasStudioService extends AtlasRuntimeService {
         Gdx.app.log(TAG, "Applying async pack for scene=" + tag + " gen=" + generation);
 
         PreparedAtlasPublication.Uploaded uploaded = null;
-        games.pixscape.runtime.service.NormalMapAtlas uploadedNormals = null;
         com.badlogic.gdx.utils.Array<ProjectFileCleanupService.FileSnapshotEntry> previousPageFiles = null;
         FileHandle replacementRoot = null;
         boolean replacingFiles = false, runtimePublished = false;
@@ -663,6 +670,11 @@ public final class AtlasStudioService extends AtlasRuntimeService {
             if (preparedPublication == null) {
                 throw new IllegalStateException("Atlas artifact has no prepared publication candidate.");
             }
+            if (preparedPublication.reusesPages() && !inputService.installed(artifact.inputs, getAtlas(tag))) {
+                preparedPublication.close();
+                requestAsyncPack(tag);
+                return;
+            }
             if (!usesNormalMaps(tag)) preparedPublication.omitNormalMaps();
             long currentGeneration = repackCoordinator.currentGeneration();
             if (!snapshotManager.acceptPreparedPublication(preparedPublication, currentGeneration)) return;
@@ -681,7 +693,6 @@ public final class AtlasStudioService extends AtlasRuntimeService {
             textureArrayUploadNs = uploaded.textureArrayUploadNs();
             atlasAssemblyNs = uploaded.atlasAssemblyNs();
             if (generation != repackCoordinator.currentGeneration()) return;
-            uploadedNormals = uploaded.takeNormals();
 
             long phaseStarted = System.nanoTime();
             replacementRoot = atlasesDir;
@@ -693,16 +704,9 @@ public final class AtlasStudioService extends AtlasRuntimeService {
             SceneAtlasCoverage.checkFiles(artifact.packing.plan(), atlasesDir.file().toPath());
             phaseStarted = System.nanoTime();
             // The option may have been re-enabled since the worker prepared color pages.
-            if (uploadedNormals == null && usesNormalMaps(tag)) {
-                FileHandle normals = atlasesDir.child(tag + games.pixscape.runtime.service.NormalMapAtlas.SUFFIX + ".atlas");
-                if (!normals.exists())
-                    uploadedNormals = games.pixscape.runtime.service.NormalMapAtlas.embedded(tag, uploaded.atlas());
-                else
-                    uploadedNormals = new games.pixscape.runtime.service.NormalMapAtlas(tag, normals, uploaded.atlas());
+            if (usesNormalMaps(tag)) {
+                uploaded.ensureNormals(atlasesDir.child(tag + games.pixscape.runtime.service.NormalMapAtlas.SUFFIX + ".atlas"));
             }
-            publishPreparedAtlas(tag, uploaded.takeAtlas(), uploadedNormals);
-            uploadedNormals = null;
-            runtimePublished = true;
             atlasPublicationNs = System.nanoTime() - phaseStarted;
 
             phaseStarted = System.nanoTime();
@@ -710,7 +714,12 @@ public final class AtlasStudioService extends AtlasRuntimeService {
                     tag,
                     generation,
                     repackCoordinator.currentGeneration(),
-                    uploaded
+                    uploaded,
+                    ready -> {
+                        if (generation != repackCoordinator.currentGeneration())
+                            throw new IllegalStateException("Superseded WORLD publication: " + tag);
+                        publishPreparedAtlas(tag, ready);
+                    }
             );
             publishNs = System.nanoTime() - phaseStarted;
             uploaded = null;
@@ -718,6 +727,7 @@ public final class AtlasStudioService extends AtlasRuntimeService {
                 throw new IllegalStateException("Prepared GPU snapshot became stale during publication.");
             }
 
+            runtimePublished = true;
             // Inactive owners catch up during attach, before their first render. Never touch
             // the World currently displayed merely because it shares this render surface.
             canvas.synchronizeAtlasPublication(artifact.contextOwner);
@@ -738,7 +748,6 @@ public final class AtlasStudioService extends AtlasRuntimeService {
                     "Atlas publication failed scene=" + tag + " gen=" + generation, failure);
         } finally {
             if (uploaded != null) uploaded.close();
-            if (uploadedNormals != null) uploadedNormals.dispose();
             if (pendingPack != null && pendingPack.generation() == generation) {
                 pendingPack = null;
             }
@@ -767,23 +776,31 @@ public final class AtlasStudioService extends AtlasRuntimeService {
             throw new IllegalStateException("Superseded WORLD publication: " + tag);
         }
         clearRepackRequired(projectDir, tag);
-        inputService.accept(projectDir, tag, artifact.packing);
+        inputService.accept(projectDir, tag, artifact.packing, getAtlas(tag));
         lastCompletion = new PackCompletion(tag, generation, null);
     }
 
     /** Load-only publication of an existing atlas; no packing or file replacement. */
     public void publishLoadedAtlas(PreparedAtlasPublication.Uploaded uploaded) {
         String tag = uploaded.sceneTag();
-        publishPreparedAtlas(tag, uploaded.takeAtlas(), uploaded.takeNormals());
+        publishPreparedAtlas(tag, uploaded);
         requestTiledFallbackValidation();
     }
 
-    private void publishPreparedAtlas(String tag, TextureAtlas atlas, games.pixscape.runtime.service.NormalMapAtlas normals) {
+    private void publishPreparedAtlas(String tag, PreparedAtlasPublication.Uploaded uploaded) {
         // The owner has been checked. A settings save may precede its queued GL refresh.
         if (canvas != null) {
             setSceneFilters(ProjectConfig.getInstance().sceneFilters());
         }
-        publishOwnedAtlas(tag, atlas, normals);
+        TextureAtlas previous = getAtlas(tag);
+        // Runtime disposes the owned set on either rejection or replacement. Shared textures
+        // stay outside both disposal sets until the surviving owner is known.
+        for (var page : uploaded.borrowedPages()) previous.getTextures().remove(page);
+        try {
+            publishOwnedAtlas(tag, uploaded.takeAtlas(), uploaded.takeNormals());
+        } finally {
+            for (var page : uploaded.borrowedPages()) getAtlas(tag).getTextures().add(page);
+        }
         if (assetVisualResolver != null) {
             assetVisualResolver.invalidateAtlasTag(tag);
         }

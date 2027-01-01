@@ -197,6 +197,8 @@ public class BottomMenuBar extends VisTable {
         String tag = scene == null ? null : scene.context().sceneIdentity();
         int revision = atlas.publicationRevision(tag);
         if (scene == statusScene && revision == statusRevision) return;
+        // A tileset import installs textures and accepts their layout in separate UI callbacks.
+        if (scene != null && atlas.isImporting()) return;
 
         statusScene = scene;
         statusRevision = revision;

@@ -7,6 +7,7 @@ import com.badlogic.gdx.graphics.OrthographicCamera;
 import com.badlogic.gdx.graphics.Pixmap;
 import com.badlogic.gdx.graphics.PixmapIO;
 import com.badlogic.gdx.graphics.GL20;
+import com.badlogic.gdx.graphics.GL30;
 import com.badlogic.gdx.math.Vector3;
 import com.badlogic.gdx.utils.Array;
 import com.badlogic.gdx.utils.BufferUtils;
@@ -375,6 +376,7 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         assertTilePlayback(canvas, component, true);
         capture(root, "published.png");
 
+        int retainedNormalGlHandle = 0;
         if (pages == 1) {
             var owner = canvas.getAttachedSceneContext();
             var sceneDocument = app.getEditorDocumentManager().activeDocument();
@@ -386,7 +388,7 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
             var particleSystem = owner.world().getSystem(games.pixscape.runtime.system.RenderParticleSyncSystem.class);
             var normalBefore = atlas.resolveNormal(db.findByLogicalPath("tile").id(), tag);
             assertNotNull("Normal pages are published with the color atlas", normalBefore);
-            int oldNormalGlHandle = TextureRegistry.getByHandle(normalBefore.textureHandle).getTextureObjectHandle();
+            retainedNormalGlHandle = TextureRegistry.getByHandle(normalBefore.textureHandle).getTextureObjectHandle();
             var liveEffect = particleSystem.prepareEffect(particle);
             var liveEmitter = liveEffect.getEmitters().first();
             var particles = liveEmitter.getParticles();
@@ -405,8 +407,9 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
             var normalAfter = atlas.resolveNormal(db.findByLogicalPath("tile").id(), tag);
             assertNotNull(normalAfter);
             assertNotSame(normalBefore, normalAfter);
-            assertFalse("Replaced normal pages are freed", Gdx.gl.glIsTexture(oldNormalGlHandle));
-            assertTrue("New normal pages are live before first render",
+            assertEquals("Unchanged embedded normals keep their page", retainedNormalGlHandle,
+                    TextureRegistry.getByHandle(normalAfter.textureHandle).getTextureObjectHandle());
+            assertTrue("Retained normal pages are live before first render",
                     Gdx.gl.glIsTexture(TextureRegistry.getByHandle(normalAfter.textureHandle).getTextureObjectHandle()));
             for (int i = 0; i < particles.length; i++) {
                 assertEquals("Rebind does not advance/restart particle life", life[i], particles[i] != null ? field(ParticleEmitter.Particle.class, "currentLife").getInt(particles[i]) : -1);
@@ -467,6 +470,11 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         assertEquals("An identical drop does not restart an already queued retry",
                 retryGeneration, atlas.currentPackGeneration());
         publish(executor, atlas);
+        if (pages == 1) {
+            assertFalse("Replaced normal pages are freed", Gdx.gl.glIsTexture(retainedNormalGlHandle));
+            var replacement = atlas.resolveNormal(db.findByLogicalPath("tile").id(), tag);
+            assertTrue(Gdx.gl.glIsTexture(TextureRegistry.getByHandle(replacement.textureHandle).getTextureObjectHandle()));
+        }
         frame(canvas);
         assertPacked(canvas, failed);
         assertNotNull(atlas.resolveBinding(retryAnimationId, tag));
@@ -1286,6 +1294,8 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
             publish(fixture.executor(), atlas);
             protectedBundle = null;
             int replacedHandle = atlas.getAtlas(tag).getTextures().first().getTextureObjectHandle();
+            assertTrue(atlas.inputService().include(fixture.root(), tag,
+                    java.util.Set.of(fixture.db().findByLogicalPath("image").sourceRelPath()), fixture.db()));
             atlas.requestAsyncPack(tag);
             publish(fixture.executor(), atlas);
             protectedBundle = null;
@@ -1697,6 +1707,227 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         assertTrue(graph.readString().contains("45678"));
         assertEquals(revision, history.getMutationRevision());
         preview(fixture, false, true);
+    }
+
+    void incrementalWorld() throws Exception {
+        var fixture = initialize(3);
+        var canvas = app.getCanvas();
+        var atlas = canvas.getAtlasService();
+        var inputs = atlas.inputService();
+        var root = fixture.root();
+        var db = fixture.db();
+        var paths = new java.util.HashSet<String>();
+        for (String name : new String[]{"image", "page-1"}) paths.add(db.findByLogicalPath(name).sourceRelPath());
+        int sprite = canvas.getEditorOps().createStandaloneSprite(imageName(db, "image"), 0, 0);
+        frame(canvas);
+        assertPending(canvas, sprite);
+        inputs.select(root, "scene1", paths, db);
+        gpuStep(fixture, "initial", true);
+        frame(canvas);
+        assertPacked(canvas, sprite);
+        int red = pixel(canvas, sprite);
+        assertEquals(2, inputs.installedPlan(root, "scene1").pages().size());
+        var original = bundle(canvas);
+        var witness = checkGpu(fixture, "page-1", new Color(1 / 12f, .25f, .5f, 1));
+        var small = checkGpu(fixture, "image", Color.RED);
+        gpuStep(fixture, "same", true);
+        frame(canvas);
+        assertEquals(red, pixel(canvas, sprite));
+        assertSame(original, bundle(canvas));
+        paths.add(db.findByLogicalPath("benchmark").sourceRelPath());
+        inputs.select(root, "scene1", paths, db);
+        gpuStep(fixture, "alias", true);
+        assertSame(original, bundle(canvas));
+        assertSame(small, checkGpu(fixture, "benchmark", Color.RED));
+        var path = db.findByLogicalPath("image").sourceRelPath();
+        png(root.child(path), Color.GREEN);
+        inputs.invalidate(root, "scene1", java.util.Set.of(java.nio.file.Path.of(path)));
+        inputs.select(root, "scene1", paths, db);
+        gpuStep(fixture, "one", true);
+        frame(canvas);
+        assertNotEquals(red, pixel(canvas, sprite));
+        assertNotSame(original, bundle(canvas));
+        assertNotSame(small, checkGpu(fixture, "image", Color.GREEN));
+        checkGpu(fixture, "benchmark", Color.RED);
+        assertSame(witness, checkGpu(fixture, "page-1", new Color(1 / 12f, .25f, .5f, 1)));
+        paths.add(db.findByLogicalPath("page-2").sourceRelPath());
+        inputs.select(root, "scene1", paths, db);
+        gpuStep(fixture, "grow", true);
+        frame(canvas);
+        assertEquals(3, inputs.installedPlan(root, "scene1").pages().size());
+        var grown = bundle(canvas);
+        var visible = inputs.installedPlan(root, "scene1");
+        int green = pixel(canvas, sprite);
+        var installed = checkGpu(fixture, "image", Color.GREEN);
+        var added = checkGpu(fixture, "page-2", new Color(2 / 12f, .25f, .5f, 1));
+        png(root.child(path), Color.BLUE);
+        inputs.invalidate(root, "scene1", java.util.Set.of(java.nio.file.Path.of(path)));
+        inputs.select(root, "scene1", paths, db);
+        // Fail after the real batch has seen the candidate, before the runtime can retire the old pages.
+        var manager = canvas.getGpuSnapshotManager();
+        var batch = field(manager.getClass(), "metricsBatch");
+        var delegate = batch.get(manager);
+        var type = games.pixscape.runtime.render.batch.MetricsBatch.class;
+        var refusal = new IllegalStateException("Refuse candidate binding");
+        batch.set(manager, java.lang.reflect.Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[]{type},
+                (proxy, method, args) -> {
+                    var value = method.invoke(delegate, args);
+                    if (method.getName().equals("setTextureArrayBundle") && args[0] != grown) throw refusal;
+                    return value;
+                }));
+        try {
+            gpuStep(fixture, "refused", false);
+            assertSame(refusal, atlas.lastPackCompletion().failure());
+        } finally {
+            batch.set(manager, delegate);
+        }
+        frame(canvas);
+        assertSame(grown, bundle(canvas));
+        assertSame(visible, inputs.installedPlan(root, "scene1"));
+        assertEquals(green, pixel(canvas, sprite));
+        assertSame(installed, checkGpu(fixture, "image", Color.GREEN));
+        assertSame(witness, checkGpu(fixture, "page-1", new Color(1 / 12f, .25f, .5f, 1)));
+        gpuStep(fixture, "afterGrow", true);
+        frame(canvas);
+        assertNotEquals(green, pixel(canvas, sprite));
+        checkGpu(fixture, "image", Color.BLUE);
+        assertSame(added, checkGpu(fixture, "page-2", new Color(2 / 12f, .25f, .5f, 1)));
+        assertSame(witness, checkGpu(fixture, "page-1", new Color(1 / 12f, .25f, .5f, 1)));
+        splitTiles(fixture, paths);
+    }
+
+    private void splitTiles(Fixture fixture, java.util.Set<String> paths) throws Exception {
+        var canvas = app.getCanvas();
+        var atlas = canvas.getAtlasService();
+        var inputs = atlas.inputService();
+        var root = fixture.root();
+        var db = fixture.db();
+        var tile = db.findByLogicalPath("tile").sourceRelPath();
+        var other = db.findByLogicalPath("tile-frame").sourceRelPath();
+        png(root.child(other), Color.ORANGE);
+        paths.add(tile);
+        paths.add(other);
+        inputs.select(root, "scene1", paths, db);
+        gpuStep(fixture, "tiles", true);
+        frame(canvas);
+        var before = inputs.installedPlan(root, "scene1");
+        checkAtlasStatus(before);
+        checkGpu(fixture, "tile-frame", Color.ORANGE);
+        png(root.child(other), Color.PURPLE);
+        inputs.invalidate(root, "scene1", java.util.Set.of(java.nio.file.Path.of(other)));
+        inputs.select(root, "scene1", paths, db);
+        var tags = java.util.Set.of("scene1");
+        atlas.beginImport();
+        try {
+            atlas.repackImportedScenes(ProjectConfig.getInstance(), root, tags, () -> {
+                atlas.load("scene1", root.child(StudioFs.DIR_ATLASES).child("scene1.atlas"));
+                canvas.rebindImportedSceneResources(tags);
+                assertSame(before, inputs.installedPlan(root, "scene1"));
+                app.getBottomBar().act(0);
+            }, ignored -> {});
+        } finally {
+            atlas.endImport();
+        }
+        frame(canvas);
+        var split = inputs.installedPlan(root, "scene1");
+        assertTrue(split.occupancy() > before.occupancy());
+        checkGpu(fixture, "tile", Color.ORANGE);
+        checkGpu(fixture, "tile-frame", Color.PURPLE);
+        checkAtlasStatus(split);
+    }
+
+    private com.badlogic.gdx.graphics.Texture checkGpu(Fixture fixture, String logical, Color expected) {
+        var canvas = app.getCanvas();
+        var atlas = canvas.getAtlasService();
+        var key = WorldAtlasPacker.colorKey(imageName(fixture.db(), logical));
+        var slot = atlas.inputService().installedPlan(fixture.root(), "scene1").regions().get(key).slot();
+        var region = atlas.getAtlas("scene1").findRegion(key.name(), key.index());
+        assertEquals(slot.x(), region.getRegionX());
+        assertEquals(slot.y(), region.getRegionY());
+        var texture = region.getTexture();
+        var active = bundle(canvas);
+        int layer = active.normalLayer(TextureRegistry.findHandle(texture));
+        var gl = Gdx.gl30;
+        var saved = com.badlogic.gdx.utils.BufferUtils.newIntBuffer(1);
+        gl.glGetIntegerv(GL30.GL_READ_FRAMEBUFFER_BINDING, saved);
+        int fbo = gl.glGenFramebuffer();
+        try {
+            gl.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, fbo);
+            for (int i = 0; i < 2; i++) {
+                if (i == 0) gl.glFramebufferTexture2D(GL30.GL_READ_FRAMEBUFFER, GL20.GL_COLOR_ATTACHMENT0,
+                        GL20.GL_TEXTURE_2D, texture.getTextureObjectHandle(), 0);
+                else gl.glFramebufferTextureLayer(GL30.GL_READ_FRAMEBUFFER, GL20.GL_COLOR_ATTACHMENT0,
+                        active.textureArray.getTextureObjectHandle(), 0, layer);
+                assertEquals(GL20.GL_FRAMEBUFFER_COMPLETE, gl.glCheckFramebufferStatus(GL30.GL_READ_FRAMEBUFFER));
+                var bytes = com.badlogic.gdx.utils.BufferUtils.newByteBuffer(4);
+                gl.glReadPixels(slot.x() + slot.width() / 2, slot.y() + slot.height() / 2,
+                        1, 1, GL20.GL_RGBA, GL20.GL_UNSIGNED_BYTE, bytes);
+                assertEquals(logical + (i == 0 ? " 2D" : " array"), Color.rgba8888(expected),
+                        bytes.order(java.nio.ByteOrder.BIG_ENDIAN).getInt(0));
+            }
+        } finally {
+            gl.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, saved.get(0));
+            gl.glDeleteFramebuffer(fbo);
+        }
+        return texture;
+    }
+
+    private void gpuStep(Fixture fixture, String gesture, boolean success) throws Exception {
+        var atlas = app.getCanvas().getAtlasService();
+        var gl = Gdx.gl30;
+        var ops = new java.util.ArrayList<String>();
+        var monitor = (GL30) java.lang.reflect.Proxy.newProxyInstance(
+                gl.getClass().getClassLoader(), new Class<?>[]{GL30.class},
+                (proxy, method, args) -> {
+                    var value = method.invoke(gl, args);
+                    switch (method.getName()) {
+                        case "glTexImage2D" -> ops.add("2D=" + args[3] + "/" + (args[8] != null));
+                        case "glTexSubImage2D" -> ops.add("sub2D=" + args[4]);
+                        case "glTexImage3D" -> ops.add("allocArray=" + args[5]);
+                        case "glTexSubImage3D" -> ops.add("array=" + args[4]);
+                        case "glCopyTexSubImage3D" -> ops.add("copy=" + args[4]);
+                        case "glGenTexture" -> ops.add("new=" + value);
+                    }
+                    return value;
+                });
+        var prop = games.pixscape.studio.service.StartupDiagnostics.PROPERTY;
+        var previous = System.setProperty(prop, "true");
+        var counts = (java.util.Map<?, ?>) field(games.pixscape.studio.service.StartupDiagnostics.class, "COUNTS").get(null);
+        long before = (Long) counts.get("atlas-page-decode") == null ? 0L : (Long) counts.get("atlas-page-decode");
+        var oldGl = Gdx.gl;
+        var old20 = Gdx.gl20;
+        Gdx.gl = Gdx.gl20 = Gdx.gl30 = monitor;
+        try {
+            protectedBundle = null;
+            atlas.requestAsyncPack("scene1");
+            clock.addAndGet(AsyncAtlasRepackCoordinator.PACK_DEBOUNCE_MS);
+            atlas.updateAsyncPack();
+            while (fixture.executor().queued() > 0) ControlledAtlasExecutor.join(fixture.executor().startNext(), 120000);
+            atlas.applyIfPackReady();
+            var failure = atlas.lastPackCompletion().failure();
+            if (success && failure != null) throw new AssertionError(gesture, failure);
+            if (!success) assertNotNull(failure);
+            var result = atlas.inputService().capture(fixture.root(), "scene1").accepted();
+            long decoded = (Long) counts.get("atlas-page-decode") - before;
+            System.out.println("WORLD_OPS " + gesture + " decodes=" + decoded
+                    + (success ? " original=" + result.reads() + " encoded=" + result.encoded() : "") + " calls=" + ops);
+            if (!success) {
+                for (String op : ops) if (op.startsWith("new="))
+                    assertFalse("Abandoned " + op, gl.glIsTexture(Integer.parseInt(op.substring(4))));
+            }
+            if (!gesture.equals("initial")) {
+                int changed = gesture.equals("same") || gesture.equals("alias") ? 0 : 1;
+                assertEquals(gesture, changed, decoded);
+                assertEquals(gesture, changed, ops.stream().filter(op -> op.startsWith("2D=")).count());
+                assertEquals(gesture, changed, ops.stream().filter(op -> op.startsWith("array=")).count());
+                assertEquals(gesture, changed * 2, ops.stream().filter(op -> op.startsWith("new=")).count());
+            }
+        } finally {
+            Gdx.gl30 = gl;
+            Gdx.gl20 = old20;
+            Gdx.gl = oldGl;
+            if (previous == null) System.clearProperty(prop); else System.setProperty(prop, previous);
+        }
     }
 
     void previewAfterTabSave() throws Exception {

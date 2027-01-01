@@ -103,7 +103,12 @@ public final class WorldAtlasPacker {
         private final Path descriptor;
         private final double occupancy;
 
-        Plan(WorldAtlasPacker owner, Map<Key, Region> regions, Map<Integer, Path> pages, Path descriptor) {
+        // Evidence for this candidate only. Managed 2D textures must keep their reload path.
+        final Set<String> retained;
+
+        private Plan(WorldAtlasPacker owner, Map<Key, Region> regions, Map<Integer, Path> pages, Path descriptor,
+                     Set<String> retained) {
+            this.retained = Set.copyOf(retained);
             this.owner = owner;
             this.regions = Map.copyOf(regions);
             this.pages = Map.copyOf(pages);
@@ -121,6 +126,7 @@ public final class WorldAtlasPacker {
 
         // Studio publishes by copying the candidate and then discards its directory.
         private Plan(Plan candidate, Path directory) {
+            retained = Set.of();
             owner = candidate.owner;
             regions = candidate.regions;
             occupancy = candidate.occupancy;
@@ -253,7 +259,7 @@ public final class WorldAtlasPacker {
             throw new IllegalArgumentException("Missing WORLD white pixel");
         }
         WorldAtlasLayout.checkSlots(format, count, slots.keySet());
-        return new Result(new Plan(this, regions, pages, descriptor), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        return new Result(new Plan(this, regions, pages, descriptor, Set.of()), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     }
 
     static Key colorKey(String filename) {
@@ -447,6 +453,7 @@ public final class WorldAtlasPacker {
         }
         Set<Integer> dirty = unchanged ? Set.of() : changedPages(before, regions);
         var files = new TreeMap<Integer, Path>();
+        var retained = new HashSet<String>();
         var created = new ArrayList<Path>();
         try {
             var text = new StringBuilder();
@@ -466,7 +473,9 @@ public final class WorldAtlasPacker {
                     byte[] data = images.compose(format, page.getValue(), WHITE, before, regions);
                     file = images.write(workspace, name, ".png", data, created);
                 } else if (named) {
-                    file = reuse(file, workspace.resolve(name + ".png"));
+                    Path targetPage = workspace.resolve(name + ".png");
+                    if (file.getFileName().equals(targetPage.getFileName())) retained.add(name + ".png");
+                    file = reuse(file, targetPage);
                     created.add(file);
                 }
                 files.put(id, file);
@@ -484,7 +493,7 @@ public final class WorldAtlasPacker {
             }
             validate(data);
             images.validation = System.nanoTime() - validation;
-            return images.result(new Plan(this, regions, files, descriptor), start);
+            return images.result(new Plan(this, regions, files, descriptor, retained), start);
         } catch (IOException | RuntimeException | Error failure) {
             // Nothing has escaped this request. Never retire shared pages from the previous plan.
             for (Path own : created) {

@@ -50,6 +50,8 @@ public final class SceneAtlasInputService {
         Set<Source> required;
         final Set<Path> changed = new HashSet<>();
         WorldAtlasPacker.Result accepted;
+        // A CPU publication alone does not establish which pixels are currently installed.
+        java.lang.ref.WeakReference<TextureAtlas> installed;
     }
 
     private SceneInputs inputs(FileHandle project, String tag) {
@@ -88,6 +90,7 @@ public final class SceneAtlasInputService {
         try {
             state.accepted = AtlasPackingService.worldProducer(tag).resume(
                     descriptor.file().toPath().toAbsolutePath().normalize(), atlas);
+            state.installed = new java.lang.ref.WeakReference<>(atlas);
         } catch (IllegalArgumentException incompatible) {
             Gdx.app.log(TAG, "Cannot resume WORLD " + tag + ": " + incompatible.getMessage());
         }
@@ -113,15 +116,27 @@ public final class SceneAtlasInputService {
         return installedPlan(state);
     }
 
+    boolean installed(InputRequest request, TextureAtlas atlas) {
+        var state = inputs.get(scope(request.project(), request.tag()));
+        return atlas != null && state != null && state.accepted == request.accepted()
+                && state.installed != null && state.installed.get() == atlas;
+    }
+
     void accept(FileHandle project, String tag, WorldAtlasPacker.Result result) {
+        accept(project, tag, result, null);
+    }
+
+    void accept(FileHandle project, String tag, WorldAtlasPacker.Result result, TextureAtlas atlas) {
         var state = inputs(project, tag);
         state.accepted = result.withFilesAt(project.child(StudioFs.DIR_ATLASES).file().toPath().toAbsolutePath().normalize());
+        state.installed = atlas == null ? null : new java.lang.ref.WeakReference<>(atlas);
         state.changed.clear();
     }
 
     void forgetReplacedPages(FileHandle project, String tag) {
         var state = inputs.get(scope(project, tag));
         if (state != null && state.accepted != null) {
+            state.installed = null;
             state.accepted = state.accepted.withFilesAt(null);
         }
     }

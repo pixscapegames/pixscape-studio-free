@@ -98,6 +98,15 @@ public final class GpuSnapshotManager {
         info.reasons.add(normalizeReason(reason));
     }
 
+    public boolean canCopyLayers(String tag) {
+        var active = activeSnapshots.get(tag);
+        if (active == null || active.contextLost() || Gdx.gl30 == null) return false;
+        int size = AtlasRuntimeService.fixedLayerSize();
+        var array = active.textureArray;
+        return array != null && array.getWidth() == size && array.getHeight() == size
+                && Gdx.gl30.glIsTexture(array.getTextureObjectHandle());
+    }
+
     public boolean acceptPreparedPublication(PreparedAtlasPublication candidate, long currentGeneration) {
         if (candidate == null) return false;
         verifyTag(candidate.sceneTag());
@@ -142,6 +151,11 @@ public final class GpuSnapshotManager {
 
         preparedPublications.remove(sceneTag);
         try {
+            if (candidate.reusesPages()) {
+                if (!canCopyLayers(sceneTag)) throw new IllegalStateException("Installed WORLD snapshot lost");
+                return candidate.uploadRetaining(publishedImagesDir, atlasStudioService.getAtlas(sceneTag),
+                        activeSnapshots.get(sceneTag));
+            }
             return pageUploader != null || arrayUploader != null
                     ? candidate.upload(publishedImagesDir, pageUploader, arrayUploader)
                     : candidate.upload(publishedImagesDir);
@@ -167,6 +181,12 @@ public final class GpuSnapshotManager {
                                            long generation,
                                            long currentGeneration,
                                            PreparedAtlasPublication.Uploaded uploaded) {
+        return publishPreparedSnapshot(sceneTag, generation, currentGeneration, uploaded, null);
+    }
+
+    public boolean publishPreparedSnapshot(String sceneTag, long generation, long currentGeneration,
+            PreparedAtlasPublication.Uploaded uploaded,
+            java.util.function.Consumer<PreparedAtlasPublication.Uploaded> install) {
         verifyTag(sceneTag);
         if (uploaded == null) return false;
         if (!sceneTag.equals(uploaded.sceneTag())
@@ -176,12 +196,19 @@ public final class GpuSnapshotManager {
             return false;
         }
 
+        var previous = activeSnapshots.get(sceneTag);
+        boolean bound = sceneTag.equals(boundSceneTag);
         AtlasRuntimeService.TextureArrayBundle next = null;
         try {
             next = uploaded.buildBundle();
             filterForPublication(next);
-            if (sceneTag.equals(boundSceneTag)) {
-                bindSnapshot(sceneTag, next);
+            // The batch can refuse a binding. Do this before retiring the old atlas and its handles.
+            try {
+                if (bound) bindSnapshot(sceneTag, next);
+                if (install != null) install.accept(uploaded);
+            } catch (RuntimeException | Error failure) {
+                if (bound) bindSnapshot(sceneTag, previous);
+                throw failure;
             }
             ReplacementResult replacement = replaceActiveSnapshot(sceneTag, next, diagnosticsEnabled);
             next = null;
@@ -196,7 +223,7 @@ public final class GpuSnapshotManager {
             }
             return true;
         } finally {
-            if (next != null && next.textureArray != null) next.textureArray.dispose();
+            if (next != null && next != previous && next.textureArray != null) next.textureArray.dispose();
             uploaded.close();
         }
     }
