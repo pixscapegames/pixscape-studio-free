@@ -404,9 +404,10 @@ public class SceneClipboardGlTest {
             awaitAtlas(studio);
             assertEquals(generation + 1, atlas.currentPackGeneration());
             assertNotNull(atlas.resolveBinding(image, tag));
-            var colors = games.pixscape.studio.io.StudioFs.requireAtlasInputDir(ProjectConfig.getInstance(), tag);
-            var normals = games.pixscape.studio.service.atlas.NormalAtlasPackingService.input(colors);
-            assertTrue(normals.child("normal__a" + frame.id() + ".png").exists());
+        assertNotNull(atlas.inputService().publishedPlan(
+                games.pixscape.studio.io.StudioFs.requireStudioProjectDir(ProjectConfig.getInstance()), tag)
+                .regions().get(new games.pixscape.studio.service.atlas.WorldAtlasPacker.Key(
+                        games.pixscape.runtime.service.NormalMapAtlas.PREFIX + frame.id(), -1)));
             for (int local : new int[]{0, 1, 3, 4, 5}) {
                 int asset = assets.findByLogicalPath("tiles/Source/" + local).id();
                 assertNotNull("tile " + local, atlas.resolveBinding(asset, tag));

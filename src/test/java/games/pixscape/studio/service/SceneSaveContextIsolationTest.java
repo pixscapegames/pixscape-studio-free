@@ -40,6 +40,7 @@ public class SceneSaveContextIsolationTest {
     private Files previousFiles;
     private WorldCanvas canvas;
     private SceneService service;
+    private games.pixscape.studio.service.atlas.AtlasStudioService atlases;
     private final List<SceneEditorContext> contexts = new ArrayList<>();
     private Path sceneFile, backupFile, atlasInput;
 
@@ -57,6 +58,8 @@ public class SceneSaveContextIsolationTest {
         canvas = allocate(WorldCanvas.class);
         service = allocate(SceneService.class);
         field(service, "canvas", canvas);
+        atlases = new games.pixscape.studio.service.atlas.AtlasStudioService(canvas);
+        field(service, "atlasStudioService", atlases);
         sceneFile = Path.of(cfg.projectDirectoryPath, "scenes", cfg.getCurrentSceneMeta().getFile());
         java.nio.file.Files.createDirectories(sceneFile.getParent());
         backupFile = sceneFile.resolveSibling(sceneFile.getFileName() + ".bak");
@@ -69,6 +72,7 @@ public class SceneSaveContextIsolationTest {
 
     @After
     public void cleanup() {
+        atlases.disposeAsyncPack();
         for (SceneEditorContext context : contexts) if (!context.isDisposed()) context.dispose();
         ProjectConfig.setInstance(previousConfig);
         Gdx.files = previousFiles;
@@ -120,7 +124,7 @@ public class SceneSaveContextIsolationTest {
         attachScene();
         Object plan = call("prepareSaveExecutionPlan");
         attach(context(null, new SceneMeta()));
-        assertThrows(IllegalStateException.class, () -> call("syncSceneAtlasInputForSave", plan));
+        assertThrows(IllegalStateException.class, () -> call("maybeRepackAtlas", plan));
         assertThrows(IllegalStateException.class, () -> call("savePlannedScene", plan));
         unchanged();
     }
@@ -196,7 +200,7 @@ public class SceneSaveContextIsolationTest {
         source.dispose();
         AtomicBoolean done = new AtomicBoolean();
         AtomicReference<Throwable> failure = new AtomicReference<>();
-        // No atlas service or Gdx.app: reaching publication/rescheduling would fail this assertion.
+        // A stale callback must not publish a generation or schedule another one.
         call("waitForAsyncPackCompletion", plan, "scene1", 1L, false,
                 (SaveProgressRunner.ProgressHandle) (p, m) -> {
                 }, (Runnable) () -> done.set(true),

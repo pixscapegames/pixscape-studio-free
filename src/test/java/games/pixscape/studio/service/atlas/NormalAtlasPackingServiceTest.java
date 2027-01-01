@@ -26,20 +26,16 @@ public class NormalAtlasPackingServiceTest {
     public void reopeningColorOnlySceneNeedsNoNormalManifest() throws Exception {
         FileHandle root = new FileHandle(temp.newFolder());
         var db = new AssetMetaDatabase();
-        var service = new AtlasStudioService(null);
-        try {
-            Assert.assertFalse(service.prepareSceneNormals(root, "scene1", Set.of(), db));
-            Assert.assertFalse(service.prepareSceneNormals(root, "scene1", Set.of(), db));
-        } finally {
-            service.disposeAsyncPack();
-        }
-        Assert.assertFalse(root.child("atlases/input/scene1.normals/sources.tsv").exists());
+        var inputs = new SceneAtlasInputService();
+        Assert.assertTrue(inputs.select(root, "scene1", Set.of(), db));
+        SceneAtlasLoaderService.packSceneAtlas(null, "scene1", root, inputs);
+        Assert.assertFalse(inputs.select(root, "scene1", Set.of(), db));
+        Assert.assertFalse(root.child("atlases/input").exists());
     }
 
     @Test
     public void trimsUseColorAlphaPreserveRgbAndPadEachIdentity() throws Exception {
-        FileHandle root = new FileHandle(temp.newFolder()), colors = root.child("input/scene"), out = root.child("output");
-        colors.mkdirs();
+        FileHandle root = new FileHandle(temp.newFolder()), out = root.child("output");
         AssetMetaDatabase db = new AssetMetaDatabase();
         for (int i = 0; i < 2; i++) {
             String source = "tile" + i + ".png", normal = "normal" + i + ".png";
@@ -49,11 +45,9 @@ public class NormalAtlasPackingServiceTest {
             for (int y = 8; y < 20; y++) for (int x = 4; x < 11; x++) c.setRGB(x, y, 0xff909090);
             for (int y = 0; y < 24; y++) for (int x = 0; x < 16; x++) n.setRGB(x, y, i == 0 ? 0x0012abef : 0xffed3412);
             ImageIO.write(c, "png", root.child(source).file());
-            ImageIO.write(c, "png", colors.child(source).file());
             ImageIO.write(n, "png", root.child(normal).file());
         }
-        NormalAtlasPackingService.sync(root, colors, db, Set.of("tile0.png", "tile1.png"));
-        NormalAtlasPackingService.pack(colors, out, "scene");
+        NormalAtlasPackingService.pack(root, db, Set.of("tile0.png", "tile1.png"), out, "scene");
         TextureAtlasData data = new TextureAtlasData(out.child("scene.normals.atlas"), out, false);
         Assert.assertEquals(2, data.getRegions().size);
         for (var r : data.getRegions()) {
@@ -69,7 +63,6 @@ public class NormalAtlasPackingServiceTest {
             Assert.assertEquals(expected, page.getRGB(r.left - 1, r.top + 3) & 0xffffff);
             Assert.assertEquals(expected, page.getRGB(r.left + r.width, r.top + 3) & 0xffffff);
         }
-        Assert.assertFalse(NormalAtlasPackingService.sync(root, colors, db, Set.of("tile0.png", "tile1.png")).changed());
     }
 
     @Test
@@ -77,8 +70,7 @@ public class NormalAtlasPackingServiceTest {
         FileHandle root = new FileHandle(temp.newFolder()), colors = root.child("input"), out = root.child("output");
         colors.mkdirs();
         out.mkdirs();
-        FileHandle normals = NormalAtlasPackingService.input(colors);
-        normals.mkdirs();
+        var db = new AssetMetaDatabase();
         for (int id = 1; id <= 2; id++) {
             BufferedImage image = new BufferedImage(16, 16, BufferedImage.TYPE_INT_ARGB);
             image.setRGB(8, 8, 0x80ff0000);
@@ -86,12 +78,13 @@ public class NormalAtlasPackingServiceTest {
             BufferedImage normal = new BufferedImage(16, 16, BufferedImage.TYPE_INT_ARGB);
             for (int y = 0; y < 16; y++)
                 for (int x = 0; x < 16; x++) normal.setRGB(x, y, id == 1 ? 0x0012abef : 0x00ed3412);
-            ImageIO.write(normal, "png", normals.child("normal__a" + id + ".png").file());
+            var tile = (TileAssetMeta) db.registerIfAbsent(AssetType.TILE, "tile" + id, "tile__a" + id + ".png", AssetScope.USER);
+            tile.normalSourceRelPath = "normal__a" + id + ".png";
+            ImageIO.write(normal, "png", colors.child(tile.normalSourceRelPath).file());
         }
-        normals.child("sources.tsv").writeString("1\ttile__a1.png\n2\ttile__a2.png\n", false);
-        AtlasPackingService.packScene(colors, out, "scene");
+        var sources = WorldAtlasPacker.sources(Set.of("tile__a1.png", "tile__a2.png"), db);
+        AtlasPackingService.packScene(colors, sources, out, "scene", null, null, Set.of());
         FileHandle descriptor = out.child("scene.atlas");
-        Assert.assertTrue(SceneAtlasCoverage.coversInput(colors, descriptor));
         TextureAtlasData data = new TextureAtlasData(descriptor, out, false);
         Assert.assertEquals(1, data.getPages().size);
         var names = new HashSet<>(Set.of("tile__a1", "tile__a2", NormalMapAtlas.PREFIX + "1",
@@ -118,18 +111,15 @@ public class NormalAtlasPackingServiceTest {
     }
 
     @Test
-    public void worldRejectsTruncatedOrMissingColorInNormalManifest() throws Exception {
-        var colors = new FileHandle(temp.newFolder());
-        var normals = NormalAtlasPackingService.input(colors);
-        normals.mkdirs();
+    public void worldRejectsUnpairedNormal() throws Exception {
+        var root = new FileHandle(temp.newFolder());
         var image = new BufferedImage(4, 4, BufferedImage.TYPE_INT_ARGB);
-        ImageIO.write(image, "png", colors.child("tile__a1.png").file());
-        ImageIO.write(image, "png", normals.child("normal__a1.png").file());
-        for (String line : new String[]{"1", "1\tabsent__a1.png"}) {
-            normals.child("sources.tsv").writeString(line, false);
-            var output = new FileHandle(temp.newFolder());
-            Assert.assertThrows(IllegalArgumentException.class, () -> AtlasPackingService.packScene(colors, output, "scene"));
-        }
+        ImageIO.write(image, "png", root.child("normal.png").file());
+        var normal = new WorldAtlasPacker.Source(new WorldAtlasPacker.Key(NormalMapAtlas.PREFIX + 1, -1),
+                java.nio.file.Path.of("normal.png"), null);
+        var failure = Assert.assertThrows(IllegalStateException.class, () -> AtlasPackingService.packScene(
+                root, Set.of(normal), root.child("out"), "scene", null, null, Set.of()));
+        Assert.assertTrue(failure.getMessage(), failure.getMessage().contains("Unpaired"));
     }
 
     @Test
@@ -137,14 +127,13 @@ public class NormalAtlasPackingServiceTest {
         FileHandle root = new FileHandle(temp.newFolder()), colors = root.child("scene");
         colors.mkdirs();
         AssetMetaDatabase db = new AssetMetaDatabase();
-        TileAssetMeta tile = (TileAssetMeta) db.registerIfAbsent(AssetType.TILE, "tiles/a", "a.png", AssetScope.USER);
-        NormalAtlasPackingService.sync(root, colors, db, Set.of("a.png"));
+        var tile = (TileAssetMeta) db.registerIfAbsent(AssetType.TILE, "tiles/a", "a__a1.png", AssetScope.USER);
+        ImageIO.write(new BufferedImage(4, 4, BufferedImage.TYPE_INT_ARGB), "png", root.child(tile.sourceRelPath()).file());
+        var paths = Set.of(tile.sourceRelPath());
+        AtlasPackingService.packScene(root, WorldAtlasPacker.sources(paths, db), colors, "scene", null, null, Set.of());
         tile.normalSourceRelPath = "missing.png";
-        try {
-            NormalAtlasPackingService.sync(root, colors, db, Set.of("a.png"));
-            Assert.fail();
-        } catch (IllegalArgumentException expected) {
-            Assert.assertTrue(expected.getMessage().contains("asset " + tile.id()));
-        }
+        var failure = Assert.assertThrows(IllegalStateException.class, () -> AtlasPackingService.packScene(
+                root, WorldAtlasPacker.sources(paths, db), root.child("next"), "scene", null, null, Set.of()));
+        Assert.assertTrue(failure.getMessage(), failure.getMessage().contains("missing.png"));
     }
 }

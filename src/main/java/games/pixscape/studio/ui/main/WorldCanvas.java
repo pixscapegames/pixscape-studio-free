@@ -183,7 +183,6 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
 
     // Operations
     private EditorOps editorOps;
-    private EditorOps.AtlasInputsChangedListener atlasInputsChangedListener;
 
     // Mouse handling
     private StudioContextMenu contextMenu;
@@ -809,10 +808,6 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
             app.getUiStage().getRoot().addListener(contextMenu);
         }
 
-        if (atlasInputsChangedListener != null) {
-            editorOps.setAtlasInputsChangedListener(atlasInputsChangedListener);
-        }
-
         physicsEnabled = sceneMeta != null && sceneMeta.physicsEnabled;
         if (physicsEnabled) {
             ensureBox2dFromMeta(sceneMeta);
@@ -1205,14 +1200,6 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
         gridActor.unbind();
         gizmoSystem.disableTiledOverlay();
     }
-
-    public void setAtlasInputsChangedListener(EditorOps.AtlasInputsChangedListener listener) {
-        this.atlasInputsChangedListener = listener;
-        if (editorOps != null) {
-            editorOps.setAtlasInputsChangedListener(listener);
-        }
-    }
-
 
     // ---------------------------------------------------------------------
     // DnD from AssetsPanel / SceneAtlasPanel
@@ -2634,7 +2621,6 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
             return false;
         }
         boolean packRequired = false;
-        boolean packIdle = !atlasStudioService.hasAsyncPackQueuedOrRunningFor(sceneTag);
         IntSet assetIds = new IntSet();
         for (GameObjectAsset.GameObjectEntityData data : asset.entities) {
             if (data.assetRef != null && data.assetRef.assetId > 0) {
@@ -2650,10 +2636,7 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
 
         for (IntSet.IntSetIterator it = assetIds.iterator(); it.hasNext; ) {
             int assetId = it.next();
-            packRequired |= sceneService.ensureSceneAtlasInputHasAsset(sceneTag, assetId);
-            // Failed packs keep their inputs/requests. A new drop must retry missing bindings,
-            // while repeated drops during debounce/packing must not restart identical work.
-            packRequired |= packIdle && atlasStudioService.resolveBinding(assetId, sceneTag) == null;
+            packRequired |= sceneService.includeAtlasAsset(sceneTag, assetId);
         }
         return packRequired;
     }

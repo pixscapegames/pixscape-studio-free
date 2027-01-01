@@ -182,14 +182,14 @@ final class StudioImages {
                 throw new IOException("Invalid scene");
             }
             var atlases = project.resolve(StudioFs.DIR_ATLASES);
-            var input = atlases.resolve(StudioFs.DIR_INPUT).resolve(sceneTag);
-            checkDestination(project, input);
             checkDestination(project, atlases.resolve(sceneTag + ".atlas"));
             checkDestination(project, atlases.resolve(sceneTag + ".png"));
             switch (item.type()) {
-                case ANIMATION -> validateFrames(project, path, (AnimationAssetMeta) item.owner, input);
-                case PARTICLE -> validateEffect(path, activeRegistry(), project, input);
-                case IMAGE -> checkDestination(project, input.resolve(path.getFileName()));
+                case ANIMATION -> validateFrames(project, path, (AnimationAssetMeta) item.owner);
+                case PARTICLE -> validateEffect(path, activeRegistry(), project);
+                case IMAGE -> {
+                    // checkSource above covers the original.
+                }
                 default -> throw new IllegalStateException("Unsupported placement type");
             }
         } catch (AccessDeniedException | SecurityException denied) {
@@ -272,7 +272,7 @@ final class StudioImages {
         }
     }
 
-    private static void validateFrames(Path project, Path directory, AnimationAssetMeta meta, Path input)
+    private static void validateFrames(Path project, Path directory, AnimationAssetMeta meta)
             throws IOException {
         try {
             StudioAnimationAssets.validate(meta);
@@ -285,7 +285,6 @@ final class StudioImages {
                 String name = frame.getFileName().toString().toLowerCase(Locale.ROOT);
                 if (name.endsWith(".png") && !Files.isDirectory(frame, LinkOption.NOFOLLOW_LINKS)) {
                     checkSource(project, frame, false);
-                    checkDestination(input, input.resolve(frame.getFileName()));
                     if (!names.add(name)) {
                         throw new IOException("Ambiguous frame");
                     }
@@ -308,7 +307,7 @@ final class StudioImages {
         }
     }
 
-    private static void validateEffect(Path file, AssetMetaDatabase db, Path project, Path input) throws IOException {
+    private static void validateEffect(Path file, AssetMetaDatabase db, Path project) throws IOException {
         var handle = new FileHandle(file.toFile());
         var effect = PlacementSource.effect(handle, StudioFs.normalizePath(project.relativize(file).toString()));
         var standard = new com.badlogic.gdx.graphics.g2d.ParticleEffect();
@@ -353,7 +352,6 @@ final class StudioImages {
                     throw new IOException("Ambiguous particle image");
                 }
                 if (first) {
-                    checkDestination(input, input.resolve(image.getFileName()));
                 }
             }
         }

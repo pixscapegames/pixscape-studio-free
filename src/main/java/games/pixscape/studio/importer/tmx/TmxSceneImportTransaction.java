@@ -66,7 +66,6 @@ final class TmxSceneImportTransaction {
         if (createdSceneTag != null && !createdSceneTag.isBlank()) {
             games.pixscape.studio.service.atlas.AtlasStudioService.clearRepackRequired(projectDir, createdSceneTag);
             ProjectFileCleanupService.deleteSceneAtlasFiles(projectDir, createdSceneTag);
-            ProjectFileCleanupService.deleteSceneAtlasInput(projectDir, createdSceneTag);
         }
     }
 

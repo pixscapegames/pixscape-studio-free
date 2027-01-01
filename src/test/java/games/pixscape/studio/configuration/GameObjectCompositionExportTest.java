@@ -166,8 +166,10 @@ public class GameObjectCompositionExportTest {
         TileAssetMeta tile = (TileAssetMeta) fixture.assets.registerIfAbsent(
                 AssetType.TILE, "tiles/wall", "orig/tiles/wall.png", AssetMeta.AssetScope.USER);
         tile.normalSourceRelPath = "orig/tiles/wall-normal.png";
-        fixture.saveAssets();
-        FileHandle color = fixture.source.child("atlases/input/scene1/wall__a" + tile.id() + ".png");
+        var set = fixture.assets.registerIfAbsent(AssetType.TILESET, "tiles/set", null, AssetMeta.AssetScope.USER);
+        tile.tilesetId = set.id();
+        fixture.config.getCurrentSceneMeta().runtimeAvailability.tiledTileAssetIds.add(tile.id());
+        FileHandle color = fixture.source.child("orig/tiles/wall__a" + tile.id() + ".png");
         fixture.assets.updateSourceRelPath(tile.id(), "orig/tiles/" + color.name());
         fixture.saveAssets();
         color.parent().mkdirs();

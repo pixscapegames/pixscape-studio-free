@@ -13,82 +13,14 @@ import java.io.IOException;
 import java.util.*;
 
 /**
- * Linear normal inputs for world packing and separate standalone editor previews.
+ * Cropped normal pages for standalone Game Object editing.
  */
 public final class NormalAtlasPackingService {
     private NormalAtlasPackingService() {
     }
 
-    /** Same RGB conversion and pixel identity as the embedded WORLD region, without reading the PNG again. */
-    public static WorldAtlasPacker.Pixels embeddedPixels(BufferedImage image, FileHandle source) {
-        return WorldAtlasImages.pixels(WorldAtlasImages.normal(image, source.file().toPath()));
-    }
-
-    public static FileHandle input(FileHandle colorInput) {
-        return colorInput.sibling(colorInput.name() + NormalMapAtlas.SUFFIX);
-    }
-
-    public static AtlasInputSyncResult sync(FileHandle project, FileHandle colors, AssetMetaDatabase db, Set<String> requiredPaths) {
-        return sync(project, colors, db, requiredPaths, null);
-    }
-
-    static AtlasInputSyncResult sync(FileHandle project, FileHandle colors, AssetMetaDatabase db,
-                                     Set<String> requiredPaths, java.util.function.Consumer<Integer> replacing) {
-        FileHandle normals = input(colors);
-        normals.mkdirs();
-        Set<String> required = new HashSet<>();
-        int copied = 0, deleted = 0;
-        StringBuilder manifest = new StringBuilder();
-        if (db != null) for (int i = 0; i < db.size(); i++) {
-            if (!(db.assetAt(i) instanceof TileAssetMeta tile) || tile.normalSourceRelPath == null || tile.sourceRelPath() == null)
-                continue;
-            if (requiredPaths != null ? !requiredPaths.contains(tile.sourceRelPath()) : !colors.child(new FileHandle(tile.sourceRelPath()).name()).exists())
-                continue;
-            FileHandle source = project.child(tile.normalSourceRelPath);
-            if (!source.exists() || source.isDirectory())
-                throw new IllegalArgumentException("Declared normal resource is missing: asset " + tile.id() + " at " + source);
-            String name = "normal__a" + tile.id() + ".png";
-            required.add(name);
-            FileHandle dest = normals.child(name);
-            try {
-                if (!dest.exists() || java.nio.file.Files.mismatch(source.file().toPath(), dest.file().toPath()) != -1) {
-                    if (replacing != null) {
-                        replacing.accept(tile.id());
-                    }
-                    source.copyTo(dest);
-                    copied++;
-                }
-            } catch (IOException failure) {
-                throw new IllegalStateException("Cannot copy normal for asset " + tile.id(), failure);
-            }
-            manifest.append(tile.id()).append('\t').append(new FileHandle(tile.sourceRelPath()).name()).append('\n');
-        }
-        for (FileHandle file : normals.list())
-            if (file.extension().equalsIgnoreCase("png") && !required.contains(file.name())) {
-                if (replacing != null) {
-                    replacing.accept(null);
-                }
-                if (!file.delete()) {
-                    throw new IllegalStateException("Cannot retire unused normal input: " + file);
-                }
-                deleted++;
-            }
-        FileHandle list = normals.child("sources.tsv");
-        String data = manifest.toString();
-        // An absent manifest and an empty manifest both mean no normal inputs.
-        if (list.exists() ? !list.readString("UTF-8").equals(data) : !data.isEmpty()) {
-            if (replacing != null && copied == 0 && deleted == 0) {
-                replacing.accept(null);
-            }
-            list.writeString(data, false, "UTF-8");
-            copied++;
-        }
-        return new AtlasInputSyncResult(copied != 0 || deleted != 0, copied, deleted);
-    }
-
-    public static void pack(FileHandle colors, FileHandle output, String tag) {
-        FileHandle normals = input(colors), manifest = normals.child("sources.tsv");
-        if (!manifest.exists() || manifest.readString("UTF-8").isBlank()) return;
+    public static void pack(FileHandle project, AssetMetaDatabase catalog, Set<String> required,
+                            FileHandle output, String tag) {
         TexturePacker.Settings settings = new TexturePacker.Settings();
         settings.minWidth = settings.minHeight = 16;
         settings.maxWidth = settings.maxHeight = 2048;
@@ -102,7 +34,7 @@ public final class NormalAtlasPackingService {
         settings.silent = true;
         TexturePacker packer = new TexturePacker(settings);
         Map<String, int[]> bounds = new HashMap<>();
-        addNormals(colors, packer, bounds);
+        addNormals(project, catalog, required, packer, bounds);
         if (bounds.isEmpty()) return;
         output.mkdirs();
         String atlasName = tag + NormalMapAtlas.SUFFIX;
@@ -128,16 +60,17 @@ public final class NormalAtlasPackingService {
         new TextureAtlasData(descriptor, output, false);
     }
 
-    static void addNormals(FileHandle colors, TexturePacker packer, Map<String, int[]> bounds) {
-        FileHandle normals = input(colors);
-        FileHandle manifest = normals.child("sources.tsv");
-        if (!manifest.exists() || manifest.readString("UTF-8").isBlank()) return;
-        for (String line : manifest.readString("UTF-8").split("\n")) {
-            String[] entry = line.split("\t", 2);
-            int id = Integer.parseInt(entry[0]);
+    private static void addNormals(FileHandle project, AssetMetaDatabase catalog, Set<String> required,
+                                   TexturePacker packer, Map<String, int[]> bounds) {
+        for (String path : required) {
+            if (!(catalog.findUniqueBySourceRelPath(path) instanceof TileAssetMeta tile) || tile.normalSourceRelPath == null) {
+                continue;
+            }
+            int id = tile.id();
             String name = "normal__a" + id;
             try {
-                BufferedImage color = ImageIO.read(colors.child(entry[1]).file()), normal = ImageIO.read(normals.child(name + ".png").file());
+                BufferedImage color = ImageIO.read(project.child(path).file());
+                BufferedImage normal = ImageIO.read(project.child(tile.normalSourceRelPath).file());
                 if (color == null || normal == null || color.getWidth() != normal.getWidth() || color.getHeight() != normal.getHeight())
                     throw new IllegalArgumentException("Invalid normal/color dimensions: asset " + id);
                 int x0 = color.getWidth(), y0 = color.getHeight(), x1 = 0, y1 = 0;
@@ -150,15 +83,7 @@ public final class NormalAtlasPackingService {
                             y1 = Math.max(y1, y + 1);
                         }
                 if (x1 <= x0 || y1 <= y0) continue;
-                if (bounds == null) {
-                    // Scene colors are not trimmed. Keep the same authored extent for normals.
-                    x0 = y0 = 0;
-                    x1 = color.getWidth();
-                    y1 = color.getHeight();
-                    name = NormalMapAtlas.PREFIX + id;
-                } else {
-                    bounds.put(name, new int[]{x0, color.getHeight() - y1, color.getWidth(), color.getHeight()});
-                }
+                bounds.put(name, new int[]{x0, color.getHeight() - y1, color.getWidth(), color.getHeight()});
                 // Cropping is representation only: the source and every retained RGB byte stay untouched.
                 BufferedImage cropped = new BufferedImage(x1 - x0, y1 - y0, BufferedImage.TYPE_INT_RGB);
                 java.awt.image.Raster raster = normal.getRaster();

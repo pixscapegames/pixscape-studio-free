@@ -64,7 +64,7 @@ public class RoundedCornerCanvasGlTest {
             games.pixscape.studio.helper.TiledSparseStorageHelper.setTile(tiled, 1, 1, asset, (byte) 0);
             games.pixscape.studio.helper.TiledSparseStorageHelper.setTile(tiled, 5, 5, asset, (byte) 0);
             studio.getSceneService().requestTiledFallbackValidation();
-            studio.getSceneService().ensureSceneAtlasInputHasAsset("scene1", asset);
+            studio.getSceneService().includeAtlasAsset("scene1", asset);
             studio.getSceneService().requestAsyncPack("scene1");
             long deadline = System.nanoTime() + 15_000_000_000L;
             while (canvas.getAtlasService().hasAsyncPackQueuedOrRunningFor("scene1")) {

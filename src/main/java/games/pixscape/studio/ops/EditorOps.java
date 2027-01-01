@@ -9,10 +9,6 @@ import games.pixscape.studio.service.entitygraph.EntityGraphInstantiationService
 import games.pixscape.studio.service.spatial.SpatialBlockPlacementTarget;
 
 public interface EditorOps {
-    interface AtlasInputsChangedListener {
-        void onSceneAtlasInputsChanged(String sceneName);
-    }
-
     default int createSpriteFromAtlas(String atlasTag, String regionPath, float worldX, float worldY) {
         return createSpriteFromAtlas(atlasTag, regionPath, worldX, worldY, null);
     }
@@ -78,9 +74,6 @@ public interface EditorOps {
     void clearSpatialTileSelection();
 
     void deleteSelectedSpatialBlock();
-
-    default void setAtlasInputsChangedListener(AtlasInputsChangedListener listener) {
-    }
 
     EntityPlacementService placement();
 

@@ -75,7 +75,6 @@ public class EditorOpsImpl implements EditorOps {
     private SceneService sceneService;
     private final GpuSnapshotManager snapshotManager;
     private final String defaultShaderName;
-    private AtlasInputsChangedListener atlasInputsChangedListener;
     private final Vector2 tmpLocal = new Vector2();
 
     public EditorOpsImpl(
@@ -253,13 +252,7 @@ public class EditorOpsImpl implements EditorOps {
                 this::rebindHistoryEntityRenderAssets);
 
         // --- Async atlas workflow ---
-        if (sceneTag == null) return createdEntityId;
-        boolean inputChanged = sceneService.ensureImageInAtlasInput(sceneTag, fullRelPath);
-        boolean alreadyPacked = assetId > 0
-                && atlasStudioService.resolveBinding(assetId, sceneTag) != null;
-        boolean packAlreadyQueuedOrRunning = atlasStudioService.hasAsyncPackQueuedOrRunningFor(sceneTag);
-
-        if (!packAlreadyQueuedOrRunning && (inputChanged || !alreadyPacked)) {
+        if (sceneService.includeAtlasAsset(sceneTag, assetId)) {
             atlasStudioService.requestAsyncPack(sceneTag);
         }
 
@@ -393,8 +386,7 @@ public class EditorOpsImpl implements EditorOps {
                 this::rebindHistoryEntityRenderAssets);
 
         // --- Async atlas workflow ---
-        if (!alreadyPacked && sceneTag != null) {
-            sceneService.ensureAnimationDirInAtlasInput(sceneTag, animationRelPath);
+        if (!alreadyPacked && sceneService.includeAtlasAsset(sceneTag, animationAssetId)) {
             atlasStudioService.requestAsyncPack(sceneTag);
         }
 
@@ -411,11 +403,7 @@ public class EditorOpsImpl implements EditorOps {
         if (effectPath == null || effectPath.isEmpty()) return -1;
 
         final String sceneTag = getCurrentSceneTag();
-        boolean changed = sceneTag != null && ensureParticleEffectImagesInAtlasInput(effectPath);
-        if (changed && atlasInputsChangedListener != null) {
-            atlasInputsChangedListener.onSceneAtlasInputsChanged(sceneTag);
-        }
-
+        boolean changed = sceneTag != null && acquireParticleImages(effectPath);
         int activeLayerIndex = selectionService.getActiveLayerIndex();
         String sourceRelPath = StudioFs.DIR_ORIG_EFFECTS + "/" + effectPath;
         AssetMeta assetMeta = sceneService != null
@@ -456,11 +444,6 @@ public class EditorOpsImpl implements EditorOps {
         return cmd.getCreatedEntityId();
     }
 
-
-    @Override
-    public void setAtlasInputsChangedListener(AtlasInputsChangedListener listener) {
-        this.atlasInputsChangedListener = listener;
-    }
 
     @Override
     public EntityPlacementService placement() {
@@ -1110,7 +1093,7 @@ public class EditorOpsImpl implements EditorOps {
         return editingContext.sceneIdentity();
     }
 
-    private boolean ensureParticleEffectImagesInAtlasInput(String effectPath) {
+    private boolean acquireParticleImages(String effectPath) {
         ProjectConfig cfg = ProjectConfig.getInstance();
         if (cfg == null || cfg.projectFileName == null || cfg.projectFileName.isBlank()) return false;
 
@@ -1127,8 +1110,8 @@ public class EditorOpsImpl implements EditorOps {
         if (images.isEmpty()) return false;
 
         FileHandle imagesRoot = projectDir.child(StudioFs.DIR_ORIG_IMAGES);
-        // Resolve and validate all required images before creating any atlas input.
-        var sources = new java.util.ArrayList<FileHandle>();
+        // Resolve and validate all required images before acquiring any new original.
+        var sources = new java.util.LinkedHashMap<String, FileHandle>();
         for (var entry : images.entrySet()) {
             String rawPath = entry.getKey();
             String name = StudioFs.fileNameFromPath(StudioFs.normalizePath(rawPath));
@@ -1139,51 +1122,20 @@ public class EditorOpsImpl implements EditorOps {
                 source = StudioFs.particleImageSource(effectFile, imagesRoot, rawPath);
             }
             PlacementSource.image(projectDir.file().toPath(), source.file().toPath());
-            sources.add(source);
-        }
-        FileHandle atlasInputDir = projectDir.child(StudioFs.DIR_ATLASES)
-                .child(StudioFs.DIR_INPUT)
-                .child(canonicalTag);
-        imagesRoot.mkdirs();
-        atlasInputDir.mkdirs();
-
-        boolean changed = false;
-        boolean loggedCopyChange = false;
-
-        FileHandle atlasesRoot = projectDir.child(StudioFs.DIR_ATLASES);
-        FileHandle atlasOutput = atlasesRoot.child(StudioFs.withExt(canonicalTag, StudioFs.EXT_ATLAS));
-        if (!atlasOutput.exists()) {
-            changed = true;
-            Gdx.app.log("EditorOps",
-                    "ensureParticleEffectImagesInAtlasInput: changed=true (missing atlas output "
-                            + atlasOutput.path() + ")");
-        }
-        for (FileHandle source : sources) {
-            String fileName = source.name();
-            FileHandle destImage = imagesRoot.child(fileName);
-            if (!source.equals(destImage) && !destImage.exists()) {
-                source.copyTo(destImage);
-                if (!loggedCopyChange) {
-                    Gdx.app.log("EditorOps",
-                            "ensureParticleEffectImagesInAtlasInput: changed=true (copied images)");
-                    loggedCopyChange = true;
-                }
-                changed = true;
-            }
-
-            FileHandle destInput = atlasInputDir.child(fileName);
-            if (!destInput.exists()) {
-                destImage.copyTo(destInput);
-                if (!loggedCopyChange) {
-                    Gdx.app.log("EditorOps",
-                            "ensureParticleEffectImagesInAtlasInput: changed=true (copied images)");
-                    loggedCopyChange = true;
-                }
-                changed = true;
+            var previous = sources.putIfAbsent(name, source);
+            if (previous != null && !previous.equals(source)) {
+                throw PlacementSource.invalid(rawPath, "Conflicting particle image name: " + name, null);
             }
         }
-
-        return changed;
+        var paths = new java.util.HashSet<String>();
+        for (FileHandle source : sources.values()) {
+            var target = imagesRoot.child(source.name());
+            if (!source.equals(target) && !target.exists()) {
+                source.copyTo(target);
+            }
+            paths.add(StudioFs.DIR_ORIG_IMAGES + "/" + target.name());
+        }
+        return sceneService.includeAtlasPaths(canonicalTag, paths);
     }
 
     private String resolveSceneAtlasTag(String requestedTag) {

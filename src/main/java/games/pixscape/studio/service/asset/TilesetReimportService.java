@@ -28,7 +28,7 @@ public final class TilesetReimportService {
 
     @FunctionalInterface
     public interface PackingValidation {
-        void validate(FileHandle candidate, List<String> colorFiles);
+        void validate(FileHandle project, List<String> colorFiles);
     }
 
     public record Source(String key, FileHandle color, FileHandle normal, int index,
@@ -334,12 +334,11 @@ public final class TilesetReimportService {
                         String path = tile.sourceRelPath();
                         if (path == null)
                             throw new IllegalArgumentException("Tile color resource is missing: " + tile.id());
-                        if (path.startsWith(prefix)) colors.add(path.substring(prefix.length()));
-                        else {
-                            String checkPath = ".retained-colors/" + tile.id() + ".png";
-                            catalogFile.parent().child(path).copyTo(candidate.child(checkPath));
-                            colors.add(checkPath);
+                        if (path.startsWith(prefix)) {
+                            var staged = candidate.child(path.substring(prefix.length())).file().toPath();
+                            path = catalogFile.parent().file().toPath().toAbsolutePath().normalize().relativize(staged).toString();
                         }
+                        colors.add(path);
                     }
                 }
             }
@@ -350,8 +349,7 @@ public final class TilesetReimportService {
                             candidate.child(path.substring(prefix.length())).delete();
                 }
             if (split != null) split.deleteDirectory();
-            packing.validate(candidate, colors);
-            candidate.child(".retained-colors").deleteDirectory();
+            packing.validate(catalogFile.parent(), colors);
             try (var publication = AtomicDirectoryPublication.publish(candidate, target)) {
                 saveCatalog.run();
                 publication.commit();

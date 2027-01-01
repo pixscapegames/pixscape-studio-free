@@ -113,17 +113,18 @@ public final class TiledBrushCommand implements Command, OutcomeAwareCommand {
             sceneService.requestTiledFallbackValidation();
         }
         if (uniqueAssetIds != null) {
-            boolean atlasInputChanged = false;
-            IntSet.IntSetIterator it = uniqueAssetIds.iterator();
-            while (it.hasNext) {
-                if (sceneService.ensureSceneAtlasInputHasAsset(sceneTag, it.next())) atlasInputChanged = true;
+            boolean needsPack = false;
+            for (var it = uniqueAssetIds.iterator(); it.hasNext; ) {
+                needsPack |= sceneService.includeAtlasAsset(sceneTag, it.next());
             }
-            if (atlasInputChanged) sceneService.requestAsyncPack(sceneTag);
+            if (needsPack) {
+                sceneService.requestAsyncPack(sceneTag);
+            }
         }
     }
 
     // A separate catalog history may have removed a tile since the gesture was recorded.
-    // Validate the atlas input IDs before the planner writes any cell.
+    // Validate the asset IDs before the planner writes any cell.
     private IntSet collectTileIds(boolean after, boolean replay) {
         var ids = new IntSet();
         var catalog = sceneService.activeAssetMetaDatabase();

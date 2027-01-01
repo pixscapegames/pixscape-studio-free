@@ -305,7 +305,8 @@ public class ReplaceSpriteTextureCommandTest {
             page.parent().mkdirs();
             javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(64, 16,
                     java.awt.image.BufferedImage.TYPE_INT_ARGB), "png", page.file());
-            project.child("atlases/scene1.atlas").writeString("scene1.png\nsize:64,16\nformat:RGBA8888\n"
+            page.copyTo(project.child(second.sourceRelPath()));
+        project.child("atlases/scene1.atlas").writeString("scene1.png\nsize:64,16\nformat:RGBA8888\n"
                     + "filter:Nearest,Nearest\nrepeat:none\nwide__a" + second.id()
                     + "\nbounds:0,0,64,16\noffsets:0,0,64,16\n", false);
             RuntimeExport.exportRuntime(config, project, project.child("export"));
@@ -329,6 +330,7 @@ public class ReplaceSpriteTextureCommandTest {
 
     private AssetMeta image(String name, int width, int height) {
         AssetMeta meta = assets.registerIfAbsent(AssetType.IMAGE, "images/" + name, "orig/" + name + ".png", AssetMeta.AssetScope.USER);
+        assets.updateSourceRelPath(meta.id(), "orig/" + name + "__a" + meta.id() + ".png");
         textures.put(meta.sourceRelPath(), texture(width, height));
         return meta;
     }

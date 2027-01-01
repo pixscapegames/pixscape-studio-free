@@ -11,7 +11,6 @@ import games.pixscape.studio.asset.AssetMetaDatabase;
 import games.pixscape.studio.asset.AssetType;
 import games.pixscape.studio.asset.TileAssetMeta;
 import games.pixscape.studio.configuration.ProjectConfig;
-import games.pixscape.studio.io.StudioIO;
 import games.pixscape.studio.service.ProjectFileCleanupService;
 import org.junit.BeforeClass;
 import org.junit.Rule;
@@ -23,7 +22,6 @@ import java.awt.image.BufferedImage;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.Assert.*;
 
@@ -60,9 +58,9 @@ public class AtlasRepackRecoveryIntegrationTest {
             var fresh = new SceneAtlasInputService();
             assertNull(fresh.capture(project, "scene").accepted());
             assertThrows(IllegalStateException.class, () -> AtlasStudioService.repackImportedScenes(
-                    cfg, project, Set.of("scene"), () -> {}, () -> {
+                    cfg, project, Set.of("scene"), () -> {
                         throw new IllegalStateException("publication refused");
-                    }, fresh, ignored -> {}));
+                    }, fresh, ignored -> {}, Runnable::run));
             assertTrue(AtlasStudioService.isRepackRequired(project, "scene"));
             SceneAtlasLoaderService.packSceneAtlas(cfg, "scene", project, fresh);
             assertFalse(legacy.exists());
@@ -85,77 +83,43 @@ public class AtlasRepackRecoveryIntegrationTest {
         var before = input.readBytes();
         marker(project).writeString("foreign", false);
         var inputs = new SceneAtlasInputService();
-        assertThrows(IllegalStateException.class, () -> inputs.ensureImageInInput(cfg, "scene", "orig/a.png"));
+        assertThrows(IllegalStateException.class, () -> inputs.invalidate(project, "scene", Set.of()));
         assertArrayEquals(before, input.readBytes());
         assertEquals("foreign", marker(project).readString());
         assertTrue(marker(project).delete());
         var foreign = input.parent().child(".repack-required/keep");
         foreign.writeString("untouched", false);
-        assertThrows(IllegalStateException.class, () -> inputs.syncSceneAtlasInput(cfg, "scene", project, Set.of("orig/a.png")));
+        assertThrows(IllegalStateException.class, () -> inputs.invalidate(project, "scene", Set.of()));
         assertEquals("untouched", foreign.readString());
         assertArrayEquals(before, input.readBytes());
     }
 
     @Test
     public void failedSameNamePixelChangeRepacksAfterRestartThenSkips() throws Exception {
-        ProjectConfig previous = ProjectConfig.getInstance();
-        FileHandle project = new FileHandle(temporaryFolder.newFolder("project"));
-        FileHandle source = project.child("images/A.png");
-        FileHandle input = project.child("atlases/input/scene/A.png");
-        FileHandle atlases = project.child("atlases");
-        FileHandle atlas = atlases.child("scene.atlas");
-        AtomicInteger packs = new AtomicInteger();
-        AtomicBoolean failNextPack = new AtomicBoolean(true);
-        ProjectConfig config = new ProjectConfig();
-        config.projectDirectoryPath = project.path();
-        ProjectConfig.setInstance(config);
-        try {
-            writePng(source, 0xffff0000);
-            assertTrue(StudioIO.copyIfDifferent(source, input));
-            SceneAtlasLoaderService.packSceneAtlasToDirectory(config, "scene", project, atlases);
-            assertEquals(0xffff0000, regionPixel(atlas, "A"));
-
-            Harness first = new Harness(project, packs, failNextPack);
-            try {
-                assertFalse(save(first, source, input, project, atlas));
-                assertEquals(0, packs.get());
-
-                writePng(source, 0xff267bd9);
-                assertTrue(source.file().setLastModified(input.lastModified() + 2000L));
-                try {
-                    save(first, source, input, project, atlas);
-                    fail("The failed pack must fail the save");
-                } catch (IllegalStateException expected) {
-                    assertTrue(expected.getMessage().contains("pack failed"));
-                }
-                assertEquals(1, packs.get());
-                assertEquals(0xffff0000, regionPixel(atlas, "A"));
-                assertTrue(marker(project).exists());
-            } finally {
-                first.service.disposeAsyncPack();
-            }
-
-            Harness restarted = new Harness(project, packs, failNextPack);
-            try {
-                assertTrue(save(restarted, source, input, project, atlas));
-                assertEquals(2, packs.get());
-                assertEquals(0xff267bd9, regionPixel(atlas, "A"));
-                assertFalse(marker(project).exists());
-                assertFalse(save(restarted, source, input, project, atlas));
-                assertEquals(2, packs.get());
-            } finally {
-                restarted.service.disposeAsyncPack();
-            }
-            Harness cleanStartup = new Harness(project, packs, failNextPack);
-            try {
-                assertFalse(save(cleanStartup, source, input, project, atlas));
-                assertEquals(2, packs.get());
-            } finally {
-                cleanStartup.service.disposeAsyncPack();
-            }
-        } finally {
-            ProjectConfig.setInstance(previous);
-        }
+        var project = new FileHandle(temporaryFolder.newFolder("project"));
+        var source = project.child("orig/a.png");
+        var paths = Set.of("orig/a.png");
+        var cfg = new ProjectConfig();
+        var db = new games.pixscape.studio.asset.AssetMetaDatabase();
+        var inputs = new SceneAtlasInputService();
+        var atlas = project.child("atlases/scene.atlas");
+        writePng(source, 0xffff0000);
+        inputs.select(project, "scene", paths, db);
+        SceneAtlasLoaderService.packSceneAtlas(cfg, "scene", project, inputs);
+        inputs.invalidate(project, "scene", Set.of(java.nio.file.Path.of("orig/a.png")));
+        source.writeString("broken", false);
+        inputs.select(project, "scene", paths, db);
+        assertThrows(IllegalStateException.class, () -> SceneAtlasLoaderService.packSceneAtlas(cfg, "scene", project, inputs));
+        assertEquals(0xffff0000, regionPixel(atlas, "a"));
+        assertTrue(marker(project).exists());
+        var fresh = new SceneAtlasInputService();
+        writePng(source, 0xff00ff00);
+        fresh.select(project, "scene", paths, db);
+        SceneAtlasLoaderService.packSceneAtlas(cfg, "scene", project, fresh);
+        assertEquals(0xff00ff00, regionPixel(atlas, "a"));
+        assertFalse(marker(project).exists());
+        assertFalse(fresh.select(project, "scene", paths, db));
+        assertNotNull(fresh.publishedPlan(project, "scene"));
     }
 
     @Test
@@ -184,12 +148,17 @@ public class AtlasRepackRecoveryIntegrationTest {
             }
         });
         var inputs = service.inputService();
-        Runnable sync = () -> inputs.syncSceneAtlasInput(config, "scene", project, Set.of("orig/a__a1.png", "orig/b__a2.png"));
+        var db = new games.pixscape.studio.asset.AssetMetaDatabase();
+        Runnable sync = () -> {
+            inputs.invalidate(project, "scene", Set.of(java.nio.file.Path.of("orig/a__a1.png")));
+            inputs.select(project, "scene", Set.of("orig/a__a1.png", "orig/b__a2.png"), db);
+        };
         ProjectConfig.setInstance(config);
         try {
             largeTile(first, 0xffff0000);
             largeTile(second, 0xff00ff00);
-            service.repackImportedScenes(config, project, Set.of("scene"), sync, () -> {});
+            sync.run();
+            service.repackImportedScenes(config, project, Set.of("scene"), () -> {}, ignored -> {});
             var initial = inputs.capture(project, "scene").accepted();
             assertEquals(2, initial.encoded());
             assertEquals(2, initial.reads());
@@ -231,9 +200,9 @@ public class AtlasRepackRecoveryIntegrationTest {
             largeTile(first, 0xffffff00);
             sync.run();
             assertThrows(IllegalStateException.class, () -> service.repackImportedScenes(config, project,
-                    Set.of("scene"), () -> {}, () -> {
+                    Set.of("scene"), () -> {
                         throw new IllegalStateException("Rejected resources");
-                    }));
+                    }, ignored -> {}));
             assertSame(updated, inputs.capture(project, "scene").accepted());
             assertEquals(0xff0000ff, regionPixel(atlas, "a__a1"));
             SceneAtlasLoaderService.packSceneAtlas(config, "scene", project, inputs);
@@ -263,16 +232,18 @@ public class AtlasRepackRecoveryIntegrationTest {
             rejectAfterMove.set(false);
             writePng(project.child("orig/c.png"), 0xff123456);
             writePng(project.child("orig/d.png"), 0xff654321);
-            assertTrue(inputs.ensureImageInInput(config, "scene", "orig/c.png"));
+            assertTrue(inputs.include(project, "scene", Set.of("orig/c.png"), db));
             request.set(inputs.capture(project, "scene"));
             service.requestAsyncPack("scene");
             long generation = service.currentPackGeneration();
-            assertTrue(inputs.ensureImageInInput(config, "scene", "orig/d.png"));
+            assertTrue(inputs.include(project, "scene", Set.of("orig/d.png"), db));
+            request.set(inputs.capture(project, "scene"));
             service.updateAsyncPack();
             executor.runNext();
             service.applyIfPackReady();
+            // The second drop preceded capture, so the first worker already included it.
             assertEquals(generation, service.currentPackGeneration());
-            assertEquals(generation, service.lastPackCompletion().generation());
+            assertEquals(service.currentPackGeneration(), service.lastPackCompletion().generation());
             assertNull(service.lastPackCompletion().failure());
             assertEquals(0xff123456, regionPixel(atlas, "c"));
             assertEquals(0xff654321, regionPixel(atlas, "d"));
@@ -284,29 +255,18 @@ public class AtlasRepackRecoveryIntegrationTest {
 
     @Test
     public void replacingEvenTheSameNormalAfterCaptureInvalidatesTheWaitingWorker() throws Exception {
-        var root = new FileHandle(temporaryFolder.newFolder());
-        var db = new AssetMetaDatabase();
-        var tile = (TileAssetMeta) db.registerIfAbsent(AssetType.TILE, "tiles/a", "a__a1.png", AssetScope.USER);
-        tile.normalSourceRelPath = "normal.png";
+        var root = new FileHandle(temporaryFolder.newFolder("normal"));
         var inputs = new SceneAtlasInputService();
-        var cold = inputs.capture(root, "scene");
-        writePng(root.child("atlases/input/scene/" + tile.sourceRelPath()), 0xffffffff);
-        writePng(root.child(tile.normalSourceRelPath), 0xff0000ff);
-        assertTrue(inputs.syncNormals(root, "scene", db, null).changed());
-        assertTrue(inputs.isCurrent(cold));
-        SceneAtlasLoaderService.packSceneAtlas(new ProjectConfig(), "scene", root, inputs);
-        for (int color : new int[]{0xff123456, 0xff654321}) {
-            var waiting = inputs.capture(root, "scene");
-            writePng(root.child(tile.normalSourceRelPath), color);
-            assertTrue(inputs.syncNormals(root, "scene", db, null).changed());
-            try (var prepared = SceneAtlasInputService.prepare(waiting)) {
-                assertTrue(prepared.filesCurrent());
-                assertFalse(inputs.isCurrent(waiting));
-            }
-        }
-        var latest = inputs.capture(root, "scene");
-        assertFalse(inputs.syncNormals(root, "scene", db, null).changed());
-        assertTrue(inputs.isCurrent(latest));
+        var db = new games.pixscape.studio.asset.AssetMetaDatabase();
+        var tile = (games.pixscape.studio.asset.TileAssetMeta) db.registerIfAbsent(
+                games.pixscape.studio.asset.AssetType.TILE, "tile", "a__a1.png",
+                games.pixscape.studio.asset.AssetMeta.AssetScope.USER);
+        tile.normalSourceRelPath = "n.png";
+        inputs.select(root, "scene", Set.of(tile.sourceRelPath()), db);
+        var original = inputs.capture(root, "scene");
+        inputs.invalidate(root, "scene", Set.of(java.nio.file.Path.of("n.png")));
+        assertFalse(inputs.isCurrent(original));
+        assertTrue(inputs.capture(root, "scene").changed().contains(java.nio.file.Path.of("n.png")));
     }
 
     @Test
@@ -317,9 +277,10 @@ public class AtlasRepackRecoveryIntegrationTest {
         config.createSceneMeta("scene1");
         assertEquals("scene1", config.canonicalSceneTag("Main"));
         assertEquals("scene2", config.canonicalSceneTag("scene1"));
-        writePng(project.child("atlases/input/scene1/a.png"), 0xffff0000);
-        writePng(project.child("atlases/input/scene2/b.png"), 0xff0000ff);
+        writePng(project.child("a.png"), 0xffff0000);
+        writePng(project.child("b.png"), 0xff0000ff);
         var inputs = new SceneAtlasInputService();
+        inputs.select(project, "scene1", Set.of("a.png"), new games.pixscape.studio.asset.AssetMetaDatabase());
         SceneAtlasLoaderService.packSceneAtlas(config, "scene1", project, inputs);
         assertFalse(project.child("atlases/scene2.atlas").exists());
         assertEquals(0xffff0000, regionPixel(project.child("atlases/scene1.atlas"), "a"));
@@ -331,32 +292,6 @@ public class AtlasRepackRecoveryIntegrationTest {
         var image = new BufferedImage(1024, 1024, BufferedImage.TYPE_INT_ARGB);
         image.setRGB(4, 4, color);
         ImageIO.write(image, "png", file.file());
-    }
-
-    private static boolean save(Harness harness, FileHandle source, FileHandle input,
-                                FileHandle project, FileHandle atlas) throws Exception {
-        boolean inputChanged = StudioIO.copyIfDifferent(source, input);
-        if (inputChanged) {
-            // Keep the source/destination metadata stable for the following unchanged save.
-            assertTrue(input.file().setLastModified(source.lastModified()));
-            harness.service.markRepackRequired(project, "scene");
-        }
-        if (!inputChanged && !harness.service.hasAsyncPackQueuedOrRunningFor("scene")
-                && harness.service.coversCurrentInput("scene", input.parent(), atlas)) {
-            return false;
-        }
-        long generation = harness.service.requestAsyncPack("scene",
-                AsyncAtlasRepackCoordinator.RepackReason.SAVE);
-        harness.service.updateAsyncPack();
-        harness.executor.runNext();
-        harness.service.applyIfPackReady();
-        AtlasStudioService.PackCompletion completion = harness.service.lastPackCompletion();
-        if (completion == null || completion.generation() != generation) {
-            throw new IllegalStateException("Pack ended without publication");
-        }
-        if (completion.failure() != null) throw new IllegalStateException("Atlas pack failed",
-                completion.failure());
-        return true;
     }
 
     private static FileHandle marker(FileHandle project) {
@@ -381,26 +316,4 @@ public class AtlasRepackRecoveryIntegrationTest {
         ImageIO.write(image, "png", file.file());
     }
 
-    private static final class Harness {
-        final ControlledAtlasExecutor executor = new ControlledAtlasExecutor();
-        final AtlasStudioService service;
-
-        Harness(FileHandle project, AtomicInteger packs, AtomicBoolean failNextPack) {
-            service = new AtlasStudioService(null, (tag, generation, reason) -> {
-                packs.incrementAndGet();
-                if (failNextPack.getAndSet(false)) throw new IllegalStateException("pack failed");
-                FileHandle output = project.child("atlases/.tmp/" + tag + "-gen" + generation);
-                SceneAtlasCoverage.Validation validation =
-                        SceneAtlasLoaderService.packSceneAtlasToDirectory(
-                                ProjectConfig.getInstance(), tag, project, output);
-                return new AtlasStudioService.ScenePrepared(tag, output, output.child(tag + ".atlas"),
-                        validation, null, false);
-            }, executor, () -> 0L, (artifact, atlasesDir) -> {
-                // The prepared files are private to this generation until this callback publishes them.
-                for (FileHandle file : artifact.outputDir().list()) {
-                    if (!file.isDirectory()) file.copyTo(atlasesDir.child(file.name()));
-                }
-            });
-        }
-    }
 }

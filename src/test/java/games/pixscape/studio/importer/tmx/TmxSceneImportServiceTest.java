@@ -187,7 +187,6 @@ public class TmxSceneImportServiceTest {
             games.pixscape.studio.service.ProjectFileCleanupService.deleteFileAndBackups(
                     h.projectDir.child(StudioFs.DIR_SCENES).child(first.sceneFileName()));
             games.pixscape.studio.service.ProjectFileCleanupService.deleteSceneAtlasFiles(h.projectDir, first.sceneTag());
-            games.pixscape.studio.service.ProjectFileCleanupService.deleteSceneAtlasInput(h.projectDir, first.sceneTag());
             h.cfg.removeSceneMeta(first.sceneName());
             ProjectConfig.ProjectIO.saveProject(h.cfg, StudioFs.requireStudioProjectFile(h.cfg));
 
@@ -1251,11 +1250,7 @@ public class TmxSceneImportServiceTest {
         assertTrue(imageMeta.sourceRelPath().startsWith(StudioFs.DIR_ORIG_IMAGES + "/"));
         assertTrue(h.projectDir.child(imageMeta.sourceRelPath()).exists());
         assertTrue(h.cfg.getSceneMeta("Imported").runtimeAvailability.spriteAssetIds.contains(assetRef.assetId));
-        assertTrue(h.projectDir.child(StudioFs.DIR_ATLASES)
-                .child(StudioFs.DIR_INPUT)
-                .child(result.sceneTag())
-                .child(new FileHandle(imageMeta.sourceRelPath()).name())
-                .exists());
+        assertFalse(h.projectDir.child("atlases/input").exists());
     }
 
     @Test
@@ -2485,11 +2480,10 @@ public class TmxSceneImportServiceTest {
             assertTrue(sceneMeta.runtimeAvailability.tiledTileAssetIds.contains(frameAssetId));
             AssetMeta frameAsset = h.db.findById(frameAssetId);
             assertNotNull(frameAsset);
-            assertTrue(h.projectDir.child(StudioFs.DIR_ATLASES)
-                    .child(StudioFs.DIR_INPUT)
-                    .child(result.sceneTag())
-                    .child(new FileHandle(frameAsset.sourceRelPath()).name())
-                    .exists());
+            assertTrue(h.projectDir.child(frameAsset.sourceRelPath()).exists());
+            assertTrue(h.projectDir.child("atlases/" + result.sceneTag() + ".atlas").readString()
+                    .contains(new FileHandle(frameAsset.sourceRelPath()).nameWithoutExtension()));
+            assertFalse(h.projectDir.child("atlases/input").exists());
         }
         assertTrue(h.projectDir.child(StudioFs.DIR_ATLASES)
                 .child(StudioFs.withExt(result.sceneTag(), StudioFs.EXT_ATLAS)).exists());

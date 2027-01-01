@@ -14,7 +14,7 @@ public class AtlasPackProgress {
             String units = total > 0 ? " " + current + " / " + total : "...";
             return switch (phase) {
                 case WAITING -> "Waiting for atlas packing...";
-                case INPUTS -> "Preparing atlas inputs...";
+                case INPUTS -> "Preparing WORLD atlas...";
                 case READING -> "Reading images" + units;
                 case PLACING -> "Placing images...";
                 case PAGE -> "Packing atlas - Page" + units;

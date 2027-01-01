@@ -222,8 +222,7 @@ public final class TmxSceneImportService {
                 staticTileAssetIdsByTileset,
                 Map.copyOf(animationIdsByTileset),
                 importedTileAssetIds,
-                imageAssetsBySourceLayer,
-                importedImageAssetIds
+                imageAssetsBySourceLayer
         );
     }
 
@@ -892,15 +891,17 @@ public final class TmxSceneImportService {
         }
     }
 
-    void syncAtlasInputs(String sceneTag, Set<Integer> importedAssetIds) {
-        Set<String> requiredPaths = new HashSet<>();
-        for (Integer assetId : importedAssetIds) {
-            if (assetId == null || assetId <= 0) continue;
-            AssetMeta meta = assetDb.findById(assetId);
-            if (meta == null || meta.sourceRelPath() == null || meta.sourceRelPath().isBlank()) continue;
-            requiredPaths.add(meta.sourceRelPath());
-        }
-        sceneAtlasInputService.syncSceneAtlasInput(cfg, sceneTag, projectDir, requiredPaths);
+    void projectAtlas(World world, SceneMeta scene) {
+        var animations = TileAnimationsIO.load(projectDir.child(RuntimeFs.FILE_TILE_ANIMATIONS_JSON));
+        sceneAtlasInputService.selectScene(cfg, world, scene, assetDb, animations);
+    }
+
+    void deferAtlas(String tag) {
+        sceneAtlasInputService.invalidate(projectDir, tag, java.util.Set.of());
+    }
+
+    void packAtlas(String tag) {
+        games.pixscape.studio.service.atlas.SceneAtlasLoaderService.packSceneAtlas(cfg, tag, projectDir, sceneAtlasInputService);
     }
 
     TmxSceneImportResult failedResult(TmxImportPlanResult planResult,
@@ -954,13 +955,7 @@ public final class TmxSceneImportService {
                               Map<Integer, Map<Integer, Integer>> staticTileAssetIdsByTileset,
                               Map<Integer, Map<Integer, Integer>> animationIdsByTileset,
                               Set<Integer> importedTileAssetIds,
-                              Map<Integer, ImportedImageAsset> imageAssetsBySourceLayer,
-                              Set<Integer> importedImageAssetIds) {
-        Set<Integer> importedAssetIds() {
-            Set<Integer> ids = new HashSet<>(importedTileAssetIds);
-            ids.addAll(importedImageAssetIds);
-            return ids;
-        }
+                              Map<Integer, ImportedImageAsset> imageAssetsBySourceLayer) {
     }
 
     private record ImportedImageAsset(int assetId, int width, int height) {

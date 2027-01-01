@@ -118,10 +118,10 @@ public class TilesetImportDialogGlSmokeTest {
                                 map.data = new games.pixscape.runtime.tiled.TiledLayerData(1, 1, 8, 8, 1);
                                 map.data.setTile(0, 0, id);
                                 world.process();
-                                var inputs = new games.pixscape.studio.service.atlas.SceneAtlasInputService();
-                                studio.getCanvas().getAtlasService().repackImportedScenes(cfg, root, java.util.Set.of("scene1"),
-                                        () -> inputs.syncSceneAtlasInput(cfg, "scene1", root, java.util.Set.of(tile.sourceRelPath())),
-                                        () -> studio.getCanvas().getAtlasService().load("scene1", root.child("atlases/scene1.atlas")));
+                                var atlas = studio.getCanvas().getAtlasService();
+                                atlas.inputService().select(root, "scene1", java.util.Set.of(tile.sourceRelPath()), db);
+                                atlas.repackImportedScenes(cfg, root, java.util.Set.of("scene1"),
+                                        () -> atlas.load("scene1", root.child("atlases/scene1.atlas")), ignored -> {});
                                 studio.getCanvas().publishAssetMetaDatabase(db);
                                 studio.getCanvas().rebindImportedSceneResources(java.util.Set.of("scene1"));
                                 prepareMap();

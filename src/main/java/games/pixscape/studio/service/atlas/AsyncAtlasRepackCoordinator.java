@@ -95,6 +95,13 @@ public final class AsyncAtlasRepackCoordinator<T extends AutoCloseable> {
     private final long debounceMs;
 
     private Future<?> runningFuture;
+    private int activeWorkers;
+
+    /** Future.cancel can return while the interrupted task still reads originals. */
+    public synchronized boolean hasActiveWorkers() {
+        return asyncPackRunning || activeWorkers != 0;
+    }
+
 
     private boolean disposed;
     private boolean asyncPackRequested;
@@ -256,6 +263,12 @@ public final class AsyncAtlasRepackCoordinator<T extends AutoCloseable> {
         runningGeneration = generation;
 
         runningFuture = executor.submit(() -> {
+            synchronized (this) {
+                if (disposed || generation != requestedGeneration) {
+                    return;
+                }
+                activeWorkers++;
+            }
             T payload = null;
 
             try {
@@ -295,7 +308,8 @@ public final class AsyncAtlasRepackCoordinator<T extends AutoCloseable> {
                 }
             } finally {
                 synchronized (this) {
-                    if (runningGeneration == generation) {
+                    activeWorkers--;
+                if (runningGeneration == generation) {
                         asyncPackRunning = false;
                         runningTargetKey = null;
                         runningFuture = null;

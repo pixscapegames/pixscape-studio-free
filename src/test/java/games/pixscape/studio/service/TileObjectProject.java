@@ -148,8 +148,9 @@ final class TileObjectProject {
         assertEquals(expected, new Json().toJson(scene().runtimeAvailability));
         World world = openWorld();
         try {
-            new SceneAtlasInputService().syncSceneAtlasInputForSave(cfg, world, assets, TileAnimationsIO.load(definitions));
-            SceneAtlasLoaderService.packSceneAtlas(cfg, cfg.canonicalSceneTagCurrent(), dir);
+            var inputs = new SceneAtlasInputService();
+            inputs.selectScene(cfg, world, scene(), assets, TileAnimationsIO.load(definitions));
+            SceneAtlasLoaderService.packSceneAtlas(cfg, cfg.canonicalSceneTagCurrent(), dir, inputs);
         } finally {
             world.dispose();
         }

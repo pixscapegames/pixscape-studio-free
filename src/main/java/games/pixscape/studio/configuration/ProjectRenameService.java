@@ -86,7 +86,17 @@ public final class ProjectRenameService {
 
         targetDir.mkdirs();
         for (FileHandle child : sourceDir.list()) {
-            child.copyTo(targetDir.child(child.name()));
+            var target = targetDir.child(child.name());
+            if ("atlases".equalsIgnoreCase(child.name()) && child.isDirectory()) {
+                target.mkdirs();
+                for (var item : child.list()) {
+                    if (!"input".equalsIgnoreCase(item.name()) && !".tmp".equals(item.name())) {
+                        item.copyTo(target.child(item.name()));
+                    }
+                }
+            } else {
+                child.copyTo(target);
+            }
         }
     }
 

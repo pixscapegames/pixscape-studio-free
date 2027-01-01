@@ -161,7 +161,7 @@ public final class StudioAssetVisualResolver {
         }
     }
 
-    private static String[] scanFrames(Path directory, String projectRelativeDirectory) throws IOException {
+    public static String[] scanFrames(Path directory, String projectRelativeDirectory) throws IOException {
         // Files.find reuses attributes supplied by directory enumeration (notably on Windows).
         // FileHandle.list + child.isDirectory performs another filesystem query for every frame.
         // Depth one and FOLLOW_LINKS retain the existing flat directory/file-link semantics.
@@ -326,6 +326,10 @@ public final class StudioAssetVisualResolver {
             return entry.frameVisuals[clamped];
         }
         return entry.staticVisual;
+    }
+
+    public java.util.Set<String> placementFrames(AnimationAssetMeta animation) {
+        return java.util.Set.of(standaloneEntry(animation.id(), animation).framePaths);
     }
 
     private StandaloneVisualEntry standaloneEntry(int assetId, AssetMeta meta) {

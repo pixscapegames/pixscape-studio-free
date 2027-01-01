@@ -213,7 +213,7 @@ public class TileDeletionGuardTest {
         var previousRecents = new ArrayList<>(EditorSettings.get().recentProjectPaths);
         try {
             System.setProperty("user.home", temp.newFolder("home").getAbsolutePath());
-            new SceneAtlasInputService().syncSceneAtlasInputForSave(cfg, castle.world(), assets, animations);
+            new SceneAtlasInputService().selectScene(cfg, castle.world(), cfg.getCurrentSceneMeta(), assets, animations);
             service.deleteTileAnimation(wave.id);
         } finally {
             System.setProperty("user.home", home);

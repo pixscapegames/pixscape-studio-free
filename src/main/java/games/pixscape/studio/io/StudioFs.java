@@ -29,7 +29,6 @@ public final class StudioFs {
 
     public static final String FILE_ASSETS_JSON = "assets.json";
 
-    public static final String DIR_INPUT = "input";
     public static final String DIR_ORIG_IMAGES = "orig/images";
     public static final String DIR_ORIG_TILES = "orig/tiles";
     public static final String DIR_ORIG_ANIMATIONS = "orig/animations";
@@ -130,14 +129,6 @@ public final class StudioFs {
 
     public static FileHandle requireOrigAudioDir(ProjectConfig cfg) {
         return requireStudioProjectDir(cfg).child(DIR_ORIG_AUDIO);
-    }
-
-    public static FileHandle requireAtlasesDir(ProjectConfig cfg) {
-        return requireStudioProjectDir(cfg).child(DIR_ATLASES);
-    }
-
-    public static FileHandle requireAtlasInputDir(ProjectConfig cfg, String sceneTag) {
-        return requireAtlasesDir(cfg).child(DIR_INPUT).child(sceneTag);
     }
 
     public static FileHandle requireGameObjectsDir(ProjectConfig cfg) {

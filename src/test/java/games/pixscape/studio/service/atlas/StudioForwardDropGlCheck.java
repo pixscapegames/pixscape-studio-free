@@ -142,13 +142,7 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         frame(canvas);
         assertDomain(canvas, FrameRenderQueue.SOURCE_TILED, false);
 
-        int animatedTileId = 9001;
-        int purpleTileId = db.findByLogicalPath("tile-frame").id();
-        // The animation is registered directly in this fixture. Include its second image in the pending pack.
-        app.getSceneService().ensureSceneAtlasInputHasAsset(tag, purpleTileId);
-        canvas.getTileAnimationRegistry().put(animatedTileId,
-                new int[]{db.findByLogicalPath("tile").id(), purpleTileId},
-                new int[]{100, 100});
+        int animatedTileId = createTileAnimation(db);
         var animatedBrush = new games.pixscape.studio.service.tiled.TiledBrushSession(map);
         animatedBrush.apply(component, 1, 1, animatedTileId);
         history.execute(new games.pixscape.studio.history.commands.TiledBrushCommand(canvas.getEcsWorld(), app.getSceneService(),
@@ -333,9 +327,6 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         var fallbackEffects = (com.badlogic.gdx.utils.IntMap<?>) field(fallbackSystem.getClass(), "effects").get(fallbackSystem);
         Object standaloneSimulation = fallbackEffects.get(particle);
         assertNotNull(standaloneSimulation);
-        // The fixture authors tile inputs directly; prepare their matching normal input too.
-        NormalAtlasPackingService.sync(root, root.child("atlases/input/" + tag), db,
-                java.util.Set.of(db.findByLogicalPath("tile").sourceRelPath()));
         long packGeneration = atlas.currentPackGeneration();
         int fallbackHandle = texture(canvas, image);
         ProjectConfig.getInstance().sceneAtlasMagFilter = AtlasFilter.Nearest;
@@ -446,7 +437,9 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         new games.pixscape.runtime.gameobject.GameObjectAssetLoader().save(objectFile, objectAsset);
         canvas.handleGameObjectDrop(payload, 210, 220);
         frame(canvas);
-        root.child("atlases/input/" + tag + "/broken.png").writeString("invalid image", false);
+        var broken = root.child(db.findByLogicalPath("later").sourceRelPath());
+        var validImage = broken.readBytes();
+        broken.writeString("invalid image", false);
         publish(executor, atlas, false);
         frame(canvas);
         assertNotNull(atlas.lastPackCompletion().failure());
@@ -462,7 +455,7 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         assertPacked(canvas, image);
         assertFalse(atlas.hasAsyncPackQueuedOrRunningFor(tag));
         capture(root, "failed-pack.png");
-        root.child("atlases/input/" + tag + "/broken.png").delete();
+        broken.writeBytes(validImage, false);
         canvas.handleGameObjectDrop(payload, 250, 220);
         frame(canvas);
         assertTrue("A new Game Object drop retries an unpublished animation after pack failure",
@@ -486,7 +479,6 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         assertEquals("An already published Game Object needs no new pack", retryGeneration, atlas.currentPackGeneration());
         assertFalse(atlas.hasAsyncPackQueuedOrRunningFor(tag));
         assertNotSame(coherentBundle, bundle(canvas));
-        measureInputPreparation(pages, db);
         System.out.println("Studio Forward blocked-pack validation: image, animated frames, static and animated Tiled frames, additive particles, transform, deletion/undo, superseded requests, publication, failure, Legacy. Captures: " + root.path());
     }
 
@@ -497,6 +489,16 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
     /** Authors and saves a mixed scene before the measured asynchronous open. */
     void verifyColdEdits() throws Exception {
         var fixture = initialize(2);
+        var root = fixture.root();
+        var atlases = Files.createDirectories(root.file().toPath().resolve("atlases"));
+        assertFalse(Files.exists(atlases.resolve("input")));
+        try (var watcher = atlases.getFileSystem().newWatchService()) {
+            atlases.register(watcher, java.nio.file.StandardWatchEventKinds.ENTRY_CREATE);
+            verifyColdEdits(fixture, watcher);
+        }
+    }
+
+    private void verifyColdEdits(Fixture fixture, java.nio.file.WatchService watcher) throws Exception {
         var root = fixture.root();
         var db = fixture.db();
         var canvas = app.getCanvas();
@@ -524,21 +526,35 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         assertNull(inputs.capture(root, "scene2").accepted());
         scene.saveProjectAndCurrentScene();
         assertSame("Unchanged Save skips WORLD", cold, inputs.capture(root, tag).accepted());
-
-        var red = AtlasPackingService.colorSource(imageName(db, "image")).key();
-        var alias = AtlasPackingService.colorSource(imageName(db, "benchmark")).key();
-        var blue = AtlasPackingService.colorSource(imageName(db, "background")).key();
-        var yellow = AtlasPackingService.colorSource(imageName(db, "spark")).key();
+        int entity = entitiesForAsset(canvas, db.findByLogicalPath("image").id()).first();
+        canvas.getEditorOps().applyTransform(IntArray.with(entity), null, null, 12f, 0f, null, null, null, null, null);
+        frame(canvas);
+        scene.saveProjectAndCurrentScene();
+        assertSame("A translation preserves the installed pages", cold, inputs.capture(root, tag).accepted());
+        assertEquals(0, cold.reads());
+        assertEquals(0, cold.encoded());
+        var delivery = root.child("export").child(RuntimeExport.RUNTIME_DIR_NAME).child("atlases");
+        for (var page : cold.plan().pages().values()) {
+            assertEquals(-1L, Files.mismatch(page, delivery.child(page.getFileName().toString()).file().toPath()));
+        }
+        assertFalse(delivery.child("input").exists());
+        var red = WorldAtlasPacker.colorKey(imageName(db, "image"));
+        var alias = WorldAtlasPacker.colorKey(imageName(db, "benchmark"));
+        var blue = WorldAtlasPacker.colorKey(imageName(db, "background"));
+        var yellow = WorldAtlasPacker.colorKey(imageName(db, "spark"));
         var initial = cold.plan().regions();
         assertEquals(initial.get(red).slot(), initial.get(alias).slot());
         assertNotEquals(initial.get(blue).slot(), initial.get(yellow).slot());
         assertNotEquals(initial.get(blue).pixels(), initial.get(yellow).pixels());
 
-        assertTrue(inputs.ensureImageInInput(cfg, tag, db.findByLogicalPath("later").sourceRelPath()));
-        service.markRepackRequired(root, tag);
+        var paths = new java.util.HashSet<>(inputs.collectRequiredAtlasInputPathsForScene(cfg, canvas.getEcsWorld(),
+                cfg.getCurrentSceneMeta(), db, new TileAnimationsMetaDatabase()));
+        paths.add(db.findByLogicalPath("later").sourceRelPath());
+        assertTrue(inputs.select(root, tag, paths, db));
         SceneAtlasLoaderService.packSceneAtlas(cfg, tag, root, inputs);
         var first = inputs.capture(root, tag).accepted();
         assertEquals(1, first.encoded());
+        System.out.println("Cold WORLD addition reads=" + first.reads() + " encoded=" + first.encoded());
         assertEquals(2, first.plan().pages().size());
         initial.forEach((key, region) -> assertEquals(region.slot(), first.plan().regions().get(key).slot()));
         assertPixel(first.plan(), blue, 0xff0000ff);
@@ -547,7 +563,8 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
 
         String path = db.findByLogicalPath("benchmark").sourceRelPath();
         png(root.child(path), Color.GREEN);
-        assertTrue(inputs.ensureImageInInput(cfg, tag, path));
+        inputs.invalidate(root, tag, java.util.Set.of(java.nio.file.Path.of(path)));
+        inputs.select(root, tag, paths, db);
         inputs.resumeInstalled(root, tag, service.getAtlas(tag));
         assertNull(inputs.publishedPlan(root, tag));
         SceneAtlasLoaderService.packSceneAtlas(cfg, tag, root, inputs);
@@ -555,14 +572,16 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         assertEquals(initial.get(red).slot(), split.regions().get(red).slot());
         assertPixel(split, red, 0xffff0000);
         assertPixel(split, alias, 0xff00ff00);
-        assertTrue(root.child("atlases/input/scene1/" + imageName(db, "benchmark")).delete());
+        assertTrue(paths.remove(path));
+        assertTrue(inputs.select(root, tag, paths, db));
         SceneAtlasLoaderService.packSceneAtlas(cfg, tag, root, inputs);
         var removed = inputs.publishedPlan(root, tag);
         assertFalse(removed.regions().containsKey(alias));
         assertPixel(removed, red, 0xffff0000);
 
         png(root.child("huge.png"), Color.GRAY, 2046);
-        assertTrue(inputs.ensureImageInInput(cfg, tag, "huge.png"));
+        paths.add("huge.png");
+        assertTrue(inputs.select(root, tag, paths, db));
         SceneAtlasLoaderService.packSceneAtlas(cfg, tag, root, inputs);
         var bigger = inputs.capture(root, tag).accepted();
         assertEquals(3, bigger.plan().pages().size());
@@ -571,6 +590,19 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         inputs.forgetReplacedPages(root, tag);
         inputs.resumeInstalled(root, tag, service.getAtlas(tag));
         assertTrue(inputs.capture(root, tag).accepted().plan().pages().isEmpty());
+        var sentinel = Files.createTempFile(root.child("atlases").file().toPath(), "events-", ".end");
+        boolean drained = false;
+        while (!drained) {
+            var key = watcher.poll(5, java.util.concurrent.TimeUnit.SECONDS);
+            assertNotNull("Missing filesystem events", key);
+            for (var event : key.pollEvents()) {
+                assertNotEquals(java.nio.file.StandardWatchEventKinds.OVERFLOW, event.kind());
+                assertNotEquals("input", event.context().toString());
+                drained |= sentinel.getFileName().equals(event.context());
+            }
+            key.reset();
+        }
+        assertFalse(root.child("atlases/input").exists());
         service.markRepackRequired(root, tag);
         scene.tryOpenProject(file, "recovery").ifPresent(error -> { throw new AssertionError(error.cause()); });
         assertNull(inputs.capture(root, tag).accepted());
@@ -578,7 +610,8 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         assertNotNull(inputs.publishedPlan(root, tag));
 
         // A forced pack of an empty scene never visits an external source.
-        SceneAtlasLoaderService.packSceneAtlas(cfg, "scene2", root);
+        inputs.select(root, "scene2", java.util.Set.of(), db);
+        SceneAtlasLoaderService.packSceneAtlas(cfg, "scene2", root, inputs);
         service.load("scene2", root.child("atlases/scene2.atlas"));
         inputs.resumeInstalled(root, "scene2", service.getAtlas("scene2"));
         assertEquals(1, inputs.publishedPlan(root, "scene2").regions().size());
@@ -606,7 +639,7 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         var current = ProjectConfig.getInstance();
         current.getCurrentSceneMeta().runtimeAvailability.spriteAssetIds.add(later);
         ProjectConfig.ProjectIO.saveProject(current, projectFile);
-        assertTrue(inputs.ensureImageInInput(current, tag, db.findByLogicalPath("later").sourceRelPath()));
+        assertTrue(inputs.selectScene(current, canvas.getEcsWorld(), current.getCurrentSceneMeta(), db, new TileAnimationsMetaDatabase()));
         // A missing model fails derived synchronization after the catalogue edit.
         current.getCurrentSceneMeta().runtimeAvailability.gameObjectIds.add("gameobjects/missing.gameobject");
         var failure = assertThrows(RuntimeException.class, () -> scene.deleteProjectAssets(Array.with(later)));
@@ -653,7 +686,7 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
             frames.add(asset.sourceRelPath() + "/" + image.name());
         }
         assertEquals(2, frames.size());
-        inputs.syncSceneAtlasInput(cfg, "scene2", root, frames, fixture.db());
+        inputs.select(root, "scene2", frames, fixture.db());
         SceneAtlasLoaderService.packSceneAtlas(cfg, "scene2", root, inputs);
         SceneAtlasLoaderService.packSceneAtlas(cfg, "scene3", root, inputs);
         var captured = inputs.capture(root, "scene2");
@@ -687,16 +720,16 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         assertEquals(id, AssetMetaDatabase.load(root.child("assets.json")).findByLogicalPath(StudioFs.PREFIX_ANIMATIONS + "strip").id());
         var reopened = ProjectConfig.ProjectIO.loadProject(file);
         var fresh = new SceneAtlasInputService();
-        try {
-            RuntimeExport.exportRuntime(reopened, root, output, fresh);
-            assertStrip(atlas, 0xff00ff00, 0xffffff00);
-            fail("Expected an explicit refusal until Stored is saved");
-        } catch (RuntimeException failure) {
-            assertTrue(failure.getMessage(), failure.getMessage().contains("Stored") && failure.getMessage().contains("strip")
-                    && failure.getMessage().contains("Save"));
-        }
+        var frameFile = root.child(frames.iterator().next());
+        var replacement = frameFile.readBytes();
+        frameFile.writeString("unreadable PNG", false);
+        var failure = assertThrows(RuntimeException.class, () -> RuntimeExport.exportRuntime(reopened, root, output, fresh));
+        assertTrue(failure.getMessage(), failure.getMessage().contains("Stored") && failure.getMessage().contains("strip"));
         assertArrayEquals(valid, atlas.sibling("scene2.png").readBytes());
         assertArrayEquals(descriptor, atlas.readBytes());
+        frameFile.writeBytes(replacement, false);
+        RuntimeExport.exportRuntime(reopened, root, output, fresh);
+        assertStrip(atlas, 0xff00ff00, 0xffffff00);
         assertTrue(AtlasStudioService.isRepackRequired(root, "scene2"));
         assertFalse(inputs.isCurrent(captured));
         assertFalse(AtlasStudioService.isRepackRequired(root, "scene3"));
@@ -705,7 +738,8 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         var world = new com.artemis.World();
         try {
             fresh.resumeInstalled(root, "scene2", null);
-            fresh.syncSceneAtlasInputForSave(reopened, world, AssetMetaDatabase.load(root.child("assets.json")), new TileAnimationsMetaDatabase());
+            fresh.selectScene(reopened, world, reopened.getCurrentSceneMeta(),
+                    AssetMetaDatabase.load(root.child("assets.json")), new TileAnimationsMetaDatabase());
         } finally {
             world.dispose();
         }
@@ -836,20 +870,33 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         var tile = (TileAssetMeta) db.findByLogicalPath("tile");
         var root = file.parent();
         png(root.child(tile.normalSourceRelPath), Color.GREEN);
-        assertTrue(service.prepareSceneNormals(root, "scene1", null, db));
-        assertTrue(root.child("atlases/scene1.normals.atlas").exists());
+        service.inputService().invalidate(root, "scene1", java.util.Set.of(java.nio.file.Path.of(tile.normalSourceRelPath)));
 
         scene.tryOpenProject(file, "normal").ifPresent(error -> { throw new AssertionError(error.cause()); });
         var inputs = service.inputService();
         assertNotNull(service.resolveNormal(tile.id(), "scene1"));
         assertNull(inputs.capture(root, "scene1").accepted());
         assertTrue(AtlasStudioService.isRepackRequired(root, "scene1"));
-        inputs.syncSceneAtlasInputForSave(ProjectConfig.getInstance(), app.getCanvas().getEcsWorld(),
-                scene.getAssetMetaDatabase(), games.pixscape.studio.io.TileAnimationsIO.createEmpty());
-        SceneAtlasLoaderService.packSceneAtlas(ProjectConfig.getInstance(), "scene1", root, inputs);
+        scene.saveProjectAndCurrentScene();
+        var legacy = root.child("atlases/input/scene1");
+        assertEquals("third party", legacy.child("foreign.txt").readString());
+        assertEquals("stale", legacy.child(imageName(db, "image")).readString());
+        assertFalse(root.child("export").child(games.pixscape.studio.configuration.RuntimeExport.RUNTIME_DIR_NAME)
+                .child("atlases/input").exists());
         assertFalse(AtlasStudioService.isRepackRequired(root, "scene1"));
         assertFalse(root.child("atlases/scene1.normals.atlas").exists());
-        assertPixel(inputs.publishedPlan(root, "scene1"), AtlasPackingService.normalSource(tile.id()).key(), 0xff00ff00);
+        assertPixel(inputs.publishedPlan(root, "scene1"), new WorldAtlasPacker.Key(
+                games.pixscape.runtime.service.NormalMapAtlas.PREFIX + tile.id(), -1), 0xff00ff00);
+    }
+
+    private int createTileAnimation(AssetMetaDatabase db) {
+        var scene = app.getSceneService();
+        int animation = scene.createEmptyTileAnimation("Two tiles");
+        scene.addTileToTileAnimation(animation, db.findByLogicalPath("tile").id());
+        scene.addTileToTileAnimation(animation, db.findByLogicalPath("tile-frame").id());
+        scene.updateTileAnimationFrameDuration(animation, 0, 100);
+        scene.updateTileAnimationFrameDuration(animation, 1, 100);
+        return animation;
     }
 
     public FileHandle prepareProjectOpeningFixture() throws Exception {
@@ -865,11 +912,7 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         ops.createStandaloneSprite(imageName(db, "image"), -90, -50);
         ops.createAnimationSprite("walk", 90, -50);
         ops.createParticleEffect("spark.p", -90, 60);
-        int animation = scene.createEmptyTileAnimation("Opening animation");
-        scene.addTileToTileAnimation(animation, db.findByLogicalPath("tile").id());
-        scene.addTileToTileAnimation(animation, db.findByLogicalPath("tile-frame").id());
-        scene.updateTileAnimationFrameDuration(animation, 0, 100);
-        scene.updateTileAnimationFrameDuration(animation, 1, 100);
+        int animation = createTileAnimation(db);
         int map = ops.addTiledMap(layer, 2, 2, TiledProjection.ORTHO, 32, 32, 2);
         var component = canvas.getEcsWorld().getMapper(TiledLayerComponent.class).get(map);
         var brush = new games.pixscape.studio.service.tiled.TiledBrushSession(map);
@@ -880,10 +923,6 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
                 history.historyIds(), history.historyIds().ensureForEntity(map), brush.toPlan(),
                 new games.pixscape.studio.service.tiled.TiledSpatialMutationPlanner()));
         frame(canvas);
-        scene.ensureSceneAtlasInputHasAsset(cfg.canonicalSceneTagCurrent(), db.findByLogicalPath("tile").id());
-        scene.ensureSceneAtlasInputHasAsset(cfg.canonicalSceneTagCurrent(), db.findByLogicalPath("tile-frame").id());
-        NormalAtlasPackingService.sync(fixture.root(), fixture.root().child("atlases/input/" + cfg.canonicalSceneTagCurrent()),
-                db, java.util.Set.of(db.findByLogicalPath("tile").sourceRelPath()));
         publish(fixture.executor(), canvas.getAtlasService());
         frame(canvas);
         assertDomain(canvas, FrameRenderQueue.SOURCE_TILED, true);
@@ -892,6 +931,11 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         ProjectConfig.ProjectIO.saveProject(cfg, file);
         protectedBundle = null;
         scene.unloadProjectToEmptyEditor();
+        // A pre-existing obsolete directory on this disposable copy must be completely inert.
+        var legacy = fixture.root().child("atlases/input/scene1");
+        legacy.child("foreign.txt").writeString("third party", false);
+        legacy.child(imageName(db, "image")).writeString("stale", false);
+        fixture.root().child("export").mkdirs();
         return file;
     }
 
@@ -1311,7 +1355,7 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
             assertTrue("Redo makes the scene require Save before Preview", scene.requiresSaveBeforePreview());
             saveForPreview(canvas, executor);
             assertPacked(canvas, restored);
-            assertTrue(root.child("atlases/input/" + tag + "/" + frameName).exists());
+            assertFalse(root.child("atlases/input").exists());
             assertExportedAnimation(root, assetId, true);
             assertFalse(scene.requiresSaveBeforePreview());
         }
@@ -1720,21 +1764,6 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
                 "DND_BENCH pages=%d phase=%s coldMs=%.3f warmN=%d minMs=%.3f medianMs=%.3f maxMs=%.3f%n",
                 pages, phase, samples[0] / 1e6, warm.length, warm[0] / 1e6,
                 (warm[2] + warm[3]) / 2e6, warm[warm.length - 1] / 1e6);
-    }
-
-    private void measureInputPreparation(int pages, AssetMetaDatabase db) {
-        long[] images = new long[7];
-        long[] animation = new long[7];
-        for (int sample = 0; sample < images.length; sample++) {
-            long start = System.nanoTime();
-            app.getSceneService().ensureImageInAtlasInput("input-cost-audit", db.findByLogicalPath("image").sourceRelPath());
-            images[sample] = System.nanoTime() - start;
-            start = System.nanoTime();
-            app.getSceneService().ensureAnimationDirInAtlasInput("input-cost-audit", "orig/animations/bulk");
-            animation[sample] = System.nanoTime() - start;
-        }
-        printTimings(pages, "imageInputPreparation", images);
-        printTimings(pages, "animation128DeferredInputRegistration", animation);
     }
 
     private static void capture(FileHandle root, String name) {

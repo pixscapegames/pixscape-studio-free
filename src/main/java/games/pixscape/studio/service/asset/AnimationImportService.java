@@ -196,7 +196,7 @@ public final class AnimationImportService {
         for (int i = 0; i < approval.frames.size(); i++) {
             names.add(StudioAnimationAssets.frameFileName(physical, i).toLowerCase(Locale.ROOT));
         }
-        // Cold check includes hidden entries and the flattened names used by atlas input.
+        // Include hidden files and reserve frame names used as WORLD region keys.
         for (int i = 0; i < db.size(); i++) {
             var asset = db.assetAt(i);
             String path = asset.sourceRelPath();

@@ -43,10 +43,11 @@ public class AtlasStudioServiceCompletionTest {
                     // A packer may consume the interrupt and still return a result.
                 }
             }
-            return new AtlasStudioService.ScenePrepared(tag, output, output.child("scene.atlas"), null, null, false);
+            return new AtlasStudioService.ScenePrepared(tag, output, null, null);
         }, executor, () -> 0L);
         try {
-            service.inputService().deferAnimationInput(root, "scene1", "walk");
+            service.inputService().select(root, "scene1", java.util.Set.of("walk.png"),
+                    new games.pixscape.studio.asset.AssetMetaDatabase());
             service.requestAsyncPack("scene1");
             service.updateAsyncPack();
             Thread worker = executor.startNext();
@@ -57,7 +58,7 @@ public class AtlasStudioServiceCompletionTest {
             assertFalse(root.child("gen1").exists());
             assertFalse(service.hasAsyncPackQueuedOrRunningFor(null));
             assertFalse(service.isPublicationPending("scene1"));
-            assertTrue(service.inputService().capture(root, "scene1").animations().isEmpty());
+            assertTrue(service.inputService().capture(root, "scene1").sources().isEmpty());
 
             service.requestAsyncPack("scene1");
             service.updateAsyncPack();
@@ -84,8 +85,7 @@ public class AtlasStudioServiceCompletionTest {
                 throw new IllegalStateException("worker failed");
             }
             return new AtlasStudioService.ScenePrepared(tag, output.child("gen" + generation),
-                    output.child("gen" + generation + "/scene.atlas"),
-                    null, null, generation == 3);
+                    null, null);
         }, executor, () -> 0L);
         try {
             for (long generation = 1; generation <= 2; generation++) {
@@ -103,6 +103,7 @@ public class AtlasStudioServiceCompletionTest {
                     AsyncAtlasRepackCoordinator.RepackReason.SAVE));
             service.updateAsyncPack();
             executor.runNext();
+            service.requestAsyncPack("scene");
             service.applyIfPackReady();
             assertEquals(4, service.currentPackGeneration());
             assertTrue(service.hasAsyncPackQueuedOrRunningFor("scene"));

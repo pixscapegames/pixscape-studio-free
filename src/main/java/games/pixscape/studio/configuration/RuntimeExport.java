@@ -20,11 +20,10 @@ import games.pixscape.studio.io.*;
 import games.pixscape.studio.service.ProjectFileCleanupService;
 import games.pixscape.studio.service.atlas.AtlasPackingService;
 import games.pixscape.studio.service.atlas.AtlasStudioService;
-import games.pixscape.studio.service.atlas.NormalAtlasPackingService;
 import games.pixscape.studio.service.atlas.SceneAtlasCoverage;
+import games.pixscape.studio.service.atlas.WorldAtlasPacker;
 import games.pixscape.studio.service.atlas.SceneAtlasInputService;
 import games.pixscape.studio.service.atlas.TiledSceneDependencies;
-import games.pixscape.studio.service.atlas.WorldAtlasPacker;
 import games.pixscape.studio.service.asset.StudioAnimationAssets;
 import games.pixscape.studio.service.runtimeavailability.SceneHudRuntimeExport;
 
@@ -214,9 +213,7 @@ public final class RuntimeExport {
         AssetMetaDatabase assets = AssetMetaDatabase.load(studioProjectDir.child(StudioFs.FILE_ASSETS_JSON));
         var definitions = TileAnimationsIO.load(studioProjectDir.child(RuntimeFs.FILE_TILE_ANIMATIONS_JSON));
         var index = TiledSceneDependencies.index(definitions);
-        // The existing set of selected tiles also carries the WORLD normal identities
-        // to compare. Only normals with a reusable plan need a pixel check.
-        IntMap<WorldAtlasPacker.Pixels> tiles = new IntMap<>();
+        IntSet tiles = new IntSet();
         IntSet animationIds = new IntSet();
         IntSet classicIds = new IntSet();
         var models = new java.util.HashMap<String, GameObjectAsset>();
@@ -252,14 +249,7 @@ public final class RuntimeExport {
             }), required::availableVisual, required.classicAnimations()::add);
             classicIds.addAll(required.classicAnimations());
             dependencies.put(e.key, required);
-            var plan = inputs == null ? null : inputs.publishedPlan(studioProjectDir, studioCfg.canonicalSceneTag(e.key));
-            for (var it = required.tiles().iterator(); it.hasNext; ) {
-                int id = it.next();
-                var region = plan == null ? null : plan.regions().get(normalKey(id));
-                if (region != null || !tiles.containsKey(id)) {
-                    tiles.put(id, region == null ? null : region.pixels());
-                }
-            }
+            tiles.addAll(required.tiles());
             animationIds.addAll(required.animations());
             // Validate the final serialized graph in the Runtime's isolated World before publication.
             new games.pixscape.runtime.loading.SceneLoader(outScene, sm);
@@ -284,7 +274,7 @@ public final class RuntimeExport {
         exportTileAnimations(definitions, animationIds, runtimeDir.child(RuntimeFs.FILE_TILE_ANIMATIONS_JSON));
         exportAnimations(assets, runtimeDir.child(ANIMATIONS_JSON), classicIds);
         exportTilesetProfiles(studioProjectDir, assets, runtimeDir.child(TILESET_PROFILES_JSON), tiles, dependencies);
-        copySceneAtlases(studioCfg, studioProjectDir, runtimeDir, assets, dependencies, inputs, tiles);
+        copySceneAtlases(studioCfg, studioProjectDir, runtimeDir, dependencies, inputs);
 
         // 7) Final project.json write
         hud.copyTo(runtimeDir);
@@ -305,156 +295,33 @@ public final class RuntimeExport {
         }
     }
 
-    private static WorldAtlasPacker.Key normalKey(int id) {
-        return new WorldAtlasPacker.Key(NormalMapAtlas.PREFIX + id, -1);
-    }
-
-    private static void copySceneAtlases(ProjectConfig config, FileHandle sourceProject, FileHandle runtimeDir,
-                                         AssetMetaDatabase db, ObjectMap<String, TiledSceneDependencies> dependencies,
-                                         SceneAtlasInputService inputs, IntMap<WorldAtlasPacker.Pixels> tiles) {
-        FileHandle output = runtimeDir.child(RuntimeFs.DIR_ATLASES);
-        FileHandle source = sourceProject.child(StudioFs.DIR_ATLASES);
-        for (ObjectMap.Entry<String, SceneMeta> entry : config.getScenesMap()) {
+    private static void copySceneAtlases(ProjectConfig config, FileHandle project, FileHandle runtimeDir,
+                                         ObjectMap<String, TiledSceneDependencies> dependencies,
+                                         SceneAtlasInputService inputs) {
+        var output = runtimeDir.child(RuntimeFs.DIR_ATLASES);
+        var source = project.child(StudioFs.DIR_ATLASES);
+        for (var entry : dependencies) {
             String tag = config.canonicalSceneTag(entry.key);
-            if (tag == null) {
-                continue;
-            }
-            FileHandle sourceColors = source.child(StudioFs.DIR_INPUT).child(tag);
-            var scene = dependencies.get(entry.key);
-            FileHandle atlas = source.child(tag + ".atlas");
-            var particles = new java.util.HashSet<WorldAtlasPacker.Key>();
-            scene.collectParticleImages(sourceProject, path ->
-                    particles.add(SceneAtlasCoverage.InputFile.key(new FileHandle(path).name())));
-            boolean dirty = AtlasStudioService.isRepackRequired(sourceProject, tag);
-            if (dirty && scene.classicAnimations().size > 0) {
-                // A restart loses the changed frame keys. Indices alone cannot certify mirror pixels.
-                var animations = new java.util.StringJoiner(", ");
-                for (var ids = scene.classicAnimations().iterator(); ids.hasNext;) {
-                    int id = ids.next();
-                    var animation = db.findById(id);
-                    animations.add("animation ID " + id + (animation == null ? "" : " (" + animation.logicalPath() + ")"));
-                }
-                throw new GdxRuntimeException("Scene '" + entry.key + "' has unverified frames for " + animations
-                        + ". Open the scene and Save before exporting.");
-            }
-            boolean deferred = !atlas.exists();
-            if (deferred) {
-                // A deferred import has no published membership. Build its complete set just once.
-                if (!dirty && particles.isEmpty() && !scene.requiresAtlas()) {
+            var atlas = source.child(tag + ".atlas");
+            try {
+                var required = entry.value.sources(project);
+                boolean dirty = AtlasStudioService.isRepackRequired(project, tag);
+                if (required.isEmpty() && !atlas.exists() && !dirty) {
                     continue;
                 }
-                if (!sourceColors.isDirectory()) {
-                    throw new GdxRuntimeException("Scene '" + entry.key + "' has no WORLD atlas input.");
-                }
-                rebuildSceneAtlas(sourceProject, sourceColors, output, tag, db, null, null, dirty ? scene : null);
-                atlas = output.child(tag + ".atlas");
-            }
-            var descriptor = new TextureAtlasData(atlas, atlas.parent(), false);
-            var plan = inputs == null ? null : inputs.publishedPlan(sourceProject, tag);
-            boolean current = plan != null && plan.descriptor().equals(atlas.file().toPath().toAbsolutePath().normalize());
-            var required = new java.util.HashSet<String>();
-            IntSet packed = new IntSet();
-            IntMap<IntSet> frames = new IntMap<>();
-            int embedded = 0;
-            for (var region : descriptor.getRegions()) {
-                if (NormalMapAtlas.isEmbedded(region.name)) {
-                    embedded++;
-                    continue;
-                }
-                if (!particles.isEmpty()) {
-                    particles.remove(new WorldAtlasPacker.Key(region.name, region.index));
-                }
-                int marker = region.name.lastIndexOf("__a");
-                if (marker < 0) {
-                    continue;
-                }
-                int id = Integer.parseInt(region.name.substring(marker + 3));
-                if (scene.classicAnimations().contains(id)) {
-                    var indices = frames.get(id);
-                    if (indices == null) {
-                        indices = new IntSet();
-                        frames.put(id, indices);
-                    }
-                    if (!indices.add(region.index)) {
-                        throw new GdxRuntimeException("Scene '" + entry.key + "' duplicate frame for animation ID " + id);
-                    }
-                } else if (region.index == -1) {
-                    packed.add(id);
-                }
-                if (db.findById(id) instanceof TileAssetMeta tile && tile.normalSourceRelPath != null) {
-                    required.add(tile.sourceRelPath());
-                    var regionInPlan = current ? plan.regions().get(normalKey(id)) : null;
-                    current = regionInPlan != null && regionInPlan.pixels().identity() != null
-                            && regionInPlan.pixels().equals(tiles.get(id));
-                }
-            }
-            if (!particles.isEmpty()) {
-                throw new GdxRuntimeException("Scene '" + entry.key + "' missing particle regions " + particles);
-            }
-            scene.validateRegions(sourceProject, packed, frames);
-            if (deferred) {
-                if (embedded != required.size()) {
-                    throw new GdxRuntimeException("Incomplete WORLD normals for " + tag);
-                }
-                continue;
-            }
-            if (!dirty && embedded == required.size() && (embedded == 0 || current)) {
-                copyAtlas(atlas, descriptor, output);
-            } else {
-                // Retain the source page checks even though these files will not be copied.
-                for (var page : descriptor.getPages()) {
-                    var path = checkedPage(source, page.textureFile);
-                    if (!java.nio.file.Files.isReadable(path) || !java.nio.file.Files.isRegularFile(path)) {
-                        throw new GdxRuntimeException("Invalid published atlas page: " + path);
+                var plan = inputs == null ? null : inputs.publishedPlan(project, tag);
+                if (!dirty && atlas.exists() && !source.child(tag + NormalMapAtlas.SUFFIX + ".atlas").exists()) {
+                    var data = new TextureAtlasData(atlas, source, false);
+                    if (SceneAtlasCoverage.matches(data, required)) {
+                        copyAtlas(atlas, data, output);
+                        continue;
                     }
                 }
-                rebuildSceneAtlas(sourceProject, sourceColors, output, tag, db, descriptor, required, dirty ? scene : null);
+                // A private delivery never acknowledges an editor invalidation or installs draft pages.
+                AtlasPackingService.packScene(project, required, output, tag, null, plan, java.util.Set.of());
+            } catch (RuntimeException failure) {
+                throw new GdxRuntimeException("Scene '" + entry.key + "' WORLD export: " + failure.getMessage(), failure);
             }
-        }
-    }
-
-    private static void rebuildSceneAtlas(FileHandle sourceProject, FileHandle sourceColors, FileHandle output,
-                                          String tag, AssetMetaDatabase db, TextureAtlasData published,
-                                          java.util.Set<String> required, TiledSceneDependencies recovery) {
-        FileHandle scratch = AtomicDirectoryPublication.createCandidate(output.parent().child("normal-input"));
-        try {
-            FileHandle colors = scratch.child("colors");
-            colors.mkdirs();
-            var names = new java.util.HashSet<WorldAtlasPacker.Key>();
-            if (published != null) {
-                for (var region : published.getRegions()) {
-                    if (!NormalMapAtlas.isEmbedded(region.name)) {
-                        names.add(new WorldAtlasPacker.Key(region.name, region.index));
-                    }
-                }
-            }
-            if (recovery != null) {
-                names.remove(new WorldAtlasPacker.Key(games.pixscape.studio.helper.InternalAssets.WHITE_PIXEL_REGION, -1));
-                var paths = new java.util.HashSet<String>();
-                for (var it = recovery.tiles().iterator(); it.hasNext; ) {
-                    String path = db.findById(it.next()).sourceRelPath();
-                    paths.add(path);
-                    names.remove(SceneAtlasCoverage.InputFile.key(new FileHandle(path).name()));
-                }
-                SceneAtlasInputService.recoverTileInputs(sourceProject, colors, paths);
-            }
-            if (published == null || !names.isEmpty()) {
-                for (var input : SceneAtlasCoverage.snapshot(sourceColors).files()) {
-                    String relative = input.relativePath();
-                    if (published == null ? recovery == null || !colors.child(relative).exists()
-                            : names.remove(SceneAtlasCoverage.InputFile.key(relative))) {
-                        sourceColors.child(relative).copyTo(colors.child(relative));
-                    }
-                }
-            }
-            if (!names.isEmpty()) {
-                throw new IllegalStateException("Repack scene " + tag + " before export. Missing inputs " + names);
-            }
-            NormalAtlasPackingService.sync(sourceProject, colors, db, required);
-            AtlasPackingService.packScene(colors, output, tag);
-            SceneAtlasCoverage.validate(SceneAtlasCoverage.snapshot(colors), output.child(tag + ".atlas"));
-        } finally {
-            AtomicDirectoryPublication.discardCandidate(scratch);
         }
     }
 
@@ -527,7 +394,7 @@ public final class RuntimeExport {
     }
 
     private static void exportTilesetProfiles(FileHandle project, AssetMetaDatabase assetDb,
-                                              FileHandle runtimeFile, IntMap<WorldAtlasPacker.Pixels> tiles,
+                                              FileHandle runtimeFile, IntSet tiles,
                                               ObjectMap<String, TiledSceneDependencies> dependencies) {
         IntMap<IntArray> tileIdsByTilesetId = collectRuntimeTileIdsByTileset(assetDb, tiles);
 
@@ -574,31 +441,21 @@ public final class RuntimeExport {
                 for (int i = 0; i < tileIds.size; i++) {
                     TileAssetMeta tile = (TileAssetMeta) assetDb.findById(tileIds.get(i));
                     if (tile.normalSourceRelPath == null) continue;
-                    FileHandle source = project.child(tile.normalSourceRelPath);
-                    FileHandle color = project.child(tile.sourceRelPath());
-                    // Exact source dimensions remain independent of atlas trim, rotation, padding and aliases.
+                    WorldAtlasPacker.requireRelative(Path.of(tile.normalSourceRelPath));
+            FileHandle source = project.child(tile.normalSourceRelPath);
+                    String relative = "normals/" + tile.id() + ".png";
                     try {
-                        var normalPixels = javax.imageio.ImageIO.read(source.file());
-                        var colorPixels = javax.imageio.ImageIO.read(color.file());
-                        if (normalPixels == null || colorPixels == null
-                                || normalPixels.getWidth() != colorPixels.getWidth()
-                                || normalPixels.getHeight() != colorPixels.getHeight())
-                            throw new GdxRuntimeException("Tile normal dimensions are invalid: " + tile.id());
-                        if (tiles.get(tile.id()) != null) {
-                            // Use the pixels already decoded for this export, even for closed scenes.
-                            tiles.put(tile.id(), NormalAtlasPackingService.embeddedPixels(normalPixels, source));
-                        }
-                    } catch (java.io.IOException | RuntimeException failure) {
+                        AtomicDirectoryPublication.rejectSymlinks(source.file().toPath());
+                        source.copyTo(runtimeFile.parent().child(relative));
+                    } catch (RuntimeException failure) {
                         for (var entry : dependencies) {
                             if (entry.value.tiles().contains(tile.id())) {
-                                throw new GdxRuntimeException("Scene '" + entry.key + "' cannot validate tile "
-                                        + tile.id() + " (" + color + ", " + source + "): " + failure.getMessage(), failure);
+                                throw new GdxRuntimeException("Scene '" + entry.key + "' cannot deliver tile "
+                                        + tile.id() + " normal " + source + ": " + failure.getMessage(), failure);
                             }
                         }
-                        throw new GdxRuntimeException("Cannot validate tile normal " + source, failure);
+                        throw failure;
                     }
-                    String relative = "normals/" + tile.id() + ".png";
-                    source.copyTo(runtimeFile.parent().child(relative));
                     JsonValue normal = new JsonValue(JsonValue.ValueType.object);
                     normal.addChild("tileAssetId", new JsonValue(tile.id()));
                     normal.addChild("source", new JsonValue(relative));
@@ -632,13 +489,13 @@ public final class RuntimeExport {
     }
 
     private static IntMap<IntArray> collectRuntimeTileIdsByTileset(AssetMetaDatabase assetDb,
-                                                                   IntMap<?> runtimeTileAssetIds) {
+                                                                   IntSet runtimeTileAssetIds) {
         IntMap<IntArray> out = new IntMap<>();
         if (assetDb == null || runtimeTileAssetIds == null || runtimeTileAssetIds.size == 0) {
             return out;
         }
 
-        for (var it = runtimeTileAssetIds.keys(); it.hasNext; ) {
+        for (var it = runtimeTileAssetIds.iterator(); it.hasNext; ) {
             int tileAssetId = it.next();
             AssetMeta tileMeta = assetDb.findById(tileAssetId);
             if (!(tileMeta instanceof TileAssetMeta tile)) {
@@ -988,9 +845,10 @@ public final class RuntimeExport {
 
     private static Path checkedPage(FileHandle source, FileHandle file) {
         Path path = file.file().toPath().toAbsolutePath().normalize();
-        if (!path.startsWith(source.file().toPath().toAbsolutePath().normalize())) {
+        if (!path.getParent().equals(source.file().toPath().toAbsolutePath().normalize())) {
             throw new IllegalArgumentException("Atlas page escapes its resource directory: " + path);
         }
+        AtomicDirectoryPublication.rejectSymlinks(path);
         return path;
     }
 

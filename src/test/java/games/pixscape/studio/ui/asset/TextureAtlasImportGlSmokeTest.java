@@ -121,9 +121,9 @@ public class TextureAtlasImportGlSmokeTest {
                             world.dispose();
                         }
                         assertEquals(27, sourcePaths.size()); // 24 atlas frames, 2 grid frames and 1 image.
-                        studio.getCanvas().getAtlasService().repackImportedScenes(cfg, root, Set.of("scene1"),
-                                () -> inputs.syncSceneAtlasInput(cfg, "scene1", root, sourcePaths), () -> {
-                                });
+                        var atlasService = studio.getCanvas().getAtlasService();
+                        atlasService.inputService().select(root, "scene1", sourcePaths, loaded);
+                        atlasService.repackImportedScenes(cfg, root, Set.of("scene1"), () -> {}, ignored -> {});
                         FileHandle destination = root.child("export");
                         RuntimeExport.exportRuntime(cfg, root, destination);
                         FileHandle runtimeRoot = destination.child(RuntimeExport.RUNTIME_DIR_NAME);

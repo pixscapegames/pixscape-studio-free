@@ -186,6 +186,53 @@ public class WorldAtlasPackerTest {
     }
 
     @Test
+    public void catalogIdsSeparateHomonymsAndFrameOrderMatchesStandalonePlayback() throws Exception {
+        solid("a/stone", 1, 1, 0xffff0000);
+        solid("b/stone", 1, 1, 0xff00ff00);
+        solid("actor/frame0", 1, 1, 0xff0000ff);
+        solid("actor/frame1", 1, 1, 0xffff00ff);
+        catalog.registerIfAbsent(AssetType.IMAGE, "first", "a/stone.png", AssetScope.USER);
+        catalog.registerIfAbsent(AssetType.IMAGE, "second", "b/stone.png", AssetScope.USER);
+        var animation = (AnimationAssetMeta) catalog.registerIfAbsent(AssetType.ANIMATION, "walk", "actor", AssetScope.USER);
+        animation.frameCount = 2;
+        var paths = Set.of("actor/frame1.png", "a/stone.png", "actor/frame0.png", "b/stone.png");
+        var plan = packer.pack(WorldAtlasPacker.sources(paths, catalog), Set.of(), null).plan();
+        color(plan, new Key("stone__a1", -1), 0xffff0000);
+        color(plan, new Key("stone__a2", -1), 0xff00ff00);
+        color(plan, new Key("actor__a3", 0), 0xff0000ff);
+        color(plan, new Key("actor__a3", 1), 0xffff00ff);
+    }
+
+    @Test
+    public void sharedSheetReimportInvalidatesEveryCellWithOneRead() throws Exception {
+        String path = "orig/tiles/grid.png";
+        var sheet = (games.pixscape.studio.asset.TilesetAssetMeta) catalog.registerIfAbsent(
+                AssetType.TILESET, "grid", path, AssetScope.USER);
+        sheet.tileWidth = sheet.tileHeight = 1;
+        var ids = new com.badlogic.gdx.utils.IntSet();
+        for (int i = 0; i < 2; i++) {
+            var tile = (TileAssetMeta) catalog.registerIfAbsent(AssetType.TILE, "grid/" + i, path, AssetScope.USER);
+            tile.tilesetId = sheet.id();
+            tile.sheetIndex = tile.cellX = i;
+            tile.cellY = 0;
+            ids.add(tile.id());
+        }
+        var sources = WorldAtlasPacker.sources(Set.of(), catalog, ids);
+        var file = solid("orig/tiles/grid", 2, 1, 0xffff0000).path();
+        var first = packer.pack(sources, Set.of(), null);
+        assertEquals(1, first.reads());
+        var changed = new BufferedImage(2, 1, BufferedImage.TYPE_INT_ARGB);
+        changed.setRGB(0, 0, 0xff00ff00);
+        changed.setRGB(1, 0, 0xff0000ff);
+        assertTrue(ImageIO.write(changed, "png", project.resolve(file).toFile()));
+        var second = packer.pack(sources, Set.of(file), first.plan());
+        assertEquals(1, second.reads());
+        assertEquals(1, second.encoded());
+        color(second.plan(), new Key("0__a2", -1), 0xff00ff00);
+        color(second.plan(), new Key("1__a3", -1), 0xff0000ff);
+    }
+
+    @Test
     public void cutsUseTheOriginalTopLeftCoordinatesAndDecodeTheSheetOnce() throws Exception {
         var sheet = new BufferedImage(34, 24, BufferedImage.TYPE_INT_ARGB);
         for (int y = 0; y < 24; y++) {
@@ -291,11 +338,9 @@ public class WorldAtlasPackerTest {
         animation.frameCount = 2;
         var scene = new SceneMeta("Main", "scene5.json");
         scene.runtimeAvailability.animationAssetIds.add(animation.id());
-        var required = projection(scene);
-        assertEquals(Set.of(path), required);
-        var error = assertThrows(IllegalArgumentException.class, () -> WorldAtlasPacker.sources(required, catalog));
+        var error = assertThrows(IllegalArgumentException.class, () -> projection(scene));
         assertTrue(error.getMessage(), error.getMessage().contains(path));
-        assertTrue(error.getMessage(), error.getMessage().contains("asset " + animation.id()));
+        assertTrue(error.getMessage(), error.getMessage().contains("animation ID " + animation.id()));
     }
 
     private Set<String> projection(SceneMeta scene) {

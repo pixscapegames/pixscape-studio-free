@@ -2921,6 +2921,8 @@ public final class StudioAutomation {
         require(System.nanoTime() - expires < 0, "IMPORT_EXPIRED");
         images.requireImages(imageRefs, "CATALOG_CHANGED");
         var project = StudioFs.requireStudioProjectDir(ProjectConfig.getInstance()).file().toPath();
+        // MCP acquisition is create-only. It cannot replace a source held by a WORLD reader.
+        require(!scenes.isTilesetImportInProgress(), "BUSY");
         int id;
         try {
             id = staged.publish(scenes.getAssetMetaDatabase(), project);

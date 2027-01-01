@@ -9,7 +9,6 @@ import games.pixscape.studio.configuration.ProjectConfig;
 import games.pixscape.studio.configuration.SceneMeta;
 import games.pixscape.studio.io.StudioFs;
 import games.pixscape.studio.service.SceneService;
-import games.pixscape.studio.service.atlas.SceneAtlasLoaderService;
 
 public final class TmxSceneImportSession {
 
@@ -106,6 +105,9 @@ public final class TmxSceneImportSession {
                     createdSceneTag
             );
             SceneService.saveScene(temporaryWorld, sceneFile, false);
+            if (request.packSceneAtlas()) {
+                service.projectAtlas(temporaryWorld, requireCreatedSceneMeta());
+            }
             phase = Phase.SCENE_MATERIALIZED;
         } finally {
             identityRegistry.bind(null, null);
@@ -116,9 +118,10 @@ public final class TmxSceneImportSession {
 
     public void updateAtlas() {
         requirePhase(Phase.SCENE_MATERIALIZED);
-        service.syncAtlasInputs(createdSceneTag, importedAssets.importedAssetIds());
         if (request.packSceneAtlas()) {
-            SceneAtlasLoaderService.packSceneAtlas(service.config(), createdSceneTag, service.projectDir());
+            service.packAtlas(createdSceneTag);
+        } else {
+            service.deferAtlas(createdSceneTag);
         }
         phase = Phase.ATLAS_UPDATED;
     }

@@ -27,21 +27,6 @@ public final class ProjectFileCleanupService {
         }
     }
 
-    public static void deleteSceneAtlasInput(FileHandle projectDir, String sceneTag) {
-        if (projectDir == null || sceneTag == null || sceneTag.isBlank()) return;
-
-        FileHandle inputDir = projectDir
-                .child(StudioFs.DIR_ATLASES)
-                .child(StudioFs.DIR_INPUT)
-                .child(sceneTag);
-
-        if (inputDir.exists()) {
-            deleteDirectoryQuietly(inputDir);
-        }
-        FileHandle normalInput = games.pixscape.studio.service.atlas.NormalAtlasPackingService.input(inputDir);
-        if (normalInput.exists()) deleteDirectoryQuietly(normalInput);
-    }
-
     public static void deleteFileAndBackups(FileHandle file) {
         if (file == null) return;
 
@@ -109,8 +94,7 @@ public final class ProjectFileCleanupService {
         String name = dir.name();
         if (name == null || name.isBlank()) return true;
 
-        return StudioFs.DIR_INPUT.equals(name)
-                || ".tmp".equals(name);
+        return ".tmp".equals(name);
     }
 
     private static void deleteFileQuietly(FileHandle file) {
@@ -123,19 +107,6 @@ public final class ProjectFileCleanupService {
             }
         } catch (Exception ex) {
             Gdx.app.error(TAG, "Failed to delete file: " + file.path(), ex);
-        }
-    }
-
-    private static void deleteDirectoryQuietly(FileHandle dir) {
-        if (dir == null) return;
-
-        try {
-            if (dir.exists() && dir.isDirectory()) {
-                dir.deleteDirectory();
-                Gdx.app.log(TAG, "Deleted directory: " + dir.path());
-            }
-        } catch (Exception ex) {
-            Gdx.app.error(TAG, "Failed to delete directory: " + dir.path(), ex);
         }
     }
 

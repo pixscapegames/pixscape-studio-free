@@ -116,7 +116,7 @@ public class StudioWorldConfigSpatialSystemTest {
         assertTrue(refresh.indexOf("refreshAssetsPanel();") > refresh.indexOf("canvas.publishAssetMetaDatabase("));
         assertPublishesSavedMetadata(
                 methodBody(source, "private TilesetImportResult applyTilesetImportPlan("),
-                "assetMetaDatabase.save(project.child(StudioFs.FILE_ASSETS_JSON));");
+                "catalog.save(project.child(StudioFs.FILE_ASSETS_JSON));");
     }
 
     @Test
@@ -197,7 +197,9 @@ public class StudioWorldConfigSpatialSystemTest {
 
     private static void assertPublishesSavedMetadata(String method, String saveStatement) {
         int save = method.indexOf(saveStatement);
+        int installed = method.indexOf("assetMetaDatabase.replaceStateFrom(catalog);");
         int publish = method.indexOf("canvas.publishAssetMetaDatabase(assetMetaDatabase);");
+        assertTrue(save < installed && installed < publish);
         int refresh = method.indexOf("refreshAssetsPanel();", publish);
 
         assertTrue(save >= 0);

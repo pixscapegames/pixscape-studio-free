@@ -19,9 +19,7 @@ import static org.junit.Assert.*;
 public class RuntimeExportAnimationsTest {
 
     static void publishWorld(Path studio, AssetMeta... assets) throws Exception {
-        var input = new FileHandle(studio.resolve("atlases/input/scene1").toFile());
-        input.mkdirs();
-        var pixel = new java.awt.image.BufferedImage(2, 2, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        var pixel = new java.awt.image.BufferedImage(128, 96, java.awt.image.BufferedImage.TYPE_INT_RGB);
         for (var asset : assets) {
             int count = asset instanceof AnimationAssetMeta animation ? animation.frameCount : 1;
             for (int i = 0; i < count; i++) {
@@ -32,10 +30,8 @@ public class RuntimeExportAnimationsTest {
                 }
                 Files.createDirectories(path.getParent());
                 javax.imageio.ImageIO.write(pixel, "png", path.toFile());
-                new FileHandle(path.toFile()).copyTo(input.child(name));
             }
         }
-        games.pixscape.studio.service.atlas.AtlasPackingService.packScene(input, input.parent().parent(), "scene1");
     }
 
     @Test
@@ -108,9 +104,7 @@ public class RuntimeExportAnimationsTest {
         // A restart before publication must not replace the good delivery with a white-only atlas.
         var valid = out.parent().child("atlases/scene1.atlas").readBytes();
         var source = new FileHandle(studioDir.toFile());
-        var empty = source.child("empty");
-        empty.mkdirs();
-        games.pixscape.studio.service.atlas.AtlasPackingService.packScene(empty, source.child("atlases"), "scene1");
+        Files.delete(studioDir.resolve(animation.sourceRelPath()).resolve("test__a" + animation.id() + "_0.png"));
         source.child("atlases/scene1.repack-required").writeString("", false);
         var failure = assertThrows(RuntimeException.class, () -> RuntimeExport.exportRuntime(cfg, source,
                 new FileHandle(userDir.toFile())));
@@ -231,6 +225,8 @@ public class RuntimeExportAnimationsTest {
         walk.fps = 10f;
         walk.currentClip = "walk";
         walk.clips.put("walk", new AnimationClipMeta(0, 1));
+        db.updateSourceRelPath(tile.id(), "orig/tiles/terrain__a" + tile.id() + ".png");
+        db.updateSourceRelPath(image.id(), "orig/images/test__a" + image.id() + ".png");
         db.save(new FileHandle(studioDir.resolve(StudioFs.FILE_ASSETS_JSON).toFile()));
         scene.runtimeAvailability.spriteAssetIds.add(image.id());
         scene.runtimeAvailability.animationAssetIds.add(walk.id());
@@ -245,8 +241,6 @@ public class RuntimeExportAnimationsTest {
         TileAnimationsIO.save(definitions, new FileHandle(studioDir.resolve(RuntimeFs.FILE_TILE_ANIMATIONS_JSON).toFile()));
         publishWorld(studioDir, image, walk, tile);
         String spark = "test__a" + image.id() + ".png";
-        Files.copy(studioDir.resolve(image.sourceRelPath()),
-                Files.createDirectories(studioDir.resolve(StudioFs.DIR_ORIG_IMAGES)).resolve(spark));
         RuntimeExportParticleLightingTest.effect(studioDir, "impact.p", spark);
 
         RuntimeExport.exportRuntime(cfg, new FileHandle(studioDir.toFile()), new FileHandle(userDir.toFile()));
@@ -466,7 +460,7 @@ public class RuntimeExportAnimationsTest {
 
         Path inputWhitePixel = studioDir
                 .resolve(StudioFs.DIR_ATLASES)
-                .resolve(StudioFs.DIR_INPUT)
+                .resolve("input")
                 .resolve("scene1")
                 .resolve("__pixscape_internal__")
                 .resolve(InternalAssets.WHITE_PIXEL_FILE);
@@ -477,8 +471,8 @@ public class RuntimeExportAnimationsTest {
         RuntimeExport.exportRuntime(cfg, new FileHandle(studioDir.toFile()), new FileHandle(userDir.toFile()));
 
         Path runtimeAtlasDir = userDir.resolve(RuntimeExport.RUNTIME_DIR_NAME).resolve("atlases");
-        assertFalse(Files.exists(runtimeAtlasDir.resolve(StudioFs.DIR_INPUT)));
-        assertFalse(Files.exists(runtimeAtlasDir.resolve(StudioFs.DIR_INPUT)
+        assertFalse(Files.exists(runtimeAtlasDir.resolve("input")));
+        assertFalse(Files.exists(runtimeAtlasDir.resolve("input")
                 .resolve("scene1")
                 .resolve("__pixscape_internal__")
                 .resolve(InternalAssets.WHITE_PIXEL_FILE)));

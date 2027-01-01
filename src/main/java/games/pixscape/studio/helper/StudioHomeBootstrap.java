@@ -13,8 +13,5 @@ public final class StudioHomeBootstrap {
 
         // 2) force writing the settings file + creating ~/.pixscape-studio
         EditorSettings.save();
-
-        // 3) force creating ~/.pixscape-studio/internal + the white pixel
-        InternalAssets.ensureWhitePixelPngExists();
     }
 }

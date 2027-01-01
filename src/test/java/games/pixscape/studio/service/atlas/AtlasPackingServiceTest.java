@@ -46,7 +46,7 @@ public class AtlasPackingServiceTest {
                 }
             }
         };
-        AtlasPackingService.packScene(input, output, "scene", progress);
+        AtlasPackingService.packScene(input, sources(input), output, "scene", progress, null, java.util.Set.of());
         assertEquals(3, output.list(".png").length);
         assertEquals(java.util.List.of(1, 2, 3), events.stream()
                 .filter(s -> s.phase() == AtlasPackProgress.Phase.PAGE)
@@ -69,16 +69,16 @@ public class AtlasPackingServiceTest {
         writeSolidPng(input.child("wheel__a1699.png"), 0xffff0000);
         writeSolidPng(input.child("idle__a1302_0000.png"), 0xff00ffff);
         writeSolidPng(input.child("idle__a1302_0001.png"), 0xffffff00);
-        writeSolidPng(input.child("__pixscape_internal__/__ps_internal_white_px.png"), 0xffffffff);
         writeSolidPng(input.child("transparent__a1700.png"), 0x00000000);
-        AtlasPackingService.packScene(input, stale, "scene1");
-        assertTrue(SceneAtlasCoverage.coversInput(input, stale.child("scene1.atlas")));
+        AtlasPackingService.packScene(input, sources(input), stale, "scene1", null, null, java.util.Set.of());
+        var original = new TextureAtlasData(stale.child("scene1.atlas"), stale, false);
+        assertTrue(SceneAtlasCoverage.matches(original, sources(input)));
 
         writeSolidPng(input.child("car__a1697.png"), 0xff267bd9);
-        assertFalse(SceneAtlasCoverage.coversInput(input, stale.child("scene1.atlas")));
-        AtlasPackingService.packScene(input, fresh, "scene1");
+        assertFalse(SceneAtlasCoverage.matches(original, sources(input)));
+        AtlasPackingService.packScene(input, sources(input), fresh, "scene1", null, null, java.util.Set.of());
         FileHandle descriptor = fresh.child("scene1.atlas");
-        assertTrue(SceneAtlasCoverage.coversInput(input, descriptor));
+        assertTrue(SceneAtlasCoverage.matches(new TextureAtlasData(descriptor, fresh, false), sources(input)));
 
         TextureAtlasData data = new TextureAtlasData(descriptor, fresh, false);
         TextureAtlasData.Region car = null;
@@ -92,29 +92,27 @@ public class AtlasPackingServiceTest {
 
     @Test
     public void mutationInsidePackBoundaryRejectsObsoleteOutput() throws Exception {
-        FileHandle input = new FileHandle(temporaryFolder.newFolder("changing"));
-        FileHandle obsolete = new FileHandle(temporaryFolder.newFolder("obsolete"));
-        FileHandle current = new FileHandle(temporaryFolder.newFolder("current"));
-        writeSolidPng(input.child("driver.png"), 0xff00ff00);
-        try {
-            SceneAtlasLoaderService.packWithInputSnapshot(input, obsolete.child("scene.atlas"),
-                    "scene", snapshot -> {
-                        var result = AtlasPackingService.packScene(snapshot, obsolete, "scene", null, null, java.util.Set.of());
-                        try {
-                            writeSolidPng(input.child("car.png"), 0xff267bd9);
-                        } catch (Exception failure) {
-                            throw new IllegalStateException(failure);
-                        }
-                        return result;
-                    });
-            fail("A pack cannot publish an atlas for changed inputs");
-        } catch (SceneAtlasLoaderService.InputsChangedDuringPackException expected) {
-            assertTrue(expected.getMessage().contains("scene"));
-        }
-        assertFalse(SceneAtlasCoverage.coversInput(input, obsolete.child("scene.atlas")));
-        SceneAtlasLoaderService.packWithInputSnapshot(input, current.child("scene.atlas"),
-                "scene", snapshot -> AtlasPackingService.packScene(snapshot, current, "scene", null, null, java.util.Set.of()));
-        assertTrue(SceneAtlasCoverage.coversInput(input, current.child("scene.atlas")));
+        var project = new FileHandle(temporaryFolder.newFolder("changing"));
+        var inputs = new SceneAtlasInputService();
+        var db = new games.pixscape.studio.asset.AssetMetaDatabase();
+        writeSolidPng(project.child("one.png"), 0xff00ff00);
+        inputs.select(project, "scene", java.util.Set.of("one.png"), db);
+        var captured = inputs.capture(project, "scene");
+        var result = SceneAtlasLoaderService.pack(captured, project.child("old"), new AtlasPackProgress() {
+            @Override
+            void placing() {
+                inputs.select(project, "scene", java.util.Set.of(), db);
+            }
+        });
+        assertTrue(result.plan().covers(captured.sources()));
+        assertFalse(inputs.isCurrent(captured));
+        var current = inputs.capture(project, "scene");
+        assertTrue(SceneAtlasLoaderService.pack(current, project.child("next"), null).plan().covers(current.sources()));
+    }
+
+    private static java.util.List<WorldAtlasPacker.Source> sources(FileHandle root) {
+        return java.util.Arrays.stream(root.list("png")).map(file -> new WorldAtlasPacker.Source(
+                WorldAtlasPacker.colorKey(file.name()), java.nio.file.Path.of(file.name()), null)).toList();
     }
 
     private static void writeSolidPng(FileHandle output, int argb) throws Exception {

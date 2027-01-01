@@ -138,7 +138,8 @@ public class SceneAtlasInputAnimationDependenciesTest {
                     source,
                     AssetMeta.AssetScope.USER
             );
-            Path directory = Path.of(cfg.projectDirectoryPath).resolve(source);
+            ((games.pixscape.studio.asset.AnimationAssetMeta) meta).frameCount = 1;
+        Path directory = Path.of(cfg.projectDirectoryPath).resolve(source);
             Files.createDirectories(directory);
             Files.write(directory.resolve("01.png"), new byte[]{1});
             return meta;

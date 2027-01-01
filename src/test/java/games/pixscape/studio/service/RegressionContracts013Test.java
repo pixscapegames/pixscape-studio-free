@@ -29,59 +29,31 @@ public class RegressionContracts013Test {
     }
 
     @Test
-    public void sceneAtlasInput_sync_cleansUnusedInput_andKeepsWhitePixel() throws Exception {
-        String source = read("src/main/java/games/pixscape/studio/service/atlas/SceneAtlasInputService.java");
-        String body = methodBody(source,
-                "public AtlasInputSyncResult syncSceneAtlasInput(ProjectConfig cfg, String sceneTag, FileHandle projectDir,");
-
-        assertTrue(body.contains("syncSceneAtlasInput(cfg, sceneTag, projectDir, requiredProjectRelativePaths, assetDb, null)"));
-        String reconciliation = methodBody(source, "InputRequest pending) {");
-        assertTrue(reconciliation.contains("AtlasInputFileSync.sync("));
-        String shared = read("src/main/java/games/pixscape/studio/service/atlas/AtlasInputFileSync.java");
-        assertTrue(shared.contains("ensureInternalWhitePixel(inputDir);"));
-        assertTrue(shared.contains("cleanupUnusedInputFiles(inputDir, requiredFileNames(required), replacing)"));
-    }
-
-    @Test
     public void atlasOperationsLogSummariesInsteadOfEveryInputOrAlias() throws Exception {
         String inputSource = read("src/main/java/games/pixscape/studio/service/atlas/SceneAtlasInputService.java");
         String loaderSource = read("src/main/java/games/pixscape/studio/service/atlas/SceneAtlasLoaderService.java");
         String packingSource = read("src/main/java/games/pixscape/studio/service/atlas/AtlasPackingService.java");
 
-        assertTrue(inputSource.contains("\"Atlas input synced: scene=\""));
-        assertFalse(inputSource.contains("\"Copied atlas input: \""));
-        assertFalse(inputSource.contains("\"Deleted unused atlas input file: \""));
-        assertFalse(inputSource.contains("\"Copied animation frame to atlas input: \""));
+        assertFalse(inputSource.contains("copyTo("));
         assertTrue(loaderSource.contains("AtlasPackingService.packScene"));
         assertTrue(packingSource.contains("settings.silent = true;"));
-        assertTrue(loaderSource.contains("\"Scene atlas packed: scene=\""));
     }
 
     @Test
     public void sceneAtlasInput_cleanup_onlyRemovesUnreferencedAssets() throws Exception {
         String source = read("src/main/java/games/pixscape/studio/service/atlas/SceneAtlasInputService.java");
-        String collectBody = methodBody(source, "public Set<String> collectRequiredAtlasInputPathsForScene(");
+        String collectBody = methodBody(source, "private Set<String> collect(");
 
         assertOrdered(collectBody,
                 "Aspect.all(AssetRefComponent.class)",
                 "Aspect.all(AnimationComponent.class)",
                 "collectTiledReferences(world, dependencies)",
                 "dependencies.availability(scene.runtimeAvailability)",
-                "addRuntimeAvailabilitySourcePaths(cfg, scene, assetDb, required)",
+                "collectAvailableAssets(scene, assetDb",
                 "Aspect.all(ParticleEmitterComponent.class)",
                 "dependencies.effect(particle.effectPath)",
-                "dependencies.collectParticleImages(StudioFs.requireStudioProjectDir(cfg), required::add)"
+                "dependencies.collectParticleImages(project, required::add)"
         );
-    }
-
-    @Test
-    public void sceneAtlasInput_cleanup_isIdempotent_andFileNameBased() throws Exception {
-        String source = read("src/main/java/games/pixscape/studio/service/atlas/AtlasInputFileSync.java");
-        String methodBody = methodBody(source, "private static Set<String> requiredFileNames(");
-        String cleanupBody = methodBody(source, "private static int cleanupUnusedInputFiles(");
-
-        assertTrue(methodBody.contains("fileName(path)"));
-        assertTrue(cleanupBody.contains("!requiredNames.contains(child.name())"));
     }
 
     @Test
@@ -97,7 +69,7 @@ public class RegressionContracts013Test {
     @Test
     public void sceneAtlasInput_cleanup_ignoresPhysicsOnlyData() throws Exception {
         String source = read("src/main/java/games/pixscape/studio/service/atlas/SceneAtlasInputService.java");
-        String collectBody = methodBody(source, "public Set<String> collectRequiredAtlasInputPathsForScene(");
+        String collectBody = methodBody(source, "private Set<String> collect(");
 
         assertFalse(collectBody.contains("Physics"));
         assertFalse(collectBody.contains("Joint"));
@@ -109,8 +81,7 @@ public class RegressionContracts013Test {
         String body = methodBody(source, "private void maybeRepackAtlas(SaveExecutionPlan plan)");
 
         assertOrdered(body,
-                "syncSceneAtlasInputForSave(plan)",
-                "shouldSkipSaveAtlasRepack(plan, syncResult)",
+                "canReuseForSave(plan)",
                 "SceneAtlasLoaderService.packSceneAtlas",
                 "SceneAtlasLoaderService.loadSceneAtlas"
         );
@@ -124,7 +95,7 @@ public class RegressionContracts013Test {
         assertOrdered(publication,
                 "packer.pack(cfg, tag, project, output)",
                 "ProjectFileCleanupService.deleteSceneAtlasFiles(project, tag)",
-                "file.copyTo(atlasRoot.child(file.name()))",
+                "moveAtlasFile(tag, output, atlasRoot, descriptor.file().toPath())",
                 "acceptResources.run()",
                 "clearRepackRequired(project, tag)");
     }

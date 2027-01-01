@@ -34,8 +34,8 @@ public class SceneServiceAtlasRepackFlowContractTest {
         String source = readSceneServiceSource();
         String methodBody = methodBody(source, "private void repackSceneAtlas(");
 
-        int sync = methodBody.indexOf("sceneAtlasInputService.syncSceneAtlasInputForSave(");
-        int skip = methodBody.indexOf("shouldSkipSaveAtlasRepack(projectDir, canonicalTag, syncResult)");
+        int sync = methodBody.indexOf("selectCurrentScene(cfg)");
+        int skip = methodBody.indexOf("if (!atlasStudioService.hasAsyncPackQueuedOrRunningFor(canonicalTag)");
         int pack = methodBody.indexOf("SceneAtlasLoaderService.packSceneAtlas(");
         int reload = methodBody.indexOf("reloadAtlasAndRebind(cfg, canonicalTag, projectDir);");
 
@@ -43,10 +43,10 @@ public class SceneServiceAtlasRepackFlowContractTest {
         assertTrue(skip > sync);
         assertTrue(pack > skip);
         assertTrue(reload > pack);
-        assertTrue(occurrences(methodBody, "sceneAtlasInputService.syncSceneAtlasInputForSave(") == 1);
+        assertTrue(occurrences(methodBody, "selectCurrentScene(cfg)") == 1);
         String skipGuard = methodBody(
                 methodBody.substring(skip),
-                "shouldSkipSaveAtlasRepack(projectDir, canonicalTag, syncResult)"
+                "if (!atlasStudioService.hasAsyncPackQueuedOrRunningFor(canonicalTag)"
         );
         assertTrue(skipGuard.contains("return;"));
 
@@ -76,17 +76,6 @@ public class SceneServiceAtlasRepackFlowContractTest {
     }
 
     @Test
-    public void atlasInputChange_doesNotRefreshAssetsOrMutatePublishedAtlasState() throws Exception {
-        String source = readSceneServiceSource();
-        String callbackBody = methodBody(source, "private void onSceneAtlasInputsChanged(String sceneTag)");
-
-        assertFalse(callbackBody.contains("refreshAssetsPanel();"));
-        assertFalse(callbackBody.contains("reloadAtlasAndRebind("));
-        assertFalse(callbackBody.contains("RenderRebindHelper"));
-        assertFalse(callbackBody.contains("markDirty("));
-    }
-
-    @Test
     public void particleAtlasInputChange_schedulesPackWithoutPublishedAtlasInvalidation() throws Exception {
         String source = Files.readString(
                 Path.of("src/main/java/games/pixscape/studio/ops/EditorOpsImpl.java"),
@@ -97,7 +86,7 @@ public class SceneServiceAtlasRepackFlowContractTest {
                 "public int createParticleEffect(String effectPath, float worldX, float worldY, String metaName)"
         );
 
-        assertTrue(createBody.contains("atlasInputsChangedListener.onSceneAtlasInputsChanged(sceneTag);"));
+        assertTrue(createBody.contains("acquireParticleImages(effectPath)"));
         assertTrue(createBody.contains("atlasStudioService.requestAsyncPack(sceneTag);"));
         assertFalse(createBody.contains("reloadAtlasAndRebind("));
         assertFalse(createBody.contains("RenderRebindHelper.rebindAfterAtlasChange("));

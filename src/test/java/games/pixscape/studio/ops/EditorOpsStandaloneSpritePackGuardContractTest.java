@@ -11,7 +11,7 @@ import static org.junit.Assert.assertTrue;
 public class EditorOpsStandaloneSpritePackGuardContractTest {
 
     @Test
-    public void createStandaloneSprite_requestsPackOnlyWhenNotQueuedOrRunning_andInputChangedOrNotPacked() throws Exception {
+    public void createStandaloneSprite_delegatesMembershipAndRetryToScene() throws Exception {
         String source = Files.readString(
                 Path.of("src/main/java/games/pixscape/studio/ops/EditorOpsImpl.java"),
                 StandardCharsets.UTF_8
@@ -19,11 +19,7 @@ public class EditorOpsStandaloneSpritePackGuardContractTest {
 
         String body = methodBody(source, "private int createStandaloneSprite(");
 
-        assertTrue(body.contains("boolean inputChanged = sceneService.ensureImageInAtlasInput(sceneTag, fullRelPath);"));
-        assertTrue(body.contains("boolean alreadyPacked = assetId > 0"));
-        assertTrue(body.contains("atlasStudioService.resolveBinding(assetId, sceneTag) != null"));
-        assertTrue(body.contains("boolean packAlreadyQueuedOrRunning = atlasStudioService.hasAsyncPackQueuedOrRunningFor(sceneTag);"));
-        assertTrue(body.contains("if (!packAlreadyQueuedOrRunning && (inputChanged || !alreadyPacked))"));
+        assertTrue(body.contains("if (sceneService.includeAtlasAsset(sceneTag, assetId))"));
         assertTrue(body.contains("atlasStudioService.requestAsyncPack(sceneTag);"));
     }
 

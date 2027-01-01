@@ -81,14 +81,24 @@ public class ProjectDirectoryAndWhitePixelContractTest {
     }
 
     @Test
-    public void whitePixelSourceRemainsInStudioInternalDirectory() {
-        String internalDir = InternalAssets.internalDir().toString().replace('\\', '/');
-        String whitePixelPath = InternalAssets.whitePixelPngPath().toString().replace('\\', '/');
+    public void internalWhitePixelHasAReservedWorldRegion() {
+        assertEquals("__pixscape_internal__/__ps_internal_white_px", InternalAssets.WHITE_PIXEL_REGION);
+    }
 
-        assertTrue(internalDir.endsWith("/.pixscape-studio/internal"));
-        assertTrue(whitePixelPath.endsWith("/.pixscape-studio/internal/" + InternalAssets.WHITE_PIXEL_FILE));
-        assertFalse(whitePixelPath.contains("/Pixscape Projects/"));
-        assertFalse(whitePixelPath.contains("/pixscape-project/"));
+    @Test
+    public void copyingAProjectLeavesObsoleteFilesBehindWithoutDeletingThem() throws Exception {
+        var root = new FileHandle(Files.createTempDirectory("copy-world").toFile());
+        var source = root.child("source");
+        var target = root.child("copy");
+        var foreign = source.child("atlases/input/scene1/other.txt");
+        foreign.writeString("foreign", false);
+        source.child("atlases/scene1.repack-required").writeString("", false);
+        source.child("atlases/scene1.atlas").writeString("descriptor", false);
+        ProjectRenameService.copyProjectDirectory(source, target);
+        assertEquals("foreign", foreign.readString());
+        assertFalse(target.child("atlases/input").exists());
+        assertTrue(target.child("atlases/scene1.repack-required").exists());
+        assertEquals("descriptor", target.child("atlases/scene1.atlas").readString());
     }
 
     private static String jsonPath(Path path) {

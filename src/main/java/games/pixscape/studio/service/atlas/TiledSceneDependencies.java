@@ -70,40 +70,29 @@ public final class TiledSceneDependencies {
         }
     }
 
-    public boolean requiresAtlas() {
-        return origins.size != 0 || classicAnimations.size != 0;
-    }
-
-    public void validateRegions(FileHandle project, IntSet packed, IntMap<IntSet> frames) {
+    /** Resolve the saved graph, including declarations, independently of any open editor. */
+    public java.util.List<WorldAtlasPacker.Source> sources(FileHandle project) {
+        var paths = new java.util.HashSet<String>();
+        collectParticleImages(project, paths::add);
+        for (var entry : origins) {
+            var asset = catalog.findById(entry.key);
+            String path = asset.sourceRelPath();
+            if (path == null || path.isBlank()) {
+                throw new GdxRuntimeException(entry.value + " has no source for asset " + entry.key);
+            }
+            if (asset instanceof TileAssetMeta) {
+                if (!project.child(path).exists()) {
+                    throw new GdxRuntimeException(entry.value + " references missing tile " + entry.key + " at " + path);
+                }
+            } else {
+                paths.add(path);
+            }
+        }
         for (var it = classicAnimations.iterator(); it.hasNext; ) {
             int id = it.next();
-            var indices = frames.get(id);
-            if (!(catalog.findById(id) instanceof AnimationAssetMeta animation)
-                    || indices == null || indices.size != animation.frameCount) {
-                throw new GdxRuntimeException(scene + " incomplete atlas for animation ID " + id);
-            }
-            for (int i = 0; i < animation.frameCount; i++) {
-                if (!indices.contains(i)) {
-                    throw new GdxRuntimeException(scene + " missing frame " + i + " for animation ID " + id);
-                }
-            }
+            SceneAtlasInputService.addSource(project, catalog.findById(id), paths, id);
         }
-        for (var entry : origins) {
-            int id = entry.key;
-            AssetMeta asset = catalog.findById(id);
-            if (asset instanceof ImageAssetMeta && packed.contains(id)) {
-                continue;
-            }
-            String kind = asset instanceof TileAssetMeta ? "tile" : "sprite";
-            String path = asset.sourceRelPath();
-            FileHandle source = path == null ? null : project.child(path);
-            if (source == null || !source.exists() || source.length() == 0) {
-                throw new GdxRuntimeException(entry.value + " missing source for " + kind + " ID " + id + " at " + path);
-            }
-            if (!packed.contains(id) && !SceneAtlasCoverage.isFullyTransparent(source)) {
-                throw new GdxRuntimeException(entry.value + " missing atlas region for " + kind + " ID " + id);
-            }
-        }
+        return WorldAtlasPacker.sources(paths, catalog, tiles);
     }
 
     public void collect(JsonValue root, Consumer<JsonValue> visitComponents) {
@@ -138,7 +127,7 @@ public final class TiledSceneDependencies {
         TiledLayerTileIds.forEach(root, this::cell);
     }
 
-    void cell(int id) {
+    public void cell(int id) {
         if (id <= 0) return;
         if (definitions.containsKey(id)) {
             animation(id, scene);

@@ -48,10 +48,6 @@ public class TilesetImportAtlasTransactionTest {
         assertThrows(IllegalStateException.class, () -> importer.apply(importer.prepareDirectory(req, set, ids -> Map.of()),
                 AtlasStudioService::validateTilesetImportCandidate, () -> AtlasStudioService.repackImportedScenes(
                         new ProjectConfig(), project, tags,
-                        () -> {
-                            for (String tag : tags)
-                                project.child("atlases/input/" + tag + "/old.png").writeBytes(new byte[]{9}, false);
-                        },
                         () -> fail("No resources may be accepted before every pack succeeds"),
                         (cfg, tag, root, output) -> {
                             output.child(tag + ".atlas").writeString("new descriptor", false);
@@ -76,7 +72,6 @@ public class TilesetImportAtlasTransactionTest {
         project.child("atlases/scene1.atlas").writeString("old", false);
         project.child("atlases/scene1-2.png").writeBytes(new byte[]{1}, false);
         assertThrows(IllegalStateException.class, () -> AtlasStudioService.repackImportedScenes(new ProjectConfig(), project, Set.of("scene1"),
-                () -> project.child("atlases/input/scene1/new.png").writeBytes(new byte[]{2}, false),
                 () -> {
                     assertEquals("new", project.child("atlases/scene1.atlas").readString());
                     throw new IllegalStateException("Rejected resources");
@@ -101,14 +96,15 @@ public class TilesetImportAtlasTransactionTest {
         png(project.child(color), 0xff0000ff);
         png(project.child("orig/tiles/terrain/normals/2.png"), 0x123456ff);
         SceneAtlasInputService inputs = new SceneAtlasInputService();
-        Runnable sync = () -> inputs.syncSceneAtlasInput(cfg, "scene1", project, Set.of(color));
-        AtlasStudioService.repackImportedScenes(cfg, project, Set.of("scene1"), sync, () -> {
-        }, SceneAtlasLoaderService::packSceneAtlasToDirectory);
+        var db = new AssetMetaDatabase();
+        inputs.select(project, "scene1", Set.of(color), db);
+        SceneAtlasLoaderService.packSceneAtlas(cfg, "scene1", project, inputs);
         byte[] before = project.child("atlases/scene1.png").readBytes();
+        inputs.invalidate(project, "scene1", Set.of(java.nio.file.Path.of(color)));
         png(project.child(color), 0x00ff00ff);
         project.child("atlases/input/scene1/.repack-required").writeString("", false);
-        AtlasStudioService.repackImportedScenes(cfg, project, Set.of("scene1"), sync, () -> {
-        }, SceneAtlasLoaderService::packSceneAtlasToDirectory);
+        inputs.select(project, "scene1", Set.of(color), db);
+        SceneAtlasLoaderService.packSceneAtlas(cfg, "scene1", project, inputs);
         assertFalse(Arrays.equals(before, project.child("atlases/scene1.png").readBytes()));
         String descriptor = project.child("atlases/scene1.atlas").readString();
         assertTrue(descriptor.contains("0__a2"));

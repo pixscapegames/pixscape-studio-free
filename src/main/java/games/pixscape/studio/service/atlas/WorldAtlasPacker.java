@@ -4,13 +4,17 @@ import com.badlogic.gdx.files.FileHandle;
 import com.badlogic.gdx.graphics.g2d.TextureAtlas;
 import com.badlogic.gdx.graphics.g2d.TextureAtlas.TextureAtlasData;
 import com.badlogic.gdx.graphics.glutils.FileTextureData;
+import com.badlogic.gdx.utils.IntSet;
 import games.pixscape.runtime.service.NormalMapAtlas;
 import games.pixscape.studio.asset.AnimationAssetMeta;
+import games.pixscape.studio.asset.AssetMeta;
 import games.pixscape.studio.asset.AssetMeta.AssetScope;
 import games.pixscape.studio.asset.AssetMetaDatabase;
 import games.pixscape.studio.asset.AssetType;
 import games.pixscape.studio.asset.TileAssetMeta;
+import games.pixscape.studio.asset.TilesetAssetMeta;
 import games.pixscape.studio.helper.InternalAssets;
+import games.pixscape.studio.io.StudioFs;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -63,11 +67,16 @@ public final class WorldAtlasPacker {
     public record Source(Key key, Path path, Cut cut) {
         public Source {
             Objects.requireNonNull(key);
-            if (path.getRoot() != null || path.startsWith("..") || !path.equals(path.normalize()) || path.toString().isBlank()) {
-                throw new IllegalArgumentException("Expected a project-relative source: " + path);
-            }
+            requireRelative(path);
         }
     }
+
+    public static void requireRelative(Path path) {
+        if (path.getRoot() != null || path.startsWith("..") || !path.equals(path.normalize()) || path.toString().isBlank()
+                || path.getName(0).toString().equalsIgnoreCase("atlases")) {
+            throw new IllegalArgumentException("Expected a project-relative original: " + path);
+        }
+            }
 
     public record Slot(int page, int x, int y, int width, int height) {
     }
@@ -143,6 +152,19 @@ public final class WorldAtlasPacker {
             return descriptor;
         }
 
+        public boolean covers(Collection<Source> sources) {
+            if (regions.size() != sources.size() + 1) {
+                return false;
+            }
+            for (var source : sources) {
+                var region = regions.get(source.key());
+                if (region == null || (region.source() == null ? source.cut() != null : !source.equals(region.source()))) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
         public double occupancy() {
             return occupancy;
         }
@@ -177,7 +199,7 @@ public final class WorldAtlasPacker {
         detached = new Target(output, source -> root.resolve(source.path()), null);
     }
 
-    /** Studio provides its private input and output directories for each generation. */
+    /** Studio provides a source resolver and private output for each generation. */
     WorldAtlasPacker(String tag, Format format) {
         this.tag = tag;
         this.format = format;
@@ -234,54 +256,130 @@ public final class WorldAtlasPacker {
         return new Result(new Plan(this, regions, pages, descriptor), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     }
 
-    /** Resolve the output of SceneAtlasInputService without materializing an input directory. */
+    static Key colorKey(String filename) {
+        String name = filename.substring(0, filename.lastIndexOf('.'));
+        var frame = INDEX.matcher(name);
+        return frame.matches() ? new Key(frame.group(1), Integer.parseInt(frame.group(2))) : new Key(name, -1);
+    }
+
+    /** Resolve detached project paths to WORLD region identities. */
     public static List<Source> sources(Set<String> projected, AssetMetaDatabase catalog) {
+        return sources(projected, catalog, new IntSet());
+    }
+
+    /** A sheet path alone cannot identify the requested cells. */
+    public static List<Source> sources(Set<String> projected, AssetMetaDatabase catalog, IntSet tiles) {
         var result = new ArrayList<Source>();
-        var frames = new HashMap<Integer, Set<Integer>>();
+        for (var it = tiles.iterator(); it.hasNext; ) {
+            int id = it.next();
+            if (!(catalog.findById(id) instanceof TileAssetMeta tile) || tile.sourceRelPath() == null) {
+                throw new IllegalArgumentException("Invalid WORLD source for tile " + id);
+            }
+            String relative = tile.sourceRelPath();
+            var set = catalog.findById(tile.tilesetId);
+            if (set instanceof TilesetAssetMeta sheet && relative.equals(sheet.sourceRelPath())) {
+                if (tile.cellX < 0 || tile.cellY < 0 || tile.sheetIndex < 0 || sheet.margin < 0 || sheet.spacing < 0) {
+                    throw new IllegalArgumentException("Invalid cell for tile " + tile.id() + " in " + relative);
+                }
+                var cut = new Cut(cellOffset(tile.cellX, sheet.tileWidth, sheet),
+                        cellOffset(tile.cellY, sheet.tileHeight, sheet), sheet.tileWidth, sheet.tileHeight);
+                result.add(new Source(new Key(tile.sheetIndex + "__a" + tile.id(), -1), Path.of(relative), cut));
+                addNormal(result, tile);
+            } else {
+                var path = Path.of(relative);
+                addImage(result, path, imageName(path), tile, catalog);
+            }
+        }
+        var frames = new HashMap<AnimationAssetMeta, List<Path>>();
         for (String relative : projected) {
             Path path = Path.of(relative);
-            String filename = path.getFileName().toString();
-            int dot = filename.lastIndexOf('.');
-            if (dot <= 0) {
-                throw new IllegalArgumentException("Expected an image file: " + relative);
-            }
-            String name = filename.substring(0, dot);
             String portable = relative.replace('\\', '/');
             int slash = portable.lastIndexOf('/');
             var owner = slash < 0 ? null : catalog.findUniqueBySourceRelPath(portable.substring(0, slash), AssetType.ANIMATION);
             if (owner instanceof AnimationAssetMeta animation) {
-                var indexed = INDEX.matcher(name);
-                int index = indexed.matches() ? Integer.parseInt(indexed.group(2)) : -1;
-                if (index < 0 || index >= animation.frameCount || assetId(indexed.group(1)) != animation.id()
-                        || !filename.substring(dot).equalsIgnoreCase(".png")
-                        || !frames.computeIfAbsent(animation.id(), k -> new HashSet<>()).add(index)) {
-                    throw new IllegalArgumentException("Invalid or duplicate frame for asset " + animation.id() + ": " + relative);
-                }
-                result.add(new Source(new Key(indexed.group(1), index), path, null));
-                continue;
-            }
-            // Particle emitters look up exact basenames, including trailing digits, even for internal images.
-            var meta = catalog.findUniqueBySourceRelPath(portable);
-            if (meta instanceof AnimationAssetMeta) {
-                throw new IllegalArgumentException("Expected a frame directory for animation asset " + meta.id() + ": " + relative);
-            }
-            int id = assetId(name);
-            boolean namedImage = id < 0 && meta != null && meta.type() == AssetType.IMAGE && meta.scope == AssetScope.INTERNAL;
-            if ((meta != null && !namedImage && id != meta.id()) || (meta == null && id > 0 && catalog.findById(id) != null)) {
-                throw new IllegalArgumentException("Inconsistent WORLD asset identity: " + relative);
-            }
-            result.add(new Source(new Key(name, -1), path, null));
-            if (meta instanceof TileAssetMeta tile && tile.normalSourceRelPath != null) {
-                result.add(new Source(new Key(NormalMapAtlas.PREFIX + id, -1), Path.of(tile.normalSourceRelPath), null));
+                frames.computeIfAbsent(animation, ignored -> new ArrayList<>()).add(path);
+            } else {
+                // Particle emitters use exact basenames, including trailing digits.
+                addImage(result, path, imageName(path), catalog.findUniqueBySourceRelPath(portable), catalog);
             }
         }
-        frames.forEach((id, indices) -> {
-            var animation = (AnimationAssetMeta) catalog.findById(id);
-            if (indices.size() != animation.frameCount) {
-                throw new IllegalArgumentException("Incomplete WORLD animation: " + animation.sourceRelPath());
-            }
-        });
+        frames.forEach((animation, paths) -> addFrames(result, animation, paths));
         return List.copyOf(result);
+    }
+
+    private static void addFrames(List<Source> result, AnimationAssetMeta animation, List<Path> paths) {
+        if (paths.size() != animation.frameCount) {
+            throw new IllegalArgumentException("Incomplete WORLD animation: " + animation.sourceRelPath());
+        }
+        // Unnumbered catalogs use the same filename order as standalone playback.
+        boolean numbered = paths.getFirst().getFileName().toString().contains("__a");
+        String region = Path.of(animation.sourceRelPath()).getFileName().toString();
+        if (!numbered) {
+            paths.sort(java.util.Comparator.comparing(Path::toString, String.CASE_INSENSITIVE_ORDER));
+            if (assetId(region) < 0) {
+                region = StudioFs.importedAssetName(region, animation.id());
+            } else if (assetId(region) != animation.id()) {
+                throw new IllegalArgumentException("Invalid animation directory: " + animation.sourceRelPath());
+            }
+        }
+        var indices = new boolean[paths.size()];
+        for (int i = 0; i < paths.size(); i++) {
+            var path = paths.get(i);
+            String filename = path.getFileName().toString();
+            String name = imageName(path);
+            int index = i;
+            if (numbered) {
+                var indexed = INDEX.matcher(name);
+                if (!indexed.matches() || assetId(indexed.group(1)) != animation.id()) {
+                    throw new IllegalArgumentException("Invalid frame for asset " + animation.id() + ": " + animation.sourceRelPath() + "/" + filename);
+                }
+                region = indexed.group(1);
+                index = Integer.parseInt(indexed.group(2));
+            }
+            if (index >= paths.size() || indices[index] || !numbered && name.contains("__a")
+                    || !filename.regionMatches(true, filename.length() - 4, ".png", 0, 4)) {
+                throw new IllegalArgumentException("Invalid or duplicate frame for asset " + animation.id() + ": " + animation.sourceRelPath() + "/" + filename);
+            }
+            indices[index] = true;
+            result.add(new Source(new Key(region, index), path, null));
+        }
+    }
+
+
+    private static int cellOffset(int cell, int size, TilesetAssetMeta sheet) {
+        return Math.addExact(sheet.margin, Math.multiplyExact(cell, Math.addExact(size, sheet.spacing)));
+    }
+
+    private static String imageName(Path path) {
+        String filename = path.getFileName().toString();
+        int dot = filename.lastIndexOf('.');
+        if (dot <= 0) {
+            throw new IllegalArgumentException("Expected an image file: " + path);
+        }
+        return filename.substring(0, dot);
+    }
+
+    private static void addImage(List<Source> result, Path path, String name, AssetMeta meta, AssetMetaDatabase catalog) {
+        if (meta instanceof AnimationAssetMeta) {
+            throw new IllegalArgumentException("Expected a frame directory for animation asset " + meta.id() + ": " + path);
+        }
+        int id = assetId(name);
+        if (meta != null && id < 0 && (meta instanceof TileAssetMeta
+                || meta.type() == AssetType.IMAGE && meta.scope != AssetScope.INTERNAL)) {
+            name = StudioFs.importedAssetName(name, meta.id());
+        } else if (id > 0 && (meta == null ? catalog.findById(id) != null : id != meta.id())) {
+            throw new IllegalArgumentException("Inconsistent WORLD asset identity: " + path);
+        }
+        result.add(new Source(new Key(name, -1), path, null));
+        if (meta instanceof TileAssetMeta tile) {
+            addNormal(result, tile);
+        }
+    }
+
+    private static void addNormal(List<Source> result, TileAssetMeta tile) {
+        if (tile.normalSourceRelPath != null) {
+            result.add(new Source(new Key(NormalMapAtlas.PREFIX + tile.id(), -1), Path.of(tile.normalSourceRelPath), null));
+        }
     }
 
     /**
@@ -418,7 +516,7 @@ public final class WorldAtlasPacker {
         }
     }
 
-    private static int assetId(String name) {
+    static int assetId(String name) {
         if (!name.contains("__a")) {
             return -1;
         }
