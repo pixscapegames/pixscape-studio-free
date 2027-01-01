@@ -111,13 +111,17 @@ public class AtlasRepackRecoveryIntegrationTest {
         config.projectDirectoryPath = project.path();
         var executor = new ControlledAtlasExecutor();
         var request = new AtomicReference<SceneAtlasInputService.InputRequest>();
-        var rejectAfterCopy = new AtomicBoolean();
+        var rejectAfterMove = new AtomicBoolean();
         var service = new AtlasStudioService(null, (tag, generation, reason) ->
                 AtlasStudioService.packAsyncToTemp(request.get(), generation, false,
                         new AtlasPackProgress()), executor, () -> 0L, (artifact, root) -> {
             ProjectFileCleanupService.deleteSceneAtlasFiles(project, "scene");
-            AtlasStudioService.copyAtlasArtifactToFinalDir(artifact, root);
-            if (rejectAfterCopy.get()) {
+            assertTrue(artifact.outputDir().child("scene.png").exists());
+            assertTrue(artifact.outputDir().child("scene-2.png").exists());
+            AtlasStudioService.moveAtlasArtifactToFinalDir(artifact, root);
+            assertFalse(artifact.outputDir().child("scene.png").exists());
+            assertFalse(artifact.outputDir().child("scene-2.png").exists());
+            if (rejectAfterMove.get()) {
                 throw new IllegalStateException("Rejected after file replacement");
             }
         });
@@ -180,7 +184,7 @@ public class AtlasRepackRecoveryIntegrationTest {
             assertEquals(0xff00ff00, regionPixel(atlas, "b__a2"));
 
             // A late refusal can leave the rejected pixels behind the accepted page names.
-            rejectAfterCopy.set(true);
+            rejectAfterMove.set(true);
             largeTile(first, 0xffff0000);
             sync.run();
             request.set(inputs.capture(project, "scene"));
@@ -197,7 +201,7 @@ public class AtlasRepackRecoveryIntegrationTest {
             assertEquals(position, inputs.capture(project, "scene").accepted().plan().regions().get(other).slot());
 
             // A second new sprite arrives after capture but before the worker starts.
-            rejectAfterCopy.set(false);
+            rejectAfterMove.set(false);
             writePng(project.child("orig/c.png"), 0xff123456);
             writePng(project.child("orig/d.png"), 0xff654321);
             assertTrue(inputs.ensureImageInInput(config, "scene", "orig/c.png"));

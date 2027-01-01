@@ -22,6 +22,16 @@ import games.pixscape.studio.importer.tmx.TmxSceneImportServiceTest;
 import games.pixscape.studio.io.StudioFs;
 import games.pixscape.studio.io.TileAnimationsIO;
 import games.pixscape.studio.service.atlas.SceneAtlasInputService;
+import games.pixscape.studio.service.atlas.AtlasStudioService;
+import games.pixscape.studio.service.atlas.SceneAtlasLoaderService;
+import games.pixscape.studio.configuration.RuntimeExport;
+import games.pixscape.runtime.service.NormalMapAtlas;
+import javax.imageio.ImageIO;
+import javax.imageio.ImageTypeSpecifier;
+import javax.imageio.ImageWriter;
+import javax.imageio.event.IIOWriteProgressListener;
+import javax.imageio.spi.IIORegistry;
+import javax.imageio.spi.ImageWriterSpi;
 import org.junit.*;
 import org.junit.rules.TemporaryFolder;
 
@@ -55,6 +65,184 @@ public class TileObjectDependenciesTest {
     @After
     public void restore() {
         ProjectConfig.setInstance(previous);
+    }
+
+    @Test
+    public void publishedNormalsAreCopiedOnceAndIndependentChangesAreRebuilt() throws Exception {
+        p.importMap("Test", "0,0,0", "", 2);
+        var tile = p.tile(1);
+        String tag = p.cfg.canonicalSceneTagCurrent();
+        String normal = NormalMapAtlas.PREFIX + tile.id();
+        var service = new AtlasStudioService(null);
+        var inputs = service.inputService();
+        try {
+            p.image("normal.png", 0x123456);
+            tile.normalSourceRelPath = "normal.png";
+            p.assets.save(p.dir.child(StudioFs.FILE_ASSETS_JSON));
+            inputs.syncNormals(p.dir, tag, p.assets, null);
+            assertEquals(1, encodes(() -> SceneAtlasLoaderService.packSceneAtlas(p.cfg, tag, p.dir, inputs)));
+            Runnable export = () -> RuntimeExport.exportRuntime(p.cfg, p.dir, p.output, inputs);
+            assertEquals("The accepted page already contains the current normal", 0, encodes(export));
+            assertEquals(0xff20f020, exportedPixel(tag, "1__a" + tile.id()));
+            assertEquals(0xff123456, exportedPixel(tag, normal));
+
+            p.image("normal.png", 0x654321);
+            var blocked = p.dir.child("atlases/.tmp");
+            blocked.writeString("Block candidate creation after normal sync", false);
+            assertThrows(IllegalStateException.class, () -> service.prepareSceneNormals(p.dir, tag, null, p.assets));
+            assertTrue(blocked.delete());
+            SceneAtlasLoaderService.packSceneAtlas(p.cfg, tag, p.dir, inputs);
+            assertEquals(1, encodes(export));
+            assertEquals(0xff654321, exportedPixel(tag, normal));
+
+            assertTrue(service.prepareSceneNormals(p.dir, tag, null, p.assets));
+            assertEquals(1, encodes(export));
+            assertEquals(0xff654321, exportedPixel(tag, normal));
+
+            tile.normalSourceRelPath = null;
+            p.assets.save(p.dir.child(StudioFs.FILE_ASSETS_JSON));
+            service.prepareSceneNormals(p.dir, tag, null, p.assets);
+            assertEquals(1, encodes(export));
+            assertFalse(p.runtime.child("atlases/" + tag + ".atlas").readString().contains(normal));
+            SceneAtlasLoaderService.packSceneAtlas(p.cfg, tag, p.dir, inputs);
+            assertEquals(0, encodes(export));
+
+            tile.normalSourceRelPath = "normal.png";
+            p.assets.save(p.dir.child(StudioFs.FILE_ASSETS_JSON));
+            service.prepareSceneNormals(p.dir, tag, null, p.assets);
+            assertEquals(1, encodes(export));
+            assertEquals(0xff654321, exportedPixel(tag, normal));
+            assertTrue(p.dir.child("atlases/" + tag + ".atlas").delete());
+            assertEquals("Deferred atlas", 1, encodes(export));
+            assertEquals(0xff654321, exportedPixel(tag, normal));
+            assertTrue(p.dir.child("normal.png").delete());
+            assertThrows(RuntimeException.class, export::run);
+            assertEquals(0xff654321, exportedPixel(tag, normal));
+        } finally {
+            service.disposeAsyncPack();
+        }
+    }
+
+    @Test
+    public void normalReplacementAlsoAffectsClosedScenesSharingThatTile() throws Exception {
+        p.importMap("Closed", "0,0,0", "", 2);
+        String closed = p.cfg.canonicalSceneTagCurrent();
+        p.importMap("Open", "0,0,0", "", 2);
+        String open = p.cfg.canonicalSceneTagCurrent();
+        var tile = p.tile(1);
+        String normal = NormalMapAtlas.PREFIX + tile.id();
+        p.image("normal.png", 0x123456);
+        tile.normalSourceRelPath = "normal.png";
+        p.assets.save(p.dir.child(StudioFs.FILE_ASSETS_JSON));
+        var service = new AtlasStudioService(null);
+        var inputs = service.inputService();
+        try {
+            Runnable export = () -> RuntimeExport.exportRuntime(p.cfg, p.dir, p.output, inputs);
+            for (String tag : List.of(closed, open)) {
+                inputs.syncNormals(p.dir, tag, p.assets, null);
+                SceneAtlasLoaderService.packSceneAtlas(p.cfg, tag, p.dir, inputs);
+            }
+            assertEquals(0, encodes(export));
+            assertEquals(0xff123456, exportedPixel(closed, normal));
+
+            p.image("normal.png", 0x654321);
+            assertTrue(service.prepareSceneNormals(p.dir, open, null, p.assets));
+            SceneAtlasLoaderService.packSceneAtlas(p.cfg, open, p.dir, inputs);
+            export.run();
+            assertEquals(0xff654321, exportedPixel(open, normal));
+            assertEquals(0xff654321, exportedPixel(closed, normal));
+
+            // A color-only change can still pack from this scene's older prepared normals.
+            p.image("extra.png", 0x008800);
+            assertTrue(inputs.ensureImageInInput(p.cfg, closed, "extra.png"));
+            SceneAtlasLoaderService.packSceneAtlas(p.cfg, closed, p.dir, inputs);
+            assertEquals(1, encodes(export));
+            assertEquals(0xff654321, exportedPixel(closed, normal));
+
+            // Reverting to the closed scene's prepared file does not trigger a replacement.
+            p.image("normal.png", 0x123456);
+            assertFalse(inputs.syncNormals(p.dir, closed, p.assets, null).changed());
+            assertEquals(1, encodes(export));
+            assertEquals(0xff123456, exportedPixel(open, normal));
+
+            p.image("normal.png", 0x654321);
+            inputs.syncNormals(p.dir, closed, p.assets, null);
+            SceneAtlasLoaderService.packSceneAtlas(p.cfg, closed, p.dir, inputs);
+            assertEquals(0, encodes(export));
+
+            // Normal-only preparation may already have populated a color-only plan's inputs.
+            tile.normalSourceRelPath = null;
+            inputs.syncNormals(p.dir, closed, p.assets, null);
+            SceneAtlasLoaderService.packSceneAtlas(p.cfg, closed, p.dir, inputs);
+            tile.normalSourceRelPath = "normal.png";
+            assertTrue(service.prepareSceneNormals(p.dir, closed, null, p.assets));
+            p.image("normal.png", 0xabcdef);
+            assertTrue(service.prepareSceneNormals(p.dir, open, null, p.assets));
+            SceneAtlasLoaderService.packSceneAtlas(p.cfg, closed, p.dir, inputs);
+            export.run();
+            assertEquals(0xffabcdef, exportedPixel(closed, normal));
+        } finally {
+            service.disposeAsyncPack();
+        }
+    }
+
+    private int exportedPixel(String tag, String name) throws Exception {
+        var root = p.runtime.child("atlases");
+        var data = new TextureAtlasData(root.child(tag + ".atlas"), root, false);
+        for (var region : data.getRegions()) {
+            if (region.name.equals(name)) {
+                return ImageIO.read(region.page.textureFile.file()).getRGB(region.left + 1, region.top + 1);
+            }
+        }
+        throw new AssertionError(name);
+    }
+
+    // Observe completed PNG encodes, even when the new file is byte-identical.
+    private static int encodes(Runnable operation) {
+        var registry = IIORegistry.getDefaultInstance();
+        var original = registry.getServiceProviders(ImageWriterSpi.class,
+                provider -> List.of(((ImageWriterSpi) provider).getFormatNames()).contains("png"), true).next();
+        var probe = new ImageWriterSpi() {
+            int completed;
+            {
+                names = new String[]{"png"};
+            }
+
+            @Override
+            public boolean canEncodeImage(ImageTypeSpecifier type) {
+                return original.canEncodeImage(type);
+            }
+
+            @Override
+            public String getDescription(java.util.Locale locale) {
+                return original.getDescription(locale);
+            }
+
+            @Override
+            public ImageWriter createWriterInstance(Object extension) throws java.io.IOException {
+                var writer = original.createWriterInstance(extension);
+                writer.addIIOWriteProgressListener(new IIOWriteProgressListener() {
+                    public void imageStarted(ImageWriter source, int index) {}
+                    public void imageProgress(ImageWriter source, float percent) {}
+                    public void imageComplete(ImageWriter source) {
+                        completed++;
+                    }
+                    public void thumbnailStarted(ImageWriter source, int image, int thumbnail) {}
+                    public void thumbnailProgress(ImageWriter source, float percent) {}
+                    public void thumbnailComplete(ImageWriter source) {}
+                    public void writeAborted(ImageWriter source) {}
+                });
+                return writer;
+            }
+        };
+        registry.registerServiceProvider(probe, ImageWriterSpi.class);
+        try {
+            registry.setOrdering(ImageWriterSpi.class, probe, original);
+            operation.run();
+            return probe.completed;
+        } finally {
+            registry.deregisterServiceProvider(probe, ImageWriterSpi.class);
+        }
     }
 
     @Test

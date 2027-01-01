@@ -26,7 +26,7 @@ public final class SceneAtlasCoverage {
     }
 
     public record InputFile(String relativePath, FileStamp stamp) {
-        static WorldAtlasPacker.Key key(String relativePath) {
+        public static WorldAtlasPacker.Key key(String relativePath) {
             String name = relativePath.substring(0, relativePath.length() - 4);
             int index = -1;
             int separator = name.lastIndexOf('_');

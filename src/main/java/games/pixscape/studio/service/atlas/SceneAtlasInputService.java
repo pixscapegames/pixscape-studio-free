@@ -102,6 +102,18 @@ public final class SceneAtlasInputService {
         return state != null && request.revision() == state.revision && request.accepted() == state.accepted;
     }
 
+    /** Only the last accepted publication can establish which pixels its descriptor names. */
+    public WorldAtlasPacker.Plan publishedPlan(FileHandle project, String tag) {
+        String key = scope(project, tag);
+        var state = inputs.get(key);
+        if (state == null || state.accepted == null || !state.changed.isEmpty()
+                || deferredAnimations.containsKey(key) || AtlasStudioService.isRepackRequired(inputDir(project, tag))) {
+            return null;
+        }
+        var plan = state.accepted.plan();
+        return plan.descriptor() == null ? null : plan;
+    }
+
     void accept(FileHandle project, String tag, WorldAtlasPacker.Result result) {
         if (result == null) {
             return;

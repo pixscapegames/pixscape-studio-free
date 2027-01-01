@@ -19,6 +19,11 @@ public final class NormalAtlasPackingService {
     private NormalAtlasPackingService() {
     }
 
+    /** Same RGB conversion and pixel identity as the embedded WORLD region, without reading the PNG again. */
+    public static WorldAtlasPacker.Pixels embeddedPixels(BufferedImage image, FileHandle source) {
+        return WorldAtlasImages.pixels(WorldAtlasImages.normal(image, source.file().toPath()));
+    }
+
     public static FileHandle input(FileHandle colorInput) {
         return colorInput.sibling(colorInput.name() + NormalMapAtlas.SUFFIX);
     }

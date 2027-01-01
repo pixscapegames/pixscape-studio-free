@@ -56,7 +56,10 @@ final class WorldAtlasImages {
     }
 
     Pixels inspect(Source source, boolean white) throws IOException {
-        var image = image(source, white);
+        return pixels(image(source, white));
+    }
+
+    static Pixels pixels(BufferedImage image) {
         return new Pixels(image.getWidth(), image.getHeight(), AliasImageProcessor.aliasKey(image));
     }
 
@@ -103,8 +106,7 @@ final class WorldAtlasImages {
         }
         BufferedImage result;
         if (NormalMapAtlas.isEmbedded(source.key().name())) {
-            result = new BufferedImage(image.getWidth(), image.getHeight(), BufferedImage.TYPE_INT_ARGB);
-            normal(image, result, path);
+            result = normal(image, path);
         } else if (image.getType() == BufferedImage.TYPE_INT_ARGB) {
             result = cut == null ? image : straightPixels(image);
         } else {
@@ -130,7 +132,8 @@ final class WorldAtlasImages {
     }
 
     // Embedded WORLD normals keep authored RGB even when the PNG's alpha is zero.
-    private static void normal(BufferedImage image, BufferedImage output, Path path) {
+    static BufferedImage normal(BufferedImage image, Path path) {
+        var output = new BufferedImage(image.getWidth(), image.getHeight(), BufferedImage.TYPE_INT_ARGB);
         var raster = image.getRaster();
         var palette = image.getColorModel() instanceof IndexColorModel indexed ? indexed : null;
         if (palette == null && (raster.getNumBands() < 3 || raster.getSampleModel().getSampleSize(0) != 8
@@ -144,6 +147,7 @@ final class WorldAtlasImages {
                 output.setRGB(x, y, rgb | 0xff000000);
             }
         }
+        return output;
     }
 
     byte[] compose(Format format, List<Region> regions, Source white, Map<Key, Region> before) throws IOException {

@@ -16,6 +16,9 @@ import games.pixscape.studio.service.ProjectFileCleanupService;
 import games.pixscape.studio.service.asset.StudioAssetVisualResolver;
 import games.pixscape.studio.ui.main.WorldCanvas;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
@@ -783,7 +786,7 @@ public final class AtlasStudioService extends AtlasRuntimeService {
                 inputPublication = artifact.inputs.publish();
             }
             ProjectFileCleanupService.deleteSceneAtlasFiles(projectDir, tag);
-            copyAtlasArtifactToFinalDir(artifact, atlasesDir);
+            moveAtlasArtifactToFinalDir(artifact, atlasesDir);
             deleteAndCopyNs = System.nanoTime() - phaseStarted;
             SceneAtlasCoverage.Validation publishedValidation = publishedValidation(artifact, currentInput,
                     atlasesDir.child(tag + ".atlas"));
@@ -907,21 +910,33 @@ public final class AtlasStudioService extends AtlasRuntimeService {
 
     // A reused candidate page may still share a file with the old publication if deletion failed.
     private static void requireRemoved(FileHandle target) {
-        if (!java.nio.file.Files.notExists(target.file().toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+        if (!Files.notExists(target.file().toPath(), LinkOption.NOFOLLOW_LINKS)) {
             throw new IllegalStateException("Cannot replace existing atlas file: " + target);
         }
     }
 
-    static void copyAtlasArtifactToFinalDir(ScenePrepared artifact, FileHandle atlasesDir) {
-        String tag = artifact.sceneTag();
+    static void moveAtlasArtifactToFinalDir(ScenePrepared artifact, FileHandle atlasesDir) {
+        // Upload has finished. Transfer only the validated generation, descriptor last.
+        for (var page : artifact.validation.pages()) {
+            moveAtlasFile(artifact, atlasesDir, page);
+        }
+        moveAtlasFile(artifact, atlasesDir, artifact.validation.atlas());
+    }
 
-        for (FileHandle child : artifact.outputDir().list()) {
-            if (child == null || child.isDirectory()) continue;
-            String name = child.name();
-            if (ProjectFileCleanupService.isSceneAtlasFile(tag, name)) {
-                requireRemoved(atlasesDir.child(name));
-                child.copyTo(atlasesDir.child(name));
-            }
+    private static void moveAtlasFile(ScenePrepared artifact, FileHandle root, SceneAtlasCoverage.FileStamp file) {
+        var source = java.nio.file.Path.of(file.path());
+        String name = source.getFileName().toString();
+        if (!source.getParent().equals(artifact.outputDir().file().toPath())
+                || !ProjectFileCleanupService.isSceneAtlasFile(artifact.sceneTag(), name)
+                || !Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IllegalStateException("Invalid atlas candidate file: " + source);
+        }
+        FileHandle target = root.child(name);
+        requireRemoved(target);
+        try {
+            Files.move(source, target.file().toPath());
+        } catch (IOException failure) {
+            throw new IllegalStateException("Cannot publish atlas file: " + target, failure);
         }
     }
 
