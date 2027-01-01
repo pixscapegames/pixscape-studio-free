@@ -43,6 +43,99 @@ public class GameObjectAssetServiceTest {
     public TemporaryFolder temp = new TemporaryFolder();
 
     @Test
+    public void replacementNeverOpensTheLivingModelForTruncation() throws Exception {
+        World world = new World();
+        int root = entity(world, 10, -1, true, 0, 0);
+        entity(world, 20, 10, false, 4, 1);
+        world.process();
+        EntityGraph graph = new EntityGraphCaptureService(world).captureForGameObject(new IntArray(new int[]{root}));
+        GameObjectAssetService service = new GameObjectAssetService(world);
+        FileHandle model = new FileHandle(temp.newFolder()).child("model.gameobject");
+        service.saveGameObject(model, graph);
+        byte[] before = model.readBytes();
+        var live = new FileHandle(model.file()) {
+            @Override
+            public void writeString(String text, boolean append, String charset) {
+                super.writeString("{", false, charset);
+                throw new IllegalStateException("fault after truncate");
+            }
+        };
+        try {
+            service.saveGameObject(live, graph);
+            Assert.assertArrayEquals(before, model.readBytes());
+            Assert.assertEquals(2, new GameObjectAssetLoader().load(model).entities.size);
+        } finally {
+            world.dispose();
+        }
+    }
+
+    @Test
+    public void failedGameObjectFlushKeepsTheLastReadableDocument() throws Exception {
+        World world = new World();
+        try {
+            int root = entity(world, 10, -1, true, 0, 0);
+            int child = entity(world, 20, 10, false, 4, 1);
+            world.process();
+            var service = new GameObjectAssetService(world);
+            var capture = new EntityGraphCaptureService(world);
+            var roots = new IntArray(new int[]{root});
+            FileHandle saved = new FileHandle(temp.getRoot()).child("captured.gameobject");
+            service.saveGameObject(saved, capture.captureForGameObject(roots));
+            byte[] baseline = saved.readBytes();
+            world.getMapper(TransformComponent.class).get(child).x = 28;
+            var latest = capture.captureForGameObject(roots);
+            class FailingWrite extends FileHandle {
+                FailingWrite(FileHandle target) {
+                    super(target.file());
+                }
+
+                @Override
+                public FileHandle parent() {
+                    return new FailingWrite(super.parent());
+                }
+
+                @Override
+                public FileHandle child(String name) {
+                    return new FailingWrite(super.child(name));
+                }
+
+                @Override
+                public java.io.Writer writer(boolean append, String charset) {
+                    return new java.io.OutputStreamWriter(write(append), java.nio.charset.StandardCharsets.UTF_8);
+                }
+
+                @Override
+                public java.io.OutputStream write(boolean append) {
+                    return new java.io.FilterOutputStream(super.write(append)) {
+                        @Override
+                        public void write(byte[] buffer, int offset, int length) throws java.io.IOException {
+                            out.write(buffer, offset, Math.min(8, length));
+                            throw new java.io.IOException("No space left during flush");
+                        }
+                    };
+                }
+            }
+
+            var failure = Assert.assertThrows(RuntimeException.class,
+                () -> service.saveGameObject(new FailingWrite(saved), latest));
+            Assert.assertTrue(failure.getMessage(), failure.getMessage().contains(saved.name()));
+            Assert.assertEquals("No space left during flush", failure.getCause().getMessage());
+            Assert.assertArrayEquals(baseline, saved.readBytes());
+            new GameObjectAssetLoader().load(saved);
+            Assert.assertFalse(saved.sibling(".captured.gameobject.tmp").exists());
+            var invalid = saved.sibling("wrong.txt");
+            Assert.assertThrows(IllegalArgumentException.class, () -> service.saveGameObject(invalid, latest));
+            Assert.assertFalse(invalid.exists());
+            service.saveGameObject(saved, latest);
+            Assert.assertArrayEquals(baseline, saved.sibling("captured.gameobject.bak").readBytes());
+            Assert.assertEquals(service.serializeGameObject(latest), saved.readString("UTF-8"));
+            Assert.assertFalse(java.util.Arrays.equals(baseline, saved.readBytes()));
+        } finally {
+            world.dispose();
+        }
+    }
+
+    @Test
     public void exportUsesCapturedLightsAndPropertiesWithIndependentRemappedValues() throws Exception {
         World world = new World();
         try {

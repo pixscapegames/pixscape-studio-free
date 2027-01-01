@@ -14,7 +14,9 @@ import com.badlogic.gdx.graphics.PixmapIO;
 import com.badlogic.gdx.scenes.scene2d.Stage;
 import com.badlogic.gdx.utils.Array;
 import com.badlogic.gdx.utils.IntSet;
+import com.badlogic.gdx.utils.Json;
 import com.badlogic.gdx.utils.JsonReader;
+import com.badlogic.gdx.utils.JsonWriter;
 import com.badlogic.gdx.utils.JsonValue;
 import com.badlogic.gdx.utils.ObjectMap;
 import games.pixscape.runtime.component.EntityIndexComponent;
@@ -75,6 +77,7 @@ import games.pixscape.studio.ui.docking.DockablePanel;
 import games.pixscape.studio.ui.log.StudioLog;
 import games.pixscape.studio.ui.main.StudioApplicationAdapter;
 import games.pixscape.studio.ui.main.WorldCanvas;
+import games.pixscape.studio.ui.main.YesNoDialog;
 
 import java.io.File;
 import java.io.IOException;
@@ -82,6 +85,7 @@ import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.*;
+import java.util.function.Consumer;
 
 import static games.pixscape.studio.PixscapeStudioApplication.STUDIO_TITLE;
 
@@ -99,6 +103,7 @@ public final class SceneService {
     private final com.badlogic.gdx.utils.IntMap<TileAnimationProjectDefData> tileAnimationsById = new com.badlogic.gdx.utils.IntMap<>();
     private final games.pixscape.studio.history.HistoryManager tileAnimationHistory = new games.pixscape.studio.history.HistoryManager(128);
     private ProjectConfig tileAnimationHistoryProject;
+    private RuntimeDelivery delivery;
 
     /**
      * Like shared tile properties, these commands belong to the project catalog, not an ECS document.
@@ -160,70 +165,27 @@ public final class SceneService {
     }
 
     public void saveSceneDocument(SceneEditorDocument document) {
-        saveSceneDocument(document, null, null, null);
-    }
-
-    private void saveSceneDocument(SceneEditorDocument document, SaveProgressRunner.ProgressHandle progress,
-                                   Runnable next, java.util.function.Consumer<Throwable> fail) {
         Objects.requireNonNull(document, "document");
         ProjectConfig cfg = ProjectConfig.getInstance();
         if (cfg == null) throw new IllegalStateException("No project is loaded.");
-        String sceneName = sceneNameFor(document, cfg);
-        if (sceneName == null) {
+        String sceneName = document.context().sceneMeta().getName();
+        if (cfg.getSceneMeta(sceneName) != document.context().sceneMeta()
+                || app.getEditorDocumentManager().find(document.key()) != document) {
             throw new IllegalStateException("Scene document no longer belongs to this project.");
         }
 
-        SceneEditorContext previous = canvas.getAttachedSceneContext();
-        String previousSceneName = cfg.getCurrentSceneName();
-        boolean hudActive = app.getEditorDocumentManager().isActive(EditorDocumentType.HUD_SCREEN);
-        Runnable restore = () -> {
-            if (ProjectConfig.getInstance() != cfg || !canvas.isAttached(document.context())) {
-                return;
-            }
-            if (previousSceneName != null && cfg.getSceneMeta(previousSceneName) != null) {
-                cfg.setCurrentSceneByName(previousSceneName);
-            }
-            if (previous != null && previous != document.context() && !previous.isDisposed()) {
-                canvas.attach(previous);
-            } else if (hudActive) {
-                canvas.detach();
-            }
-        };
-        try {
-            if (!canvas.isAttached(document.context())) {
-                canvas.attach(document.context());
-            }
-            cfg.setCurrentSceneByName(sceneName);
-            if (progress == null) {
-                saveCurrentSceneOnly(cfg);
-                saveProjectFile(cfg);
-                document.context().markSaved();
-                restore.run();
-                return;
-            }
-            // Tab close and exit own the same scene pack, but persist only this document.
-            SaveExecutionPlan plan = prepareSaveExecutionPlan(false);
-            maybeRepackAtlasAsync(plan, progress, () -> {
-                persistSceneDocument(plan);
-                saveProjectFile(cfg);
-                document.context().markSaved();
-                restore.run();
-                next.run();
-            }, failure -> {
-                restore.run();
-                fail.accept(failure);
-            });
-        } catch (RuntimeException | Error failure) {
-            restore.run();
-            throw failure;
-        }
+        persistAuthor(prepareSaveExecutionPlan(false, document.context()));
     }
 
-    private static String sceneNameFor(SceneEditorDocument document, ProjectConfig cfg) {
-        for (String name : cfg.getSceneNames()) {
-            if (document.key().domainId().equals(cfg.canonicalSceneTag(name))) return name;
+    public void discardSceneMetadata(SceneEditorDocument document) {
+        ProjectConfig cfg = ProjectConfig.getInstance();
+        SceneMeta meta = document.context().sceneMeta();
+        if (app.getEditorDocumentManager().find(document.key()) != document
+            || cfg.getSceneMeta(meta.getName()) != meta) {
+            throw new IllegalStateException("Scene changed before closing.");
         }
-        return null;
+        var stored = authorProject(cfg, null).getSceneMeta(meta.getName());
+        cfg.getScenesMap().put(meta.getName(), stored);
     }
 
     public TileAnimationRegistry getTileAnimationRegistry() {
@@ -346,19 +308,28 @@ public final class SceneService {
                 .anyMatch(SceneEditorDocument::isDirty);
     }
 
+    public void saveAllWithProgress(Stage stage, Runnable success, Consumer<Throwable> failure) {
+        ProjectConfig owner = ProjectConfig.getInstance();
+        Runnable save = () -> {
+            if (owner == null || owner != ProjectConfig.getInstance()) {
+                throw new IllegalStateException("The project changed before Save All.");
+            }
+            app.saveAllDirtyDocuments();
+        };
+        Array<SaveProgressRunner.Step> steps = new Array<>();
+        steps.add(SaveProgressRunner.Step.sync(.5f, "Saving documents...", save));
+        runSaveSteps(stage, steps, save, success, failure);
+    }
+
     public void saveAllDirtyScenesWithProgress(Stage uiStage,
                                                Runnable onSuccess,
                                                java.util.function.Consumer<Throwable> onError) {
-        try {
-            List<SceneEditorDocument> dirty = app.getEditorDocumentManager().documents().stream()
-                    .filter(SceneEditorDocument.class::isInstance)
-                    .map(SceneEditorDocument.class::cast)
-                    .filter(SceneEditorDocument::isDirty)
-                    .toList();
-            saveSceneDocumentsWithProgress(uiStage, dirty, onSuccess, onError);
-        } catch (Throwable failure) {
-            if (onError != null) onError.accept(failure);
-        }
+        List<SceneEditorDocument> dirty = app.getEditorDocumentManager().documents().stream()
+            .filter(SceneEditorDocument.class::isInstance)
+            .map(SceneEditorDocument.class::cast)
+            .filter(SceneEditorDocument::isDirty)
+            .toList();
+        saveSceneDocumentsWithProgress(uiStage, dirty, onSuccess, onError);
     }
 
     private void saveSceneDocumentsWithProgress(Stage uiStage, List<SceneEditorDocument> documents,
@@ -367,13 +338,10 @@ public final class SceneService {
         for (int i = 0; i < documents.size(); i++) {
             SceneEditorDocument document = documents.get(i);
             int index = i;
-            steps.add(SaveProgressRunner.Step.async((float) index / documents.size(),
+            steps.add(SaveProgressRunner.Step.sync((float) index / documents.size(),
                     "Saving scene " + (index + 1) + "/" + documents.size() + ": " + document.title(),
-                    (progress, next, fail) -> saveSceneDocument(document,
-                            (value, label) -> progress.update((index + value) / documents.size(), label), next, fail)));
+                    () -> saveSceneDocument(document)));
         }
-        steps.add(SaveProgressRunner.Step.sync(.99f, "Finalizing...", () -> {
-        }));
         runSaveSteps(uiStage, steps, () -> {
             for (SceneEditorDocument document : documents) saveSceneDocument(document);
         }, onSuccess, onError);
@@ -385,20 +353,26 @@ public final class SceneService {
     static void runSaveSteps(Stage uiStage, Array<SaveProgressRunner.Step> steps, Runnable withoutUi,
                              Runnable onSuccess, java.util.function.Consumer<Throwable> onError) {
         if (uiStage != null) {
-            new SaveProgressRunner(uiStage).run(steps, onSuccess, onError);
+            new SaveProgressRunner(uiStage).run(steps, onSuccess, failure -> {
+                Gdx.app.error("SceneManager", "Save or export failed", failure);
+                if (onError != null) {
+                    onError.accept(failure);
+                }
+            });
             return;
         }
         try {
             withoutUi.run();
-            if (onSuccess != null) onSuccess.run();
-        } catch (Throwable failure) {
-            if (onError != null) onError.accept(failure);
+        } catch (RuntimeException failure) {
+            if (onError == null) {
+                throw failure;
+            }
+            onError.accept(failure);
+            return;
         }
-    }
-
-    public boolean requiresSaveBeforePreview() {
-        return requiresSaveBeforeLeavingCurrentScene()
-                || isRuntimeExportMissingOrUnusableForPreview(ProjectConfig.getInstance());
+        if (onSuccess != null) {
+            onSuccess.run();
+        }
     }
 
     static boolean isRuntimeExportMissingOrUnusableForPreview(ProjectConfig cfg) {
@@ -616,9 +590,8 @@ public final class SceneService {
     // STUDIO PATHS
     // ---------------------------------------------------------------------
 
-    private FileHandle studioProjectFile(ProjectConfig cfg) {
+    private static FileHandle studioProjectFile(ProjectConfig cfg) {
         FileHandle dir = StudioFs.requireStudioProjectDir(cfg);
-        if (!dir.exists()) dir.mkdirs();
         String base = (cfg != null && cfg.projectFileName != null && !cfg.projectFileName.isBlank()) ? cfg.projectFileName : "Untitled";
         return dir.child(StudioFs.withExt(base, StudioFs.EXT_JSON));
     }
@@ -743,7 +716,7 @@ public final class SceneService {
             sceneContext().selectionService().setActivelayerId(layerEntityId);
             EventFlow.i().publish(new EventFlow.LayerOrderChanged(MY_TAG));
 
-            saveProjectAndCurrentScene();
+            saveForProjectChange();
 
             app.getEditorDocumentManager().openScene(canonicalTag, meta.getName(), context);
             SceneAtlasLoaderService.packSceneAtlas(cfg, canonicalTag, projectDir);
@@ -1086,6 +1059,10 @@ public final class SceneService {
 
     /** Release document owners before their textures. Scene tags are local to a project. */
     private void releaseProjectResources() {
+        if (app.getBottomBar() != null) {
+            app.getBottomBar().closePreviewProject();
+        }
+        delivery = null;
         canvas.resetSceneClipboard();
         app.onHudRuntimeProjectChanging();
         app.getEditorDocumentManager().clear();
@@ -1291,6 +1268,11 @@ public final class SceneService {
     // ---------------------------------------------------------------------
 
     public void saveProjectAndCurrentScene() {
+        persistAuthor(prepareSaveExecutionPlan(false));
+    }
+
+    // Project creation, Save As (both locations) and deletion retain their integrated operation.
+    private void saveForProjectChange() {
         final SaveExecutionPlan plan = prepareSaveExecutionPlan();
         requireSavePlanCurrent(plan);
         saveProjectFile(plan.cfg());
@@ -1312,59 +1294,69 @@ public final class SceneService {
                                                        java.util.function.Consumer<Throwable> onError) {
         final SaveExecutionPlan plan;
         try {
-            plan = prepareSaveExecutionPlan();
-        } catch (Throwable t) {
-            if (onError != null) onError.accept(t);
-            return;
-        }
-
-        // The worker can finish while the dialog is showing the preceding save steps.
-        long initialGeneration = plan.hasSceneToSave() && atlasStudioService != null
-                && atlasStudioService.ownsPendingPack(plan.source(), atlasStudioService.currentPackGeneration())
-                ? atlasStudioService.currentPackGeneration() : 0L;
-        if (uiStage == null && initialGeneration != 0 && EditorSettings.get().autoRepackAtlases) {
-            try {
-                saveProjectFile(plan.cfg());
-                maybeRepackAtlasAsync(plan, (value, label) -> { }, () -> {
-                    persistAndExport(plan);
-                    completePlannedSave(plan, onSuccess, onError);
-                }, onError);
-            } catch (Throwable failure) {
-                if (onError != null) {
-                    onError.accept(failure);
-                }
+            plan = prepareSaveExecutionPlan(false);
+        } catch (RuntimeException failure) {
+            if (onError != null) {
+                onError.accept(failure);
             }
             return;
         }
 
         Array<SaveProgressRunner.Step> steps = new Array<>();
-
-        steps.add(saveStep(plan, 0.10f, "Preparing save...", () -> {
-        }));
-        steps.add(saveStep(plan, 0.20f, "Saving project file...", () -> saveProjectFile(plan.cfg())));
-
-        if (!plan.hasSceneToSave()) {
-            steps.add(saveStep(plan, 0.99f, "Finalizing...", this::finishSaveWithoutScene));
-        } else {
-            steps.add(SaveProgressRunner.Step.async(0.25f, "Checking atlas inputs...",
-                    (progress, next, fail) -> {
-                        var completion = atlasStudioService.lastPackCompletion();
-                        if (initialGeneration != 0 && initialGeneration == atlasStudioService.currentPackGeneration()
-                                && completion != null && completion.generation() == initialGeneration
-                                && completion.failure() != null && EditorSettings.get().autoRepackAtlases) {
-                            throw new IllegalStateException("Atlas packing failed before save", completion.failure());
-                        }
-                        maybeRepackAtlasAsync(plan, progress, next, fail);
-                    }));
-            steps.add(saveStep(plan, 0.65f, "Rebuilding tiled sparse data...", () -> rebuildPlannedScene(plan)));
-            steps.add(saveStep(plan, 0.75f, "Saving scene...", () -> savePlannedScene(plan)));
-            steps.add(saveStep(plan, 0.82f, "Saving tiled animations...", () -> saveTileAnimations(plan)));
-            steps.add(saveStep(plan, 0.90f, "Exporting runtime...", () -> exportRuntime(plan.cfg(), plan.studioDir())));
-            steps.add(saveStep(plan, 0.99f, "Finalizing...", () -> finishSaveWithScene(plan)));
-        }
-
-        runSaveSteps(uiStage, steps, () -> executePreparedSavePlan(plan),
+        steps.add(saveStep(plan, .5f, "Saving scene...", () -> persistAuthor(plan)));
+        runSaveSteps(uiStage, steps, () -> persistAuthor(plan),
                 () -> completePlannedSave(plan, onSuccess, onError), onError);
+    }
+
+    public void saveAndExportWithProgress(Stage stage, Runnable success,
+                                          Consumer<Throwable> failure) {
+        saveAllWithProgress(stage, () -> exportSavedProject(stage, success, failure), failure);
+    }
+
+    private void exportSavedProject(Stage stage, Runnable success, Consumer<Throwable> failure) {
+        ProjectConfig owner = ProjectConfig.getInstance();
+        Consumer<Throwable> failed = error -> failure.accept(new IllegalStateException(
+            "Documents saved. Export failed. " + error.getMessage(), error));
+        final Runnable export;
+        try {
+            requireValidExportRootOrThrow(owner, "Export");
+            var author = StudioFs.requireStudioProjectDir(owner);
+            var root = RuntimeExportPaths.userRootFileHandle(owner);
+            var config = ProjectConfig.ProjectIO.loadProject(studioProjectFile(owner));
+            var previous = RuntimeExportPaths.requireSafeDestination(owner, author);
+            var request = RuntimeDelivery.inspect(config, author, root, RuntimeExport.Documents.SAVED);
+            boolean reuse = request.matches(delivery);
+            Runnable verify = () -> {
+                if (owner != ProjectConfig.getInstance() || app.hasDirtyEditorDocuments()
+                    || !author.equals(StudioFs.requireStudioProjectDir(owner))
+                    || !root.equals(RuntimeExportPaths.userRootFileHandle(owner))
+                    || !Objects.equals(previous, RuntimeExportPaths.requireSafeDestination(owner, author))) {
+                    throw new IllegalStateException("Project or destination changed. Retry Save All and Export.");
+                }
+            };
+            export = () -> {
+                Runnable publish = () -> {
+                    verify.run();
+                    delivery = request.publish(config, author, root, RuntimeExport.Documents.SAVED, delivery, verify);
+                };
+                Array<SaveProgressRunner.Step> steps = new Array<>();
+                steps.add(SaveProgressRunner.Step.sync(.5f, "Exporting runtime...", publish));
+                runSaveSteps(reuse ? null : stage, steps, publish, success, failed);
+            };
+            if (previous != null && !reuse) {
+                if (stage == null) {
+                    throw new IllegalStateException("Confirm replacement of the previous export in Studio.");
+                }
+                YesNoDialog.show(stage, com.kotcrab.vis.ui.VisUI.getSkin(), "Replace export?",
+                    "Close all readers before replacing this entire export folder.\n" + previous.folder(),
+                    export, () -> StudioLog.info("Export cancelled. Documents saved."));
+                return;
+            }
+        } catch (RuntimeException error) {
+            failed.accept(error);
+            return;
+        }
+        export.run();
     }
 
     public void saveProjectAs(FileHandle selectedProjectFile) {
@@ -1389,26 +1381,55 @@ public final class SceneService {
             throw new IllegalStateException("Save As target must include a project file name.");
         }
 
-        requireValidExportRootOrThrow(cfg, "saveProjectAs");
+        app.requireDistinctTargets();
+        var copy = snapshotProject();
+        ProjectRenameService.copyProjectDirectory(currentProjectDir, targetProjectDir, RuntimeExportPaths.runtimeRootPath(cfg));
+        copy.projectDirectoryPath = targetProjectDir.path();
+        if (!targetProjectFileName.equals(copy.projectFileName)) {
+            ProjectRenameService.renameProjectFile(targetProjectDir, copy, targetProjectFileName);
+        }
 
-        saveProjectAndCurrentScene();
-
-        boolean copiedToNewDirectory = !targetProjectDir.path().equals(currentProjectDir.path());
-        if (copiedToNewDirectory) {
-            app.onHudRuntimeProjectChanging();
-            try {
-                ProjectRenameService.copyProjectDirectory(currentProjectDir, targetProjectDir);
-                cfg.projectDirectoryPath = targetProjectDir.path();
-            } finally {
-                app.bindHudRuntimeProject(StudioFs.requireStudioProjectDir(cfg));
+        for (var document : app.getEditorDocumentManager().documents()) {
+            if (!document.isDirty()) {
+                continue;
+            }
+            if (document instanceof SceneEditorDocument scene) {
+                var plan = prepareSaveExecutionPlan(false, scene.context());
+                rebuildPlannedScene(plan);
+                saveScene(plan.sourceWorld(), targetProjectDir.child(StudioFs.DIR_SCENES).child(plan.sourceMeta().getFile()), false);
+            } else {
+                app.writeAssetCopy(document, targetProjectDir);
             }
         }
-
-        if (!targetProjectFileName.equals(cfg.projectFileName)) {
-            ProjectRenameService.renameProjectFile(targetProjectDir, cfg, targetProjectFileName);
+        if (tileAnimationsMetaDatabase != null) {
+            TileAnimationsIO.save(tileAnimationsMetaDatabase, targetProjectDir.child(RuntimeFs.FILE_TILE_ANIMATIONS_JSON));
         }
+        var file = studioProjectFile(copy);
+        ProjectConfig.ProjectIO.saveProject(copy, file);
 
-        saveProjectAndCurrentScene();
+        // Validate the copy before native opening releases the original document owners.
+        AssetMetaDatabase.load(targetProjectDir.child(StudioFs.FILE_ASSETS_JSON));
+        for (String name : copy.getSceneNames()) {
+            var scene = targetProjectDir.child(StudioFs.DIR_SCENES).child(copy.getSceneMeta(name).getFile());
+            var text = scene.readString("UTF-8");
+            RuntimeExport.validateDisabledPhysics(scene, copy.getSceneMeta(name), text);
+            games.pixscape.runtime.loading.SceneLoader.validateMapLightingConvention(text, scene.path());
+            games.pixscape.runtime.loading.ContentLayerValidator.validateSerializedScene(text, scene.path());
+            var atlases = targetProjectDir.child(StudioFs.DIR_ATLASES);
+            for (String suffix : new String[]{"", games.pixscape.runtime.service.NormalMapAtlas.SUFFIX}) {
+                var atlas = atlases.child(copy.canonicalSceneTag(name) + suffix + ".atlas");
+                if (!atlas.exists()) {
+                    continue;
+                }
+                var data = new com.badlogic.gdx.graphics.g2d.TextureAtlas.TextureAtlasData(atlas, atlases, false);
+                for (var page : data.getPages()) {
+                    if (!page.textureFile.file().isFile() || page.textureFile.length() == 0) {
+                        throw new IllegalStateException("Missing atlas page for " + name + ": " + page.textureFile);
+                    }
+                }
+            }
+        }
+        openProjectStrict(file);
     }
 
     private SaveExecutionPlan prepareSaveExecutionPlan() {
@@ -1416,6 +1437,10 @@ public final class SceneService {
     }
 
     private SaveExecutionPlan prepareSaveExecutionPlan(boolean requireExportRoot) {
+        return prepareSaveExecutionPlan(requireExportRoot, null);
+    }
+
+    private SaveExecutionPlan prepareSaveExecutionPlan(boolean requireExportRoot, SceneEditorContext document) {
         final ProjectConfig cfg = ProjectConfig.getInstance();
 
         if (cfg == null) throw new IllegalStateException("No project is loaded.");
@@ -1429,10 +1454,10 @@ public final class SceneService {
             throw new IllegalStateException("saveProjectAndCurrentScene: studioDir is null, abort.");
         }
 
-        final SceneMeta meta = cfg.getCurrentSceneMeta();
+        final SceneMeta meta = document == null ? cfg.getCurrentSceneMeta() : document.sceneMeta();
         if (meta == null || meta.getName() == null || meta.getName().isEmpty()) {
             return new SaveExecutionPlan(cfg, studioDir, null, null, null, false,
-                    null, null, null, 0, 0, cfg.exportRootPathDir);
+                    null, null, null, 0, 0, false, 0, cfg.exportRootPathDir);
         }
 
         final String sceneName = meta.getName();
@@ -1445,24 +1470,33 @@ public final class SceneService {
         final FileHandle scenesDir = studioDir.child(StudioFs.DIR_SCENES);
         final FileHandle sceneFile = scenesDir.child(sceneFileName);
         final String canonicalTag = cfg.canonicalSceneTag(sceneName);
-        SceneEditorContext source = sceneContext();
+        SceneEditorContext source = document == null ? sceneContext() : document;
         if (canonicalTag == null || !canonicalTag.equals(source.sceneIdentity())
                 || source.sceneMeta() != meta) {
-            throw new IllegalStateException("Select the Scene document before saving or launching Preview; "
-                    + "an asset editor cannot be saved as the project Scene.");
+            throw new IllegalStateException("Select the Scene document before saving. "
+                    + "An asset editor cannot be saved as the project Scene.");
         }
         SaveExecutionPlan plan = new SaveExecutionPlan(cfg, studioDir, sceneName, sceneFile,
                 canonicalTag, true, source, source.world(), meta, source.generation(),
-                source.attachCount(), cfg.exportRootPathDir);
+                source.attachCount(), canvas.isAttached(source), source.historyManager().getMutationRevision(),
+            cfg.exportRootPathDir);
         requireSavePlanCurrent(plan);
         games.pixscape.studio.service.spatial.SpatialActorAdmission.requireCurrentLighting(source.world());
-        source.world().process();
+        flushPendingEntities(source.world());
         return plan;
     }
 
-    /**
-     * Validate before any save-side mutation, including delayed atlas callbacks.
-     */
+    /** Artemis exposes subscription synchronization to strategies. Do not install one or run editor systems. */
+    public static void flushPendingEntities(World world) {
+        class PendingEntities extends com.artemis.InvocationStrategy {
+            void flush(World source) {
+                setWorld(source);
+                updateEntityStates();
+            }
+        }
+        new PendingEntities().flush(world);
+    }
+
     private void requireSavePlanCurrent(SaveExecutionPlan plan) {
         if (ProjectConfig.getInstance() != plan.cfg()
                 || !plan.studioDir().equals(StudioFs.requireStudioProjectDir(plan.cfg()))
@@ -1477,11 +1511,13 @@ public final class SceneService {
         SceneEditorContext source = plan.source();
         if (source.isDisposed() || source.generation() != plan.sourceGeneration()
                 || source.attachCount() != plan.sourceAttachCount()
-                || sceneContext() != source || source.world() != plan.sourceWorld()
+                || source.historyManager().getMutationRevision() != plan.revision()
+                || source.world() != plan.sourceWorld() || canvas.isAttached(source) != plan.attached()
+                || (!plan.attached() && !isDocumentOwned(source))
                 || source.sceneMeta() != plan.sourceMeta()
                 || !Objects.equals(source.sceneIdentity(), plan.canonicalTag())
-                || plan.cfg().getCurrentSceneMeta() != plan.sourceMeta()
-                || !Objects.equals(plan.cfg().getCurrentSceneName(), plan.sceneName())
+                || plan.cfg().getSceneMeta(plan.sceneName()) != plan.sourceMeta()
+                || !Objects.equals(plan.sourceMeta().getName(), plan.sceneName())
                 || !plan.sceneFile().equals(plan.studioDir().child(StudioFs.DIR_SCENES)
                 .child(plan.sourceMeta().getFile()))) {
             throw new IllegalStateException("Save cancelled: the Scene document changed or was closed. "
@@ -1501,9 +1537,12 @@ public final class SceneService {
                                      java.util.function.Consumer<Throwable> onError) {
         try {
             requireSavePlanCurrent(plan);
-            if (onSuccess != null) onSuccess.run();
-        } catch (Throwable failure) {
-            if (onError != null) onError.accept(failure);
+        } catch (RuntimeException failure) {
+            onError.accept(failure);
+            return;
+        }
+        if (onSuccess != null) {
+            onSuccess.run();
         }
     }
 
@@ -1517,25 +1556,105 @@ public final class SceneService {
         saveScene(plan.sourceWorld(), plan.sceneFile(), false);
     }
 
-    private void executePreparedSavePlan(SaveExecutionPlan plan) {
+    private void persistAuthor(SaveExecutionPlan plan) {
         requireSavePlanCurrent(plan);
-        saveProjectFile(plan.cfg());
-
         if (!plan.hasSceneToSave()) {
+            saveProjectFile(projectDecision(plan.cfg()));
             finishSaveWithoutScene();
             return;
         }
 
-        maybeRepackAtlas(plan);
-        persistAndExport(plan);
+        ProjectConfig authorProject = authorProject(plan.cfg(), plan.source());
+        persistSceneDocument(plan);
+        try {
+            requireSavePlanCurrent(plan);
+            ProjectConfig.ProjectIO.saveProject(authorProject, studioProjectFile(authorProject));
+        } catch (RuntimeException failure) {
+            throw incompleteSave(plan, "Project save incomplete. ", failure);
+        }
+        finishSaveWithScene(plan);
+        notifyProjectSaved(authorProject);
+        StudioLog.info("Scene saved.");
     }
 
-    private void persistAndExport(SaveExecutionPlan plan) {
-        rebuildPlannedScene(plan);
-        savePlannedScene(plan);
-        saveTileAnimations(plan);
-        exportRuntime(plan.cfg(), plan.studioDir());
-        finishSaveWithScene(plan);
+    private static IllegalStateException incompleteSave(SaveExecutionPlan plan, String message, RuntimeException failure) {
+        var source = plan.source();
+        if (!source.isDisposed() && source.generation() == plan.sourceGeneration()) {
+            source.markExplicitSaveRequired();
+        }
+        return new IllegalStateException("Scene file written. " + message + failure.getMessage(), failure);
+    }
+
+    public void requireUniqueSceneFiles(ProjectConfig cfg) {
+        authorProject(cfg, null);
+    }
+
+    /** Take one durable projection before applying a project decision to the scene list. */
+    public static ProjectConfig projectDecision(ProjectConfig cfg) {
+        return authorProject(cfg, null);
+    }
+
+    private static ProjectConfig authorProject(ProjectConfig cfg, SceneEditorContext owner) {
+        // Names belong to the project. Non-target scene contents belong to their last saved file,
+        // even after an unsaved tab has been discarded.
+        var saved = ProjectConfig.ProjectIO.loadProject(studioProjectFile(cfg));
+        var byTag = new HashMap<String, SceneMeta>();
+        for (var entry : saved.getScenesMap()) {
+            String tag = saved.canonicalSceneTagFor(entry.value);
+            if (tag == null || byTag.put(tag.toLowerCase(Locale.ROOT), entry.value) != null) {
+                throw new IllegalStateException("Ambiguous saved scene file for " + entry.key);
+            }
+        }
+
+        // Capture before the projection merges any live names, settings or other scenes.
+        SceneMeta target = owner == null ? null : owner.sceneMeta();
+        String targetTag = cfg.canonicalSceneTagFor(target);
+        var previous = targetTag == null ? null : byTag.get(targetTag.toLowerCase(Locale.ROOT));
+        ProjectConfig reservation = null;
+        boolean enablePhysics = previous != null && target.physicsEnabled && !previous.physicsEnabled;
+        if (previous != null && (advanceCounters(previous, target) || enablePhysics)) {
+            previous.physicsEnabled |= target.physicsEnabled;
+            reservation = ProjectConfig.ProjectIO.copy(saved);
+        }
+
+        var result = ProjectConfig.ProjectIO.copy(cfg);
+        for (var entry : cfg.getScenesMap()) {
+            SceneMeta live = entry.value;
+            String tag = cfg.canonicalSceneTagFor(live);
+            SceneMeta stored = tag == null ? null : byTag.remove(tag.toLowerCase(Locale.ROOT));
+            if (stored == null || !stored.getFile().equals(live.getFile()) || !entry.key.equals(live.getName())
+                || Path.of(live.getFile()).isAbsolute() || Path.of(live.getFile()).normalize().startsWith("..")) {
+                throw new IllegalStateException("Cannot uniquely match scene file for " + entry.key);
+            }
+            if (live != target) {
+                stored.name = entry.key;
+                advanceCounters(stored, live);
+                result.getScenesMap().put(entry.key, stored);
+            } else {
+                advanceCounters(result.getSceneMeta(entry.key), stored);
+            }
+        }
+        if (!byTag.isEmpty()) {
+            throw new IllegalStateException("Unmatched saved scene files: " + byTag.keySet());
+        }
+        if (reservation != null) {
+            ProjectConfig.ProjectIO.saveProject(reservation, studioProjectFile(cfg));
+            if (enablePhysics) {
+                owner.markExplicitSaveRequired();
+                StudioLog.info("Physics enabled on disk for '" + target.name + "' even if the remaining save fails.");
+            }
+        }
+        return result;
+    }
+
+    private static boolean advanceCounters(SceneMeta target, SceneMeta source) {
+        if (target.nextEntityStableId >= source.nextEntityStableId
+            && target.nextPhysicsShapeId >= source.nextPhysicsShapeId) {
+            return false;
+        }
+        target.nextEntityStableId = Math.max(target.nextEntityStableId, source.nextEntityStableId);
+        target.nextPhysicsShapeId = Math.max(target.nextPhysicsShapeId, source.nextPhysicsShapeId);
+        return true;
     }
 
     private void saveTileAnimations(SaveExecutionPlan plan) {
@@ -1555,27 +1674,23 @@ public final class SceneService {
         }
     }
 
-    /**
-     * A HUD document Save also refreshes the game's derived assets.
-     */
-    public void exportRuntimeAfterHudSave() {
-        ProjectConfig cfg = ProjectConfig.getInstance();
-        exportRuntime(cfg, StudioFs.requireStudioProjectDir(cfg));
-    }
-
     private void exportRuntime(ProjectConfig cfg, FileHandle studioDir) {
-        SceneHudRuntimeExport.requireSavedDocuments(studioDir, cfg,
-                app.getEditorDocumentManager().documents().stream()
-                        .filter(document -> document instanceof HudScreenEditorDocument)
-                        .filter(OpenEditorDocument::isDirty)
-                        .map(document -> ((HudScreenEditorDocument) document).screenId())
-                        .toList());
+        requireSavedHudDocuments(cfg);
         FileHandle userRootDir = RuntimeExportPaths.userRootFileHandle(cfg);
         if (userRootDir == null) {
             throw new IllegalStateException("Runtime export root is not configured.");
         }
         userRootDir.mkdirs();
         RuntimeExport.exportRuntime(cfg, studioDir, userRootDir);
+    }
+
+    public void requireSavedHudDocuments(ProjectConfig cfg) {
+        SceneHudRuntimeExport.requireSavedDocuments(StudioFs.requireStudioProjectDir(cfg), cfg,
+                app.getEditorDocumentManager().documents().stream()
+                        .filter(document -> document instanceof HudScreenEditorDocument)
+                        .filter(OpenEditorDocument::isDirty)
+                        .map(document -> ((HudScreenEditorDocument) document).screenId())
+                        .toList());
     }
 
     private void finishSaveWithoutScene() {
@@ -1586,9 +1701,8 @@ public final class SceneService {
 
     private void finishSaveWithScene(SaveExecutionPlan plan) {
         requireSavePlanCurrent(plan);
-        Gdx.graphics.setTitle(STUDIO_TITLE + " (" + plan.cfg().projectTitle + ")");
         plan.source().markSaved();
-        StudioLog.info("Project saved successfully");
+        Gdx.graphics.setTitle(STUDIO_TITLE + " (" + plan.cfg().projectTitle + ")");
     }
 
     private void saveCurrentSceneOnly(ProjectConfig cfg) {
@@ -1626,9 +1740,90 @@ public final class SceneService {
         rebuildPlannedScene(plan);
         savePlannedScene(plan);
         if (tileAnimationsMetaDatabase != null) {
-            saveTileAnimations(plan);
+            try {
+                saveTileAnimations(plan);
+            } catch (RuntimeException failure) {
+                throw incompleteSave(plan, "Tile animation save failed. ", failure);
+            }
         }
         Gdx.app.log("SceneManager", "Saved scene '" + plan.sceneName() + "'.");
+    }
+
+    private static IntBag sceneEntities(World world, boolean contentOnly, String name) {
+        IntBag entitiesToSave = contentOnly
+                ? world.getAspectSubscriptionManager().get(Aspect.all(EntityIndexComponent.class)).getEntities()
+                : world.getAspectSubscriptionManager().get(Aspect.all()).getEntities();
+
+        games.pixscape.runtime.loading.ContentLayerValidator.validateWorld(
+                world, "Scene '" + name + "'");
+        games.pixscape.studio.service.spatial.SpatialActorAdmission.requireSceneLighting(world, entitiesToSave);
+        PhysicsService.requireJointBodies(world, entitiesToSave, "Scene '" + name + "'");
+
+        return entitiesToSave;
+    }
+
+    /** Serialize the same Artemis graph as Save. Normalize transient values on the detached graph only. */
+    public static String captureScene(SceneEditorDocument document) {
+        World world = document.context().world();
+        // Finish the accepted edit before reading subscriptions, even in an inactive tab.
+        flushPendingEntities(world);
+        IntBag ids = new IntBag();
+        ids.addAll(sceneEntities(world, false, document.title()));
+        var writer = new java.io.StringWriter();
+        new JsonArtemisSerializer(world).setUsePrototypes(true).save(writer, new SaveFileFormat(ids));
+        var root = new JsonReader().parse(writer.toString());
+        var json = new Json();
+        for (var entry : root.get("entities")) {
+            var components = entry.get("components");
+            JsonValue visibility = components.get("VisibilityComponent");
+            if (visibility != null) {
+                visibility.remove("culledByFrustum");
+                visibility.remove("inView");
+            }
+            // The editor advances playing clips between clicks without editing the document.
+            var animation = components.get("AnimationComponent");
+            if (animation != null && animation.getBoolean("playing", true)) {
+                animation.remove("frame");
+                animation.remove("stateTime");
+            }
+            // RuntimeExport strips compiled fixtures from both components and archetypes.
+            int entity = Integer.parseInt(entry.name);
+            var source = world.getMapper(TiledLayerComponent.class).getSafe(entity, null);
+            if (source == null) {
+                continue;
+            }
+            var tiles = json.fromJson(TiledLayerComponent.class, json.toJson(source));
+            if (source.data != null) {
+                tiles.data = source.data;
+                rebuildSparseFromDense(tiles);
+            }
+            if (world.getMapper(TiledMapLayerComponent.class).has(entity)) {
+                tiles.projection = null;
+                tiles.tileWidth = 0;
+                tiles.tileHeight = 0;
+                tiles.originX = 0;
+                tiles.originY = 0;
+            }
+            components.remove("TiledLayerComponent");
+            components.addChild("TiledLayerComponent", new JsonReader().parse(json.toJson(tiles)));
+        }
+        return root.toJson(JsonWriter.OutputType.json);
+    }
+
+    public ProjectConfig snapshotProject() {
+        ProjectConfig owner = ProjectConfig.getInstance();
+        var result = authorProject(owner, null);
+        var live = ProjectConfig.ProjectIO.copy(owner);
+        for (var document : app.getEditorDocumentManager().documents()) {
+            if (document instanceof SceneEditorDocument scene) {
+                var meta = scene.context().sceneMeta();
+                if (owner.getSceneMeta(meta.getName()) != meta) {
+                    throw new IllegalArgumentException("Scene no longer belongs to this project: " + scene.title());
+                }
+                result.getScenesMap().put(meta.getName(), live.getSceneMeta(meta.getName()));
+            }
+        }
+        return result;
     }
 
     /**
@@ -1649,16 +1844,8 @@ public final class SceneService {
             wsm.setSerializer(ser);
         }
 
-        IntBag entitiesToSave = contentOnly
-                ? world.getAspectSubscriptionManager().get(Aspect.all(EntityIndexComponent.class)).getEntities()
-                : world.getAspectSubscriptionManager().get(Aspect.all()).getEntities();
-
-        games.pixscape.runtime.loading.ContentLayerValidator.validateWorld(
-                world, "Scene '" + outFile.path() + "'");
-        games.pixscape.studio.service.spatial.SpatialActorAdmission.requireSceneLighting(world, entitiesToSave);
-        PhysicsService.requireJointBodies(world, entitiesToSave, "Scene '" + outFile.path() + "'");
-
-        SaveFileFormat format = new SaveFileFormat(entitiesToSave);
+        IntBag entitiesToSave = sceneEntities(world, contentOnly, outFile.path());
+        final SaveFileFormat format = new SaveFileFormat(entitiesToSave);
         SceneVolatileStateSnapshot volatileState = clearVolatileSceneStateForSave(world, entitiesToSave);
         Array<TiledGridRuntimeSnapshot> tiledGrids = new Array<>();
         for (int i = 0; i < entitiesToSave.size(); i++) {
@@ -1781,26 +1968,15 @@ public final class SceneService {
      * Saves only the Studio project file (<projectName>.json).
      */
     private void saveProjectFile(ProjectConfig cfg) {
-        if (cfg == null) return;
-
-        String projectName = cfg.projectFileName;
-        if (projectName == null || projectName.isEmpty()) {
-            Gdx.app.error("SceneManager", "saveProjectFile: invalid projectName, skipping.");
-            return;
-        }
-        try {
-            requireValidExportRootOrThrow(cfg, "saveProjectFile");
-        } catch (IllegalStateException ex) {
-            Gdx.app.error("SceneManager", ex.getMessage());
-            EventFlow.i().publish(new EventFlow.LogMessage(ex.getMessage()));
-            StudioLog.warn(ex.getMessage());
-            return;
-        }
-
         FileHandle projectFile = studioProjectFile(cfg);
 
         ProjectConfig.ProjectIO.saveProject(cfg, projectFile);
-        recentProjectsService.addRecentProject(projectFile.path());
+        notifyProjectSaved(cfg);
+    }
+
+    private void notifyProjectSaved(ProjectConfig cfg) {
+        String projectName = cfg.projectFileName;
+        recentProjectsService.addRecentProject(studioProjectFile(cfg).path());
 
         String log = "saveProjectFile: project '" + projectName + "' saved.";
         Gdx.app.log("SceneManager", log);
@@ -1841,15 +2017,16 @@ public final class SceneService {
             }
             Set<String> required = sceneAtlasInputService.collectRequiredAtlasInputPathsForScene(
                     cfg, world, scene, assetMetaDatabase, tileAnimationsMetaDatabase);
-            var sync = sceneAtlasInputService.syncSceneAtlasInput(cfg, sceneTag, projectDir, required, assetMetaDatabase);
+            var sync = sceneAtlasInputService.syncEditedScene(cfg, sceneTag, projectDir, required, assetMetaDatabase);
             // An unchanged graph refresh may join the current scene's work.
             // Explicit texture replacements and history restores still force a new generation.
             if (!force) {
                 SceneEditorContext owner = canvas.findAtlasOwner(sceneTag);
                 // Reconstructed input files can already be covered by the published color and normal pages.
-                if ((!sync.changed() && owner != null
-                        && atlasStudioService.ownsPendingPack(owner, atlasStudioService.currentPackGeneration()))
-                        || hasUsableSceneAtlas(projectDir, sceneTag, atlasStudioService)) {
+                boolean pending = owner != null
+                        && atlasStudioService.ownsPendingPack(owner, atlasStudioService.currentPackGeneration());
+                if (pending ? !sync.changed() : sync.deletedCount() == 0
+                        && hasUsableSceneAtlas(projectDir, sceneTag, atlasStudioService)) {
                     return;
                 }
                 atlasStudioService.markRepackRequired(projectDir, sceneTag);
@@ -2132,7 +2309,11 @@ public final class SceneService {
         }
 
         markCurrentSceneSaveRequired();
-        saveProjectFile(cfg);
+        ProjectConfig stored = projectDecision(cfg);
+        for (var entry : cfg.getScenesMap()) {
+            stored.getSceneMeta(entry.key).runtimeAvailability = entry.value.runtimeAvailability;
+        }
+        saveProjectFile(stored);
 
         String canonicalTag = cfg.canonicalSceneTagCurrent();
         if (canonicalTag == null || canonicalTag.isBlank()) {
@@ -2186,46 +2367,6 @@ public final class SceneService {
                 canvas
         );
         atlasStudioService.clearRepackRequired(plan.studioDir(), canonicalTag);
-    }
-
-    private void maybeRepackAtlasAsync(SaveExecutionPlan plan,
-                                       SaveProgressRunner.ProgressHandle progress,
-                                       Runnable onDone,
-                                       java.util.function.Consumer<Throwable> onError) {
-        requireSavePlanCurrent(plan);
-        if (!plan.hasSceneToSave() || !EditorSettings.get().autoRepackAtlases) {
-            progress.update(0.60f, "Atlas packing skipped");
-            onDone.run();
-            return;
-        }
-
-        String canonicalTag = plan.canonicalTag();
-        if (canonicalTag == null || canonicalTag.isBlank()) {
-            progress.update(0.60f, "Atlas unchanged");
-            onDone.run();
-            return;
-        }
-
-        AtlasInputSyncResult syncResult = atlasStudioService.syncForAsyncSave(
-                plan.source(), assetMetaDatabase, tileAnimationsMetaDatabase);
-        if (atlasInputsChanged(syncResult)) {
-            atlasStudioService.markRepackRequired(plan.studioDir(), canonicalTag);
-        }
-
-        if (shouldSkipSaveAtlasRepack(plan, syncResult)) {
-            progress.update(0.60f, "Atlas unchanged");
-            logSaveAtlasRepackSkipped(canonicalTag);
-            onDone.run();
-            return;
-        }
-
-        long generation = atlasStudioService.currentPackGeneration();
-        boolean pending = atlasStudioService.hasAsyncPackQueuedOrRunningFor(canonicalTag);
-        boolean replace = pending && (syncResult.changed() || !atlasStudioService.ownsPendingPack(plan.source(), generation));
-        if (!pending || replace) {
-            generation = atlasStudioService.requestAsyncPack(canonicalTag, AsyncAtlasRepackCoordinator.RepackReason.SAVE);
-        }
-        waitForAsyncPackCompletion(plan, canonicalTag, generation, replace, progress, onDone, onError);
     }
 
     private AtlasInputSyncResult syncSceneAtlasInputForSave(SaveExecutionPlan plan) {
@@ -2323,59 +2464,6 @@ public final class SceneService {
                         + " inputsUnchanged=true atlasValid=true");
     }
 
-    private void waitForAsyncPackCompletion(SaveExecutionPlan plan, String canonicalTag,
-                                            long generation, boolean replacement,
-                                            SaveProgressRunner.ProgressHandle progress,
-                                            Runnable onDone,
-                                            java.util.function.Consumer<Throwable> onError) {
-        try {
-            requireSavePlanCurrent(plan);
-            atlasStudioService.updateAsyncPack();
-            atlasStudioService.applyIfPackReady();
-
-            long currentGeneration = atlasStudioService.currentPackGeneration();
-            if (currentGeneration != generation) {
-                if (!canonicalTag.equals(atlasStudioService.currentPackSceneTag())) {
-                    throw new IllegalStateException("Atlas pack for scene '" + canonicalTag
-                            + "' was superseded by another scene");
-                }
-                generation = currentGeneration;
-                replacement = true;
-            }
-
-            if (packPublishedOrThrow(canonicalTag, generation,
-                    atlasStudioService.lastPackCompletion(),
-                    atlasStudioService.hasAsyncPackQueuedOrRunningFor(canonicalTag))) {
-                progress.update(0.60f, "Atlas published");
-                onDone.run();
-                return;
-            }
-
-            var sample = atlasStudioService.packProgress(plan.source(), generation);
-            if (sample == null) {
-                throw new IllegalStateException("Atlas owner changed before save publication: " + canonicalTag);
-            }
-            String label = sample.message();
-            if (replacement && sample.phase() == AtlasPackProgress.Phase.WAITING) {
-                label = "Atlas changed. Waiting for new pack...";
-            }
-            progress.update(.25f + .35f * sample.fraction(), label);
-
-            final boolean replaced = replacement;
-            final long awaitedGeneration = generation;
-            // Save completion must advance while libGDX's lifecycle Timer is paused.
-            // Like the other save steps, poll on the application's next runnable cycle.
-            Gdx.app.postRunnable(() -> waitForAsyncPackCompletion(
-                    plan, canonicalTag, awaitedGeneration, replaced, progress, onDone, onError));
-        } catch (Throwable t) {
-            if (onError != null) {
-                onError.accept(t);
-            } else {
-                Gdx.app.error("SceneManager", "Async atlas save step failed", t);
-            }
-        }
-    }
-
     static boolean packPublishedOrThrow(String sceneTag, long generation,
                                         AtlasStudioService.PackCompletion completion,
                                         boolean pending) {
@@ -2470,58 +2558,62 @@ public final class SceneService {
             TiledLayerComponent tiled = mTiled.get(e);
             if (tiled == null || tiled.data == null) continue;
 
-            tiled.spatialEnabled = tiled.data.spatialEnabled;
-            tiled.defaultTileAltitude = tiled.data.defaultTileAltitude;
-            tiled.defaultTileHeight = tiled.data.defaultTileHeight;
+            rebuildSparseFromDense(tiled);
+        }
+    }
 
-            tiled.ensureSparseTileStorageConsistency();
-            tiled.tileXs.clear();
-            tiled.tileYs.clear();
-            tiled.tileAssetIds.clear();
-            tiled.tileTransformFlags.clear();
-            // The sparse order can change after any brush edit. Rebuild overrides by cell.
-            tiled.tileAltitudes = null;
-            tiled.tileHeights = null;
-            tiled.tileSpatialFlags = null;
-            tiled.tileSpatialOverrides = null;
-            boolean hasOverrides = false;
+    private static void rebuildSparseFromDense(TiledLayerComponent tiled) {
+        tiled.spatialEnabled = tiled.data.spatialEnabled;
+        tiled.defaultTileAltitude = tiled.data.defaultTileAltitude;
+        tiled.defaultTileHeight = tiled.data.defaultTileHeight;
 
-            var chunks = tiled.data.getChunks();
+        tiled.ensureSparseTileStorageConsistency();
+        tiled.tileXs.clear();
+        tiled.tileYs.clear();
+        tiled.tileAssetIds.clear();
+        tiled.tileTransformFlags.clear();
+        // The sparse order can change after any brush edit. Rebuild overrides by cell.
+        tiled.tileAltitudes = null;
+        tiled.tileHeights = null;
+        tiled.tileSpatialFlags = null;
+        tiled.tileSpatialOverrides = null;
+        boolean hasOverrides = false;
 
-            while (chunks.hasNext()) {
-                var chunk = chunks.next();
+        var chunks = tiled.data.getChunks();
 
-                for (int ly = 0; ly < chunk.chunkHeight; ly++) {
-                    for (int lx = 0; lx < chunk.chunkWidth; lx++) {
+        while (chunks.hasNext()) {
+            var chunk = chunks.next();
 
-                        int assetId = chunk.get(lx, ly);
-                        boolean override = chunk.hasSpatialOverride(lx, ly);
-                        if (assetId == 0 && !override) {
-                            continue;
-                        }
-                        hasOverrides |= override;
+            for (int ly = 0; ly < chunk.chunkHeight; ly++) {
+                for (int lx = 0; lx < chunk.chunkWidth; lx++) {
 
-                        int gx = chunk.chunkX * tiled.data.chunkSize + lx;
-                        int gy = chunk.chunkY * tiled.data.chunkSize + ly;
-                        byte flags = TileTransformFlags.sanitize(chunk.transformFlags[ly * chunk.chunkWidth + lx]);
-
-                        tiled.tileXs.add(gx);
-                        tiled.tileYs.add(gy);
-                        tiled.tileAssetIds.add(assetId);
-                        tiled.tileTransformFlags.add(flags);
+                    int assetId = chunk.get(lx, ly);
+                    boolean override = chunk.hasSpatialOverride(lx, ly);
+                    if (assetId == 0 && !override) {
+                        continue;
                     }
+                    hasOverrides |= override;
+
+                    int gx = chunk.chunkX * tiled.data.chunkSize + lx;
+                    int gy = chunk.chunkY * tiled.data.chunkSize + ly;
+                    byte flags = TileTransformFlags.sanitize(chunk.transformFlags[ly * chunk.chunkWidth + lx]);
+
+                    tiled.tileXs.add(gx);
+                    tiled.tileYs.add(gy);
+                    tiled.tileAssetIds.add(assetId);
+                    tiled.tileTransformFlags.add(flags);
                 }
             }
-            if (hasOverrides) {
-                // Allocate once at the final size, even if the only explicit value is zero.
-                tiled.ensureSparseSpatialStorage();
-                for (int tile = 0; tile < tiled.tileAssetIds.size; tile++) {
-                    int x = tiled.tileXs.get(tile);
-                    int y = tiled.tileYs.get(tile);
-                    if (tiled.data.hasTileSpatialOverride(x, y)) {
-                        tiled.setSparseSpatialOverride(tile, tiled.data.getTileAltitude(x, y),
-                                tiled.data.getTileHeight(x, y), tiled.data.getTileSpatialFlags(x, y));
-                    }
+        }
+        if (hasOverrides) {
+            // Allocate once at the final size, even if the only explicit value is zero.
+            tiled.ensureSparseSpatialStorage();
+            for (int tile = 0; tile < tiled.tileAssetIds.size; tile++) {
+                int x = tiled.tileXs.get(tile);
+                int y = tiled.tileYs.get(tile);
+                if (tiled.data.hasTileSpatialOverride(x, y)) {
+                    tiled.setSparseSpatialOverride(tile, tiled.data.getTileAltitude(x, y),
+                            tiled.data.getTileHeight(x, y), tiled.data.getTileSpatialFlags(x, y));
                 }
             }
         }
@@ -2668,6 +2760,7 @@ public final class SceneService {
             ProjectConfig.setInstance(cfg);
         }
 
+        var stored = projectDecision(cfg);
         String sceneName = cfg.uniqueSceneName(desiredSceneName);
         String previousSceneName = cfg.getCurrentSceneName();
         SceneEditorContext previousContext = canvas.getAttachedSceneContext();
@@ -2694,7 +2787,10 @@ public final class SceneService {
             candidate.world().process();
 
             saveCurrentSceneOnly(cfg);
-            saveProjectFile(cfg);
+            stored.getScenesMap().put(sceneName, meta);
+            stored.nextSceneIndex = cfg.nextSceneIndex;
+            stored.setCurrentSceneByName(sceneName);
+            saveProjectFile(stored);
             candidate.markSaved();
             app.getEditorDocumentManager().openScene(canonicalTag, sceneName, candidate);
             assertCurrentSceneMetadataIntegrity(cfg, sceneName, "createNewScene");
@@ -2724,7 +2820,7 @@ public final class SceneService {
                     "Failed to create scene '" + sceneName + "'.",
                     ex,
                     () -> rollbackSceneCreate(
-                            rollbackCfg,
+                            rollbackCfg, stored,
                             rollbackPreviousSceneName,
                             rollbackSceneName,
                             rollbackCreatedSceneFileName,
@@ -2996,6 +3092,8 @@ public final class SceneService {
         Array<ProjectFileCleanupService.FileSnapshotEntry> normalInputBackup = ProjectFileCleanupService.snapshotDirectory(normalInputDir);
 
         String previousCurrentSceneName = cfg.getCurrentSceneName();
+        var stored = projectDecision(cfg);
+        var deleted = stored.getSceneMeta(sceneName);
         boolean wasActive = sceneName.equals(previousCurrentSceneName);
 
         String nextSceneName = null;
@@ -3017,6 +3115,9 @@ public final class SceneService {
             atlasStudioService.unload(canonicalTag);
 
             cfg.removeSceneMeta(sceneName);
+            stored.removeSceneMeta(sceneName);
+            stored.setCurrentSceneByName(wasActive ? nextSceneName : previousCurrentSceneName);
+            saveProjectFile(stored);
             app.getEditorDocumentManager().closeNow(
                     new games.pixscape.studio.document.EditorDocumentKey(
                             games.pixscape.studio.document.EditorDocumentType.SCENE,
@@ -3029,12 +3130,9 @@ public final class SceneService {
                     );
                 }
 
-                saveProjectFile(cfg);
                 loadScene(cfg, nextSceneName, projectDir);
                 sceneMetaBridge.pushCurrentSceneMetaToUI();
                 app.getBottomBar().refreshSelectBox();
-            } else {
-                saveProjectAndCurrentScene();
             }
 
             StudioLog.info("Scene deleted: " + sceneName);
@@ -3045,7 +3143,7 @@ public final class SceneService {
                     () -> {
                         ProjectFileCleanupService.restoreDirectoryFromSnapshot(normalInputDir, normalInputBackup);
                         rollbackSceneDelete(
-                                cfg,
+                                cfg, stored, deleted,
                                 sceneName,
                                 meta,
                                 previousCurrentSceneName,
@@ -3086,7 +3184,7 @@ public final class SceneService {
         }
     }
 
-    private void rollbackSceneCreate(ProjectConfig cfg,
+    private void rollbackSceneCreate(ProjectConfig cfg, ProjectConfig stored,
                                      String previousSceneName,
                                      String createdSceneName,
                                      String createdSceneFileName,
@@ -3099,7 +3197,10 @@ public final class SceneService {
         rollbackSceneCreateState(cfg, previousSceneName, createdSceneName, createdSceneFileName, projectDir);
 
         if (hasSceneName(previousSceneName)) {
-            saveProjectFile(cfg);
+            rollbackCreatedSceneMeta(stored, createdSceneName);
+            stored.setCurrentSceneByName(previousSceneName);
+            stored.nextSceneIndex = cfg.nextSceneIndex;
+            saveProjectFile(stored);
             loadScene(cfg, previousSceneName, projectDir);
         } else {
             unloadProjectToEmptyEditor();
@@ -3110,7 +3211,7 @@ public final class SceneService {
         app.getBottomBar().refreshSelectBox();
     }
 
-    private void rollbackSceneDelete(ProjectConfig cfg,
+    private void rollbackSceneDelete(ProjectConfig cfg, ProjectConfig stored, SceneMeta deleted,
                                      String deletedSceneName,
                                      SceneMeta deletedMeta,
                                      String previousCurrentSceneName,
@@ -3132,7 +3233,8 @@ public final class SceneService {
         }
 
         cfg.setCurrentSceneByName(previousCurrentSceneName);
-        saveProjectFile(cfg);
+        rollbackDeletedSceneMeta(stored, deletedSceneName, deleted, previousCurrentSceneName);
+        saveProjectFile(stored);
         loadScene(cfg, previousCurrentSceneName, projectDir);
         sceneMetaBridge.pushCurrentSceneMetaToUI();
         app.getBottomBar().refreshSelectBox();
@@ -4822,7 +4924,6 @@ public final class SceneService {
         if (projectDir == null || !projectDir.exists() || !projectDir.isDirectory()) {
             throw new IllegalStateException("Project directory is missing or invalid.");
         }
-        requireValidExportRootOrThrow(cfg, "openProject");
     }
 
     static void cleanupFailedNewProjectDir(FileHandle projectDir, boolean projectDirExistedBeforeAttempt) {
@@ -4865,6 +4966,8 @@ public final class SceneService {
                                      SceneMeta sourceMeta,
                                      long sourceGeneration,
                                      int sourceAttachCount,
+                                               boolean attached,
+                                     long revision,
                                      String exportRoot) {
     }
 

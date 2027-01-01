@@ -102,6 +102,27 @@ public final class SimpleFloatField extends VisTextField {
         setProgrammaticText(floatToText(value));
     }
 
+    public boolean acceptForPreview(boolean allowEdit) {
+        String text = getText();
+        Float value = parse(text);
+        if (value == null || applier == null || commitValidator != null && !commitValidator.test(value)) {
+            return false;
+        }
+        Float current = readCurrentValueOrLastValid();
+        if (current != null && text.equals(floatToText(current))) {
+            return true;
+        }
+        if (!allowEdit && !value.equals(current)) {
+            return false;
+        }
+        commit();
+        if (!value.equals(readCurrentValueOrLastValid())) {
+            setProgrammaticText(text);
+            return false;
+        }
+        return true;
+    }
+
     public void commit() {
         if (internalUpdate) return;
 
@@ -113,8 +134,8 @@ public final class SimpleFloatField extends VisTextField {
         }
 
         Float before = readCurrentValueOrLastValid();
-        if (before != null && Float.compare(before, parsed) == 0) {
-            syncFromSourceOrParsed(parsed);
+        if (before != null && (Float.compare(before, parsed) == 0 || getText().equals(floatToText(before)))) {
+            syncFromSourceOrParsed(before);
             return;
         }
 

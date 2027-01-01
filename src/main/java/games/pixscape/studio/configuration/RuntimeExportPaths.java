@@ -39,6 +39,48 @@ public final class RuntimeExportPaths {
         return userRoot != null ? userRoot.resolve(RuntimeExport.RUNTIME_DIR_NAME) : null;
     }
 
+    /** Scoped to the replacement dialog. Windows does not supply a directory file key. */
+    public record PreviousExport(Path folder, java.nio.file.attribute.FileTime created,
+                                 java.nio.file.attribute.FileTime modified, String manifest) {
+    }
+
+    public static PreviousExport requireSafeDestination(ProjectConfig cfg, FileHandle studioDir) {
+        Path target = runtimeRootPath(cfg).toAbsolutePath().normalize();
+        try {
+            Path author = studioDir.file().toPath().toRealPath();
+            for (Path path : new Path[]{target, target.resolveSibling(".tmp")}) {
+                Path existing = path;
+                while (Files.notExists(existing, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                    existing = existing.getParent();
+                }
+                Path resolved = existing.toRealPath().resolve(existing.relativize(path));
+                if (!resolved.equals(path) || resolved.startsWith(author) || author.startsWith(resolved)) {
+                    throw new IllegalStateException("Select a dedicated export folder outside the Studio project. " + path);
+                }
+            }
+            if (Files.notExists(target)) {
+                return null;
+            }
+            try (var files = Files.list(target)) {
+                if (files.findAny().isEmpty()) {
+                    return null;
+                }
+            }
+            Path manifest = target.resolve(RuntimeExport.PROJECT_JSON);
+            String text = Files.readString(manifest);
+            JsonValue root = new com.badlogic.gdx.utils.JsonReader().parse(text);
+            if (!RuntimeExport.RUNTIME_PROJECT_KIND.equals(root.getString("projectKind", null))
+                    || !cfg.projectFileName.equals(root.getString("projectFileName", null))
+                    || !Files.isSameFile(target, Path.of(root.getString("runtimeRootDir")))) {
+                throw new IllegalStateException("This folder contains another export. " + target);
+            }
+            var attributes = Files.readAttributes(target, java.nio.file.attribute.BasicFileAttributes.class);
+            return new PreviousExport(target, attributes.creationTime(), attributes.lastModifiedTime(), text);
+        } catch (IOException failure) {
+            throw new IllegalStateException("Cannot verify the export folder. " + target, failure);
+        }
+    }
+
     /** Used by the save guard and checked again before either player can reuse the export. */
     public static boolean matchesPreviewExport(ProjectConfig cfg, Path runtimeRoot, JsonValue project) throws IOException {
         String scene = cfg.getCurrentSceneName();

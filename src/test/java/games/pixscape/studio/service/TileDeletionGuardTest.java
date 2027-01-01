@@ -214,6 +214,7 @@ public class TileDeletionGuardTest {
         try {
             System.setProperty("user.home", temp.newFolder("home").getAbsolutePath());
             new SceneAtlasInputService().syncSceneAtlasInputForSave(cfg, castle.world(), assets, animations);
+            ProjectConfig.ProjectIO.saveProject(cfg, catalog.sibling("fixture.json"));
             service.deleteTileAnimation(wave.id);
         } finally {
             System.setProperty("user.home", home);

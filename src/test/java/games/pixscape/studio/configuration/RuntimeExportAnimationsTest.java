@@ -19,6 +19,77 @@ import static org.junit.Assert.*;
 public class RuntimeExportAnimationsTest {
 
     @Test
+    public void exportCoversImportedJpegAndRejectsAnUnrelatedRegionId() throws Exception {
+        games.pixscape.studio.service.atlas.SceneAtlasInputAnimationDependenciesTest.ensureHeadlessFiles();
+        var author = new FileHandle(Files.createTempDirectory("sprite-author").toFile());
+        var root = new FileHandle(Files.createTempDirectory("sprite-output").toFile());
+        var project = new ProjectConfig();
+        project.projectTitle = "Sprite";
+        project.projectFileName = "sprite";
+        project.projectDirectoryPath = author.path();
+        project.exportRootPathDir = root.path();
+        project.createSceneMeta("Main");
+        author.child("scenes/scene1.json").writeString("{}", false);
+        var assets = new AssetMetaDatabase();
+        int id = assets.registerIfAbsent(AssetType.IMAGE, "images/tree", null, AssetMeta.AssetScope.USER).id();
+        String path = "orig/images/" + StudioFs.importedImageFileName("tree", id, "jpeg");
+        assets.updateSourceRelPath(id, path);
+        assets.save(author.child(StudioFs.FILE_ASSETS_JSON));
+        project.getCurrentSceneMeta().runtimeAvailability.spriteAssetIds.add(id);
+        var jpg = author.child(path);
+        jpg.parent().mkdirs();
+        javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(8, 8,
+            java.awt.image.BufferedImage.TYPE_INT_RGB), "jpg", jpg.file());
+        RuntimeExport.exportRuntime(project, author, root, RuntimeExport.Documents.SAVED, ignored -> {}, candidate -> {});
+        var descriptor = root.child(RuntimeExport.RUNTIME_DIR_NAME).child("atlases/scene1.atlas");
+        String atlas = descriptor.readString();
+        assertTrue(atlas, atlas.contains("tree__a" + id));
+        String other = "orig/images/" + StudioFs.importedImageFileName("tree", id + 1, "jpeg");
+        jpg.copyTo(author.child(other));
+        assets.updateSourceRelPath(id, other);
+        assets.save(author.child(StudioFs.FILE_ASSETS_JSON));
+        var failure = assertThrows(IllegalArgumentException.class, () -> RuntimeExport.exportRuntime(
+            project, author, root, RuntimeExport.Documents.SAVED, ignored -> {}, candidate -> {}));
+        assertTrue(failure.getMessage(), failure.getMessage().contains("Main"));
+        assertTrue(failure.getMessage(), failure.getMessage().contains("tree"));
+        assertEquals(atlas, descriptor.readString());
+    }
+
+    @Test
+    public void savedSceneCannotAdvertiseAnAnimationWithAMissingFrame() throws Exception {
+        games.pixscape.studio.service.atlas.SceneAtlasInputAnimationDependenciesTest.ensureHeadlessFiles();
+        var author = new FileHandle(Files.createTempDirectory("animation-author").toFile());
+        var root = new FileHandle(Files.createTempDirectory("animation-output").toFile());
+        var project = new ProjectConfig();
+        project.projectTitle = "Incomplete animation";
+        project.projectFileName = "animation";
+        project.projectDirectoryPath = author.path();
+        project.exportRootPathDir = root.path();
+        project.createSceneMeta("Main");
+        author.child("scenes/scene1.json").writeString("{}", false);
+        var assets = new AssetMetaDatabase();
+        var hero = (AnimationAssetMeta) assets.registerIfAbsent(AssetType.ANIMATION,
+            "animations/hero", "orig/animations/hero", AssetMeta.AssetScope.USER);
+        hero.frameCount = 2;
+        hero.fps = 8;
+        hero.currentClip = "run";
+        hero.clips.put("run", new AnimationClipMeta(0, 1));
+        assets.save(author.child(StudioFs.FILE_ASSETS_JSON));
+        project.getCurrentSceneMeta().runtimeAvailability.animationAssetIds.add(hero.id());
+        var frame = author.child(hero.sourceRelPath()).child("hero__a" + hero.id() + "_0000.png");
+        frame.parent().mkdirs();
+        javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(8, 8,
+            java.awt.image.BufferedImage.TYPE_INT_RGB), "png", frame.file());
+        var previous = root.child(RuntimeExport.RUNTIME_DIR_NAME).child("project.json");
+        previous.writeString("previous", false);
+        var failure = assertThrows(IllegalArgumentException.class, () -> RuntimeExport.exportRuntime(
+            project, author, root, RuntimeExport.Documents.SAVED, ignored -> {}, candidate -> {}));
+        assertTrue(failure.getMessage(), failure.getMessage().contains("Main"));
+        assertTrue(failure.getMessage(), failure.getMessage().contains("hero"));
+        assertEquals("previous", previous.readString());
+    }
+
+    @Test
     public void exportRuntimeWritesAnimationMetadataJsonMatchingRuntimeContract() throws Exception {
         Path studioDir = Files.createTempDirectory("pixscape-studio-export-animations-studio");
         Path userDir = Files.createTempDirectory("pixscape-studio-export-animations-user");

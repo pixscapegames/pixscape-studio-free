@@ -68,15 +68,19 @@ public final class HudDocumentPersistenceService {
     }
 
     public void save(FileHandle projectDir, HudDocumentEditSession session) {
-        save(projectDir, session, null);
+        save(projectDir, session, null, true);
     }
 
     public void save(FileHandle projectDir, HudScreenEditorDocument document) {
         Objects.requireNonNull(document, "document");
-        save(projectDir, document.editSession(), document.screenId());
+        save(projectDir, document.editSession(), document.screenId(), true);
     }
 
-    private void save(FileHandle projectDir, HudDocumentEditSession session, String screenId) {
+    public void saveCopy(FileHandle projectDir, HudScreenEditorDocument document) {
+        save(projectDir, document.editSession(), document.screenId(), false);
+    }
+
+    private void save(FileHandle projectDir, HudDocumentEditSession session, String screenId, boolean markSaved) {
         Objects.requireNonNull(projectDir, "projectDir");
         Objects.requireNonNull(session, "session");
         synchronized (PUBLICATION_LOCK) {
@@ -90,11 +94,13 @@ public final class HudDocumentPersistenceService {
                 entries.add(new AtomicTextPublication.Entry(assetFile(projectDir, screenId), serializeAsset(asset)));
             }
             AtomicTextPublication.publish(entries, writer::write);
-            session.markSaved();
+            if (markSaved) {
+                session.markSaved();
+            }
         }
     }
 
-    private static FileHandle assetFile(FileHandle projectDir, String screenId) {
+    public static FileHandle assetFile(FileHandle projectDir, String screenId) {
         return projectDir.child(HudScreenAssetId.DIRECTORY)
                 .child(HudScreenAssetId.assetName(screenId) + HudScreenAsset.EXTENSION);
     }

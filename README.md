@@ -26,6 +26,16 @@ Pixscape Studio Free is an open-source scene editor built on LibGDX. Give sprite
 - **Design your HUD visually.** Arrange widgets, edit their properties and try the interface in interactive test mode.
 - **Preview desktop and web games.** Run a scene on the desktop or open HTML Preview in your browser with the bundled TeaVM player.
 
+## Saving a scene and updating the game
+
+Use **File → Save Current Tab** or **Ctrl+S** to save the active scene, HUD or Game Object. **Save All** (**Ctrl+Shift+S**) includes modified tabs in the background. Choosing **Yes** when closing a modified tab saves just that document. Neither save command needs an export folder or starts atlas packing. Work started by a graphic edit can finish independently.
+
+**Desktop Preview** and **HTML Preview** run the current game with your unsaved edits, including other open tabs. Preview uses a private temporary folder and leaves your saved files and personal export alone. Finish or cancel pending resource edits first. Close the Desktop player before running another Preview. Each HTML launch replaces the previous local server and URL. You can still undo edits or close a tab without saving.
+
+Use **File → Save As…** to duplicate the project and current edits in a separate empty folder. Studio checks the copy, opens it on the current scene and starts a fresh Undo/Redo history. The original project and your exported game stay unchanged. If copying or validation fails, keep working in the original session. Check the destination for any partial files before retrying.
+
+Choose **File → Save All and Export** to save all modified documents and deliver the saved game. Use a dedicated export folder outside the Studio project. Stop any running copies and check the path before confirming replacement of the entire `pixscape-project` folder. Keep your own files elsewhere. If saving stops partway through, completed saves remain and Studio skips the export. Cancelling replacement or encountering a delivery error also leaves completed saves in place.
+
 ## Atlas filtering
 
 In **Project Settings**, use **Scene Atlas filtering** for sprites, tiles, particles and normal maps. Use **HUD Atlas filtering** for interface images, font pages and skins.
@@ -65,7 +75,7 @@ The editor runs on **Windows, Linux and macOS**. Games can also target **Android
 
 Studio runs on **Java 25**. Both Runtime modules and the HTML Preview player target **Java 21**. Desktop games require Java 21 or later.
 
-HTML Preview opens the current export in your system browser. The prebuilt TeaVM player uses WasmGC when available and can fall back to JavaScript before the game starts. Both targets require WebGL2.
+HTML Preview opens a temporary game in your system browser. The prebuilt TeaVM player uses WasmGC when available and can fall back to JavaScript before the game starts. Both targets require WebGL2.
 
 ## Build from source
 

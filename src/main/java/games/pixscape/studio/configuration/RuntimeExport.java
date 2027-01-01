@@ -21,7 +21,12 @@ import games.pixscape.studio.service.atlas.TiledSceneDependencies;
 import games.pixscape.studio.service.asset.StudioAnimationAssets;
 import games.pixscape.studio.service.runtimeavailability.SceneHudRuntimeExport;
 
+import games.pixscape.studio.service.atlas.SceneAtlasInputService;
+import games.pixscape.studio.service.runtimeavailability.SceneHudScreenSnapshot;
+
 import java.io.IOException;
+import java.util.List;
+import java.util.Map;
 import java.nio.charset.StandardCharsets;
 
 public final class RuntimeExport {
@@ -53,6 +58,11 @@ public final class RuntimeExport {
         JSON.setIgnoreUnknownFields(true);
     }
 
+    /** Optional in-memory documents, keyed by their authored filename. Missing entries read durable files. */
+    public record Documents(Map<String, String> scenes, Map<String, String> models, List<SceneHudScreenSnapshot> hud) {
+        public static final Documents SAVED = new Documents(Map.of(), Map.of(), List.of());
+    }
+
     private RuntimeExport() {
     }
 
@@ -66,6 +76,13 @@ public final class RuntimeExport {
     public static RuntimeConfig exportRuntime(ProjectConfig studioCfg,
                                               FileHandle studioProjectDir,
                                               FileHandle userProjectDir) {
+        return exportRuntime(studioCfg, studioProjectDir, userProjectDir, null, path -> {}, candidate -> {});
+    }
+
+    public static synchronized RuntimeConfig exportRuntime(ProjectConfig studioCfg, FileHandle studioProjectDir,
+                                                           FileHandle userProjectDir, Documents documents,
+                                                           java.util.function.Consumer<String> source,
+                                                           java.util.function.Consumer<FileHandle> beforePublication) {
         if (studioCfg == null) throw new GdxRuntimeException("studioCfg is null");
         if (studioProjectDir == null) throw new GdxRuntimeException("studioProjectDir is null");
         if (userProjectDir == null) throw new GdxRuntimeException("userProjectDir is null");
@@ -75,17 +92,39 @@ public final class RuntimeExport {
         }
 
         FileHandle target = userProjectDir.child(RUNTIME_DIR_NAME);
-        try (var hud = new SceneHudRuntimeExport().prepare(studioProjectDir, studioCfg)) {
-            FileHandle candidate = AtomicDirectoryPublication.createCandidate(target);
-            try {
-                RuntimeConfig config = exportPrepared(studioCfg, studioProjectDir, candidate, target, hud);
-                try (var publication = AtomicDirectoryPublication.publish(candidate, target)) {
-                    publication.commit();
-                }
-                return config;
-            } finally {
+        var snapshots = documents == null ? List.<SceneHudScreenSnapshot>of() : documents.hud();
+        FileHandle candidate = null;
+        try {
+            RuntimeConfig config;
+            try (var hud = new SceneHudRuntimeExport().prepare(studioProjectDir, studioCfg, snapshots, target)) {
+                candidate = AtomicDirectoryPublication.createCandidate(target);
+                config = exportPrepared(studioCfg, studioProjectDir, candidate, target, hud, documents, source);
+            }
+            beforePublication.accept(candidate);
+            try (var publication = AtomicDirectoryPublication.publish(candidate, target)) {
+                publication.commit();
+            }
+            return config;
+        } finally {
+            if (candidate != null) {
                 AtomicDirectoryPublication.discardCandidate(candidate);
             }
+        }
+    }
+
+    // Artemis can supply a body through an archetype. The loader constructor alone can defer validation.
+    public static void validateDisabledPhysics(FileHandle file, SceneMetaRuntime scene, String text) {
+        if (scene.physicsEnabled || !text.contains("games.pixscape.runtime.component.physics.")) {
+            return;
+        }
+        var world = new com.artemis.World(new com.artemis.WorldConfiguration()
+            .setSystem(new com.artemis.managers.WorldSerializationManager()));
+        try {
+            games.pixscape.runtime.loading.SceneLoader.loadScene(world, file, false, new SceneMetaRuntime(scene));
+        } catch (RuntimeException failure) {
+            throw failure.getCause() instanceof IllegalArgumentException invalid ? invalid : failure;
+        } finally {
+            world.dispose();
         }
     }
 
@@ -130,7 +169,8 @@ public final class RuntimeExport {
 
     private static RuntimeConfig exportPrepared(ProjectConfig studioCfg, FileHandle studioProjectDir,
                                                 FileHandle runtimeDir, FileHandle target,
-                                                SceneHudRuntimeExport.PreparedExport hud) {
+                                                SceneHudRuntimeExport.PreparedExport hud, Documents documents,
+                                                java.util.function.Consumer<String> verifySource) {
 
         // 1) RuntimeConfig
         RuntimeConfig out = new RuntimeConfig();
@@ -228,35 +268,77 @@ public final class RuntimeExport {
         IntSet classicIds = new IntSet();
         collectRuntimeAvailabilityAnimationAssetIds(studioCfg, classicIds);
         ObjectMap<String, TiledSceneDependencies> dependencies = new ObjectMap<>();
+        var models = runtimeDir.child(out.gameObjectsDir);
+        copyGameObjectFiles(studioCfg, studioProjectDir.child(StudioFs.DIR_GAME_OBJECTS), models,
+            documents == null ? Map.of() : documents.models());
 
         for (ObjectMap.Entry<String, SceneMetaRuntime> e : out.scenes) {
             SceneMetaRuntime sm = e.value;
             if (sm == null) continue;
 
-            FileHandle in = studioScenesDir.child(sm.file);
-            if (!in.exists()) {
-                throw new GdxRuntimeException("Missing studio scene file: " + in.path());
+            var meta = studioScenes.get(e.key);
+            var relative = java.nio.file.Path.of(meta.getFile());
+            if (relative.getRoot() != null || relative.normalize().startsWith("..")) {
+                throw new GdxRuntimeException("Invalid Studio scene path for " + e.key + ": " + relative);
             }
-
+            FileHandle in = studioScenesDir.child(meta.getFile());
+            String text = documents == null ? null : documents.scenes().get(meta.getFile());
+            if (text == null) {
+                if (!in.exists()) {
+                    throw new GdxRuntimeException("Missing studio scene file: " + in.path());
+                }
+                text = in.readString("UTF-8");
+            }
             FileHandle outScene = runtimeScenesDir.child(sm.file);
-            JsonValue root = sanitizeArtemisSceneJson(in, outScene, RUNTIME_EXCLUDED_COMPONENTS);
+            JsonValue root = sanitizeArtemisSceneJson(in, outScene, RUNTIME_EXCLUDED_COMPONENTS, text);
+            validateDisabledPhysics(outScene, sm, text);
             var required = new TiledSceneDependencies(e.key, index, assets);
+            var ids = new IntSet();
+            var effects = new java.util.HashSet<String>();
             required.collect(root, components -> {
                 JsonValue animation = components.get("AnimationComponent");
-                if (animation != null) collectIntBagAssetIds(animation.get("animationAssetIds"), classicIds);
+                if (animation != null) {
+                    collectIntBagAssetIds(animation.get("animationAssetIds"), ids);
+                }
+                var ref = components.get("AssetRefComponent");
+                if (ref != null) {
+                    ids.add(ref.getInt("assetId", -1));
+                }
+                var particle = components.get("ParticleEmitterComponent");
+                if (particle != null && !particle.getString("effectPath", "").isBlank()) {
+                    effects.add(particle.getString("effectPath"));
+                }
             });
-            required.availability(studioScenes.get(e.key).runtimeAvailability);
-            dependencies.put(e.key, required);
+            for (var it = ids.iterator(); it.hasNext; ) {
+                int id = it.next();
+                if (assets.findById(id) instanceof AnimationAssetMeta) {
+                    classicIds.add(id);
+                }
+            }
+            required.availability(meta.runtimeAvailability);
+            if (documents == null) {
+                dependencies.put(e.key, required);
+            } else {
+                ids.addAll(required.tiles());
+                var inputs = AtomicDirectoryPublication.createCandidate(runtimeDir.child("colors"));
+                try {
+                    new SceneAtlasInputService().packExport(studioProjectDir, models, meta, assets, ids, effects,
+                        inputs.child("colors"), runtimeDir.child(out.atlasesDir), studioCfg.canonicalSceneTag(e.key), verifySource);
+                } finally {
+                    AtomicDirectoryPublication.discardCandidate(inputs);
+                }
+            }
             tileIds.addAll(required.tiles());
             animationIds.addAll(required.animations());
-            // Validate the final serialized graph in the Runtime's isolated World before publication.
             new games.pixscape.runtime.loading.SceneLoader(outScene, sm);
         }
 
         // 6) Copier les ressources runtime
         // Do not export Studio animation source frames.
         // Runtime sprite animations are atlas-backed.
-        copySceneAtlases(studioCfg, studioProjectDir, runtimeDir, assets, dependencies);
+        if (documents == null) {
+            copySceneAtlases(studioCfg, studioProjectDir, runtimeDir, assets, dependencies);
+        }
         copyDirIfExists(
                 studioProjectDir.child(StudioFs.DIR_ORIG_EFFECTS),
                 runtimeDir.child(out.effectsDir)
@@ -270,19 +352,14 @@ public final class RuntimeExport {
                 studioProjectDir.child(StudioFs.DIR_ORIG_AUDIO),
                 runtimeDir.child(out.audioDir)
         );
-        copyGameObjectFiles(
-                studioCfg, studioProjectDir.child(StudioFs.DIR_GAME_OBJECTS),
-                runtimeDir.child(out.gameObjectsDir)
-        );
-
         collectGameObjectAssets(studioCfg, runtimeDir.child(out.gameObjectsDir), assets, classicIds, tileIds);
         exportTileAnimations(definitions, animationIds, runtimeDir.child(RuntimeFs.FILE_TILE_ANIMATIONS_JSON));
         exportAnimations(assets, runtimeDir.child(ANIMATIONS_JSON), classicIds);
-        exportTilesetProfiles(studioProjectDir, assets, runtimeDir.child(TILESET_PROFILES_JSON), tileIds);
+        exportTilesetProfiles(studioProjectDir, assets, runtimeDir.child(TILESET_PROFILES_JSON), tileIds, verifySource);
 
-        // 7) Final project.json write
-        hud.copyTo(runtimeDir);
+        // The HUD must not replace any Runtime artifact, including the project manifest.
         saveProject(out, runtimeDir, studioCfg);
+        hud.copyTo(runtimeDir);
 
         return out;
     }
@@ -299,8 +376,13 @@ public final class RuntimeExport {
         }
     }
 
-    private static void copyGameObjectFiles(ProjectConfig config, FileHandle sourceDir, FileHandle targetDir) {
+    private static void copyGameObjectFiles(ProjectConfig config, FileHandle sourceDir, FileHandle targetDir,
+                                            Map<String, String> models) {
         for (String name : runtimeGameObjectNames(config)) {
+            if (models.containsKey(name)) {
+                targetDir.child(name).writeString(models.get(name), false, "UTF-8");
+                continue;
+            }
             FileHandle file = sourceDir.child(name);
             if (!file.exists() || file.isDirectory()) {
                 throw new GdxRuntimeException("Missing runtime available Game Object: " + file.path());
@@ -454,7 +536,8 @@ public final class RuntimeExport {
     }
 
     private static void exportTilesetProfiles(FileHandle project, AssetMetaDatabase assetDb,
-                                              FileHandle runtimeFile, IntSet runtimeTileAssetIds) {
+                                              FileHandle runtimeFile, IntSet runtimeTileAssetIds,
+                                              java.util.function.Consumer<String> verifySource) {
         IntMap<IntArray> tileIdsByTilesetId = collectRuntimeTileIdsByTileset(assetDb, runtimeTileAssetIds);
 
         JsonValue root = new JsonValue(JsonValue.ValueType.object);
@@ -500,6 +583,7 @@ public final class RuntimeExport {
                 for (int i = 0; i < tileIds.size; i++) {
                     TileAssetMeta tile = (TileAssetMeta) assetDb.findById(tileIds.get(i));
                     if (tile.normalSourceRelPath == null) continue;
+                    verifySource.accept(tile.normalSourceRelPath);
                     FileHandle source = project.child(tile.normalSourceRelPath);
                     FileHandle color = project.child(tile.sourceRelPath());
                     if (!source.exists())
@@ -829,8 +913,7 @@ public final class RuntimeExport {
 
     private static JsonValue sanitizeArtemisSceneJson(FileHandle inFile,
                                                  FileHandle outFile,
-                                                 ObjectSet<String> studioOnlyComponents) {
-        String serialized = inFile.readString("UTF-8");
+                                                 ObjectSet<String> studioOnlyComponents, String serialized) {
         games.pixscape.runtime.loading.SceneLoader.validateMapLightingConvention(serialized, inFile.path());
         ContentLayerValidator.validateSerializedScene(serialized, "Scene '" + inFile.path() + "'");
         JsonValue root;

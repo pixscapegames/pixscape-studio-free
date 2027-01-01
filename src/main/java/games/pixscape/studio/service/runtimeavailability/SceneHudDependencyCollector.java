@@ -14,6 +14,7 @@ import games.pixscape.studio.asset.AssetMetaDatabase;
 import games.pixscape.studio.asset.AssetType;
 import games.pixscape.studio.service.atlas.HudImageAssetRef;
 import games.pixscape.studio.service.hud.HudDocumentPersistenceService;
+import games.pixscape.studio.service.hud.HudEditRejectedException;
 
 import java.nio.file.Path;
 import java.util.*;
@@ -146,7 +147,7 @@ public final class SceneHudDependencyCollector {
                 }
                 if (asset == null) throw new IllegalStateException("HUD asset is missing.");
                 asset.validate();
-            } catch (RuntimeException failure) {
+            } catch (IllegalArgumentException | com.badlogic.gdx.utils.GdxRuntimeException | HudEditRejectedException failure) {
                 throw rootFailure(rootId, "cannot resolve its HUD asset/document", failure);
             }
 
@@ -471,7 +472,13 @@ public final class SceneHudDependencyCollector {
 
     private static IllegalStateException rootFailure(String rootId, String message, Throwable cause) {
         String full = "Scene HUD root '" + rootId + "' " + message + ".";
-        return cause == null ? new IllegalStateException(full) : new IllegalStateException(full, cause);
+        return new DependencyException(full, cause);
+    }
+
+    public static final class DependencyException extends IllegalStateException {
+        DependencyException(String message, Throwable cause) {
+            super(message, cause);
+        }
     }
 
     private static String validationMessage(HudValidationResult validation) {

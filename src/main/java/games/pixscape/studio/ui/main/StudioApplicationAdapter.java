@@ -82,6 +82,10 @@ import games.pixscape.studio.ui.widget.CanvasModeControls;
 import games.pixscape.studio.ui.widget.CanvasModeIndicator;
 import space.earlygrey.shapedrawer.ShapeDrawer;
 
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.function.Consumer;
 
 
@@ -583,19 +587,7 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
                             }
                         }
                 ),
-                (onSuccess, onFailure) -> sceneService.saveAllDirtyScenesWithProgress(
-                        uiStage,
-                        () -> {
-                            try {
-                                saveAllDirtyHudDocuments();
-                                saveAllDirtyGameObjectDocuments();
-                                onSuccess.run();
-                            } catch (RuntimeException failure) {
-                                onFailure.accept(failure);
-                            }
-                        },
-                        onFailure
-                )
+                this::saveAllWithProgress
         );
     }
 
@@ -618,24 +610,88 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
                 && sceneService.requiresSaveBeforeLeavingAnyScene());
     }
 
-    private void saveAllDirtyHudDocuments() {
-        FileHandle projectDir = StudioFs.requireStudioProjectDir(ProjectConfig.getInstance());
-        boolean saved = false;
-        for (OpenEditorDocument document : editorDocumentManager.documents()) {
-            if (document instanceof HudScreenEditorDocument hud && hud.isDirty()) {
-                hudDocumentPersistenceService.save(projectDir, hud);
-                hudEditorSession.refreshDocumentMetadata(hud);
-                saved = true;
+    public void saveAllWithProgress(Runnable onSuccess, Consumer<Throwable> onFailure) {
+        sceneService.saveAllWithProgress(uiStage, onSuccess, onFailure);
+    }
+
+    /** All writes run on the editor thread. Never switch tabs to serialize a document. */
+    public void saveAllDirtyDocuments() {
+        var cfg = ProjectConfig.getInstance();
+        var documents = editorDocumentManager.documents();
+        sceneService.requireUniqueSceneFiles(cfg);
+        requireDistinctTargets();
+        var saved = new ArrayList<String>();
+        for (var document : documents) {
+            if (!document.isDirty()) {
+                continue;
+            }
+            try {
+                if (cfg != ProjectConfig.getInstance() || editorDocumentManager.find(document.key()) != document) {
+                    throw new IllegalStateException("Document owner changed.");
+                }
+                if (document instanceof SceneEditorDocument scene) {
+                    sceneService.saveSceneDocument(scene);
+                } else if (document instanceof HudScreenEditorDocument hud) {
+                    saveHudDocument(hud);
+                } else if (document instanceof GameObjectEditorDocument model) {
+                    saveGameObjectDocument(model);
+                }
+                saved.add(document.title());
+            } catch (RuntimeException failure) {
+                String action = document.isDirty() ? "Could not save " : "Saved but could not refresh ";
+                throw new IllegalStateException("Already saved: " + saved + ". " + action
+                    + document.title() + ". " + failure.getMessage(), failure);
             }
         }
-        if (saved) sceneService.exportRuntimeAfterHudSave();
+        if (hasDirtyEditorDocuments() || cfg != ProjectConfig.getInstance()) {
+            throw new IllegalStateException("Saved " + saved + ". Documents changed during Save All.");
+        }
+    }
+
+    public void requireDistinctTargets() {
+        var project = StudioFs.requireStudioProjectDir(ProjectConfig.getInstance());
+        var owners = new HashMap<Path, String>();
+        try {
+            var root = project.file().getCanonicalFile().toPath();
+            for (var document : editorDocumentManager.documents()) {
+                FileHandle[] targets;
+                if (document instanceof HudScreenEditorDocument hud) {
+                    targets = new FileHandle[]{project.child(hud.asset().documentId),
+                        HudDocumentPersistenceService.assetFile(project, hud.screenId())};
+                } else if (document instanceof GameObjectEditorDocument model) {
+                    targets = new FileHandle[]{model.assetFile()};
+                } else {
+                    continue;
+                }
+                for (FileHandle target : targets) {
+                    Path path = target.file().getCanonicalFile().toPath();
+                    String other = owners.put(path, document.title());
+                    if (other != null || !path.startsWith(root)) {
+                        throw new IllegalStateException("Cannot save " + document.title() + " to " + target
+                            + (other == null ? " outside the project." : " also used by " + other));
+                    }
+                }
+            }
+        } catch (IOException failure) {
+            throw new IllegalStateException("Cannot resolve document paths.", failure);
+        }
+    }
+
+    public void writeAssetCopy(OpenEditorDocument document, FileHandle directory) {
+        if (document instanceof HudScreenEditorDocument hud) {
+            hudDocumentPersistenceService.saveCopy(directory, hud);
+        } else if (document instanceof GameObjectEditorDocument model) {
+            var target = directory.child(StudioFs.DIR_GAME_OBJECTS).child(model.assetFile().name());
+            gameObjectService(model.context()).saveGameObject(target, gameObjectGraph(model));
+        } else {
+            throw new IllegalStateException("Cannot duplicate " + document.title());
+        }
     }
 
     private void saveHudDocument(HudScreenEditorDocument hud) {
         hudDocumentPersistenceService.save(
                 StudioFs.requireStudioProjectDir(ProjectConfig.getInstance()), hud);
         hudEditorSession.refreshDocumentMetadata(hud);
-        sceneService.exportRuntimeAfterHudSave();
     }
 
     public WorldCanvas getCanvas() {
@@ -893,29 +949,40 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
     /**
      * Publishes only the isolated Game Object edit context; no project Scene is read or changed.
      */
-    private void saveGameObjectDocument(GameObjectEditorDocument document) {
-        SceneEditorContext context = document.context();
-        IntArray root = new IntArray(new int[]{document.rootEntityId()});
-        var graph = new EntityGraphCaptureService(context.world()).captureForGameObject(root);
-        new GameObjectAssetService(
-                context.world(), null, null, null, null, null,
-                canvas.physicsServiceFor(context)).saveGameObject(document.assetFile(), graph);
-        context.markSaved();
-        EventFlow.i().publish(new EventFlow.GameObjectsChanged(EventFlow.tag(this)));
+    String captureGameObject(GameObjectEditorDocument document) {
+        return gameObjectService(document.context()).serializeGameObject(gameObjectGraph(document));
     }
 
-    private void saveAllDirtyGameObjectDocuments() {
-        for (OpenEditorDocument document : editorDocumentManager.documents()) {
-            if (document instanceof GameObjectEditorDocument gameObject && gameObject.isDirty()) {
-                saveGameObjectDocument(gameObject);
-            }
-        }
+    private games.pixscape.studio.service.entitygraph.EntityGraph gameObjectGraph(GameObjectEditorDocument document) {
+        SceneEditorContext context = document.context();
+        SceneService.flushPendingEntities(context.world());
+        IntArray root = new IntArray(new int[]{document.rootEntityId()});
+        return new EntityGraphCaptureService(context.world()).captureForGameObject(root);
+    }
+
+    private GameObjectAssetService gameObjectService(SceneEditorContext context) {
+        return new GameObjectAssetService(context.world(), null, null, null, null, null,
+            canvas.physicsServiceFor(context));
+    }
+
+    private void saveGameObjectDocument(GameObjectEditorDocument document) {
+        var context = document.context();
+        var graph = gameObjectGraph(document);
+        gameObjectService(context).saveGameObject(document.assetFile(), graph);
+        context.markSaved();
+        EventFlow.i().publish(new EventFlow.GameObjectsChanged(EventFlow.tag(this)));
     }
 
     /**
      * Routes Save to the exact active editor document.
      */
     public void saveActiveDocumentWithProgress(Runnable onSuccess, Consumer<Throwable> onFailure) {
+        try {
+            requireDistinctTargets();
+        } catch (IllegalStateException failure) {
+            onFailure.accept(failure);
+            return;
+        }
         editorCommandRouter.save(onSuccess, onFailure);
     }
 
@@ -1337,6 +1404,9 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
         dumpLiveNonDaemonThreads("dispose:start");
         if (propertiesPanel != null) propertiesPanel.clearProject();
         if (assetsPanel != null) assetsPanel.dispose();
+        if (bottomMenuBar != null) {
+            bottomMenuBar.closePreviewProject();
+        }
         PreviewLauncher.close();
         HtmlPreviewLauncher.stop();
         if (sceneHudCompositionRenderer != null) {
@@ -1575,7 +1645,11 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
                     public void yes() {
                         sceneService.saveSceneDocumentWithProgress(
                                 document,
-                                () -> editorDocumentManager.closeNow(document.key()),
+                                () -> {
+                                    if (editorDocumentManager.find(document.key()) == document && !document.isDirty()) {
+                                        editorDocumentManager.closeNow(document.key());
+                                    }
+                                },
                                 throwable -> Dialogs.showOKDialog(
                                         uiStage, "Save failed",
                                         PreviewLaunchSupport.userMessageFor(throwable)));
@@ -1583,7 +1657,13 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
 
                     @Override
                     public void no() {
-                        editorDocumentManager.closeNow(document.key());
+                        try {
+                                sceneService.discardSceneMetadata(document);
+                            } catch (IllegalStateException failure) {
+                                Dialogs.showOKDialog(uiStage, "Cannot close scene", failure.getMessage());
+                                return;
+                            }
+                            editorDocumentManager.closeNow(document.key());
                     }
 
                     @Override
@@ -1610,7 +1690,14 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
                     @Override
                     public void yes() {
                         try {
+                            if (editorDocumentManager.find(document.key()) != document) {
+                                return;
+                            }
+                            requireDistinctTargets();
                             save.run();
+                            if (document.isDirty() || editorDocumentManager.find(document.key()) != document) {
+                                throw new IllegalStateException("Document changed during save. Retry closing.");
+                            }
                             editorDocumentManager.closeNow(document.key());
                         } catch (RuntimeException failure) {
                             Dialogs.showOKDialog(uiStage, "Save failed",

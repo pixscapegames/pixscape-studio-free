@@ -190,19 +190,43 @@ public class SceneSaveContextIsolationTest {
     }
 
     @Test
-    public void staleAtlasCallbackFailsBeforePublishingOrSchedulingAgain() throws Exception {
+    public void aClosedOwnerCannotCompleteAnEarlierSave() throws Exception {
         SceneEditorContext source = attachScene();
         Object plan = call("prepareSaveExecutionPlan");
         source.dispose();
         AtomicBoolean done = new AtomicBoolean();
         AtomicReference<Throwable> failure = new AtomicReference<>();
-        // No atlas service or Gdx.app: reaching publication/rescheduling would fail this assertion.
-        call("waitForAsyncPackCompletion", plan, "scene1", 1L, false,
-                (SaveProgressRunner.ProgressHandle) (p, m) -> {
-                }, (Runnable) () -> done.set(true),
-                (Consumer<Throwable>) failure::set);
+        call("completePlannedSave", plan, (Runnable) () -> done.set(true), (Consumer<Throwable>) failure::set);
         assertFalse(done.get());
         assertTrue(failure.get() instanceof IllegalStateException);
+        unchanged();
+    }
+
+    @Test
+    public void editAfterPlanningCannotWriteOrMarkTheNewHistorySaved() throws Exception {
+        SceneEditorContext owner = attachScene();
+        Object plan = call("prepareSaveExecutionPlan", false);
+        var history = owner.historyManager();
+        history.execute(new games.pixscape.studio.history.commands.Command() {
+            @Override
+            public String label() {
+                return "Toggle lighting";
+            }
+
+            @Override
+            public void redo() {
+                owner.sceneMeta().lightingEnabled = !owner.sceneMeta().lightingEnabled;
+            }
+
+            @Override
+            public void undo() {
+                redo();
+            }
+        });
+        assertThrows(IllegalStateException.class, () -> call("persistAuthor", plan));
+        assertThrows(IllegalStateException.class, () -> call("finishSaveWithScene", plan));
+        assertTrue(owner.isDirty());
+        assertTrue(history.canUndo());
         unchanged();
     }
 

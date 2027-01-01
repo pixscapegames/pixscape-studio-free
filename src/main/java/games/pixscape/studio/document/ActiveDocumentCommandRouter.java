@@ -49,25 +49,22 @@ public final class ActiveDocumentCommandRouter implements HistoryActions {
             sceneCommands.save(scene, onSuccess, onFailure);
             return;
         }
-        if (active instanceof HudScreenEditorDocument hud) {
-            try {
+        try {
+            if (active instanceof HudScreenEditorDocument hud) {
                 hudSave.save(hud);
-                if (onSuccess != null) onSuccess.run();
-            } catch (RuntimeException failure) {
-                if (onFailure != null) onFailure.accept(failure);
-            }
-            return;
-        }
-        if (active instanceof GameObjectEditorDocument gameObject) {
-            try {
+            } else if (active instanceof GameObjectEditorDocument gameObject) {
                 gameObjectCommands.save(gameObject);
-                if (onSuccess != null) onSuccess.run();
-            } catch (RuntimeException failure) {
-                if (onFailure != null) onFailure.accept(failure);
             }
+        } catch (RuntimeException failure) {
+            if (onFailure == null) {
+                throw failure;
+            }
+            onFailure.accept(failure);
             return;
         }
-        if (onSuccess != null) onSuccess.run();
+        if (onSuccess != null) {
+            onSuccess.run();
+        }
     }
 
     @Override

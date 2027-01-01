@@ -28,13 +28,11 @@ public class SceneServicePreviewSaveGuardContractTest {
 
         String markBody = methodBody(source, "public void markCurrentSceneSaveRequired()");
         String leavingBody = methodBody(source, "public boolean requiresSaveBeforeLeavingCurrentScene()");
-        String requiresBody = methodBody(source, "public boolean requiresSaveBeforePreview()");
+        assertFalse(source.contains("requiresSaveBeforePreview()"));
 
         assertTrue(markBody.contains("sceneContext().markExplicitSaveRequired();"));
         assertTrue(leavingBody.contains("sceneContext().isDirty()"));
         assertFalse(leavingBody.contains("isRuntimeExportMissingOrUnusableForPreview"));
-        assertTrue(requiresBody.contains("requiresSaveBeforeLeavingCurrentScene()"));
-        assertTrue(requiresBody.contains("isRuntimeExportMissingOrUnusableForPreview(ProjectConfig.getInstance())"));
     }
 
     @Test

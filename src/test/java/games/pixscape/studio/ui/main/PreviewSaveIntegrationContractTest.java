@@ -6,24 +6,23 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 public class PreviewSaveIntegrationContractTest {
 
     @Test
-    public void bottomMenuBar_previewFlow_runsSaveProgressOnlyWhenGuardRequiresIt() throws Exception {
+    public void previewUsesAnIndependentWorkspace() throws Exception {
         String source = Files.readString(
                 Path.of("src/main/java/games/pixscape/studio/ui/main/BottomMenuBar.java"),
                 StandardCharsets.UTF_8
         );
 
-        String launchPreviewWithSaveGuardBody = methodBody(source, "private void launchPreviewWithSaveGuard()");
-
-        assertTrue(launchPreviewWithSaveGuardBody.contains("if (!app.getSceneService().requiresSaveBeforePreview())"));
-        assertTrue(launchPreviewWithSaveGuardBody.contains("launchPreviewNow();"));
-        assertTrue(launchPreviewWithSaveGuardBody.contains("return;"));
-        assertTrue(launchPreviewWithSaveGuardBody.contains("app.getSceneService().saveProjectAndCurrentSceneWithProgress("));
-        assertTrue(launchPreviewWithSaveGuardBody.contains("this::launchPreviewNow"));
+        String prepare = methodBody(source, "private void preparePreview()");
+        assertTrue(prepare.contains("workspace.prepare("));
+        assertFalse(prepare.contains("saveAndExportWithProgress"));
+        assertFalse(source.contains("requiresSaveBeforePreview"));
+        assertFalse(source.contains("requireSavedHudDocuments"));
     }
 
     @Test
@@ -34,6 +33,8 @@ public class PreviewSaveIntegrationContractTest {
         );
 
         assertTrue(source.contains("onClick(save, () -> runSaveWithProgress(null));"));
+        assertTrue(source.contains("file.addItem(saveAndExport);"));
+        assertTrue(methodBody(source, "private void saveAndExport(").contains("saveAndExportWithProgress("));
         String runSaveWithProgressBody = methodBody(source, "private void runSaveWithProgress(Runnable onSuccess)");
         assertTrue(runSaveWithProgressBody.contains("app.saveActiveDocumentWithProgress("));
 
@@ -56,7 +57,7 @@ public class PreviewSaveIntegrationContractTest {
         assertTrue(closeBody.contains("runAfterCurrentSceneSaveDecision("));
         assertTrue(closeBody.contains("Gdx.app::exit"));
         assertTrue(guardBody.contains("sceneService.requiresSaveBeforeLeavingAnyScene()"));
-        assertTrue(guardBody.contains("sceneService.saveAllDirtyScenesWithProgress("));
+        assertTrue(guardBody.contains("this::saveAllWithProgress"));
     }
 
     private static String methodBody(String source, String signaturePrefix) {

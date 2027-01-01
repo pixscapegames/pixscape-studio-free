@@ -24,6 +24,11 @@ public final class NormalAtlasPackingService {
     }
 
     public static AtlasInputSyncResult sync(FileHandle project, FileHandle colors, AssetMetaDatabase db, Set<String> requiredPaths) {
+        return sync(project, colors, db, requiredPaths, path -> {});
+    }
+
+    static AtlasInputSyncResult sync(FileHandle project, FileHandle colors, AssetMetaDatabase db,
+                                     Set<String> requiredPaths, java.util.function.Consumer<String> verifySource) {
         FileHandle normals = input(colors);
         normals.mkdirs();
         Set<String> required = new HashSet<>();
@@ -34,6 +39,7 @@ public final class NormalAtlasPackingService {
                 continue;
             if (requiredPaths != null ? !requiredPaths.contains(tile.sourceRelPath()) : !colors.child(new FileHandle(tile.sourceRelPath()).name()).exists())
                 continue;
+            verifySource.accept(tile.normalSourceRelPath);
             FileHandle source = project.child(tile.normalSourceRelPath);
             if (!source.exists() || source.isDirectory())
                 throw new IllegalArgumentException("Declared normal resource is missing: asset " + tile.id() + " at " + source);

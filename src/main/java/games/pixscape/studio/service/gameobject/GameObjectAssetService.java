@@ -21,6 +21,7 @@ import games.pixscape.studio.document.EditorDocumentType;
 import games.pixscape.studio.history.HistoryManager;
 import games.pixscape.studio.history.commands.*;
 import games.pixscape.studio.history.initializer.GenericEntityInitializer;
+import games.pixscape.studio.io.StudioIO;
 import games.pixscape.studio.model.EntityKind;
 import games.pixscape.studio.scene.SceneEditorContext;
 import games.pixscape.studio.service.SelectionService;
@@ -134,12 +135,18 @@ public final class GameObjectAssetService {
         this.scenePhysicsEnabled = scenePhysicsEnabled;
     }
 
+    public String serializeGameObject(EntityGraph graph) {
+        return loader.toJson(createAsset(graph, Integer.MAX_VALUE));
+    }
+
     public void saveGameObject(FileHandle file, EntityGraph graph) {
         if (graph == null || graph.isEmpty()) {
             throw new IllegalArgumentException("Game Object hierarchy is required.");
         }
-        GameObjectAsset asset = createAsset(graph, Integer.MAX_VALUE);
-        loader.save(file, asset);
+        if (file == null || !file.name().endsWith(GameObjectAsset.EXTENSION)) {
+            throw new IllegalArgumentException("Invalid Game Object file " + file + ", expected " + GameObjectAsset.EXTENSION);
+        }
+        StudioIO.writeUtf8Atomic(file, serializeGameObject(graph));
         notifySaved(file);
     }
 

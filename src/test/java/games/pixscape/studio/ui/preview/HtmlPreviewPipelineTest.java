@@ -207,6 +207,34 @@ public class HtmlPreviewPipelineTest {
     }
 
     @Test
+    public void closingAdmissionWaitsForAnInFlightGetAndRejectsNewOnes() throws Exception {
+        var runtime = temp.newFolder("drain").toPath();
+        var page = runtime.resolve("page.png");
+        Files.write(page, new byte[16 * 1024 * 1024]);
+        var handler = new HtmlPreviewLauncher.PreviewHttpHandler(runtime, runtime.resolve("manifest"));
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", handler);
+        server.start();
+        try (var client = HttpClient.newHttpClient()) {
+            var uri = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/assets/pixscape-project/page.png");
+            var get = HttpRequest.newBuilder(uri).build();
+            var response = client.send(get, HttpResponse.BodyHandlers.ofInputStream());
+            assertEquals(200, response.statusCode());
+            try (var stream = response.body()) {
+                handler.stopAccepting();
+                var drained = java.util.concurrent.CompletableFuture.runAsync(handler::drain);
+                assertThrows(java.util.concurrent.TimeoutException.class,
+                        () -> drained.get(100, java.util.concurrent.TimeUnit.MILLISECONDS));
+                assertEquals(Files.size(page), stream.transferTo(java.io.OutputStream.nullOutputStream()));
+                drained.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            }
+            assertEquals(503, client.send(get, HttpResponse.BodyHandlers.discarding()).statusCode());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     public void servesEncodedNamesAndWasmWithoutCaching() throws Exception {
         Path runtime = temp.newFolder("encoded").toPath();
         String name = "été #1 + 20%.txt";

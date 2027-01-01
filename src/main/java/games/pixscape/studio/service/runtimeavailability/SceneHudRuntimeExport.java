@@ -35,17 +35,45 @@ public final class SceneHudRuntimeExport {
         this.builder = Objects.requireNonNull(builder);
     }
 
+    public static final class UnsavedHudException extends IllegalStateException {
+        private UnsavedHudException(String id) {
+            super("Save selected HUD screen '" + id + "' before exporting runtime.");
+        }
+    }
+
     /**
      * UI precondition: export reads saved files for every authored HUD screen.
      */
     public static void requireSavedDocuments(FileHandle project, ProjectConfig config,
                                              Iterable<String> dirtyScreenIds) {
+        var selected = selectedIds(project, config);
+        for (String id : dirtyScreenIds) {
+            String screen = HudScreenAssetId.normalize(id);
+            if (selected.contains(screen)) {
+                throw new UnsavedHudException(screen);
+            }
+        }
+    }
+
+    private static TreeSet<String> selectedIds(FileHandle project, ProjectConfig config) {
         var selected = authoredScreenIds(project);
-        for (String name : config.getSceneNames()) selected.addAll(SceneHudRoots.collect(config.getSceneMeta(name)));
-        for (String id : dirtyScreenIds)
-            if (selected.contains(HudScreenAssetId.normalize(id)))
-                throw new IllegalStateException("Save selected HUD screen '" + HudScreenAssetId.normalize(id)
-                        + "' before exporting runtime.");
+        for (String name : config.getSceneNames()) {
+            selected.addAll(SceneHudRoots.collect(config.getSceneMeta(name)));
+        }
+        return selected;
+    }
+
+    public static String sourceStamp(FileHandle project, ProjectConfig config, List<SceneHudScreenSnapshot> open) {
+        var ids = selectedIds(project, config);
+        for (var screen : open) {
+            ids.add(screen.screenId());
+        }
+        if (ids.isEmpty()) {
+            return "";
+        }
+        var database = AssetMetaDatabase.load(project.child(StudioFs.FILE_ASSETS_JSON));
+        var closure = new SceneHudDependencyCollector().collect(project, database, List.copyOf(ids), open);
+        return SceneHudBuildStamp.of(project, closure);
     }
 
     private static TreeSet<String> authoredScreenIds(FileHandle project) {
@@ -62,6 +90,11 @@ public final class SceneHudRuntimeExport {
      * Completes every Scene build before the caller may replace its previous Runtime export.
      */
     public PreparedExport prepare(FileHandle project, ProjectConfig config) {
+        return prepare(project, config, List.of(), project.child(StudioFs.DIR_ATLASES).child("hud-export"));
+    }
+
+    public PreparedExport prepare(FileHandle project, ProjectConfig config, List<SceneHudScreenSnapshot> open,
+                                  FileHandle destination) {
         Objects.requireNonNull(project, "project");
         Objects.requireNonNull(config, "config");
         Map<String, List<String>> scenes = new LinkedHashMap<>();
@@ -80,25 +113,27 @@ public final class SceneHudRuntimeExport {
             allRoots.addAll(roots);
         }
         var standaloneRoots = authoredScreenIds(project);
+        for (var screen : open) {
+            standaloneRoots.add(screen.screenId());
+        }
         standaloneRoots.removeAll(allRoots);
         allRoots.addAll(standaloneRoots);
         if (allRoots.isEmpty()) return new PreparedExport(null, List.of());
 
         var database = AssetMetaDatabase.load(project.child(StudioFs.FILE_ASSETS_JSON));
         var collector = new SceneHudDependencyCollector();
-        var closure = collector.collect(project, database, List.copyOf(allRoots), List.of());
+        var closure = collector.collect(project, database, List.copyOf(allRoots), open);
         String capturedStamp = SceneHudBuildStamp.of(project, closure);
         // Snapshot asset/document objects once for the whole export, not separately between Scene builds.
         var screens = closure.selectedHudScreens().stream()
                 .map(screen -> new SceneHudScreenSnapshot(screen.screenId(), screen.asset(), screen.document())).toList();
-        FileHandle workspace = AtomicDirectoryPublication.createCandidate(project.child(StudioFs.DIR_ATLASES)
-                .child("hud-export"));
+        FileHandle workspace = AtomicDirectoryPublication.createCandidate(destination.sibling("hud-export"));
         try {
             FileHandle sources = workspace.child("sources");
             SceneHudBuildStamp.copySources(project, closure, sources);
             closure = collector.collect(sources, database, List.copyOf(allRoots), screens);
             if (!capturedStamp.equals(SceneHudBuildStamp.of(sources, closure)))
-                throw new IllegalStateException("Scene HUD sources changed while capturing export; retry export.");
+                throw new SceneHudDependencyCollector.DependencyException("Scene HUD sources changed during export.", null);
 
             FileHandle artifacts = workspace.child("artifacts");
             var paths = new TreeSet<String>();
@@ -211,9 +246,11 @@ public final class SceneHudRuntimeExport {
         boolean declared = false;
         for (var section = skinJson.child; section != null; section = section.next)
             if (section.isObject() && section.has(image.resourceName)) declared = true;
-        if (!declared) throw new IllegalStateException("Scene HUD root '" + screenId
+        if (!declared) {
+            throw new SceneHudDependencyCollector.DependencyException("Scene HUD root '" + screenId
                 + "' field '" + fieldPath + "' is missing its source Skin atlas for DRAWABLE '"
-                + image.resourceName + "'.");
+                    + image.resourceName + "'.", null);
+        }
     }
 
     private static void writeArtifact(FileHandle artifacts, TreeSet<String> paths, String relative, byte[] bytes) {
@@ -259,6 +296,9 @@ public final class SceneHudRuntimeExport {
             if (closed) throw new IllegalStateException("HUD export preparation is closed.");
             for (String path : artifactPaths) {
                 FileHandle target = child(runtimeDirectory, path);
+                if (target.exists()) {
+                    throw new IllegalArgumentException("HUD file conflicts with a Runtime file: " + path);
+                }
                 target.parent().mkdirs();
                 child(workspace.child("artifacts"), path).copyTo(target);
             }

@@ -82,6 +82,22 @@ public final class SimpleTextField extends VisTextField implements TextInputWidg
         setProgrammaticText(value);
     }
 
+    public boolean acceptForPreview(boolean allowEdit) {
+        String value = currentText();
+        if (Objects.equals(value, readCurrentValueOrLastSynced())) {
+            return true;
+        }
+        if (!allowEdit || applier == null || !commitAllowed.getAsBoolean()) {
+            return false;
+        }
+        commit();
+        if (!Objects.equals(value, readCurrentValueOrLastSynced())) {
+            setProgrammaticText(value);
+            return false;
+        }
+        return true;
+    }
+
     public void commit() {
         if (internalUpdate || committing || !commitAllowed.getAsBoolean()) return;
 

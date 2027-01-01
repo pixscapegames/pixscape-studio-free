@@ -141,6 +141,27 @@ public abstract class BaseField<T> extends VisValidatableTextField implements Te
         setProgrammaticText(formatValue(value));
     }
 
+    public final boolean acceptForPreview(boolean allowEdit) {
+        if (!canEditCurrentEntity() || !isInputValid() || applier == null) {
+            return false;
+        }
+        String text = getText();
+        T current = reader.apply(entityId);
+        if (text.equals(formatValue(current))) {
+            return true;
+        }
+        T value = parse(getCommitText());
+        if (value == null || !allowEdit && !Objects.equals(current, value)) {
+            return false;
+        }
+        commit();
+        if (!Objects.equals(value, reader.apply(entityId))) {
+            setProgrammaticText(text);
+            return false;
+        }
+        return true;
+    }
+
     public final void commit() {
         if (internalUpdate) return;
         if (!canEditCurrentEntity()) return;
@@ -165,7 +186,8 @@ public abstract class BaseField<T> extends VisValidatableTextField implements Te
         }
 
         T before = reader.apply(entityId);
-        if (Objects.equals(before, after)) {
+        // Focus loss must not round an unchanged model value to its display precision.
+        if (Objects.equals(before, after) || text.equals(formatValue(before))) {
             refreshFromModel();
             return;
         }

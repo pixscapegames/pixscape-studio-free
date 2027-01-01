@@ -67,6 +67,8 @@ public class TopMenuBar extends MenuBar {
 
     private final MenuItem importMenuItem;
     private final MenuItem save;
+    private final MenuItem saveAll;
+    private final MenuItem saveAndExport;
     private final MenuItem saveAs;
     private final PopupMenu recentProjectsMenu;
 
@@ -144,9 +146,16 @@ public class TopMenuBar extends MenuBar {
         onClick(importTmxItem, this::openTmxImportChooser);
         importMenu.addItem(importTmxItem);
 
-        save = new MenuItem("Save");
+        save = new MenuItem("Save Current Tab");
         save.setShortcut("Ctrl+S");
         onClick(save, () -> runSaveWithProgress(null));
+
+        saveAll = new MenuItem("Save All");
+        saveAll.setShortcut("Ctrl+Shift+S");
+        onClick(saveAll, () -> saveAll(null));
+
+        saveAndExport = new MenuItem("Save All and Export");
+        onClick(saveAndExport, () -> saveAndExport(this::refreshRecentProjectsMenu));
 
         saveAs = new MenuItem("Save As...");
         onClick(saveAs, this::saveProjectAs);
@@ -358,6 +367,8 @@ public class TopMenuBar extends MenuBar {
         file.addItem(recentProjects);
         file.addItem(importMenuItem);
         file.addItem(save);
+        file.addItem(saveAll);
+        file.addItem(saveAndExport);
         file.addItem(saveAs);
         file.addSeparator();
         MenuItem studioSettings = new MenuItem("Studio Settings...");
@@ -637,10 +648,20 @@ public class TopMenuBar extends MenuBar {
                 "The current project has unsaved changes.\nDo you want to save before continuing?",
                 () -> {
                     // YES
-                    runSaveWithProgress(next);
+                    saveAll(next);
                 },
                 next
         );
+    }
+
+    private void saveAndExport(Runnable onSuccess) {
+        app.getSceneService().saveAndExportWithProgress(app.getUiStage(), onSuccess,
+                error -> Dialogs.showOKDialog(app.getUiStage(), "Save All and Export", PreviewLaunchSupport.userMessageFor(error)));
+    }
+
+    private void saveAll(Runnable next) {
+        app.saveAllWithProgress(next, failure -> Dialogs.showOKDialog(app.getUiStage(), "Save All failed",
+            PreviewLaunchSupport.userMessageFor(failure)));
     }
 
     private void runSaveWithProgress(Runnable onSuccess) {
@@ -749,6 +770,9 @@ public class TopMenuBar extends MenuBar {
         boolean worldAllowed = projectActive
                 && app.getCanvas().getStudioEditingModeService().allowsWorldEditingActions();
         OpenEditorDocument active = app.getEditorDocumentManager().activeDocument();
+        save.setDisabled(!projectActive || active == null);
+        saveAll.setDisabled(!projectActive);
+        saveAndExport.setDisabled(!projectActive);
         var history = projectActive ? app.activeHistory() : null;
         refreshWidgetsAvailability(widgetsMenuItem, app.getEditorDocumentManager(), projectActive);
         refreshLayersAvailability(layersMenuItem, app.getEditorDocumentManager());

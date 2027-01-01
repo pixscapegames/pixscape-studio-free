@@ -25,6 +25,10 @@ import games.pixscape.studio.ui.modal.Dialogs;
 import games.pixscape.studio.ui.modal.StudioDialog;
 import games.pixscape.studio.ui.preview.PreviewLauncher;
 import games.pixscape.studio.ui.preview.PreviewTarget;
+import games.pixscape.studio.ui.widget.BaseField;
+import games.pixscape.studio.ui.widget.SimpleFloatField;
+import games.pixscape.studio.ui.widget.SimpleTextField;
+import games.pixscape.studio.ui.widget.SimpleTextArea;
 
 import java.io.IOException;
 import java.util.function.Consumer;
@@ -45,6 +49,7 @@ public class BottomMenuBar extends VisTable {
     private final Cell<VisLabel> zoomLabelCell;
     private final Cell<VisLabel> zoomValueCell;
     private final Cell<VisTextButton> centerCamCell;
+    private PreviewWorkspace workspace = new PreviewWorkspace();
     private final VisTextButton btnPreview;
     private final VisTextButton btnPreviewSettings;
     private final VisSelectBox<Resolution> resolutionSelectBox;
@@ -101,10 +106,22 @@ public class BottomMenuBar extends VisTable {
         });
         btnPreview = new VisTextButton("Preview");
         btnPreview.setColor(Color.RED);
+        new Tooltip.Builder("Try all open drafts in a temporary game without saving or updating your export.")
+            .target(btnPreview).build();
+        btnPreview.addCaptureListener(new com.badlogic.gdx.scenes.scene2d.InputListener() {
+            @Override
+            public boolean touchDown(InputEvent event, float x, float y, int pointer, int button) {
+                if (!acceptInput()) {
+                    event.cancel();
+                    return true;
+                }
+                return false;
+            }
+        });
         btnPreview.addListener(new ChangeListener() {
             @Override
             public void changed(ChangeEvent event, Actor actor) {
-                launchPreviewWithSaveGuard();
+                preparePreview();
             }
         });
         btnPreviewSettings = new VisTextButton("Settings");
@@ -212,38 +229,59 @@ public class BottomMenuBar extends VisTable {
         dialog.show(getStage());
     }
 
-    private void launchPreviewWithSaveGuard() {
-        if (!app.getSceneService().requiresSaveBeforePreview()) {
-            launchPreviewNow();
-            return;
-        }
-
-        app.getSceneService().saveProjectAndCurrentSceneWithProgress(
-                app.getUiStage(),
-                this::launchPreviewNow,
-                throwable -> {
-                    if (throwable instanceof HtmlPreviewNotReadyException) {
-                        Dialogs.showOKDialog(
-                                getStage(),
-                                "HTML Preview",
-                                throwable.getMessage()
-                        );
-                        return;
-                    }
-
-                    Dialogs.showOKDialog(
-                            getStage(),
-                            "Preview failed",
-                            "Save before preview failed: " + PreviewLaunchSupport.userMessageFor(throwable)
-                    );
-                }
-        );
+    void importedPixelsChanged() {
+        workspace.importedPixelsChanged();
     }
 
-    private void launchPreviewNow() {
-        try {
-            ProjectConfig cfg = ProjectConfig.getInstance();
+    public void closePreviewProject() {
+        workspace.close();
+        workspace = new PreviewWorkspace();
+        setPreviewRunning(false);
+    }
 
+    private boolean acceptInput() {
+        Actor focus = getStage().getKeyboardFocus();
+        if (!WorldCanvas.isTextEditingFocus(focus)) {
+            return true;
+        }
+        var history = app.activeHistory();
+        boolean allow = history != null && !history.canRedo() && app.inspectedTileAnimationProperties() == null
+            && app.inspectedTileProperties() == null;
+        if (focus instanceof SimpleTextField text && text.acceptForPreview(allow)
+            || focus instanceof SimpleTextArea area && area.acceptForPreview(allow)
+            || focus instanceof SimpleFloatField number && number.acceptForPreview(allow)
+            || focus instanceof BaseField<?> field && field.acceptForPreview(allow)) {
+            return getStage().setKeyboardFocus(null);
+        }
+        // A modal here would itself blur and possibly persist the pending value.
+        btnPreview.setText("Finish input first");
+        Gdx.app.log("Preview", "Confirm or cancel the current field before Preview. Draft preserved.");
+        return false;
+    }
+
+    private void preparePreview() {
+        if (!acceptInput()) {
+            return;
+        }
+        try {
+            btnPreview.setDisabled(true);
+            btnPreview.setText("Preparing...");
+            workspace.prepare(app, this::launchPreviewNow, this::previewFailed);
+        } catch (IOException | RuntimeException failure) {
+            previewFailed(failure);
+        }
+    }
+
+    private void previewFailed(Exception failure) {
+        setPreviewRunning(app.isPreviewActive());
+        PreviewLaunchSupport.reportFailure(failure,
+            (message, cause) -> Gdx.app.error("BottomMenuBar", message, cause),
+            message -> Dialogs.showOKDialog(getStage(), "Preview failed", message));
+    }
+
+    private void launchPreviewNow(ProjectConfig cfg) {
+        setPreviewRunning(false);
+        try {
             PreviewLauncher.open(
                     cfg,
                     () -> app.setPreviewActive(true),
@@ -451,7 +489,6 @@ public class BottomMenuBar extends VisTable {
 
     public void setPreviewRunning(boolean running) {
         btnPreview.setText(running ? "Preview (open)" : "Preview");
-        // Keep the button clickable: if already open, it focuses the window.
         btnPreview.setDisabled(false);
         btnPreview.setColor(running ? Color.ORANGE : Color.RED);
     }

@@ -85,8 +85,9 @@ public final class SceneAtlasCoverage {
 
     private static void collect(FileHandle directory, String prefix, List<InputFile> files) {
         for (FileHandle child : directory.list()) {
-            if (child.isDirectory()) collect(child, prefix + child.name() + '/', files);
-            else if (child.extension().equalsIgnoreCase("png")) {
+            if (child.isDirectory()) {
+                collect(child, prefix + child.name() + '/', files);
+            } else if (games.pixscape.studio.io.StudioFs.isImageFile(child.name())) {
                 files.add(new InputFile(prefix + child.name(), FileStamp.of(child)));
             }
         }
@@ -154,7 +155,7 @@ public final class SceneAtlasCoverage {
         }
         for (InputFile inputFile : input.files()) {
             String relative = inputFile.relativePath();
-            String name = relative.substring(0, relative.length() - 4);
+            String name = relative.substring(0, relative.lastIndexOf('.'));
             int index = -1;
             int separator = name.lastIndexOf('_');
             if (separator >= 0 && separator + 1 < name.length()) {

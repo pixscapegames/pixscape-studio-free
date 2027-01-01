@@ -44,12 +44,21 @@ public final class PreviewLauncher {
         }
     }
 
-    /** Called after the normal Save/Preview freshness gate, before either player reads the export. */
+    public static void afterExit(Runnable cleanup) {
+        synchronized (LOCK) {
+            if (activeSession != null) {
+                activeSession.cleanup = cleanup;
+                return;
+            }
+        }
+        cleanup.run();
+    }
+
     static void preparePreviewExport(ProjectConfig cfg, FileHandle runtimeDir) throws IOException {
         Path file = runtimeDir.child(RuntimeExport.PROJECT_JSON).file().toPath();
         JsonValue root = new JsonReader().parse(Files.readString(file));
         if (!RuntimeExportPaths.matchesPreviewExport(cfg, file.getParent(), root)) {
-            throw new IOException("Preview export does not match the project, scene or location. Save before Preview.");
+            throw new IOException("Preview export does not match the project, scene or location. Retry Preview.");
         }
         RuntimeExport.validatePreviewGraphs(runtimeDir);
         AtlasFilter.validate(cfg.sceneAtlasMinFilter, "sceneAtlasMinFilter");
@@ -104,12 +113,16 @@ public final class PreviewLauncher {
         }
         FileHandle runtimeDir = userRoot.child(RuntimeExport.RUNTIME_DIR_NAME);
         if (!runtimeDir.child(RuntimeExport.PROJECT_JSON).exists()) {
-            throw new IOException("Runtime export is unavailable. Save before Preview.");
+            throw new IOException("Runtime export is unavailable. Retry Preview.");
         }
         String sceneName = cfg.getCurrentSceneName();
         if (sceneName == null || sceneName.isBlank()) {
             throw new IOException("Select a scene before Preview.");
         }
+        if (isOpen()) {
+            throw new IOException("Close Desktop Preview first.");
+        }
+        HtmlPreviewLauncher.stop();
         preparePreviewExport(cfg, runtimeDir);
         if (target == PreviewTarget.HTML) {
             HtmlPreviewLauncher.open(cfg, null, null);
@@ -118,7 +131,6 @@ public final class PreviewLauncher {
 
         if (resolution == null) throw new IllegalArgumentException("resolution is null");
 
-        HtmlPreviewLauncher.stop();
         Session session = new Session(UUID.randomUUID().toString(), onOpened, onClosed, onFailure);
         synchronized (LOCK) {
             if (activeSession != null) {
@@ -270,7 +282,7 @@ public final class PreviewLauncher {
                 Thread.currentThread().interrupt();
             }
         }, "pixscape-preview-exit-" + session.process.pid());
-        watcher.setDaemon(true);
+        watcher.setDaemon(false);
         watcher.start();
     }
 
@@ -332,6 +344,9 @@ public final class PreviewLauncher {
         }
         PreviewDiagnosticLog.append(session.logFile, "CHILD_EXIT", "code=" + exitCode);
         if (failure != null) markFailureAfterExit(session, failure);
+        if (session.cleanup != null) {
+            session.cleanup.run();
+        }
         dispatchUnlessSuperseded(session, callback);
     }
 
@@ -379,6 +394,7 @@ public final class PreviewLauncher {
         final Runnable onOpened;
         final Runnable onClosed;
         final Consumer<String> onFailure;
+        Runnable cleanup;
         volatile Process process;
         volatile Path logFile;
         volatile Path childLogFile;

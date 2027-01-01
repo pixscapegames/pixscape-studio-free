@@ -48,6 +48,37 @@ import static org.junit.Assume.assumeTrue;
  */
 public class ResourceAssetInspectorGlTest {
     @Test
+    public void previewClickCannotCommitAPendingTileDurationToTheCatalog() throws Exception {
+        withStudio(1000, (studio, root) -> {
+            var file = project(studio, root.child("preview-focus"));
+            int[] tiles = tileFixtures(file.parent());
+            open(studio, file);
+            studio.render();
+            studio.render();
+            var service = studio.getSceneService();
+            int id = service.createEmptyTileAnimation("Pending");
+            service.insertTileAnimationFrames(id, 0, tiles);
+            studio.editTileAnimation(id);
+            var duration = (games.pixscape.studio.ui.widget.SimpleTextField)
+                    inspector(studio).findActor("tileAnimationDuration0");
+            var stage = studio.getUiStage();
+            stage.setKeyboardFocus(duration);
+            String original = duration.getText();
+            duration.setText("371");
+            var catalog = file.parent().child(games.pixscape.runtime.helper.RuntimeFs.FILE_TILE_ANIMATIONS_JSON);
+            byte[] data = catalog.readBytes();
+            int cursor = service.tileAnimationHistory().getCursor();
+            clickActor(studio, (Actor) field(studio.getBottomBar(), "btnPreview"));
+            assertSame(duration, stage.getKeyboardFocus());
+            assertEquals("371", duration.getText());
+            assertArrayEquals(data, catalog.readBytes());
+            assertEquals(cursor, service.tileAnimationHistory().getCursor());
+            assertNull(field(field(studio.getBottomBar(), "workspace"), "root"));
+            duration.setText(original);
+        });
+    }
+
+    @Test
     public void tileAnimationInternalMovesAreAtomicAndPreserveOccurrences() throws Exception {
         withStudio(1000, (studio, root) -> {
             var file = project(studio, root.child("internal-moves"));
@@ -1213,7 +1244,7 @@ public class ResourceAssetInspectorGlTest {
         });
     }
 
-    private static int[] tileFixtures(FileHandle project) {
+    static int[] tileFixtures(FileHandle project) {
         var db = AssetMetaDatabase.load(project.child("assets.json"));
         int[] ids = new int[2];
         for (int i = 0; i < ids.length; i++) {

@@ -28,6 +28,7 @@ import games.pixscape.studio.service.physics.ScenePhysicsSettingsService;
 import games.pixscape.studio.service.physics.ScenePhysicsSettingsService.Request;
 import games.pixscape.studio.system.UiRefreshDispatchSystem;
 import games.pixscape.studio.ui.config.CommonLayout;
+import games.pixscape.studio.ui.log.StudioLog;
 import games.pixscape.studio.ui.modal.StudioDialog;
 import games.pixscape.studio.ui.widget.*;
 
@@ -428,14 +429,19 @@ public class SceneProperties extends VisTable {
         String raw = nameField.getText();
         String after = raw != null ? raw.trim() : "";
 
-        if (after.isEmpty()) {
+        if (after.equals(lastValidName)) {
+            return;
+        }
+        if (after.isEmpty() || ProjectConfig.getInstance().getSceneMeta(after) != null) {
+            if (!after.isEmpty()) {
+                StudioLog.warn("Scene name already in use: " + after);
+            }
             nameField.setText(lastValidName);
             nameField.setCursorPosition(lastValidName.length());
             return;
         }
 
         String before = lastValidName;
-        if (after.equals(before)) return;
 
         lastValidName = after;
         currentSceneName = after;

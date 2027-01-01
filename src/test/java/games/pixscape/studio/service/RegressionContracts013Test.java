@@ -12,9 +12,15 @@ import static org.junit.Assert.assertTrue;
 public class RegressionContracts013Test {
 
     @Test
-    public void saveProjectAndCurrentScene_usesPreparedPlan_andRunsPersistenceAtlasExportFlow() throws Exception {
+    public void projectChanges_keepTheIntegratedBestEffortExport() throws Exception {
         String source = read("src/main/java/games/pixscape/studio/service/SceneService.java");
-        String body = methodBody(source, "public void saveProjectAndCurrentScene()");
+        String body = methodBody(source, "private void saveForProjectChange()");
+        String saveAs = methodBody(source, "public void saveProjectAs(");
+        assertFalse(saveAs.contains("saveForProjectChange("));
+        assertFalse(saveAs.contains("exportRuntime"));
+        assertFalse(saveAs.contains("packSceneAtlas("));
+        assertOrdered(saveAs, "ProjectRenameService.copyProjectDirectory(", "ProjectRenameService.renameProjectFile(",
+                "ProjectConfig.ProjectIO.saveProject(", "openProjectStrict(");
 
         assertOrdered(body,
                 "prepareSaveExecutionPlan()",
@@ -129,7 +135,7 @@ public class RegressionContracts013Test {
     @Test
     public void runtimeExport_rebuildsAndDoesNotExportStudioAnimationSources() throws Exception {
         String source = read("src/main/java/games/pixscape/studio/configuration/RuntimeExport.java");
-        String entry = methodBody(source, "public static RuntimeConfig exportRuntime(");
+        String entry = methodBody(source, "public static synchronized RuntimeConfig exportRuntime(");
         assertOrdered(entry, "new SceneHudRuntimeExport().prepare(", "AtomicDirectoryPublication.createCandidate(",
                 "exportPrepared(", "AtomicDirectoryPublication.publish(");
         assertFalse("Previous export must survive HUD preparation failure.", entry.contains("deleteDirectory()"));

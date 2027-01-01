@@ -997,6 +997,7 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
     }
 
     public void importedAssetPixelsChanged(java.util.Set<Integer> changedIds) {
+        app.getBottomBar().importedPixelsChanged();
         EventFlow.i().publish(new EventFlow.AssetVisualsChanged(changedIds));
         assetVisualResolver.invalidateImportedPixels(changedIds);
         requestTiledFallbackValidation();
@@ -1461,10 +1462,26 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
                 boolean typing = isTextEditingFocus(focus);
                 boolean ctrl = inputState.isCtrl();
 
-                if (ctrl && keycode == Input.Keys.S) {
-                    app.saveActiveDocumentWithProgress(null,
-                            failure -> Dialogs.showOKDialog(app.getUiStage(), "Save failed",
-                                    PreviewLaunchSupport.userMessageFor(failure)));
+                if (ctrl && keycode == Input.Keys.S && !inputState.isAlt()) {
+                    if (typing || ProjectConfig.getInstance() == null) {
+                        return false;
+                    }
+                    for (Actor actor : app.getUiStage().getActors()) {
+                        if (actor instanceof com.badlogic.gdx.scenes.scene2d.ui.Window window
+                            && window.isModal() && window.isVisible()) {
+                            return false;
+                        }
+                    }
+                    java.util.function.Consumer<Throwable> error = failure -> Dialogs.showOKDialog(
+                        app.getUiStage(), "Save failed", PreviewLaunchSupport.userMessageFor(failure));
+                    if (inputState.isShift()) {
+                        app.saveAllWithProgress(null, error);
+                    } else if (app.getEditorDocumentManager().activeDocument() != null) {
+                        app.saveActiveDocumentWithProgress(null, error);
+                    } else {
+                        return false;
+                    }
+                    event.stop();
                     return true;
                 }
 

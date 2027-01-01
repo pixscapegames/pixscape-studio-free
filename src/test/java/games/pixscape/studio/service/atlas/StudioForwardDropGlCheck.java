@@ -139,13 +139,7 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         frame(canvas);
         assertDomain(canvas, FrameRenderQueue.SOURCE_TILED, false);
 
-        int animatedTileId = 9001;
-        int purpleTileId = db.findByLogicalPath("tile-frame").id();
-        // The animation is registered directly in this fixture. Include its second image in the pending pack.
-        app.getSceneService().ensureSceneAtlasInputHasAsset(tag, purpleTileId);
-        canvas.getTileAnimationRegistry().put(animatedTileId,
-                new int[]{db.findByLogicalPath("tile").id(), purpleTileId},
-                new int[]{100, 100});
+        int animatedTileId = createTileAnimation(app.getSceneService(), db, "Drop animation");
         var animatedBrush = new games.pixscape.studio.service.tiled.TiledBrushSession(map);
         animatedBrush.apply(component, 1, 1, animatedTileId);
         history.execute(new games.pixscape.studio.history.commands.TiledBrushCommand(canvas.getEcsWorld(), app.getSceneService(),
@@ -491,6 +485,16 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         return app;
     }
 
+    // Use the authoring catalog so graph reconciliation also sees the second frame.
+    private static int createTileAnimation(SceneService scene, AssetMetaDatabase db, String name) {
+        int animation = scene.createEmptyTileAnimation(name);
+        scene.addTileToTileAnimation(animation, db.findByLogicalPath("tile").id());
+        scene.addTileToTileAnimation(animation, db.findByLogicalPath("tile-frame").id());
+        scene.updateTileAnimationFrameDuration(animation, 0, 100);
+        scene.updateTileAnimationFrameDuration(animation, 1, 100);
+        return animation;
+    }
+
     /** Authors and saves a mixed scene before the measured asynchronous open. */
     public FileHandle prepareProjectOpeningFixture() throws Exception {
         Fixture fixture = initialize(1);
@@ -504,11 +508,7 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         ops.createStandaloneSprite(imageName(db, "image"), -90, -50);
         ops.createAnimationSprite("walk", 90, -50);
         ops.createParticleEffect("spark.p", -90, 60);
-        int animation = scene.createEmptyTileAnimation("Opening animation");
-        scene.addTileToTileAnimation(animation, db.findByLogicalPath("tile").id());
-        scene.addTileToTileAnimation(animation, db.findByLogicalPath("tile-frame").id());
-        scene.updateTileAnimationFrameDuration(animation, 0, 100);
-        scene.updateTileAnimationFrameDuration(animation, 1, 100);
+        int animation = createTileAnimation(scene, db, "Opening animation");
         int map = ops.addTiledMap(layer, 2, 2, TiledProjection.ORTHO, 32, 32, 2);
         var component = canvas.getEcsWorld().getMapper(TiledLayerComponent.class).get(map);
         var brush = new games.pixscape.studio.service.tiled.TiledBrushSession(map);
@@ -527,7 +527,7 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         frame(canvas);
         assertDomain(canvas, FrameRenderQueue.SOURCE_TILED, true);
         SceneService.saveScene(canvas.getEcsWorld(), fixture.root().child("scenes/scene1.json"), false);
-        FileHandle file = fixture.root().child("project.json");
+        FileHandle file = scene.getStudioProjectFile();
         ProjectConfig.ProjectIO.saveProject(cfg, file);
         protectedBundle = null;
         scene.unloadProjectToEmptyEditor();
@@ -604,7 +604,7 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         cfg.projectDirectoryPath = root.path();
         cfg.projectFileName = "test.pixscape";
         cfg.projectTitle = "DnD regression fixture";
-        cfg.exportRootPathDir = root.child("export").path();
+        cfg.exportRootPathDir = Files.createTempDirectory("studio-forward-export-").toString();
         ProjectConfig.setInstance(cfg);
         AssetMetaDatabase db = assets(root);
         for (int page = 1; page < pages; page++) {
@@ -627,6 +627,7 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         meta.ambientMulR = .6f;
         meta.ambientMulG = .7f;
         meta.ambientMulB = .8f;
+        ProjectConfig.ProjectIO.saveProject(cfg, app.getSceneService().getStudioProjectFile());
         String tag = cfg.canonicalSceneTagCurrent();
         WorldCanvas canvas = app.getCanvas();
         var context = canvas.createSceneContext(tag, meta);
@@ -838,6 +839,12 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         atlas.requestAsyncPack(tag);
         clock.addAndGet(AsyncAtlasRepackCoordinator.PACK_DEBOUNCE_MS);
         canvas.act(.1f);
+        long pending = atlas.currentPackGeneration();
+        app.getSceneService().saveProjectAndCurrentScene();
+        assertFalse(owner.isDirty());
+        assertEquals(pending, atlas.currentPackGeneration());
+        assertTrue(atlas.isPackInProgress());
+        assertTrue(fixture.root().child("scenes/" + owner.sceneMeta().file).exists());
         openObject(fixture.root());
         if (scenario.equals("successive")) {
             // Supersede a scheduled worker, publish two generations while the owner is suspended.
@@ -923,17 +930,46 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         long historyId = history.historyIds().historyIdOfEntity(created);
         assertTrue(historyId > 0);
         assertPending(canvas, created);
+        clock.addAndGet(AsyncAtlasRepackCoordinator.PACK_DEBOUNCE_MS);
+        canvas.getAtlasService().updateAsyncPack();
+        var atlas = canvas.getAtlasService();
+        long generation = atlas.currentPackGeneration();
+        assertTrue(atlas.isPackInProgress());
+        int queued = executor.queued();
+        assertTrue(queued > 0);
+        var file = root.child("scenes/" + ProjectConfig.getInstance().getCurrentSceneMeta().file);
+        scene.saveProjectAndCurrentScene();
+        assertFalse(history.isDirty());
+        assertTrue(file.readString().contains("animationAssetIds"));
+        assertFalse(scene.requiresSaveBeforeLeavingCurrentScene());
+        assertEquals(generation, atlas.currentPackGeneration());
+        assertEquals(queued, executor.queued());
+        assertTrue(atlas.isPackInProgress());
+        assertPending(canvas, created);
+        byte[] saved = file.readBytes();
+        history.undo();
+        frame(canvas);
+        assertTrue(history.isDirty());
+        assertEquals(0, entitiesForAsset(canvas, assetId).size);
+        history.redo();
+        frame(canvas);
+        assertFalse(history.isDirty());
+        assertPending(canvas, history.historyIds().entityOfHistoryId(historyId));
+        assertArrayEquals(saved, file.readBytes());
         // First pass cancels an unpublished drop; the second removes a published animation.
         for (int cycle = 0; cycle < 2; cycle++) {
             history.undo();
             frame(canvas);
             assertEquals(0, entitiesForAsset(canvas, assetId).size);
-            saveForPreview(canvas, executor);
+            assertPreviewAnimation(assetId, false);
+            assertTrue(history.isDirty());
+            assertTrue(history.canRedo());
+            saveAllAndExport(canvas, executor);
             assertTrue("Save preserves the redo stack", history.canRedo());
             assertFalse(root.child("atlases/input/" + tag + "/" + frameName).exists());
             assertNull(canvas.getAtlasService().resolveBinding(assetId, tag));
-            assertExportedAnimation(root, assetId, false);
-            assertFalse(scene.requiresSaveBeforePreview());
+            assertExportedAnimation(assetId, false);
+            assertFalse(scene.requiresSaveBeforeLeavingCurrentScene());
             var oldBundle = bundle(canvas);
             long oldRebuilds = rebuilds(canvas);
             history.redo();
@@ -947,27 +983,38 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
             assertEquals(-80, transform.y, .001f);
             assertSame("Redo renders immediately using the saved GPU snapshot", oldBundle, bundle(canvas));
             assertEquals(oldRebuilds, rebuilds(canvas));
-            assertTrue("Redo makes the scene require Save before Preview", scene.requiresSaveBeforePreview());
-            saveForPreview(canvas, executor);
+            assertTrue("Redo marks the scene dirty", scene.requiresSaveBeforeLeavingCurrentScene());
+            assertPreviewAnimation(assetId, true);
+            assertTrue(history.isDirty());
+            saveAllAndExport(canvas, executor);
             assertPacked(canvas, restored);
             assertTrue(root.child("atlases/input/" + tag + "/" + frameName).exists());
-            assertExportedAnimation(root, assetId, true);
-            assertFalse(scene.requiresSaveBeforePreview());
+            assertExportedAnimation(assetId, true);
+            assertFalse(scene.requiresSaveBeforeLeavingCurrentScene());
         }
     }
 
-    private static void assertExportedAnimation(FileHandle root, int assetId, boolean expected) {
-        var definitions = new com.badlogic.gdx.utils.JsonReader()
-                .parse(root.child("export/pixscape-project/animations.json")).get("animations");
+    private void assertPreviewAnimation(int assetId, boolean expected) throws Exception {
+        String data = games.pixscape.studio.ui.main.SceneSaveBoundariesGlTest.previewAnimations(app);
+        assertAnimation(data, assetId, expected);
+    }
+
+    private static void assertExportedAnimation(int assetId, boolean expected) {
+        FileHandle root = new FileHandle(ProjectConfig.getInstance().exportRootPathDir);
+        assertAnimation(root.child("pixscape-project/animations.json").readString(), assetId, expected);
+    }
+
+    private static void assertAnimation(String data, int assetId, boolean expected) {
+        var definitions = new com.badlogic.gdx.utils.JsonReader().parse(data).get("animations");
         boolean found = false;
         for (var definition : definitions) {
             found |= definition.getInt("assetId") == assetId;
         }
-        assertEquals("Preview metadata follows the saved scene's animation membership", expected, found);
+        assertEquals("Export metadata follows the saved scene's animation membership", expected, found);
     }
 
-    /** Use Preview's actual Save entry point; control only event-loop and worker scheduling. */
-    private void saveForPreview(WorldCanvas canvas, ControlledAtlasExecutor executor) throws Exception {
+    /** Use the File command and drive the editor worker independently. */
+    private void saveAllAndExport(WorldCanvas canvas, ControlledAtlasExecutor executor) throws Exception {
         var originalApp = Gdx.app;
         var callbacks = new java.util.concurrent.ConcurrentLinkedQueue<Runnable>();
         boolean[] completed = {false};
@@ -981,9 +1028,10 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
                     }
                     return method.invoke(originalApp, arguments);
                 });
-        protectedBundle = null; // Save publication legitimately replaces the snapshot.
+        protectedBundle = null; // The independent edit pack may publish.
         try {
-            app.getSceneService().saveProjectAndCurrentSceneWithProgress(app.getUiStage(),
+            ProjectConfig.getInstance().exportRootPathDir = Files.createTempDirectory("studio-preview-export-").toString();
+            app.getSceneService().saveAndExportWithProgress(app.getUiStage(),
                     () -> completed[0] = true, error -> failure[0] = error);
             for (int turn = 0; turn < 200 && !completed[0] && failure[0] == null; turn++) {
                 int pending = callbacks.size();
@@ -997,9 +1045,9 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
                 }
             }
             if (failure[0] != null) {
-                throw new AssertionError("Save before Preview failed", failure[0]);
+                throw new AssertionError("Save All and Export failed", failure[0]);
             }
-            assertTrue("Save/Preview continuation completes after publication and export", completed[0]);
+            assertTrue("Export continuation completes after publication", completed[0]);
         } finally {
             Gdx.app = originalApp;
         }

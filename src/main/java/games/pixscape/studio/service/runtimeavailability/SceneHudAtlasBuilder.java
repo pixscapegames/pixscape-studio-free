@@ -124,9 +124,10 @@ public final class SceneHudAtlasBuilder {
         for (MaterializedEntry entry : manifest.entries()) {
             AtlasRegionMetadata source = entry.plannedEntry().atlasRegion();
             if (source != null && source.pagePremultipliedAlpha())
-                throw new IllegalStateException("Scene HUD requires straight-alpha pages (pma: false); source-PMA Skin page '"
+                throw new SceneHudDependencyCollector.DependencyException(
+                        "Scene HUD requires straight-alpha pages (pma: false); source-PMA Skin page '"
                         + source.sourcePagePath() + "' region " + entry.intendedKey() + ": "
-                        + entry.provenance().stream().map(ProjectionProvenance::describe).toList());
+                        + entry.provenance().stream().map(ProjectionProvenance::describe).toList(), null);
             if (!entry.inputPath().matches("entry-[0-9]{6,}\\.png")
                     || !entry.packerKey().equals(new AtlasKey(new FileHandle(entry.inputPath()).nameWithoutExtension(), -1)))
                 throw new IllegalArgumentException("Invalid materialized physical key/path: " + entry.inputPath());

@@ -111,8 +111,13 @@ public final class AtomicDirectoryPublication {
             try {
                 if (backup != null) deleteTree(backup);
             } catch (RuntimeException failure) {
-                if (Gdx.app != null)
-                    Gdx.app.error("AtomicDirectoryPublication", "Directory backup cleanup failed", failure);
+                String message = "Backup cleanup incomplete. Check remaining files at " + backup;
+                if (Gdx.app != null) {
+                    Gdx.app.error("AtomicDirectoryPublication", message, failure);
+                } else {
+                    System.getLogger(AtomicDirectoryPublication.class.getName())
+                        .log(System.Logger.Level.WARNING, message, failure);
+                }
             }
         }
 
@@ -185,23 +190,21 @@ public final class AtomicDirectoryPublication {
     }
 
     private static void deleteTree(Path path) {
-        // Walk never follows links, including links inside previously generated output.
+        // On Windows a junction is a directory AND a reparse point, even with NOFOLLOW_LINKS.
         try {
-            if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) return;
-            Files.walkFileTree(path, new SimpleFileVisitor<>() {
-                @Override
-                public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
-                    Files.delete(file);
-                    return FileVisitResult.CONTINUE;
+            if (Files.notExists(path, LinkOption.NOFOLLOW_LINKS)) {
+                return;
+            }
+            var attributes = Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            if (attributes.isOther()) {
+                throw new IOException("Refusing to clean a junction or special file: " + path);
+            }
+            if (attributes.isDirectory()) {
+                try (var children = Files.newDirectoryStream(path)) {
+                    children.forEach(AtomicDirectoryPublication::deleteTree);
                 }
-
-                @Override
-                public FileVisitResult postVisitDirectory(Path dir, IOException failure) throws IOException {
-                    if (failure != null) throw failure;
-                    Files.delete(dir);
-                    return FileVisitResult.CONTINUE;
-                }
-            });
+            }
+            Files.delete(path);
         } catch (IOException failure) {
             throw new IllegalStateException("Cannot discard generated directory: " + path, failure);
         }

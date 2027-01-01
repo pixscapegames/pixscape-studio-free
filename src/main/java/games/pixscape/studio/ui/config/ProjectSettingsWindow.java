@@ -277,7 +277,7 @@ public final class ProjectSettingsWindow extends StudioModalWindow {
 
             FileHandle studioFile = StudioFs.requireStudioProjectFile(cfg);
             studioFile.parent().mkdirs();
-            ProjectConfig.ProjectIO.saveProject(cfg, studioFile);
+            ProjectConfig.ProjectIO.saveProject(SceneService.projectDecision(cfg), studioFile);
 
         } catch (RuntimeException ex) {
             if (locationChanged) {

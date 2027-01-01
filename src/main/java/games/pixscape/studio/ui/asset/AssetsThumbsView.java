@@ -22,9 +22,12 @@ import com.kotcrab.vis.ui.widget.file.FileChooser;
 import com.kotcrab.vis.ui.widget.file.FileChooserAdapter;
 import com.kotcrab.vis.ui.widget.spinner.IntSpinnerModel;
 import com.kotcrab.vis.ui.widget.spinner.Spinner;
+import games.pixscape.runtime.gameobject.GameObjectAssetId;
 import games.pixscape.runtime.helper.RuntimeFs;
 import games.pixscape.studio.asset.*;
 import games.pixscape.studio.configuration.ProjectConfig;
+import games.pixscape.studio.document.EditorDocumentKey;
+import games.pixscape.studio.document.EditorDocumentType;
 import games.pixscape.studio.event.EventFlow;
 import games.pixscape.studio.event.GetScrollListener;
 import games.pixscape.studio.event.LoseScroolListener;
@@ -40,6 +43,7 @@ import games.pixscape.studio.ui.asset.dnd.DragCursors;
 import games.pixscape.studio.ui.asset.dnd.DragPayload;
 import games.pixscape.studio.ui.config.CommonLayout;
 import games.pixscape.studio.ui.main.StudioApplicationAdapter;
+import games.pixscape.studio.ui.modal.Dialogs;
 import games.pixscape.studio.ui.modal.StudioDialog;
 import games.pixscape.studio.ui.modal.StudioFileChooser;
 
@@ -1512,6 +1516,15 @@ public final class AssetsThumbsView extends VisTable {
             @Override
             protected void result(Object object) {
                 if (!Boolean.TRUE.equals(object)) return;
+                var documents = app == null ? null : app.getEditorDocumentManager();
+                for (AssetNode target : targets) {
+                    var key = new EditorDocumentKey(EditorDocumentType.GAME_OBJECT, GameObjectAssetId.normalize(target.name));
+                    if (documents != null && documents.find(key) != null) {
+                        Dialogs.showOKDialog(getStage(), "Game Object open",
+                                "Close the Game Object tab for " + target.name + " before deleting this selection.");
+                        return;
+                    }
+                }
                 ProjectConfig cfg = ProjectConfig.getInstance();
                 for (AssetNode target : targets) {
                     GameObjectAssetItem item = new GameObjectAssetItem(

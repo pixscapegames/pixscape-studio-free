@@ -39,6 +39,7 @@ public final class HtmlPreviewLauncher {
     private static final String STATIC_ASSET_ANCHOR = TEMPLATE_ASSETS_RESOURCE + "font/default.fnt";
 
     private static HttpServer activeServer;
+    private static PreviewHttpHandler activeHandler;
     private static Runnable activeOnClosedCallback;
 
     private HtmlPreviewLauncher() {
@@ -54,23 +55,30 @@ public final class HtmlPreviewLauncher {
                         "HTML preview failed: missing runtime project directory: " + runtimeRoot);
             }
 
-            Path manifest = preparePreviewState(cfg, runtimeRoot);
+            var files = games.pixscape.studio.configuration.RuntimeDelivery.files(runtimeRoot).keySet();
+            Path manifest = PreviewTarget.HTML.directory(cfg).resolve(MANIFEST_ROUTE);
+            writeAssetsManifest(manifest, runtimeRoot, files);
 
             HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-            server.createContext("/", new PreviewHttpHandler(runtimeRoot, manifest));
+            String prefix = "/" + java.util.UUID.randomUUID() + "/";
+            activeHandler = new PreviewHttpHandler(runtimeRoot, manifest, prefix, files);
+            server.createContext(prefix, activeHandler);
             server.start();
             activeServer = server;
             activeOnClosedCallback = onClosed;
 
             String url = "http://127.0.0.1:" + server.getAddress().getPort()
-                    + "/";
+                    + prefix;
             Boolean override = games.pixscape.studio.configuration.EditorSettings.forwardLightingOverride();
             if (override != null) url += "?lighting=" + (override ? "forward" : "legacy");
             Gdx.app.log("HtmlPreviewLauncher", "HTML preview running at " + url);
             if (onOpened != null) onOpened.run();
-            Gdx.net.openURI(url);
+            if (!Gdx.net.openURI(url)) {
+                stop();
+                throw new IOException("The browser could not be opened.");
+            }
         } catch (IOException ex) {
-            throw new RuntimeException("Failed to start HTML preview: " + ex.getMessage(), ex);
+            throw new com.badlogic.gdx.utils.GdxRuntimeException("Failed to start HTML preview: " + ex.getMessage(), ex);
         }
     }
 
@@ -94,6 +102,12 @@ public final class HtmlPreviewLauncher {
     }
 
     static void writeAssetsManifest(Path manifest, Path runtimeRoot) throws IOException {
+        writeAssetsManifest(manifest, runtimeRoot,
+                games.pixscape.studio.configuration.RuntimeDelivery.files(runtimeRoot).keySet());
+    }
+
+    private static void writeAssetsManifest(Path manifest, Path runtimeRoot, java.util.Set<Path> files)
+            throws IOException {
         Map<String, ManifestEntry> entries = new HashMap<>();
         addStaticTemplateAssets(entries);
         // Gdx.files.internal("shaders/...") resolves engine resources outside the
@@ -105,7 +119,14 @@ public final class HtmlPreviewLauncher {
         }
         entries.put(PixscapeEngine.RUNTIME_DIR_NAME,
                 new ManifestEntry(0L, true));
-        addTree(entries, runtimeRoot, PixscapeEngine.RUNTIME_DIR_NAME);
+        for (Path file : files) {
+            String prefix = PixscapeEngine.RUNTIME_DIR_NAME + "/";
+            entries.put(prefix + file.toString().replace('\\', '/'),
+                    new ManifestEntry(Files.size(runtimeRoot.resolve(file)), false));
+            for (Path dir = file.getParent(); dir != null; dir = dir.getParent()) {
+                entries.put(prefix + dir.toString().replace('\\', '/'), new ManifestEntry(0L, true));
+            }
+        }
         writeManifestAtomically(manifest, entries);
     }
 
@@ -163,8 +184,8 @@ public final class HtmlPreviewLauncher {
                                 String pathPrefix) throws IOException {
         try (Stream<Path> paths = Files.walk(root)) {
             for (Path path : paths.toList()) {
-                if (Files.isSymbolicLink(path)) {
-                    continue;
+                if (Files.isSymbolicLink(path) || !path.toRealPath().equals(path.toAbsolutePath().normalize())) {
+                    throw new IOException("Unexpected HTML asset alias " + path);
                 }
                 String relative = root.relativize(path).toString().replace('\\', '/');
                 if (relative.isEmpty()) continue;
@@ -211,11 +232,10 @@ public final class HtmlPreviewLauncher {
         activeServer = null;
         activeOnClosedCallback = null;
         if (server != null) {
-            try {
-                server.stop(0);
-            } catch (Throwable failure) {
-                logStopFailure("Failed to stop HTML preview server.", failure);
-            }
+            activeHandler.stopAccepting();
+            activeHandler.drain();
+            server.stop(0);
+            activeHandler = null;
         }
         if (callback != null) {
             try {
@@ -262,14 +282,28 @@ public final class HtmlPreviewLauncher {
     static final class PreviewHttpHandler implements HttpHandler {
         private final Path runtimeRoot;
         private final Path manifest;
+        private final String prefix;
+        private final java.util.Set<Path> files;
+        private volatile boolean accepting = true;
 
         PreviewHttpHandler(Path runtimeRoot, Path manifest) {
+            this(runtimeRoot, manifest, "/",
+                    games.pixscape.studio.configuration.RuntimeDelivery.files(runtimeRoot).keySet());
+        }
+
+        PreviewHttpHandler(Path runtimeRoot, Path manifest, String prefix, java.util.Set<Path> files) {
+            this.prefix = prefix;
+            this.files = files;
             this.runtimeRoot = runtimeRoot.toAbsolutePath().normalize();
             this.manifest = manifest.toAbsolutePath().normalize();
         }
 
         @Override
-        public void handle(HttpExchange exchange) throws IOException {
+        public synchronized void handle(HttpExchange exchange) throws IOException {
+            if (!accepting) {
+                sendMissing(exchange, 503);
+                return;
+            }
             exchange.getResponseHeaders().set("Cache-Control", "no-store");
             String method = exchange.getRequestMethod();
             if (!"GET".equalsIgnoreCase(method) && !"HEAD".equalsIgnoreCase(method)) {
@@ -278,8 +312,11 @@ public final class HtmlPreviewLauncher {
             }
             URI uri = exchange.getRequestURI();
             String path = uri.getPath();
-            String route = path == null || path.isBlank() || "/".equals(path)
-                    ? "index.html" : path.substring(1);
+            if (path == null || !path.startsWith(prefix)) {
+                sendMissing(exchange, 404);
+                return;
+            }
+            String route = path.equals(prefix) ? "index.html" : path.substring(prefix.length());
 
             if (route.contains("\\") || route.startsWith("/") || route.contains("../")
                     || route.indexOf(':') >= 0 || route.indexOf('\0') >= 0) {
@@ -293,7 +330,8 @@ public final class HtmlPreviewLauncher {
             if (route.startsWith(RUNTIME_ROUTE)) {
                 Path candidate = runtimeRoot.resolve(route.substring(RUNTIME_ROUTE.length()))
                         .toAbsolutePath().normalize();
-                if (!candidate.startsWith(runtimeRoot) || !Files.isRegularFile(candidate)
+                if (!candidate.startsWith(runtimeRoot) || !files.contains(runtimeRoot.relativize(candidate))
+                    || !Files.isRegularFile(candidate)
                         || !candidate.toRealPath().startsWith(runtimeRoot.toRealPath())) {
                     sendMissing(exchange, 404);
                     return;
@@ -306,6 +344,14 @@ public final class HtmlPreviewLauncher {
                 return;
             }
             serveResource(exchange, method, TEMPLATE_RESOURCE + route);
+        }
+
+        void stopAccepting() {
+            accepting = false;
+        }
+
+        synchronized void drain() {
+            // The server is stopped. Acquiring the handler monitor joins the last file read.
         }
 
         private static void serveFile(HttpExchange exchange, String method, Path file)

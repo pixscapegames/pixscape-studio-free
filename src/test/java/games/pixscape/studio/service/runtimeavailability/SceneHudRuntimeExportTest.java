@@ -14,8 +14,11 @@ import games.pixscape.runtime.hud.document.*;
 import games.pixscape.studio.asset.AssetMeta;
 import games.pixscape.studio.asset.AssetMetaDatabase;
 import games.pixscape.studio.asset.AssetType;
+import games.pixscape.studio.asset.TileAssetMeta;
+import games.pixscape.studio.asset.TilesetAssetMeta;
 import games.pixscape.studio.configuration.ProjectConfig;
 import games.pixscape.studio.configuration.RuntimeExport;
+import games.pixscape.studio.configuration.RuntimeDelivery;
 import games.pixscape.studio.configuration.SceneMeta;
 import games.pixscape.studio.document.EditorDocumentManager;
 import games.pixscape.studio.document.HudScreenEditorDocument;
@@ -45,6 +48,7 @@ public class SceneHudRuntimeExportTest {
     @BeforeClass
     public static void natives() {
         GdxNativesLoader.load();
+        games.pixscape.studio.service.atlas.SceneAtlasInputAnimationDependenciesTest.ensureHeadlessFiles();
     }
 
     @Test
@@ -129,6 +133,175 @@ public class SceneHudRuntimeExportTest {
         assertTrue(f.runtime.child("skins/game.json").exists());
         assertDescriptorMembership(f.runtime.child(exported.atlasId).parent());
         f.noCandidates();
+    }
+
+    @Test
+    public void bothDeliveriesTrackTheReferencedNormalOutsideOrig() throws Exception {
+        checkWorldSource(true, RuntimeExport.Documents.SAVED);
+        checkWorldSource(true, new RuntimeExport.Documents(java.util.Map.of(), java.util.Map.of(), List.of()));
+    }
+
+    @Test
+    public void bothDeliveriesTrackTheResolvedParticleImageOutsideOrig() throws Exception {
+        checkWorldSource(false, RuntimeExport.Documents.SAVED);
+        checkWorldSource(false, new RuntimeExport.Documents(java.util.Map.of(), java.util.Map.of(), List.of()));
+    }
+
+    @Test
+    public void importedParticleWithAnAbsolutePrefixUsesItsCopiedProjectImage() throws Exception {
+        checkImportedParticle(false);
+    }
+
+    @Test
+    public void importedParticleWithAParentPathIgnoresExternalNamesakes() throws Exception {
+        checkImportedParticle(true);
+    }
+
+    private void checkImportedParticle(boolean parentPath) throws Exception {
+        for (var view : List.of(RuntimeExport.Documents.SAVED,
+            new RuntimeExport.Documents(java.util.Map.of(), java.util.Map.of(), List.of()))) {
+            Fixture f = fixture();
+            var copied = f.root.child(f.image("spark", 0xff234567).sourceRelPath());
+            var original = f.user.child("images/" + copied.name());
+            assertFalse(original.exists());
+            String relative = "../" + f.user.name() + "/images/" + copied.name();
+            particle(f, parentPath ? relative : original.file().getAbsolutePath());
+            var first = RuntimeDelivery.inspect(f.cfg, f.root, f.user, view)
+                .publish(f.cfg, f.root, f.user, view, null, () -> {});
+            var atlas = f.runtime.child("atlases/scene1.atlas");
+            assertTrue(atlas.readString().contains(copied.nameWithoutExtension()));
+            assertTrue(RuntimeDelivery.inspect(f.cfg, f.root, f.user, view).matches(first));
+            if (parentPath) {
+                assertEquals(f.user.parent(), f.root.parent());
+                png(original, 0xffff0000);
+                assertTrue(RuntimeDelivery.inspect(f.cfg, f.root, f.user, view).matches(first));
+            }
+            var modified = Files.getLastModifiedTime(copied.file().toPath());
+            png(copied, 0xffabcdef);
+            Files.setLastModifiedTime(copied.file().toPath(), modified);
+            var next = RuntimeDelivery.inspect(f.cfg, f.root, f.user, view)
+                .publish(f.cfg, f.root, f.user, view, first, () -> {});
+            assertNotEquals(first.output(), next.output());
+            assertTrue(copied.delete());
+            var failure = assertThrows(IllegalArgumentException.class, () ->
+                RuntimeDelivery.inspect(f.cfg, f.root, f.user, view).publish(f.cfg, f.root, f.user, view, next, () -> {}));
+            assertTrue(failure.getMessage(), failure.getMessage().contains(copied.name()));
+            assertEquals(next.output(), RuntimeDelivery.files(f.runtime.file().toPath()));
+        }
+    }
+
+    private static void particle(Fixture f, String reference) throws Exception {
+        var emitter = new com.badlogic.gdx.graphics.g2d.ParticleEmitter();
+        emitter.setName("spark");
+        emitter.setMaxParticleCount(1);
+        emitter.setImagePaths(com.badlogic.gdx.utils.Array.with(reference));
+        try (var writer = f.root.child("orig/effects/spark.p").writer(false)) {
+            emitter.save(writer);
+        }
+        f.cfg.getSceneMeta("Main").runtimeAvailability.particleEffectPaths.add("spark.p");
+    }
+
+    private void checkWorldSource(boolean normal, RuntimeExport.Documents view) throws Exception {
+        Fixture f = fixture();
+        var availability = f.cfg.getSceneMeta("Main").runtimeAvailability;
+        var source = f.root.child(normal ? "normal.png" : "spark.png");
+        FileHandle exported;
+        if (normal) {
+            var set = (TilesetAssetMeta) f.database.registerIfAbsent(AssetType.TILESET,
+                "tiles/set", "orig/set.png", AssetMeta.AssetScope.USER);
+            set.tileWidth = set.tileHeight = 4;
+            var tile = (TileAssetMeta) f.database.registerIfAbsent(AssetType.TILE,
+                "tiles/set/grass", "orig/tiles/grass__a" + f.database.nextId() + ".png", AssetMeta.AssetScope.USER);
+            tile.tilesetId = set.id();
+            tile.normalSourceRelPath = source.name();
+            png(f.root.child(tile.sourceRelPath()), 0xff123456);
+            f.database.save(f.root.child(StudioFs.FILE_ASSETS_JSON));
+            availability.tiledTileAssetIds.add(tile.id());
+            exported = f.runtime.child("normals/" + tile.id() + ".png");
+        } else {
+            particle(f, source.name());
+            exported = f.runtime.child("atlases/scene1.png");
+        }
+        png(source, 0xffff0000);
+        var first = RuntimeDelivery.inspect(f.cfg, f.root, f.user, view)
+            .publish(f.cfg, f.root, f.user, view, null, () -> {});
+        var before = exported.readBytes();
+        png(f.root.child("unrelated.png"), 0xff654321);
+        assertTrue(RuntimeDelivery.inspect(f.cfg, f.root, f.user, view).matches(first));
+        var modified = Files.getLastModifiedTime(source.file().toPath());
+        png(source, 0xff0000ff);
+        Files.setLastModifiedTime(source.file().toPath(), modified);
+        var next = RuntimeDelivery.inspect(f.cfg, f.root, f.user, view)
+            .publish(f.cfg, f.root, f.user, view, first, () -> {});
+        assertFalse(exported.path(), java.util.Arrays.equals(before, exported.readBytes()));
+        if (normal) {
+            assertArrayEquals(source.readBytes(), exported.readBytes());
+        }
+        var previous = RuntimeDelivery.files(f.runtime.file().toPath());
+        assertTrue(source.delete());
+        var failure = assertThrows(RuntimeException.class, () -> RuntimeDelivery.inspect(f.cfg, f.root, f.user, view)
+            .publish(f.cfg, f.root, f.user, view, next, () -> {}));
+        assertTrue(failure.getMessage(), failure.getMessage().contains(source.name()));
+        assertEquals(previous, RuntimeDelivery.files(f.runtime.file().toPath()));
+        if (!normal) {
+            png(f.root.child("orig/images/spark.png"), 0xffff0000);
+            var fallback = RuntimeDelivery.inspect(f.cfg, f.root, f.user, view)
+                .publish(f.cfg, f.root, f.user, view, next, () -> {});
+            assertTrue(RuntimeDelivery.inspect(f.cfg, f.root, f.user, view).matches(fallback));
+            png(source, 0xff0000ff);
+            assertFalse(RuntimeDelivery.inspect(f.cfg, f.root, f.user, view).matches(fallback));
+        }
+    }
+
+    @Test
+    public void hudDocumentCannotOverwriteRuntimeFilesOrBeOverwrittenByTheManifest() throws Exception {
+        for (String path : List.of("animations.json", "project.json")) {
+            Fixture f = fixture();
+            var asset = new HudScreenAsset();
+            asset.documentId = path;
+            f.save("menu", asset, group());
+            f.select("hud/menu");
+            write(f.runtime.child("previous.txt"), "usable");
+            var failure = assertThrows(IllegalArgumentException.class, f::export);
+            assertTrue(failure.getMessage(), failure.getMessage().contains(path));
+            assertEquals(List.of("previous.txt"), files(f.runtime));
+            assertEquals("usable", f.runtime.child("previous.txt").readString());
+            assertEquals(0, f.user.child(".tmp").list().length);
+        }
+    }
+
+    @Test
+    public void deliveryReuseIncludesSkinPagesOutsideHudAndReleasesPreparationBeforePublication() throws Exception {
+        Fixture f = fixture();
+        f.withSkin(false);
+        HudScreenAsset menu = new HudScreenAsset();
+        menu.skinId = "skins/game.json";
+        f.save("menu", menu, label());
+        var view = RuntimeExport.Documents.SAVED;
+        var request = RuntimeDelivery.inspect(f.cfg, f.root, f.user, view);
+        var previous = request.publish(f.cfg, f.root, f.user, view, null, () -> {});
+        var same = RuntimeDelivery.inspect(f.cfg, f.root, f.user, view);
+        assertEquals(previous, same);
+        png(f.root.child("skins/source.png"), 0xff00ff00);
+        assertNotEquals(previous, RuntimeDelivery.inspect(f.cfg, f.root, f.user, view));
+        RuntimeExport.exportRuntime(f.cfg, f.root, f.user, view, ignored -> {}, candidate -> {
+            for (var directory : candidate.parent().list()) {
+                assertFalse(directory.path(), directory.name().startsWith("hud-export-"));
+            }
+        });
+        var baseline = RuntimeDelivery.inspect(f.cfg, f.root, f.user, view);
+        var manifest = f.runtime.child("project.json").readBytes();
+        f.runtime.child("project.json").writeString(" ", true);
+        var foreign = RuntimeDelivery.inspect(f.cfg, f.root, f.user, view);
+        var conflict = assertThrows(com.badlogic.gdx.utils.GdxRuntimeException.class, () ->
+            foreign.publish(f.cfg, f.root, f.user, view, baseline, () -> {}));
+        assertTrue(conflict.getMessage(), conflict.getMessage().contains("outside Studio"));
+        assertEquals(manifest.length + 1, f.runtime.child("project.json").length());
+        f.runtime.child("project.json").writeBytes(manifest, false);
+        assertTrue(f.root.child("skins/fonts/body.png").delete());
+        assertThrows(SceneHudDependencyCollector.DependencyException.class,
+            () -> RuntimeDelivery.inspect(f.cfg, f.root, f.user, view));
+        assertArrayEquals(manifest, f.runtime.child("project.json").readBytes());
     }
 
     @Test

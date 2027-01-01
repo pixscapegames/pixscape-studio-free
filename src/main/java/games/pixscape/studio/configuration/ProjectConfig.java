@@ -155,8 +155,12 @@ public class ProjectConfig {
     }
 
     public void renameScene(String oldName, String newName) {
-        if (oldName == null || newName == null) return;
-        if (oldName.equals(newName)) return;
+        if (oldName == null || newName == null) {
+            return;
+        }
+        if (oldName.equals(newName)) {
+            return;
+        }
 
         SceneMeta meta = scenes.get(oldName);
         if (meta == null) {
@@ -168,11 +172,16 @@ public class ProjectConfig {
             return;
         }
 
+        if (scenes.containsKey(newName)) {
+            return;
+        }
         scenes.remove(oldName);
         meta.name = newName;
         scenes.put(newName, meta);
 
-        if (oldName.equals(currentSceneName)) currentSceneName = newName;
+        if (oldName.equals(currentSceneName)) {
+            currentSceneName = newName;
+        }
     }
 
     public boolean removeSceneMeta(String name) {
@@ -244,6 +253,11 @@ public class ProjectConfig {
             json.setOutputType(JsonWriter.OutputType.json);
             json.setIgnoreUnknownFields(true);
             return json;
+        }
+
+        public static ProjectConfig copy(ProjectConfig cfg) {
+            Json json = newJson();
+            return json.fromJson(ProjectConfig.class, json.toJson(cfg));
         }
 
         public static void saveProject(ProjectConfig cfg, FileHandle file) {
@@ -353,8 +367,6 @@ public class ProjectConfig {
                 throw new RuntimeException("Missing project file name in: " + path);
             if (cfg.projectDirectoryPath == null || cfg.projectDirectoryPath.isBlank())
                 throw new RuntimeException("Missing project directory in: " + path);
-            if (cfg.exportRootPathDir == null || cfg.exportRootPathDir.isBlank())
-                throw new RuntimeException("Missing export root path in: " + path);
             if (cfg.version == null || cfg.version.isBlank())
                 throw new RuntimeException("Missing project version in: " + path);
             if (!"1".equals(cfg.version))

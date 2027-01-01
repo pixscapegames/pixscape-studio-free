@@ -12,28 +12,26 @@ import static org.junit.Assert.assertTrue;
 public class SceneServiceSaveProgressContractTest {
 
     @Test
-    public void saveProjectAndCurrentSceneWithProgress_declaresExpectedStepMessages() throws Exception {
+    public void authorSaveDoesNotRequireAtlasWorkOrAnExport() throws Exception {
         String source = readSceneServiceSource();
-        String methodBody = methodBody(source, "public void saveProjectAndCurrentSceneWithProgress(");
-
-        assertTrue(methodBody.contains("\"Preparing save...\""));
-        assertTrue(methodBody.contains("\"Saving project file...\""));
-        assertTrue(methodBody.contains("\"Checking atlas inputs...\""));
-        assertTrue(methodBody.contains("\"Rebuilding tiled sparse data...\""));
-        assertTrue(methodBody.contains("\"Saving scene...\""));
-        assertTrue(methodBody.contains("\"Saving tiled animations...\""));
-        assertTrue(methodBody.contains("\"Exporting runtime...\""));
-        assertTrue(methodBody.contains("\"Finalizing...\""));
-    }
-
-    @Test
-    public void saveProjectAndCurrentSceneWithProgress_usesRunnerAndSceneGuard() throws Exception {
-        String source = readSceneServiceSource();
-        String methodBody = methodBody(source, "public void saveProjectAndCurrentSceneWithProgress(");
-
-        assertTrue(methodBody.contains("runSaveSteps(uiStage, steps,"));
-        assertTrue(methodBody.contains("if (!plan.hasSceneToSave())"));
-        assertTrue(methodBody(source, "static void runSaveSteps(").contains("new SaveProgressRunner(uiStage).run(steps, onSuccess, onError)"));
+        String async = methodBody(source, "public void saveProjectAndCurrentSceneWithProgress(");
+        String sync = methodBody(source, "public void saveProjectAndCurrentScene()");
+        String author = methodBody(source, "private void persistAuthor(");
+        String scene = methodBody(source, "private void persistSceneDocument(");
+        assertTrue(async.contains("runSaveSteps(uiStage, steps,"));
+        assertTrue(async.contains("prepareSaveExecutionPlan(false)"));
+        assertTrue(async.contains("persistAuthor(plan)"));
+        assertTrue(sync.contains("persistAuthor(prepareSaveExecutionPlan(false))"));
+        assertTrue(scene.contains("rebuildPlannedScene(plan)"));
+        assertTrue(scene.contains("savePlannedScene(plan)"));
+        assertTrue(scene.contains("saveTileAnimations(plan)"));
+        assertTrue(author.indexOf("persistSceneDocument(plan)") < author.indexOf("ProjectConfig.ProjectIO.saveProject(authorProject"));
+        assertTrue(author.indexOf("ProjectConfig.ProjectIO.saveProject(authorProject") < author.indexOf("finishSaveWithScene(plan)"));
+        for (String body : new String[]{sync, async, author, scene, methodBody(source, "public void saveSceneDocument(")}) {
+            assertFalse(body.contains("Repack"));
+            assertFalse(body.contains("atlasStudioService"));
+            assertFalse(body.contains("exportRuntime"));
+        }
     }
 
     @Test
@@ -42,35 +40,23 @@ public class SceneServiceSaveProgressContractTest {
         assertTrue(methodBody(source, "public void saveSceneDocumentWithProgress(").contains("saveSceneDocumentsWithProgress(app.getUiStage(), List.of(document), onSuccess, onError)"));
         assertTrue(methodBody(source, "public void saveAllDirtyScenesWithProgress(").contains("saveSceneDocumentsWithProgress(uiStage, dirty, onSuccess, onError)"));
         String batch = methodBody(source, "private void saveSceneDocumentsWithProgress(");
-        assertTrue(batch.contains("saveSceneDocument(document,"));
-        assertTrue(methodBody(source, "private void saveSceneDocument(").contains("maybeRepackAtlasAsync("));
+        assertTrue(batch.contains("saveSceneDocument(document)"));
+        assertTrue(methodBody(source, "public void saveSceneDocument(").contains("persistAuthor(prepareSaveExecutionPlan(false, document.context()))"));
         assertTrue(batch.contains("runSaveSteps(uiStage, steps,"));
-        assertTrue(batch.contains("\"Finalizing...\""));
+        assertTrue(methodBody(source, "static void runSaveSteps(").contains("new SaveProgressRunner(uiStage).run("));
     }
 
     @Test
-    public void asyncAtlasProgress_propagatesDeferredFailuresToRunner() throws Exception {
+    public void explicitExportPublishesOnlyAfterPersistenceAndPropagatesFailures() throws Exception {
         String source = readSceneServiceSource();
-        String saveBody = methodBody(source, "public void saveProjectAndCurrentSceneWithProgress(");
-        String waitBody = methodBody(source, "private void waitForAsyncPackCompletion(");
-
-        assertTrue(saveBody.contains("maybeRepackAtlasAsync(plan, progress, next, fail)"));
-        assertTrue(waitBody.contains("catch (Throwable t)"));
-        assertTrue(waitBody.contains("onError.accept(t)"));
-    }
-
-    @Test
-    public void saveProjectAndCurrentSceneWithProgress_requiresRuntimeExportSuccess() throws Exception {
-        String source = readSceneServiceSource();
-        String methodBody = methodBody(source, "public void saveProjectAndCurrentSceneWithProgress(");
-        String fallbackBody = methodBody(source, "private void executePreparedSavePlan(SaveExecutionPlan plan)");
-
-        assertTrue(methodBody.contains("exportRuntime(plan.cfg(), plan.studioDir())"));
-        assertFalse(methodBody.contains("exportRuntimeBestEffort(plan.cfg(), plan.studioDir())"));
-        assertTrue(fallbackBody.contains("persistAndExport(plan)"));
-        assertTrue(methodBody(source, "private void persistAndExport(")
-                .contains("exportRuntime(plan.cfg(), plan.studioDir())"));
-        assertFalse(fallbackBody.contains("exportRuntimeBestEffort(plan.cfg(), plan.studioDir())"));
+        String start = methodBody(source, "public void saveAndExportWithProgress(");
+        assertTrue(start.contains("saveAllWithProgress(stage, () -> exportSavedProject("));
+        String export = methodBody(source, "private void exportSavedProject(");
+        assertTrue(export.contains("RuntimeExport.Documents.SAVED"));
+        assertTrue(export.contains("request.publish("));
+        assertTrue(export.contains("RuntimeExportPaths.requireSafeDestination"));
+        assertFalse(export.contains("exportRuntimeBestEffort"));
+        assertFalse(export.contains("markSaved"));
     }
 
     @Test

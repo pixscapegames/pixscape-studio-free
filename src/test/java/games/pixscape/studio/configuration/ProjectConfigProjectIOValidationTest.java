@@ -219,32 +219,31 @@ public class ProjectConfigProjectIOValidationTest {
         ProjectConfig.ProjectIO.loadProject(new FileHandle(dir.resolve("project.json").toFile()));
     }
 
-    @Test(expected = RuntimeException.class)
-    public void loadProject_blankExportRoot_throws() throws Exception {
+    @Test
+    public void loadProject_blankExportRoot_keepsAuthorAccessible() throws Exception {
         Path dir = Files.createTempDirectory("project-config-blank-export-root");
         String json = validProjectJson("Main", "scene1.json")
                 .replace("\"exportRootPathDir\":\"/tmp/export\"", "\"exportRootPathDir\":\"   \"");
         writeProjectFile(dir, json);
 
-        ProjectConfig.ProjectIO.loadProject(new FileHandle(dir.resolve("project.json").toFile()));
+        ProjectConfig loaded = ProjectConfig.ProjectIO.loadProject(new FileHandle(dir.resolve("project.json").toFile()));
+        assertEquals("   ", loaded.exportRootPathDir);
+        assertEquals("Main", loaded.getCurrentSceneName());
     }
 
-    @Test(expected = RuntimeException.class)
-    public void saveProject_blankExportRoot_throwsAndDoesNotPersistInvalidState() throws Exception {
+    @Test
+    public void saveProject_withoutExportRoot_roundTripsAuthorData() throws Exception {
         Path dir = Files.createTempDirectory("project-config-save-blank-export-root");
         FileHandle projectFile = writeProjectFile(dir, validProjectJson("Main", "scene1.json"));
-        String before = projectFile.readString("UTF-8");
-
         ProjectConfig cfg = ProjectConfig.ProjectIO.loadProject(projectFile);
-        cfg.exportRootPathDir = " ";
-
-        try {
+        for (String root : new String[]{null, " ", "invalid\0destination"}) {
+            cfg.exportRootPathDir = root;
             ProjectConfig.ProjectIO.saveProject(cfg, projectFile);
-        } finally {
-            String after = projectFile.readString("UTF-8");
-            assertEquals(before, after);
             ProjectConfig reloaded = ProjectConfig.ProjectIO.loadProject(projectFile);
-            assertEquals("/tmp/export", reloaded.exportRootPathDir);
+            assertEquals(root, reloaded.exportRootPathDir);
+            assertEquals("scene1.json", reloaded.getCurrentSceneMeta().getFile());
+            org.junit.Assert.assertThrows(IllegalStateException.class,
+                    () -> games.pixscape.studio.service.SceneService.requireValidExportRootOrThrow(reloaded, "Export"));
         }
     }
 

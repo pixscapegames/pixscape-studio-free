@@ -271,7 +271,7 @@ public class GameObjectDocumentGlSmokeTest {
         }
     }
 
-    private static void rename(GameObjectEditorDocument document, String name) {
+    static void rename(GameObjectEditorDocument document, String name) {
         var context = document.context();
         String before = context.world().getMapper(PixscapeIdentityComponent.class).get(document.rootEntityId()).name;
         var history = context.historyManager();
@@ -279,7 +279,7 @@ public class GameObjectDocumentGlSmokeTest {
                 history.historyIds().ensureForEntity(document.rootEntityId()), before, name, 0));
     }
 
-    private static GameObjectAsset asset() {
+    static GameObjectAsset asset() {
         GameObjectAsset asset = new GameObjectAsset();
         asset.rootSourceEntityId = 1;
         GameObjectAsset.GameObjectEntityData root = new GameObjectAsset.GameObjectEntityData();

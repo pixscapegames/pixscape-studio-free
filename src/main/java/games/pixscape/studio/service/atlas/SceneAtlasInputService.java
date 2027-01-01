@@ -10,11 +10,14 @@ import com.badlogic.gdx.graphics.g2d.ParticleEffect;
 import com.badlogic.gdx.graphics.g2d.ParticleEmitter;
 import com.badlogic.gdx.utils.IntSet;
 import games.pixscape.runtime.component.AnimationComponent;
+import games.pixscape.runtime.gameobject.GameObjectAssetId;
+import games.pixscape.runtime.gameobject.GameObjectAssetLoader;
 import games.pixscape.runtime.component.AssetRefComponent;
 import games.pixscape.runtime.component.ParticleEmitterComponent;
 import games.pixscape.runtime.component.TiledAnimationComponent;
 import games.pixscape.runtime.component.TiledLayerComponent;
 import games.pixscape.runtime.tiled.TileChunk;
+import games.pixscape.studio.asset.AnimationAssetMeta;
 import games.pixscape.studio.asset.AssetMeta;
 import games.pixscape.studio.asset.AssetMetaDatabase;
 import games.pixscape.studio.asset.TileAnimationsMetaDatabase;
@@ -243,6 +246,11 @@ public final class SceneAtlasInputService {
         return syncSceneAtlasInput(cfg, sceneTag, projectDir, requiredProjectRelativePaths, assetDb, null);
     }
 
+    public AtlasInputSyncResult syncEditedScene(ProjectConfig cfg, String tag, FileHandle project,
+                                                Set<String> required, AssetMetaDatabase assets) {
+        return syncSceneAtlasInput(cfg, tag, project, required, assets, capture(project, tag));
+    }
+
     AtlasInputSyncResult syncSceneAtlasInput(ProjectConfig cfg, String sceneTag, FileHandle projectDir,
                                               Set<String> requiredProjectRelativePaths, AssetMetaDatabase assetDb,
                                               InputRequest pending) {
@@ -423,6 +431,82 @@ public final class SceneAtlasInputService {
         }
     }
 
+    /** Rebuild from the delivered graph. The editor atlas may belong to a discarded draft. */
+    public void packExport(FileHandle project, FileHandle models, SceneMeta scene, AssetMetaDatabase assets,
+                           IntSet ids, Set<String> effects, FileHandle inputs, FileHandle output, String tag,
+                           java.util.function.Consumer<String> verifySource) {
+        var availability = scene.runtimeAvailability;
+        if (availability != null) {
+            for (int id : availability.spriteAssetIds) {
+                ids.add(id);
+            }
+            for (int id : availability.animationAssetIds) {
+                ids.add(id);
+            }
+            for (String effect : availability.particleEffectPaths) {
+                effects.add(effect);
+            }
+            for (String model : availability.gameObjectIds) {
+                var file = models.child(new FileHandle(GameObjectAssetId.normalize(model)).name());
+                for (var entity : new GameObjectAssetLoader().load(file).entities) {
+                    if (entity.assetRef != null) {
+                        ids.add(entity.assetRef.assetId);
+                    }
+                    if (entity.animation != null && entity.animation.animationAssetIds != null) {
+                        ids.addAll(entity.animation.animationAssetIds);
+                    }
+                }
+            }
+        }
+        var required = new HashSet<String>();
+        for (var it = ids.iterator(); it.hasNext; ) {
+            int id = it.next();
+            if (id > 0) {
+                var meta = assets.findById(id);
+                if (meta == null || meta.sourceRelPath() == null
+                    || !project.child(meta.sourceRelPath()).exists()) {
+                    throw new IllegalArgumentException("Scene " + scene.name + " missing source for asset " + id
+                        + (meta == null ? "" : " at " + meta.sourceRelPath()));
+                }
+                if (meta instanceof AnimationAssetMeta animation) {
+                    var frames = new HashSet<String>();
+                    addSource(project, meta, frames);
+                    var indices = new IntSet();
+                    var pattern = java.util.regex.Pattern.compile(".*__a" + id + "_([0-9]{1,9})");
+                    for (String frame : frames) {
+                        var match = pattern.matcher(new FileHandle(frame).nameWithoutExtension());
+                        int index = match.matches() ? Integer.parseInt(match.group(1)) : -1;
+                        if (index < 0 || index >= animation.frameCount || !indices.add(index)) {
+                            throw new IllegalArgumentException("Scene " + scene.name + " invalid frame " + frame);
+                        }
+                    }
+                    if (indices.size != animation.frameCount || indices.size == 0) {
+                        throw new IllegalArgumentException("Scene " + scene.name + " animation " + meta.sourceRelPath()
+                                + " requires " + animation.frameCount + " frames, found " + indices.size);
+                    }
+                    required.addAll(frames);
+                } else {
+                    var file = project.child(meta.sourceRelPath());
+                if (file.isDirectory() || !StudioFs.isImageFile(file.name())
+                    || !file.nameWithoutExtension().endsWith("__a" + id)) {
+                    throw new IllegalArgumentException("Scene " + scene.name + " invalid image " + file + " for asset " + id);
+                }
+                addSource(project, meta, required);
+                }
+            }
+        }
+        for (String effect : effects) {
+            var file = project.child(StudioFs.DIR_ORIG_EFFECTS).child(effect);
+            collectParticleImages(project, file, required, verifySource);
+        }
+        required.forEach(verifySource);
+        AtlasInputFileSync.sync(project, inputs, required, true, true);
+        NormalAtlasPackingService.sync(project, inputs, assets, required, verifySource);
+        output.mkdirs();
+        AtlasPackingService.packScene(inputs, output, tag);
+        SceneAtlasCoverage.validate(SceneAtlasCoverage.snapshot(inputs), output.child(tag + ".atlas"));
+    }
+
     public Set<String> collectRequiredAtlasInputPathsForScene(ProjectConfig cfg,
                                                               World world,
                                                               SceneMeta scene,
@@ -545,7 +629,10 @@ public final class SceneAtlasInputService {
         AssetMeta meta = assetDb.findById(assetId);
         if (meta == null || meta.sourceRelPath() == null || meta.sourceRelPath().isBlank()) return;
 
-        FileHandle projectDir = StudioFs.requireStudioProjectDir(cfg);
+        addSource(StudioFs.requireStudioProjectDir(cfg), meta, required);
+    }
+
+    private static void addSource(FileHandle projectDir, AssetMeta meta, Set<String> required) {
         FileHandle source = projectDir.child(meta.sourceRelPath());
 
         if (!source.exists()) return;
@@ -585,18 +672,35 @@ public final class SceneAtlasInputService {
     private void addParticleEffectImageSourcePaths(FileHandle projectDir, FileHandle effectFile, Set<String> required) {
         if (projectDir == null || effectFile == null || required == null || !effectFile.exists()) return;
 
-        ParticleEffect effect = new ParticleEffect();
         try {
-            effect.loadEmitters(effectFile);
-            for (ParticleEmitter emitter : effect.getEmitters()) {
-                if (emitter == null || emitter.getImagePaths() == null) continue;
-                for (String rawPath : emitter.getImagePaths()) {
-                    String rel = resolveParticleImageProjectRelativePath(projectDir, rawPath);
-                    if (rel != null && !rel.isBlank()) required.add(rel);
+            collectParticleImages(projectDir, effectFile, required, null);
+        } catch (com.badlogic.gdx.utils.GdxRuntimeException ex) {
+            Gdx.app.error(TAG, "Failed to collect particle images for atlas input: " + effectFile.path(), ex);
+        }
+    }
+
+    private void collectParticleImages(FileHandle projectDir, FileHandle effectFile, Set<String> required,
+                                       java.util.function.Consumer<String> verifySource) {
+        ParticleEffect effect = new ParticleEffect();
+        effect.loadEmitters(effectFile);
+        for (ParticleEmitter emitter : effect.getEmitters()) {
+            if (emitter == null || emitter.getImagePaths() == null) {
+                continue;
+            }
+            for (String rawPath : emitter.getImagePaths()) {
+                if (verifySource != null && rawPath != null && !rawPath.isBlank()) {
+                    var path = java.nio.file.Path.of(rawPath.replace('\\', '/')).normalize();
+                    rawPath = path.getRoot() != null || path.startsWith("..")
+                            ? StudioFs.DIR_ORIG_IMAGES + "/" + path.getFileName() : path.toString();
+                    verifySource.accept(rawPath);
+                }
+                String rel = resolveParticleImageProjectRelativePath(projectDir, rawPath);
+                if (rel != null && !rel.isBlank()) {
+                    required.add(rel);
+                } else if (verifySource != null) {
+                    throw new IllegalArgumentException("Missing particle image " + rawPath + " in " + effectFile);
                 }
             }
-        } catch (Exception ex) {
-            Gdx.app.error(TAG, "Failed to collect particle images for atlas input: " + effectFile.path(), ex);
         }
     }
 

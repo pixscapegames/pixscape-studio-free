@@ -1,15 +1,82 @@
 package games.pixscape.studio.io;
 
+import com.badlogic.gdx.Application;
+import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.files.FileHandle;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
+import java.lang.reflect.Proxy;
+import java.nio.file.Files;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.junit.Assume.assumeTrue;
 import static org.junit.Assert.*;
 
 public class AtomicDirectoryPublicationTest {
     @Rule
     public final TemporaryFolder temporary = new TemporaryFolder();
+
+    @Test
+    public void cleanupStopsAtNestedWindowsJunctionAndReportsRetainedBackup() throws Exception {
+        assumeTrue(System.getProperty("os.name").startsWith("Windows"));
+        var parent = temporary.newFolder().toPath();
+        var author = Files.createDirectory(parent.resolve("author"));
+        var sentinel = Files.writeString(author.resolve("scene.json"), "author");
+        var live = Files.createDirectory(parent.resolve("output"));
+        var nested = Files.createDirectory(live.resolve("nested"));
+        var junction = nested.resolve("external");
+        var create = new ProcessBuilder("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                "New-Item -ItemType Junction -Path $env:TEST_LINK -Target $env:TEST_AUTHOR -ErrorAction Stop");
+        create.environment().put("TEST_LINK", junction.toString());
+        create.environment().put("TEST_AUTHOR", author.toString());
+        var process = create.redirectErrorStream(true).start();
+        String result = new String(process.getInputStream().readAllBytes());
+        assertEquals(result, 0, process.waitFor());
+
+        var previous = Gdx.app;
+        var diagnostic = new AtomicReference<String>();
+        var cause = new AtomicReference<Throwable>();
+        try {
+            assertTrue(Files.isSameFile(sentinel, junction.resolve("scene.json")));
+            Gdx.app = (Application) Proxy.newProxyInstance(Application.class.getClassLoader(),
+                    new Class<?>[]{Application.class}, (proxy, method, args) -> {
+                        if ("error".equals(method.getName())) {
+                            diagnostic.set((String) args[1]);
+                            cause.set((Throwable) args[2]);
+                        }
+                        return null;
+                    });
+            var output = new FileHandle(live.toFile());
+            var candidate = AtomicDirectoryPublication.createCandidate(output);
+            candidate.child("new.txt").writeString("new", false);
+            try (var published = AtomicDirectoryPublication.publish(candidate, output)) {
+                published.commit();
+            } finally {
+                AtomicDirectoryPublication.discardCandidate(candidate);
+            }
+
+            assertEquals("new", Files.readString(live.resolve("new.txt")));
+            assertEquals("author", Files.readString(sentinel));
+            try (var backups = Files.newDirectoryStream(parent, ".backup-output-*")) {
+                var backup = backups.iterator().next();
+                assertTrue(Files.isSameFile(author, backup.resolve("nested/external")));
+                assertTrue(diagnostic.get().contains("cleanup incomplete"));
+                assertTrue(diagnostic.get().contains(backup.toString()));
+                assertTrue(cause.get().getCause().getMessage().contains("junction"));
+            }
+        } finally {
+            Gdx.app = previous;
+            // Detach only the test link before TemporaryFolder recursively cleans its own directory.
+            Files.deleteIfExists(junction);
+            try (var backups = Files.newDirectoryStream(parent, ".backup-output-*")) {
+                for (var backup : backups) {
+                    Files.deleteIfExists(backup.resolve("nested/external"));
+                }
+            }
+        }
+    }
 
     @Test
     public void retirementMovesAwayOnlyTheRequestedLiveDirectory() throws Exception {

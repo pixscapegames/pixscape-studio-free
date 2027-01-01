@@ -235,7 +235,7 @@ public class EditorOpsImpl implements EditorOps {
         int assetId = assetMeta != null ? assetMeta.id() : -1;
         String resolvedMetaName = AssetDisplayInfo.defaultEntityName(metaName, assetMeta, relativePath);
 
-        GenericEntityInitializer init = new GenericEntityInitializer(world)
+        GenericEntityInitializer init = spriteInitializer()
                 .configureStandaloneSprite(
                         assetId,
                         sceneTag,
@@ -330,7 +330,7 @@ public class EditorOpsImpl implements EditorOps {
         }
         boolean loop = true;
 
-        GenericEntityInitializer init = new GenericEntityInitializer(world);
+        GenericEntityInitializer init = spriteInitializer();
         var creationClip = animationMeta.clips.get(currentClip);
         if (creationClip == null || creationClip.start < 0 || creationClip.end < 0 || creationClip.start >= frameCount
                 || creationClip.end >= frameCount) {
@@ -513,6 +513,29 @@ public class EditorOpsImpl implements EditorOps {
         GameObjectRootInitializer init = new GameObjectRootInitializer(world)
                 .configure(worldX, worldY, activeLayerIndex);
         return executePreparedCreation(init, activeLayerIndex, parentEntityId, null);
+    }
+
+    // The initial drop already queues its input. Reconcile history navigation after
+    // Artemis applies additions/deletions, even if the user never saves the scene.
+    private GenericEntityInitializer spriteInitializer() {
+        return new GenericEntityInitializer(world) {
+            private boolean restoring;
+
+            @Override
+            public void syncFrom(int entityId) {
+                super.syncFrom(entityId);
+                restoring = true;
+                editingContext.queueGraphVisuals();
+            }
+
+            @Override
+            public void init(int entityId) {
+                super.init(entityId);
+                if (restoring) {
+                    editingContext.queueGraphVisuals();
+                }
+            }
+        };
     }
 
     private int executePreparedCreation(
