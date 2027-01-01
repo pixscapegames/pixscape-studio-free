@@ -107,7 +107,7 @@ public final class TileAnimationsIO {
         }
 
         if (!SUPPORTED_VERSION.equals(db.version)) {
-            throw new RuntimeException(
+            throw new IllegalArgumentException(
                     "Unsupported tile animations version '" + db.version + "' in: " + path
             );
         }

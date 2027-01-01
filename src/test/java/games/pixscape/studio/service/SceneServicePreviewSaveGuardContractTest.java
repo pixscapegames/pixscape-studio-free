@@ -28,13 +28,46 @@ public class SceneServicePreviewSaveGuardContractTest {
 
         String markBody = methodBody(source, "public void markCurrentSceneSaveRequired()");
         String leavingBody = methodBody(source, "public boolean requiresSaveBeforeLeavingCurrentScene()");
-        String requiresBody = methodBody(source, "public boolean requiresSaveBeforePreview()");
+        String requiresBody = methodBody(source, "public PreviewDecision previewDecision()");
 
         assertTrue(markBody.contains("sceneContext().markExplicitSaveRequired();"));
         assertTrue(leavingBody.contains("sceneContext().isDirty()"));
         assertFalse(leavingBody.contains("isRuntimeExportMissingOrUnusableForPreview"));
         assertTrue(requiresBody.contains("requiresSaveBeforeLeavingCurrentScene()"));
-        assertTrue(requiresBody.contains("isRuntimeExportMissingOrUnusableForPreview(ProjectConfig.getInstance())"));
+        assertTrue(requiresBody.contains("previewDecision(ProjectConfig.getInstance())"));
+    }
+
+    @Test
+    public void previewComparesRuntimeValuesRegardlessOfJsonOrderAndEditorFields() throws Exception {
+        Path output = Files.createTempDirectory("preview-runtime-values");
+        ProjectConfig cfg = projectConfig(output);
+        var scene = cfg.getCurrentSceneMeta();
+        scene.description = "Editor only";
+        scene.ambientIntensity = 0f;
+        scene.ambientColorR = .1f;
+        var studio = new com.badlogic.gdx.files.FileHandle(cfg.projectDirectoryPath);
+        new games.pixscape.studio.asset.AssetMetaDatabase().save(studio.child("assets.json"));
+        studio.child("scenes/scene1.json").writeString("""
+                {"entities":{"1":{"components":{"TransformComponent":{"x":12,"y":9},
+                "EntityMetaComponent":{"name":"Editor only"}}}}}
+                """, false);
+        writeUsableRuntimeExport(output, "Main", """
+                { "entities": { "1": { "components": { "TransformComponent": { "y":9, "x":12.0 } } } } }
+                """);
+        var project = output.resolve(RuntimeExport.RUNTIME_DIR_NAME).resolve(RuntimeExport.PROJECT_JSON);
+        var json = new com.badlogic.gdx.utils.JsonReader().parse(Files.readString(project));
+        var main = json.get("scenes").get("Main");
+        main.addChild("name", main.remove("name"));
+        main.addChild("gravityY", new com.badlogic.gdx.utils.JsonValue(-9.8100004));
+        Files.writeString(project, json.toJson(com.badlogic.gdx.utils.JsonWriter.OutputType.json));
+        assertFalse(SceneService.isRuntimeExportMissingOrUnusableForPreview(cfg));
+        scene.gravityY = -8f;
+        assertTrue(SceneService.isRuntimeExportMissingOrUnusableForPreview(cfg));
+        scene.gravityY = -9.81f;
+        scene.ambientColorR = .7f;
+        assertFalse(SceneService.isRuntimeExportMissingOrUnusableForPreview(cfg));
+        scene.ambientIntensity = .5f;
+        assertTrue(SceneService.isRuntimeExportMissingOrUnusableForPreview(cfg));
     }
 
     @Test
@@ -111,8 +144,7 @@ public class SceneServicePreviewSaveGuardContractTest {
                 """.formatted(car.id());
         studio.child("scenes/scene1.json").writeString(graph, false);
         var runtime = exportRoot.resolve(RuntimeExport.RUNTIME_DIR_NAME);
-        Files.writeString(runtime.resolve("scenes/scene1.json"),
-                RuntimeExport.projectRuntimeScene(new com.badlogic.gdx.utils.JsonReader().parse(graph)));
+        Files.writeString(runtime.resolve("scenes/scene1.json"), graph);
         Path packInput = Files.createTempDirectory("preview-car-pack");
         Path runtimeAtlases = Files.createDirectories(runtime.resolve("atlases"));
         writePng(packInput.resolve("driver__a2.png"), 0xff00ff00);
@@ -214,7 +246,7 @@ public class SceneServicePreviewSaveGuardContractTest {
         Path exportRoot = Files.createTempDirectory("preview-missing-tileset-profiles");
         ProjectConfig cfg = projectConfig(exportRoot);
         cfg.getCurrentSceneMeta().runtimeAvailability.tiledTileAssetIds.add(42);
-        writeUsableRuntimeExport(exportRoot);
+        writeDeclaredTile(exportRoot);
 
         assertTrue(SceneService.isRuntimeExportMissingOrUnusableForPreview(cfg));
     }
@@ -224,7 +256,7 @@ public class SceneServicePreviewSaveGuardContractTest {
         Path exportRoot = Files.createTempDirectory("preview-stale-tileset-profiles");
         ProjectConfig cfg = projectConfig(exportRoot);
         cfg.getCurrentSceneMeta().runtimeAvailability.tiledTileAssetIds.add(42);
-        writeUsableRuntimeExport(exportRoot);
+        writeDeclaredTile(exportRoot);
         writeTilesetProfiles(exportRoot, 7);
 
         assertTrue(SceneService.isRuntimeExportMissingOrUnusableForPreview(cfg));
@@ -235,7 +267,7 @@ public class SceneServicePreviewSaveGuardContractTest {
         Path exportRoot = Files.createTempDirectory("preview-current-tileset-profiles");
         ProjectConfig cfg = projectConfig(exportRoot);
         cfg.getCurrentSceneMeta().runtimeAvailability.tiledTileAssetIds.add(42);
-        writeUsableRuntimeExport(exportRoot);
+        writeDeclaredTile(exportRoot);
         writeTilesetProfiles(exportRoot, 42);
 
         assertFalse(SceneService.isRuntimeExportMissingOrUnusableForPreview(cfg));
@@ -270,6 +302,20 @@ public class SceneServicePreviewSaveGuardContractTest {
         writeTilesetProfiles(exportRoot, 1451, 1486);
 
         assertFalse(SceneService.isRuntimeExportMissingOrUnusableForPreview(cfg));
+    }
+
+    @Test
+    public void unsupportedDeliveredTileAnimationVersionRequiresRefresh() throws Exception {
+        Path root = Files.createTempDirectory("preview-tiled-version");
+        ProjectConfig cfg = projectConfig(root);
+        writeUsableRuntimeExport(root, "Main", tiledSceneJson(9001));
+        writeTileAnimations(root, 9001, 1451, 1486);
+        writeTilesetProfiles(root, 1451, 1486);
+        assertFalse(SceneService.isRuntimeExportMissingOrUnusableForPreview(cfg));
+
+        Path file = root.resolve(RuntimeExport.RUNTIME_DIR_NAME).resolve("tiled-animations.json");
+        Files.writeString(file, Files.readString(file).replace("\"1\"", "\"99\""));
+        assertTrue(SceneService.isRuntimeExportMissingOrUnusableForPreview(cfg));
     }
 
     @Test
@@ -344,6 +390,16 @@ public class SceneServicePreviewSaveGuardContractTest {
         return cfg;
     }
 
+    private static void writeDeclaredTile(Path output) throws Exception {
+        writeUsableRuntimeExport(output);
+        var project = output.resolve(RuntimeExport.RUNTIME_DIR_NAME).resolve(RuntimeExport.PROJECT_JSON);
+        var root = new com.badlogic.gdx.utils.JsonReader().parse(Files.readString(project));
+        root.get("scenes").get("Main").addChild("runtimeAvailability", new com.badlogic.gdx.utils.JsonReader().parse("""
+                {"sprites":[],"animations":[],"particles":[],"gameObjects":[],"tiledTiles":[42],"tiledAnimations":[]}
+                """));
+        Files.writeString(project, root.toJson(com.badlogic.gdx.utils.JsonWriter.OutputType.json));
+    }
+
     private static void writeUsableRuntimeExport(Path exportRoot) throws Exception {
         writeUsableRuntimeExport(exportRoot, "Main");
     }
@@ -365,6 +421,11 @@ public class SceneServicePreviewSaveGuardContractTest {
     private static void writeHud(ProjectConfig cfg, Path exportRoot,
                                  String exportedDocument, String authoredDocument) throws Exception {
         String asset = "{\"documentId\":\"hud/Test3.json\"}";
+        var project = exportRoot.resolve(RuntimeExport.RUNTIME_DIR_NAME).resolve(RuntimeExport.PROJECT_JSON);
+        var root = new com.badlogic.gdx.utils.JsonReader().parse(Files.readString(project));
+        root.get("scenes").get("Main").addChild("defaultHudScreenId",
+                new com.badlogic.gdx.utils.JsonValue(cfg.getCurrentSceneMeta().defaultHudScreenId));
+        Files.writeString(project, root.toJson(com.badlogic.gdx.utils.JsonWriter.OutputType.json));
         Path studioHud = Path.of(cfg.projectDirectoryPath).resolve("hud");
         Path runtimeHud = exportRoot.resolve(RuntimeExport.RUNTIME_DIR_NAME).resolve("hud");
         Files.createDirectories(studioHud);
@@ -474,6 +535,7 @@ public class SceneServicePreviewSaveGuardContractTest {
                     "Main": {
                       "sceneSchemaVersion": %d,
                       "name": "Main",
+                      "lightingEnabled": false,
                       "file": "scene1.json"
                     },
                     "Other": {

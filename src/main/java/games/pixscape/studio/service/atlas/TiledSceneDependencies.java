@@ -61,9 +61,13 @@ public final class TiledSceneDependencies {
     }
 
     public void collectParticleImages(FileHandle project, Consumer<String> add) {
+        collectParticleImages(project, add, true);
+    }
+
+    private void collectParticleImages(FileHandle project, Consumer<String> add, boolean requireImages) {
         for (String effect : effects) {
             try {
-                SceneAtlasInputService.collectParticleImages(project, effect, add);
+                SceneAtlasInputService.collectParticleImages(project, effect, add, requireImages);
             } catch (RuntimeException failure) {
                 throw new GdxRuntimeException(scene + " particle effect " + effect + ": " + failure.getMessage(), failure);
             }
@@ -71,9 +75,9 @@ public final class TiledSceneDependencies {
     }
 
     /** Resolve the saved graph, including declarations, independently of any open editor. */
-    public java.util.List<WorldAtlasPacker.Source> sources(FileHandle project) {
+    public java.util.List<WorldAtlasPacker.Source> sources(FileHandle project, boolean requireImages) {
         var paths = new java.util.HashSet<String>();
-        collectParticleImages(project, paths::add);
+        collectParticleImages(project, paths::add, requireImages);
         for (var entry : origins) {
             var asset = catalog.findById(entry.key);
             String path = asset.sourceRelPath();
@@ -81,7 +85,7 @@ public final class TiledSceneDependencies {
                 throw new GdxRuntimeException(entry.value + " has no source for asset " + entry.key);
             }
             if (asset instanceof TileAssetMeta) {
-                if (!project.child(path).exists()) {
+                if (requireImages && !project.child(path).exists()) {
                     throw new GdxRuntimeException(entry.value + " references missing tile " + entry.key + " at " + path);
                 }
             } else {

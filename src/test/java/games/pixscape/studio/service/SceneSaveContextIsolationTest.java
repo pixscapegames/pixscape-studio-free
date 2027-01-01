@@ -219,7 +219,7 @@ public class SceneSaveContextIsolationTest {
         AtomicReference<Throwable> failure = new AtomicReference<>();
         call("completePlannedSave", plan, (Runnable) () -> launched.set(true), (Consumer<Throwable>) failure::set);
         assertFalse(launched.get());
-        assertTrue(failure.get() instanceof IllegalStateException);
+        assertTrue(failure.get() instanceof java.util.concurrent.CancellationException);
         unchanged();
     }
 

@@ -26,6 +26,13 @@ public final class AtomicDirectoryPublication {
         void delete(Path parent) throws IOException;
     }
 
+    /** Distinguish filesystem failures from publisher invariants without inspecting their messages. */
+    public static final class DirectoryIOException extends IllegalStateException {
+        private DirectoryIOException(String message, IOException cause) {
+            super(message, cause);
+        }
+    }
+
     public static FileHandle createCandidate(FileHandle target) {
         Path live = directoryPath(target);
         Path temp = live.getParent().resolve(".tmp");
@@ -34,7 +41,7 @@ public final class AtomicDirectoryPublication {
             Files.createDirectories(temp);
             return new FileHandle(Files.createDirectory(temp.resolve(live.getFileName() + "-" + UUID.randomUUID())).toFile());
         } catch (IOException failure) {
-            throw new IllegalStateException("Cannot create directory candidate for " + target, failure);
+            throw new DirectoryIOException("Cannot create directory candidate for " + target, failure);
         }
     }
 
@@ -158,7 +165,7 @@ public final class AtomicDirectoryPublication {
                 Files.move(source.file().toPath(), target.file().toPath());
             }
         } catch (IOException failure) {
-            throw new IllegalStateException("Directory move failed: " + source + " -> " + target, failure);
+            throw new DirectoryIOException("Directory move failed: " + source + " -> " + target, failure);
         }
     }
 

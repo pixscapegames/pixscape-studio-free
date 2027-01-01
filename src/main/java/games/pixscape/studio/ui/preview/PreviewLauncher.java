@@ -46,8 +46,12 @@ public final class PreviewLauncher {
 
     /** Called after the normal Save/Preview freshness gate, before either player reads the export. */
     static void preparePreviewExport(ProjectConfig cfg, FileHandle runtimeDir) throws IOException {
+        preparePreviewExport(cfg, runtimeDir, null);
+    }
+
+    static void preparePreviewExport(ProjectConfig cfg, FileHandle runtimeDir, JsonValue checkedProject) throws IOException {
         Path file = runtimeDir.child(RuntimeExport.PROJECT_JSON).file().toPath();
-        JsonValue root = new JsonReader().parse(Files.readString(file));
+        JsonValue root = checkedProject != null ? checkedProject : new JsonReader().parse(Files.readString(file));
         if (!RuntimeExportPaths.matchesPreviewExport(cfg, file.getParent(), root)) {
             throw new IOException("Preview export does not match the project, scene or location. Save before Preview.");
         }
@@ -96,7 +100,7 @@ public final class PreviewLauncher {
             Consumer<String> onFailure,
             Resolution resolution,
             boolean landscape,
-            PreviewTarget target, boolean desktopVsync
+            PreviewTarget target, boolean desktopVsync, JsonValue checkedProject
     ) throws IOException {
         FileHandle userRoot = RuntimeExportPaths.userRootFileHandle(cfg);
         if (userRoot == null) {
@@ -110,7 +114,7 @@ public final class PreviewLauncher {
         if (sceneName == null || sceneName.isBlank()) {
             throw new IOException("Select a scene before Preview.");
         }
-        preparePreviewExport(cfg, runtimeDir);
+        preparePreviewExport(cfg, runtimeDir, checkedProject);
         if (target == PreviewTarget.HTML) {
             HtmlPreviewLauncher.open(cfg, null, null);
             return;

@@ -166,35 +166,7 @@ public final class RuntimeExport {
             SceneMeta studioMeta = studioScenes.get(sceneName);
             if (studioMeta == null) continue;
 
-            String file = RuntimeFs.filenameOnly(studioMeta.file);
-            if (file == null || file.isBlank()) {
-                throw new GdxRuntimeException("Scene '" + sceneName + "' has no file; cannot export.");
-            }
-
-            SceneMetaRuntime runtimeMeta = new SceneMetaRuntime(studioMeta);
-            // Ambient derivation used to mutate authored Scene metadata during export.
-            SceneMeta lighting = new SceneMeta();
-            lighting.ambientMulR = studioMeta.ambientMulR;
-            lighting.ambientMulG = studioMeta.ambientMulG;
-            lighting.ambientMulB = studioMeta.ambientMulB;
-            lighting.ambientColorR = studioMeta.ambientColorR;
-            lighting.ambientColorG = studioMeta.ambientColorG;
-            lighting.ambientColorB = studioMeta.ambientColorB;
-            lighting.ambientIntensity = studioMeta.ambientIntensity;
-            SceneAmbientLighting.applyDefaultsAndDerive(lighting);
-            runtimeMeta.ambientMulR = lighting.ambientMulR;
-            runtimeMeta.ambientMulG = lighting.ambientMulG;
-            runtimeMeta.ambientMulB = lighting.ambientMulB;
-            runtimeMeta.name = (studioMeta.name != null && !studioMeta.name.isBlank())
-                    ? studioMeta.name
-                    : sceneName;
-            runtimeMeta.file = file;
-
-            if (runtimeMeta.pixelsPerMeter <= 0f) {
-                runtimeMeta.pixelsPerMeter = 100f;
-            }
-
-            out.scenes.put(sceneName, runtimeMeta);
+            out.scenes.put(sceneName, projectSceneMeta(sceneName, studioMeta));
         }
 
         // 3) safe current scene
@@ -304,7 +276,7 @@ public final class RuntimeExport {
             String tag = config.canonicalSceneTag(entry.key);
             var atlas = source.child(tag + ".atlas");
             try {
-                var required = entry.value.sources(project);
+                var required = entry.value.sources(project, true);
                 boolean dirty = AtlasStudioService.isRepackRequired(project, tag);
                 if (required.isEmpty() && !atlas.exists() && !dirty) {
                     continue;
@@ -596,6 +568,56 @@ public final class RuntimeExport {
         return node;
     }
 
+    private static SceneMetaRuntime projectSceneMeta(String sceneName, SceneMeta studioMeta) {
+        String file = RuntimeFs.filenameOnly(studioMeta.file);
+        if (file == null || file.isBlank()) {
+            throw new GdxRuntimeException("Scene '" + sceneName + "' has no file; cannot export.");
+        }
+
+        SceneMetaRuntime runtimeMeta = new SceneMetaRuntime(studioMeta);
+        // Ambient derivation used to mutate authored Scene metadata during export.
+        SceneMeta lighting = new SceneMeta();
+        lighting.ambientMulR = studioMeta.ambientMulR;
+        lighting.ambientMulG = studioMeta.ambientMulG;
+        lighting.ambientMulB = studioMeta.ambientMulB;
+        lighting.ambientColorR = studioMeta.ambientColorR;
+        lighting.ambientColorG = studioMeta.ambientColorG;
+        lighting.ambientColorB = studioMeta.ambientColorB;
+        lighting.ambientIntensity = studioMeta.ambientIntensity;
+        SceneAmbientLighting.applyDefaultsAndDerive(lighting);
+        runtimeMeta.ambientMulR = lighting.ambientMulR;
+        runtimeMeta.ambientMulG = lighting.ambientMulG;
+        runtimeMeta.ambientMulB = lighting.ambientMulB;
+        runtimeMeta.name = (studioMeta.name != null && !studioMeta.name.isBlank())
+                ? studioMeta.name
+                : sceneName;
+        runtimeMeta.file = file;
+
+        if (runtimeMeta.pixelsPerMeter <= 0f) {
+            runtimeMeta.pixelsPerMeter = 100f;
+        }
+
+        return runtimeMeta;
+    }
+
+    /** Compare only the fields of the Runtime type, with its defaults and float precision. */
+    public static boolean matchesSceneMeta(String name, SceneMeta authored, JsonValue delivered) {
+        if (delivered == null || !delivered.isObject()
+                || delivered.getInt("sceneSchemaVersion", -1) != SceneMetaRuntime.CURRENT_SCENE_SCHEMA_VERSION) {
+            return false;
+        }
+        var actual = new SceneMetaRuntime();
+        JSON.readFields(actual, delivered);
+        var expected = projectSceneMeta(name, authored);
+        if (!JSON.toJson(expected).equals(JSON.toJson(actual))) {
+            return false;
+        }
+        var available = delivered.get("runtimeAvailability");
+        return sameJson(runtimeAvailabilityJson(authored.runtimeAvailability != null
+                        ? authored.runtimeAvailability : new SceneRuntimeAvailabilityData()),
+                available != null ? available : runtimeAvailabilityJson(new SceneRuntimeAvailabilityData()));
+    }
+
     public static void saveProject(RuntimeConfig cfg, FileHandle projectDir) {
         saveProject(cfg, projectDir, null);
     }
@@ -612,12 +634,11 @@ public final class RuntimeExport {
 
         final byte[] bytes;
         try {
-            String pretty = JSON.prettyPrint(cfg);
-            JsonValue root = new JsonReader().parse(pretty);
+            JsonValue root = new JsonReader().parse(JSON.toJson(cfg));
             root.remove("projectKind");
             root.addChild("projectKind", new JsonValue(RUNTIME_PROJECT_KIND));
             injectRuntimeAvailability(root, studioCfg);
-            pretty = root.prettyPrint(JsonWriter.OutputType.json, 1);
+            String pretty = root.prettyPrint(JsonWriter.OutputType.json, 1);
             bytes = pretty.getBytes(StandardCharsets.UTF_8);
         } catch (Exception e) {
             throw new GdxRuntimeException("Failed to serialize runtime project json: " + file.path(), e);
@@ -715,11 +736,45 @@ public final class RuntimeExport {
     // Artemis JSON sanitizing
     // ---------------------------------------------------------------------
 
-    /** Apply the same Studio-to-player projection to the parsed graph for export and Preview. */
-    public static String projectRuntimeScene(JsonValue root) {
+    private static void projectRuntimeScene(JsonValue root) {
         exportLayerNames(root);
         removeStudioOnlyArtemisComponents(root, RUNTIME_EXCLUDED_COMPONENTS);
-        return root.prettyPrint(JsonWriter.OutputType.json, 120);
+    }
+
+    /** The caller already owns the parsed graph and uses its projected components for coverage. */
+    public static boolean matchesSceneGraph(JsonValue graph, FileHandle delivered) {
+        projectRuntimeScene(graph);
+        return sameJson(graph, new JsonReader().parse(delivered));
+    }
+
+    private static boolean sameJson(JsonValue a, JsonValue b) {
+        if (b == null || a.size != b.size) {
+            return false;
+        }
+        if (a.isNumber() && b.isNumber()) {
+            return a.isLong() && b.isLong() ? a.asLong() == b.asLong() : a.asDouble() == b.asDouble();
+        }
+        if (a.type() != b.type()) {
+            return false;
+        }
+        if (!a.isObject() && !a.isArray()) {
+            return java.util.Objects.equals(a.asString(), b.asString());
+        }
+        // Canonical exports use the same order. Only index keys when an object was reordered.
+        java.util.Map<String, JsonValue> byName = null;
+        var other = b.child;
+        for (var item = a.child; item != null; item = item.next, other = other.next) {
+            if (a.isObject() && byName == null && !item.name.equals(other.name)) {
+                byName = new java.util.HashMap<>();
+                for (var field : b) {
+                    byName.put(field.name, field);
+                }
+            }
+            if (!sameJson(item, byName == null ? other : byName.get(item.name))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static JsonValue sanitizeArtemisSceneJson(FileHandle inFile, FileHandle outFile) {
@@ -739,7 +794,8 @@ public final class RuntimeExport {
 
         outFile.parent().mkdirs();
         try {
-            String pretty = projectRuntimeScene(root);
+            projectRuntimeScene(root);
+            String pretty = root.prettyPrint(JsonWriter.OutputType.json, 120);
             StudioIO.writeAtomic(outFile, out -> {
                 byte[] bytes = pretty.getBytes(StandardCharsets.UTF_8);
                 out.write(bytes);

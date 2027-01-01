@@ -31,6 +31,27 @@ import static org.junit.Assert.*;
 
 public class HtmlPreviewPipelineTest {
 
+    /** Stop before the external player. Compare the HTML handler's bytes with the Desktop project. */
+    public static void checkHandoff(ProjectConfig cfg, JsonValue checkedProject, boolean html) throws Exception {
+        var runtime = games.pixscape.studio.configuration.RuntimeExportPaths.runtimeRootPath(cfg);
+        PreviewLauncher.preparePreviewExport(cfg, new com.badlogic.gdx.files.FileHandle(runtime.toFile()), checkedProject);
+        if (!html) {
+            return;
+        }
+        Path manifest = HtmlPreviewLauncher.preparePreviewState(cfg, runtime);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", new HtmlPreviewLauncher.PreviewHttpHandler(runtime, manifest));
+        server.start();
+        try (HttpClient http = HttpClient.newHttpClient()) {
+            var url = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/assets/pixscape-project/project.json");
+            var response = http.send(HttpRequest.newBuilder(url).build(), HttpResponse.BodyHandlers.ofByteArray());
+            assertEquals(200, response.statusCode());
+            assertArrayEquals(Files.readAllBytes(runtime.resolve("project.json")), response.body());
+        } finally {
+            server.stop(0);
+        }
+    }
+
     @Rule
     public TemporaryFolder temp = new TemporaryFolder();
 

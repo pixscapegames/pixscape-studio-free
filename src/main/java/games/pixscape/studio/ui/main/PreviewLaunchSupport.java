@@ -44,6 +44,27 @@ final class PreviewLaunchSupport {
         popupConsumer.accept(userMessageFor(failure));
     }
 
+    static String saveFailureMessage(Throwable failure) {
+        if (failure instanceof Error error) {
+            throw error;
+        }
+        if (failure instanceof games.pixscape.studio.service.SceneService.DeliveryFailure delivery) {
+            if (delivery.replacementFailed) {
+                return "Project and scene saved. Runtime export could not be replaced: " + userMessageFor(delivery.getCause());
+            }
+            return "Project and scene saved. Runtime export failed: " + userMessageFor(failure.getCause());
+        }
+        if (failure instanceof java.util.concurrent.CancellationException) {
+            return userMessageFor(failure);
+        }
+        if (failure instanceof RuntimeException internal
+                && !(internal instanceof com.badlogic.gdx.utils.GdxRuntimeException)
+                && !(internal instanceof IllegalArgumentException)) {
+            throw internal;
+        }
+        return "Save before preview failed: " + userMessageFor(failure);
+    }
+
     static String userMessageFor(Throwable ex) {
         if (ex == null) return DEFAULT_ERROR_MESSAGE;
         String message = ex.getMessage();

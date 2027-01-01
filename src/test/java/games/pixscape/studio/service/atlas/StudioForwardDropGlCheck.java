@@ -24,6 +24,7 @@ import games.pixscape.studio.batch.TextureArrayMeshBatchStudio;
 import games.pixscape.studio.configuration.ProjectConfig;
 import games.pixscape.studio.configuration.RuntimeExport;
 import games.pixscape.studio.io.StudioFs;
+import games.pixscape.studio.io.TileAnimationsIO;
 import games.pixscape.studio.ui.asset.ImportDialog;
 import games.pixscape.studio.history.commands.EditLightingCommand;
 import games.pixscape.studio.service.SceneService;
@@ -518,11 +519,14 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         ProjectConfig.ProjectIO.saveProject(ProjectConfig.getInstance(), file);
         scene.unloadProjectToEmptyEditor();
         assertNull(inputs.capture(root, tag).accepted());
+        app.getBottomBar().act(0);
+        assertFalse(app.getBottomBar().findActor("worldAtlasStatus").isVisible());
         scene.tryOpenProject(file, "classic").ifPresent(error -> { throw new AssertionError(error.cause()); });
         var cfg = ProjectConfig.getInstance();
         var cold = inputs.capture(root, tag).accepted();
         assertNotNull(cold);
         assertEquals(2, cold.plan().pages().size());
+        checkAtlasStatus(cold.plan());
         assertNull(inputs.capture(root, "scene2").accepted());
         scene.saveProjectAndCurrentScene();
         assertSame("Unchanged Save skips WORLD", cold, inputs.capture(root, tag).accepted());
@@ -1055,6 +1059,28 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         return new Fixture(root, db, executor);
     }
 
+    private void checkAtlasStatus(WorldAtlasPacker.Plan plan) {
+        var bar = app.getBottomBar();
+        bar.act(0);
+        com.kotcrab.vis.ui.widget.VisTable status = bar.findActor("worldAtlasStatus");
+        assertTrue(status.isVisible());
+        bar.validate();
+        for (int i = 0; i < 3; i++) bar.act(0);
+        assertFalse("Stable status must not invalidate the bar", bar.needsLayout());
+        var pages = (com.kotcrab.vis.ui.widget.VisLabel) status.getChildren().get(0);
+        var rate = (com.kotcrab.vis.ui.widget.VisLabel) status.getChildren().get(1);
+        if (plan == null) {
+            assertEquals("Atlas: -", pages.getText().toString());
+            assertEquals("", rate.getText().toString());
+        } else {
+            int count = plan.pages().size();
+            String text = pages.getText().toString();
+            assertTrue(text, text.equals("Atlas: " + count + (count == 1 ? " page •" : " pages •"))
+                    || text.equals("Atlas " + count + "p"));
+            assertEquals(String.format("%.2f%%", plan.occupancy() * 100), rate.getText().toString());
+        }
+    }
+
     public void documentSwitch(String route, boolean save, boolean earlyReturn) throws Exception {
         var fixture = initialize(1);
         var canvas = app.getCanvas();
@@ -1066,6 +1092,7 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         int blue = canvas.getEditorOps().createStandaloneSprite(imageName(db, "background"), -90, -50);
         int purple = canvas.getEditorOps().createStandaloneSprite(imageName(db, "later"), 0, -50);
         frame(canvas);
+        checkAtlasStatus(null);
         publish(fixture.executor(), atlas);
         frame(canvas);
         int bluePixel = pixel(canvas, blue);
@@ -1075,6 +1102,9 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         assertPacked(canvas, blue);
         assertPacked(canvas, purple);
         var firstBundle = bundle(canvas);
+        var firstPlan = atlas.inputService().installedPlan(fixture.root(), owner.sceneIdentity());
+        assertNotNull(firstPlan);
+        checkAtlasStatus(firstPlan);
         games.pixscape.studio.document.OpenEditorDocument second = null;
         int secondSprite = -1;
         int secondPixel = 0;
@@ -1084,6 +1114,7 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
             cfg.createSceneMeta("Second");
             var secondContext = canvas.createSceneContext(cfg.canonicalSceneTagCurrent(), cfg.getCurrentSceneMeta());
             second = manager.openScene(secondContext.sceneIdentity(), "Second", secondContext);
+            checkAtlasStatus(null);
             int index = canvas.getLayerService().addLayerTop("Other background");
             canvas.getSelectionService().setActivelayerId(canvas.getLayerService().getLayerEntity(index));
             canvas.refreshProjectBoundServices();
@@ -1107,6 +1138,7 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         clock.addAndGet(AsyncAtlasRepackCoordinator.PACK_DEBOUNCE_MS);
         frame(canvas);
         assertTrue(atlas.isPackInProgress());
+        checkAtlasStatus(firstPlan);
         SceneService.saveScene(owner.world(), fixture.root().child("scenes").child(owner.sceneMeta().file), false);
         long generation = atlas.currentPackGeneration();
         protectedBundle = null;
@@ -1165,6 +1197,7 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
             assertTrue(Gdx.gl.glIsTexture(TextureRegistry.getByHandle(objectHandle).getTextureObjectHandle()));
         }
         if (second != null) {
+            checkAtlasStatus(atlas.inputService().installedPlan(fixture.root(), second.key().domainId()));
             assertSame("Inactive publication cannot replace the visible scene bundle", foreignBundle, bundle(canvas));
             frame(canvas);
             assertEquals("Visible scene pixels remain unchanged", secondPixel, pixel(canvas, secondSprite));
@@ -1187,6 +1220,9 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
             assertTrue("Live GL texture on first return frame: " + entity, Gdx.gl.glIsTexture(TextureRegistry.getByHandle(texture(canvas, entity)).getTextureObjectHandle()));
             assertPacked(canvas, entity);
         }
+        var current = atlas.inputService().installedPlan(fixture.root(), owner.sceneIdentity());
+        assertNotSame(firstPlan, current);
+        checkAtlasStatus(current);
         assertEquals("Return must not request another pack", generation, atlas.currentPackGeneration());
         for (int i = 0; i < 3; i++) {
             frame(canvas);
@@ -1276,6 +1312,8 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
             } else {
                 manager.closeNow(scene.key());
                 assertTrue(owner.isDisposed());
+                app.getBottomBar().act(0);
+                assertFalse(app.getBottomBar().findActor("worldAtlasStatus").isVisible());
                 var reopened = canvas.createSceneContext(tag, previousConfig.getCurrentSceneMeta());
                 manager.openScene(tag, "Reopened", reopened);
                 assertNotSame(owner, reopened);
@@ -1499,11 +1537,172 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         assertEquals(second, tiled.data.getTile(1, 1));
     }
 
+    private void saveTabAndReopen(Fixture fixture) throws Exception {
+        var scene = app.getSceneService();
+        var docs = app.getEditorDocumentManager();
+        var document = (games.pixscape.studio.document.SceneEditorDocument) docs.activeDocument();
+        runSave(app.getCanvas(), fixture.executor(), (done, fail) ->
+                scene.saveSceneDocumentWithProgress(document, () -> {
+                    assertTrue(docs.closeNow(document.key()));
+                    done.run();
+                }, fail));
+        scene.changeSceneNow("Preview");
+        assertFalse(scene.requiresSaveBeforeLeavingCurrentScene());
+    }
+
+    private void preview(Fixture fixture, boolean refresh, boolean html) throws Exception {
+        var decision = app.getSceneService().previewDecision();
+        assertEquals("Refresh before player handoff", refresh, decision.requiresSave());
+        if (refresh) {
+            saveForPreview(app.getCanvas(), fixture.executor());
+        } else {
+            assertNotNull(decision.project());
+        }
+        games.pixscape.studio.ui.preview.HtmlPreviewPipelineTest.checkHandoff(
+                ProjectConfig.getInstance(), decision.project(), html);
+    }
+
+    private void ambientPreview(Fixture fixture) throws Exception {
+        var canvas = app.getCanvas();
+        var scene = app.getSceneService();
+        var cfg = ProjectConfig.getInstance();
+        var context = canvas.getAttachedSceneContext();
+        var meta = context.sceneMeta();
+        var inspector = new games.pixscape.studio.ui.property.SceneProperties(context.world(),
+                context.historyManager(), canvas.getPhysicsService(), canvas.getSelectionService(),
+                canvas.getLayerService(), context.physicsSelectionReconciler(),
+                canvas::disposeBox2dAfterPhysicsPurge, scene::markCurrentSceneSaveRequired);
+        inspector.bindLighting(meta, enabled -> {});
+        var slider = (com.badlogic.gdx.scenes.scene2d.ui.Slider)
+                field(inspector.getClass(), "ambientIntensitySlider").get(inspector);
+        var runtime = fixture.root().child("export").child(RuntimeExport.RUNTIME_DIR_NAME);
+        var graph = fixture.root().child("scenes/scene1.json");
+        var before = graph.readBytes();
+        assertAmbient(runtime, .8125f, .875f, .9375f);
+        long generation = canvas.getAtlasService().currentPackGeneration();
+        assertTrue(slider.setValue(.75f));
+        assertEquals(.75f, meta.ambientIntensity, .00001f);
+        assertTrue(scene.requiresSaveBeforeLeavingCurrentScene());
+        saveTabAndReopen(fixture);
+        assertArrayEquals(before, graph.readBytes());
+        assertEquals(.75f, ProjectConfig.ProjectIO.loadProject(scene.getStudioProjectFile())
+                .getCurrentSceneMeta().ambientIntensity, .00001f);
+        assertAmbient(runtime, .8125f, .875f, .9375f);
+        preview(fixture, true, false);
+        assertAmbient(runtime, .4375f, .625f, .8125f);
+        preview(fixture, false, true);
+        assertAmbient(runtime, .4375f, .625f, .8125f);
+
+        int entity = entitiesForAsset(canvas, fixture.db().findByLogicalPath("background").id()).first();
+        canvas.getEditorOps().applyTransform(IntArray.with(entity), 321f, null, null, null, null, null, null, null, null);
+        frame(canvas);
+        saveTabAndReopen(fixture);
+        var pose = runtime.child("scenes/scene1.json");
+        assertFalse(pose.readString().contains("321"));
+        preview(fixture, true, true);
+        assertTrue(pose.readString().contains("321"));
+        cfg.sceneAtlasMagFilter = cfg.sceneAtlasMagFilter == AtlasFilter.Linear ? AtlasFilter.Nearest : AtlasFilter.Linear;
+        preview(fixture, false, false);
+        assertEquals(cfg.sceneAtlasMagFilter,
+                games.pixscape.runtime.loading.RuntimeProjectIO.loadProject(runtime).sceneAtlasMagFilter);
+        assertEquals(generation, canvas.getAtlasService().currentPackGeneration());
+    }
+
+
+    private static void assertAmbient(FileHandle runtime, float red, float green, float blue) {
+        var meta = games.pixscape.runtime.loading.RuntimeProjectIO.loadProject(runtime).scenes.get("Preview");
+        assertTrue(meta.lightingEnabled);
+        assertArrayEquals(new float[]{red, green, blue},
+                new float[]{meta.ambientMulR, meta.ambientMulG, meta.ambientMulB}, .00001f);
+    }
+
+
+    private void previewRepairsTileAnimations(Fixture fixture) throws Exception {
+        var scene = app.getSceneService();
+        var root = fixture.root();
+        var runtime = root.child("export").child(RuntimeExport.RUNTIME_DIR_NAME);
+        int id = createTileAnimation(fixture.db());
+        assertTrue(scene.addRuntimeAvailableTiledAnimation(id));
+        saveForPreview(app.getCanvas(), fixture.executor());
+        assertFalse(scene.requiresSaveBeforeLeavingCurrentScene());
+        var source = root.child("tiled-animations.json");
+        var authored = source.readBytes();
+        var delivery = runtime.child("tiled-animations.json");
+        assertEquals(id, TileAnimationsIO.load(delivery).animations.first().id);
+        preview(fixture, false, false);
+
+        String valid = delivery.readString();
+        delivery.writeString(valid.replaceFirst("\"1\"", "\"99\""), false);
+        assertEquals("99", new com.badlogic.gdx.utils.JsonReader().parse(delivery).getString("version"));
+        assertThrows(IllegalArgumentException.class, () -> TileAnimationsIO.load(delivery));
+        assertEquals(id, TileAnimationsIO.load(source).animations.first().id);
+        assertFalse(scene.requiresSaveBeforeLeavingCurrentScene());
+        preview(fixture, true, true);
+        assertEquals(valid, delivery.readString());
+        assertArrayEquals(authored, source.readBytes());
+        preview(fixture, false, false);
+    }
+
+    private void previewWithLockedDelivery(Fixture fixture) throws Exception {
+        var canvas = app.getCanvas();
+        var scene = app.getSceneService();
+        var root = fixture.root();
+        int sprite = entitiesForAsset(canvas, fixture.db().findByLogicalPath("image").id()).first();
+        var runtime = root.child("export").child(RuntimeExport.RUNTIME_DIR_NAME);
+        var graph = runtime.child("scenes/scene1.json");
+        var project = runtime.child("project.json");
+        var v1 = graph.readString();
+        var v1Project = project.readBytes();
+        assertFalse(v1.contains("45678"));
+        canvas.getEditorOps().applyTransform(IntArray.with(sprite), 45678f, null, null, null, null, null, null, null, null);
+        frame(canvas);
+        var history = canvas.getHistoryManager();
+        int cursor = history.getCursor();
+        long revision = history.getMutationRevision();
+        assertTrue(history.isDirty());
+        assertTrue(scene.previewDecision().requiresSave());
+        var errors = new java.util.ArrayList<Throwable>();
+        var launches = new java.util.ArrayList<String>();
+        try (var lock = java.nio.channels.FileChannel.open(project.file().toPath(),
+                java.nio.file.StandardOpenOption.READ, com.sun.nio.file.ExtendedOpenOption.NOSHARE_DELETE)) {
+            runSave(canvas, fixture.executor(), (done, fail) ->
+                    scene.saveProjectAndCurrentSceneWithProgress(app.getUiStage(), () -> {
+                        launches.add(graph.readString());
+                        done.run();
+                    }, error -> {
+                        errors.add(error);
+                        done.run();
+                    }));
+            assertTrue(lock.isOpen());
+        }
+        assertTrue(launches.isEmpty());
+        assertEquals(1, errors.size());
+        var failure = errors.getFirst();
+        assertTrue(root.child("scenes/scene1.json").readString().contains("45678"));
+        assertEquals(v1, graph.readString());
+        assertArrayEquals(v1Project, project.readBytes());
+        assertEquals(revision, history.getMutationRevision());
+        assertEquals(cursor, history.getCursor());
+        assertTrue(history.canUndo());
+        assertTrue(failure instanceof SceneService.DeliveryFailure);
+        var publication = failure.getCause();
+        assertTrue(publication instanceof IllegalStateException);
+        assertTrue(publication.getCause() instanceof IllegalStateException);
+        var io = (java.nio.file.FileSystemException) publication.getCause().getCause();
+        assertEquals(runtime.file().toPath().toAbsolutePath(), java.nio.file.Path.of(io.getFile()).toAbsolutePath());
+        games.pixscape.studio.ui.main.PreviewLaunchSupportTest.checkReplacementFailure(failure);
+        assertEquals(cursor, history.getSavedCursor());
+        assertFalse(scene.requiresSaveBeforeLeavingCurrentScene());
+        preview(fixture, true, false);
+        assertTrue(graph.readString().contains("45678"));
+        assertEquals(revision, history.getMutationRevision());
+        preview(fixture, false, true);
+    }
+
     void previewAfterTabSave() throws Exception {
         var fixture = initialize(1);
         var canvas = app.getCanvas();
         var scene = app.getSceneService();
-        var docs = app.getEditorDocumentManager();
         var cfg = ProjectConfig.getInstance();
         var atlas = canvas.getAtlasService();
         var ops = canvas.getEditorOps();
@@ -1511,7 +1710,20 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         root.child("export").mkdirs();
         ops.createStandaloneSprite(imageName(fixture.db(), "background"), -80, 0);
         frame(canvas);
+        var meta = cfg.getCurrentSceneMeta();
+        meta.ambientColorR = .25f;
+        meta.ambientColorG = .5f;
+        meta.ambientColorB = .75f;
+        meta.ambientIntensity = .25f;
         saveForPreview(canvas, fixture.executor());
+        assertEquals("Valid WORLD must not be encoded again", 0,
+                games.pixscape.studio.service.TileObjectDependenciesTest.encodes(() -> {
+                    try {
+                        ambientPreview(fixture);
+                    } catch (Exception failure) {
+                        throw new AssertionError(failure);
+                    }
+                }));
         var runtime = root.child("export").child(RuntimeExport.RUNTIME_DIR_NAME);
         var graph = runtime.child("scenes/scene1.json");
         var descriptor = runtime.child("atlases/scene1.atlas");
@@ -1519,15 +1731,9 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         String image = imageName(fixture.db(), "image");
         String region = WorldAtlasPacker.colorKey(image).name();
         assertFalse(descriptor.readString().contains(region));
-        ops.createStandaloneSprite(image, 12345, 0);
+        canvas.getEditorOps().createStandaloneSprite(image, 12345, 0);
         frame(canvas);
-        var document = (games.pixscape.studio.document.SceneEditorDocument) docs.activeDocument();
-        runSave(canvas, fixture.executor(), (done, fail) -> scene.saveSceneDocumentWithProgress(document, () -> {
-            docs.closeNow(document.key());
-            done.run();
-        }, fail));
-        scene.changeSceneNow("Preview");
-        assertFalse(scene.requiresSaveBeforeLeavingCurrentScene());
+        saveTabAndReopen(fixture);
         assertTrue(root.child("scenes/scene1.json").readString().contains("12345"));
         assertEquals(v1, graph.readString());
         long generation = atlas.currentPackGeneration();
@@ -1543,19 +1749,36 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
                 throw new AssertionError(error);
             }
         };
+        var history = canvas.getHistoryManager();
+        long revision = history.getMutationRevision();
+        var project = scene.getStudioProjectFile();
+        var blocked = project.sibling("." + project.name() + ".tmp").child("occupied");
+        blocked.writeString("keep", false);
+        var errors = new java.util.ArrayList<Throwable>();
+        runSave(canvas, fixture.executor(), (done, fail) ->
+                scene.saveProjectAndCurrentSceneWithProgress(app.getUiStage(), launch, error -> {
+                    errors.add(error);
+                    done.run();
+                }));
+        assertEquals(1, errors.size());
+        games.pixscape.studio.ui.main.PreviewLaunchSupportTest.checkSaveFailure(errors.removeFirst(), false);
+        assertTrue(launches.isEmpty());
+        assertTrue(blocked.delete());
+        assertTrue(blocked.parent().delete());
         // A delivery failure after the tab write must not start a player or replace V1.
         var catalog = root.child("assets.json");
         var saved = catalog.readBytes();
         catalog.writeString("{", false);
         try {
             assertTrue(scene.requiresSaveBeforePreview());
-            var errors = new java.util.ArrayList<Throwable>();
             runSave(canvas, fixture.executor(), (done, fail) ->
                     scene.saveProjectAndCurrentSceneWithProgress(app.getUiStage(), launch, error -> {
                         errors.add(error);
                         done.run();
                     }));
             assertEquals(1, errors.size());
+            games.pixscape.studio.ui.main.PreviewLaunchSupportTest.checkSaveFailure(errors.getFirst(), true);
+            assertEquals(revision, history.getMutationRevision());
             assertTrue(launches.isEmpty());
             assertEquals(v1, graph.readString());
             assertFalse(descriptor.readString().contains(region));
@@ -1580,6 +1803,8 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
             assertTrue(descriptor.readString().contains(region));
             assertEquals(generation, atlas.currentPackGeneration());
         }
+        previewRepairsTileAnimations(fixture);
+        if (java.io.File.separatorChar == '\\') previewWithLockedDelivery(fixture);
     }
 
     /** Drive the real Save steps with only event-loop and worker scheduling controlled. */

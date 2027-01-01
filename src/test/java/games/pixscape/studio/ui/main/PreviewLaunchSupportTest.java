@@ -20,6 +20,42 @@ import java.util.List;
 import static org.junit.Assert.*;
 
 public class PreviewLaunchSupportTest {
+    @Test
+    public void previewSaveDoesNotTurnInternalFailuresIntoUserErrors() {
+        var failure = new IllegalStateException("broken invariant");
+        assertSame(failure, assertThrows(IllegalStateException.class,
+                () -> PreviewLaunchSupport.saveFailureMessage(failure)));
+    }
+
+    @Test
+    public void nestedIoOutsidePublicationRemainsAnInternalFailure() {
+        var io = new java.nio.file.AccessDeniedException("unrelated");
+        for (Throwable cause : List.of(io, new IllegalStateException(io))) {
+            var failure = new IllegalStateException("broken invariant", cause);
+            assertSame(failure, assertThrows(IllegalStateException.class,
+                    () -> PreviewLaunchSupport.saveFailureMessage(failure)));
+        }
+    }
+
+    public static void checkReplacementFailure(Throwable failure) {
+        String message = PreviewLaunchSupport.saveFailureMessage(failure);
+        assertTrue(message, message.startsWith("Project and scene saved. Runtime export could not be replaced: "));
+    }
+
+    @Test
+    public void previewShowsCancellationWithoutClaimingAWriteFailed() {
+        var failure = new java.util.concurrent.CancellationException("Save cancelled: the project changed.");
+        assertEquals(failure.getMessage(), PreviewLaunchSupport.saveFailureMessage(failure));
+    }
+
+    public static void checkSaveFailure(Throwable failure, boolean exportFailure) {
+        String message = PreviewLaunchSupport.saveFailureMessage(failure);
+        assertTrue(message, message.startsWith(exportFailure
+                ? "Project and scene saved. Runtime export failed: " : "Save before preview failed: "));
+        assertNotNull(failure.getCause());
+        assertTrue(message, message.contains(failure.getMessage()));
+    }
+
     @Rule
     public TemporaryFolder folder = new TemporaryFolder();
 
@@ -57,7 +93,7 @@ public class PreviewLaunchSupportTest {
         try {
             for (PreviewTarget target : PreviewTarget.values()) {
                 IOException failure = assertThrows(IOException.class, () -> PreviewLauncher.open(
-                        cfg, () -> fail("Player started"), null, null, null, true, target, false));
+                        cfg, () -> fail("Player started"), null, null, null, true, target, false, null));
                 assertTrue(failure.getMessage(), failure.getMessage().contains("Cannot update Preview filters"));
                 assertTrue(failure.getCause() instanceof IOException);
                 assertArrayEquals(before, Files.readAllBytes(file));

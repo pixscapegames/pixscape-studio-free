@@ -1,5 +1,6 @@
 package games.pixscape.studio.ui.main;
 
+import com.badlogic.gdx.graphics.Color;
 import com.badlogic.gdx.utils.Array;
 import com.kotcrab.vis.ui.widget.VisSelectBox;
 import games.pixscape.studio.configuration.ProjectConfig;
@@ -33,6 +34,37 @@ public class BottomMenuBarSceneControlsContractTest {
     @AfterClass
     public static void unloadSkin() {
         VisUiTestBootstrap.unloadSkin();
+    }
+
+    @Test
+    public void atlasColorFollowsDisplayedHundredthsEvenForOnePage() {
+        var status = new BottomMenuBar.AtlasStatus();
+        double[] input = {.4999, .49996, .5, .7499, .74996, .75, 1};
+        double[] display = {49.99, 50, 50, 74.99, 75, 75, 100};
+        for (int i = 0; i < input.length; i++) {
+            status.show(1, input[i]);
+            assertEquals("Atlas: 1 page •", status.pages.getText().toString());
+            assertEquals(String.format("%.2f%%", display[i]), status.percent.getText().toString());
+            assertEquals(i == 0 ? Color.SALMON : i < 4 ? Color.ORANGE : Color.GREEN, status.percent.getColor());
+            assertEquals(Color.WHITE, status.pages.getColor());
+            assertEquals(Color.WHITE, status.occupied.getColor());
+        }
+    }
+
+    @Test
+    public void atlasUnknownAndEmptyClearThePreviousRate() {
+        var status = new BottomMenuBar.AtlasStatus();
+        status.show(1, .82);
+        status.show(2, Double.NaN);
+        assertEquals("Atlas: 2 pages •", status.pages.getText().toString());
+        assertEquals("-", status.percent.getText().toString());
+        assertEquals(Color.WHITE, status.percent.getColor());
+        assertFalse(status.occupied.isVisible());
+        status.show(0, Double.NaN);
+        assertEquals("Atlas: 0 pages", status.pages.getText().toString());
+        assertEquals("", status.percent.getText().toString());
+        status.show(-1, Double.NaN);
+        assertEquals("Atlas: -", status.pages.getText().toString());
     }
 
     @Test

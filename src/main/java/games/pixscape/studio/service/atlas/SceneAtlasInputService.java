@@ -93,14 +93,24 @@ public final class SceneAtlasInputService {
         }
     }
 
+    /** Last accepted layout, even while changed sources await replacement. No export freshness checks. */
+    public WorldAtlasPacker.Plan installedPlan(FileHandle project, String tag) {
+        return installedPlan(inputs.get(scope(project, tag)));
+    }
+
+    private static WorldAtlasPacker.Plan installedPlan(SceneInputs state) {
+        if (state == null || state.accepted == null) return null;
+        var plan = state.accepted.plan();
+        return plan.descriptor() == null ? null : plan;
+    }
+
     public WorldAtlasPacker.Plan publishedPlan(FileHandle project, String tag) {
         var state = inputs.get(scope(project, tag));
         if (state == null || state.accepted == null || !state.changed.isEmpty()
                 || AtlasStudioService.isRepackRequired(project, tag)) {
             return null;
         }
-        var plan = state.accepted.plan();
-        return plan.descriptor() == null ? null : plan;
+        return installedPlan(state);
     }
 
     void accept(FileHandle project, String tag, WorldAtlasPacker.Result result) {
@@ -240,7 +250,7 @@ public final class SceneAtlasInputService {
             }
             String effect = entry.initializer().particleEffectPath();
             if (effect != null && effects.add(effect)) {
-                collectParticleImages(project, effect, ignored -> {});
+                collectParticleImages(project, effect, ignored -> {}, true);
             }
         }
         assets.addAll(dependencies.tiles());
@@ -442,7 +452,7 @@ public final class SceneAtlasInputService {
         }
     }
 
-    static void collectParticleImages(FileHandle project, String effect, Consumer<String> add) {
+    static void collectParticleImages(FileHandle project, String effect, Consumer<String> add, boolean requireImages) {
         WorldAtlasPacker.requireRelative(Path.of(effect));
         var file = project.child(StudioFs.DIR_ORIG_EFFECTS).child(effect);
         games.pixscape.studio.io.AtomicDirectoryPublication.rejectSymlinks(file.file().toPath());
@@ -453,6 +463,11 @@ public final class SceneAtlasInputService {
         particle.loadEmitters(file);
         for (var emitter : particle.getEmitters()) {
             for (String image : emitter.getImagePaths()) {
+                if (!requireImages) {
+                    // Preview needs the delivered region name, even if the original PNG is offline.
+                    add.accept(StudioFs.DIR_ORIG_IMAGES + "/" + fileNameFromPath(image));
+                    continue;
+                }
                 String path = resolveParticleImageProjectRelativePath(project, image);
                 if (path == null || !project.child(path).exists()) {
                     throw new IllegalArgumentException("Missing particle image " + image);

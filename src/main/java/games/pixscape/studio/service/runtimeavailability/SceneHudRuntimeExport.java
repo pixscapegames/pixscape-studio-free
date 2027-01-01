@@ -20,6 +20,7 @@ import games.pixscape.studio.io.StudioFs;
 
 import java.nio.file.Path;
 import java.util.*;
+import java.util.concurrent.CancellationException;
 
 /**
  * Saved-state, file-only export preparation. Never consumes or publishes Studio live atlases.
@@ -44,7 +45,7 @@ public final class SceneHudRuntimeExport {
         for (String name : config.getSceneNames()) selected.addAll(SceneHudRoots.collect(config.getSceneMeta(name)));
         for (String id : dirtyScreenIds)
             if (selected.contains(HudScreenAssetId.normalize(id)))
-                throw new IllegalStateException("Save selected HUD screen '" + HudScreenAssetId.normalize(id)
+                throw new CancellationException("Save selected HUD screen '" + HudScreenAssetId.normalize(id)
                         + "' before exporting runtime.");
     }
 

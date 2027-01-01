@@ -18,8 +18,10 @@ import games.pixscape.studio.document.EditorDocumentKey;
 import games.pixscape.studio.document.EditorDocumentManager;
 import games.pixscape.studio.document.EditorDocumentType;
 import games.pixscape.studio.document.OpenEditorDocument;
+import games.pixscape.studio.document.SceneEditorDocument;
 import games.pixscape.studio.event.EventFlow;
 import games.pixscape.studio.exception.HtmlPreviewNotReadyException;
+import games.pixscape.studio.io.StudioFs;
 import games.pixscape.studio.ui.config.CommonLayout;
 import games.pixscape.studio.ui.modal.Dialogs;
 import games.pixscape.studio.ui.modal.StudioDialog;
@@ -45,6 +47,9 @@ public class BottomMenuBar extends VisTable {
     private final Cell<VisLabel> zoomLabelCell;
     private final Cell<VisLabel> zoomValueCell;
     private final Cell<VisTextButton> centerCamCell;
+    private final AtlasStatus atlasStatus = new AtlasStatus();
+    private SceneEditorDocument statusScene;
+    private int statusRevision;
     private final VisTextButton btnPreview;
     private final VisTextButton btnPreviewSettings;
     private final VisSelectBox<Resolution> resolutionSelectBox;
@@ -165,7 +170,7 @@ public class BottomMenuBar extends VisTable {
         add(btnDeleteScene).padLeft(4).padRight(100).left();
         add(btnPreview).left().padRight(8);
         add(btnPreviewSettings).left().padRight(20);
-        add().expandX();
+        add(atlasStatus).minWidth(0).prefWidth(0).growX();
 
         panLabelCell = add(panLabel).right();
         panXCell = add(panFieldX).right();
@@ -177,6 +182,92 @@ public class BottomMenuBar extends VisTable {
         EventFlow.i().subscribe(EventFlow.StudioEditingModeChanged.class,
                 event -> refreshWorldEditingAvailability());
         refreshWorldEditingAvailability();
+    }
+
+    @Override
+    public void act(float delta) {
+        super.act(delta);
+        var canvas = app.getCanvas();
+        var cfg = ProjectConfig.getInstance();
+        var active = app.getEditorDocumentManager().activeDocument();
+        SceneEditorDocument scene = active instanceof SceneEditorDocument doc
+                && canvas.isAttached(doc.context()) && doc.context().sceneMeta() == cfg.getCurrentSceneMeta()
+                ? doc : null;
+        var atlas = canvas.getAtlasService();
+        String tag = scene == null ? null : scene.context().sceneIdentity();
+        int revision = atlas.publicationRevision(tag);
+        if (scene == statusScene && revision == statusRevision) return;
+
+        statusScene = scene;
+        statusRevision = revision;
+        atlasStatus.setVisible(scene != null);
+        if (scene == null) return;
+        var plan = tag == null || atlas.getAtlas(tag) == null ? null
+                : atlas.inputService().installedPlan(StudioFs.requireStudioProjectDir(cfg), tag);
+        atlasStatus.show(plan == null ? -1 : plan.pages().size(), plan == null ? Double.NaN : plan.occupancy());
+    }
+
+    @Override
+    public void layout() {
+        super.layout();
+        if (!atlasStatus.isVisible()) return;
+        // The existing gap before Preview also fits the short form on narrow windows.
+        boolean compact = atlasStatus.getWidth() < 160;
+        atlasStatus.compact(compact);
+        if (compact) atlasStatus.setX(btnPreview.getX() - 96);
+    }
+
+    static final class AtlasStatus extends VisTable {
+        // Separate labels keep the theme font untouched and tint only the percentage.
+        final VisLabel pages = new VisLabel();
+        final VisLabel percent = new VisLabel();
+        final VisLabel occupied = new VisLabel("occupied");
+        private String full, shortForm;
+        private boolean compact;
+        private boolean known;
+
+        AtlasStatus() {
+            setName("worldAtlasStatus");
+            setVisible(false);
+            setTouchable(com.badlogic.gdx.scenes.scene2d.Touchable.disabled);
+            left();
+            add(pages);
+            add(percent).padLeft(4);
+            add(occupied).padLeft(4);
+        }
+
+        void show(int count, double occupancy) {
+            known = count > 0 && Double.isFinite(occupancy);
+            full = count < 0 ? "Atlas: -" : "Atlas: " + count + (count == 1 ? " page" : " pages")
+                    + (count > 0 ? " •" : "");
+            shortForm = count <= 0 ? full : "Atlas " + count + "p";
+            long rounded = known ? Math.round(occupancy * 10000) : -1;
+            percent.setText(known ? String.format("%.2f%%", rounded / 100.0) : count > 0 ? "-" : "");
+            percent.setColor(!known ? Color.WHITE : rounded >= 7500 ? VisUI.getSkin().getColor("green")
+                    : rounded >= 5000 ? Color.ORANGE : Color.SALMON);
+            updateWidth();
+        }
+
+        private void updateWidth() {
+            pages.setText(compact ? shortForm : full);
+            pages.setFontScale(1);
+            percent.setFontScale(1);
+            if (compact) {
+                // Leave four pixels on each side inside the 100 px gap and four between labels.
+                float scale = Math.min(1f, 88f / (pages.getPrefWidth() + percent.getPrefWidth()));
+                pages.setFontScale(scale);
+                percent.setFontScale(scale);
+            }
+            occupied.setVisible(known && !compact);
+        }
+
+        void compact(boolean value) {
+            if (compact != value) {
+                compact = value;
+                updateWidth();
+            }
+            occupied.setVisible(!compact && known && getWidth() >= getPrefWidth() + 6);
+        }
     }
 
     private void showDeleteSceneDialog(String sceneName) {
@@ -213,14 +304,15 @@ public class BottomMenuBar extends VisTable {
     }
 
     private void launchPreviewWithSaveGuard() {
-        if (!app.getSceneService().requiresSaveBeforePreview()) {
-            launchPreviewNow();
+        var decision = app.getSceneService().previewDecision();
+        if (!decision.requiresSave()) {
+            launchPreviewNow(decision.project());
             return;
         }
 
         app.getSceneService().saveProjectAndCurrentSceneWithProgress(
                 app.getUiStage(),
-                this::launchPreviewNow,
+                () -> launchPreviewNow(null),
                 throwable -> {
                     if (throwable instanceof HtmlPreviewNotReadyException) {
                         Dialogs.showOKDialog(
@@ -234,13 +326,13 @@ public class BottomMenuBar extends VisTable {
                     Dialogs.showOKDialog(
                             getStage(),
                             "Preview failed",
-                            "Save before preview failed: " + PreviewLaunchSupport.userMessageFor(throwable)
+                            PreviewLaunchSupport.saveFailureMessage(throwable)
                     );
                 }
         );
     }
 
-    private void launchPreviewNow() {
+    private void launchPreviewNow(com.badlogic.gdx.utils.JsonValue checkedProject) {
         try {
             ProjectConfig cfg = ProjectConfig.getInstance();
 
@@ -251,7 +343,7 @@ public class BottomMenuBar extends VisTable {
                     message -> Dialogs.showOKDialog(getStage(), "Preview failed", message),
                     resolutionSelectBox.getSelected(),
                     landScapeChekBox.isChecked(),
-                    cfg.previewTarget, desktopVsync
+                    cfg.previewTarget, desktopVsync, checkedProject
             );
         } catch (HtmlPreviewNotReadyException ex) {
             Dialogs.showOKDialog(

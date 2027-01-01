@@ -13,6 +13,8 @@ import com.badlogic.gdx.graphics.Pixmap;
 import com.badlogic.gdx.graphics.PixmapIO;
 import com.badlogic.gdx.scenes.scene2d.Stage;
 import com.badlogic.gdx.utils.Array;
+import com.badlogic.gdx.utils.GdxRuntimeException;
+import com.badlogic.gdx.utils.SerializationException;
 import com.badlogic.gdx.utils.IntSet;
 import com.badlogic.gdx.utils.JsonReader;
 import com.badlogic.gdx.utils.JsonValue;
@@ -25,7 +27,6 @@ import games.pixscape.runtime.component.physics.PhysicsCompiledFixturesComponent
 import games.pixscape.runtime.configuration.PlatformTarget;
 import games.pixscape.runtime.helper.RuntimeFs;
 import games.pixscape.runtime.hud.HudScreenAsset;
-import games.pixscape.runtime.loading.SceneMetaRuntime;
 import games.pixscape.runtime.particle.ParticleEffect;
 import games.pixscape.runtime.particle.ParticleEmitter;
 import games.pixscape.runtime.physics.CompiledFixtureData;
@@ -54,6 +55,7 @@ import games.pixscape.studio.importer.tmx.TmxProjectAssets;
 import games.pixscape.studio.history.commands.ImportTmxMapCommand;
 import games.pixscape.studio.service.entitygraph.EntityGraphInstantiationService;
 import games.pixscape.studio.io.StudioFs;
+import games.pixscape.studio.io.AtomicDirectoryPublication.DirectoryIOException;
 import games.pixscape.studio.io.StudioIO;
 import games.pixscape.studio.io.TileAnimationsIO;
 import games.pixscape.studio.io.TileCatalogWriteException;
@@ -82,6 +84,7 @@ import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.*;
+import java.util.concurrent.CancellationException;
 
 import static games.pixscape.studio.PixscapeStudioApplication.STUDIO_TITLE;
 
@@ -395,94 +398,44 @@ public final class SceneService {
         }
     }
 
-    public boolean requiresSaveBeforePreview() {
+    /** Only an immediate launch can reuse the parsed project. A save callback must read its new delivery. */
+    public record PreviewDecision(boolean requiresSave, JsonValue project) {
+    }
+
+    public PreviewDecision previewDecision() {
         return requiresSaveBeforeLeavingCurrentScene()
-                || isRuntimeExportMissingOrUnusableForPreview(ProjectConfig.getInstance());
+                ? new PreviewDecision(true, null) : previewDecision(ProjectConfig.getInstance());
+    }
+
+    public boolean requiresSaveBeforePreview() {
+        return previewDecision().requiresSave();
     }
 
     static boolean isRuntimeExportMissingOrUnusableForPreview(ProjectConfig cfg) {
-        if (cfg == null) {
-            return false;
-        }
+        return previewDecision(cfg).requiresSave();
+    }
 
-        if (cfg.exportRootPathDir == null || cfg.exportRootPathDir.isBlank()) {
-            return false;
-        }
-
-        final Path exportRoot;
+    private static PreviewDecision previewDecision(ProjectConfig cfg) {
+        final Path runtimeRoot;
         try {
-            exportRoot = RuntimeExportPaths.userRootPath(cfg);
+            runtimeRoot = RuntimeExportPaths.runtimeRootPath(cfg);
         } catch (InvalidPathException ex) {
-            return false;
+            return new PreviewDecision(false, null);
         }
-        if (exportRoot == null) {
-            return false;
+        if (runtimeRoot == null || cfg.getCurrentSceneName() == null || cfg.getCurrentSceneName().isBlank()) {
+            return new PreviewDecision(false, null);
         }
-
-        Path runtimeRoot = exportRoot.resolve(RuntimeExport.RUNTIME_DIR_NAME);
-        if (!Files.isDirectory(runtimeRoot)) {
-            return true;
-        }
-
-        Path projectFile = runtimeRoot.resolve(RuntimeExport.PROJECT_JSON);
-        if (!Files.isRegularFile(projectFile) || isEmptyFile(projectFile)) {
-            return true;
-        }
-
-        String currentSceneName = cfg.getCurrentSceneName();
-        if (currentSceneName == null || currentSceneName.isBlank()) {
-            return false;
-        }
-
         try {
-            JsonValue root = new JsonReader().parse(Files.readString(projectFile));
-            if (!RuntimeExportPaths.matchesPreviewExport(cfg, runtimeRoot, root)) {
-                return true;
+            var root = new JsonReader().parse(Files.readString(runtimeRoot.resolve(RuntimeExport.PROJECT_JSON)));
+            if (RuntimeExportPaths.matchesPreviewExport(cfg, runtimeRoot, root)
+                    && !currentSceneHudExportIsStale(cfg, runtimeRoot)
+                    && !sceneExportIsStale(cfg, new FileHandle(runtimeRoot.toFile()), root)) {
+                return new PreviewDecision(false, root);
             }
-
-            JsonValue scenes = root.get("scenes");
-            if (scenes == null || !scenes.isObject()) {
-                return true;
-            }
-            JsonValue scene = scenes.get(currentSceneName);
-            if (scene == null || !scene.isObject()) {
-                return true;
-            }
-            if (scene.getInt("sceneSchemaVersion", -1) != SceneMetaRuntime.CURRENT_SCENE_SCHEMA_VERSION) {
-                return true;
-            }
-
-            String sceneFileName = RuntimeFs.filenameOnly(scene.getString("file", null));
-            if (sceneFileName == null || sceneFileName.isBlank()) {
-                return true;
-            }
-
-            String scenesDir = root.getString("scenesDir", RuntimeFs.DIR_SCENES);
-            if (scenesDir == null || scenesDir.isBlank()) {
-                scenesDir = RuntimeFs.DIR_SCENES;
-            }
-
-            Path sceneFile = runtimeRoot.resolve(scenesDir).resolve(sceneFileName);
-            if (!Files.isRegularFile(sceneFile) || isEmptyFile(sceneFile)) {
-                return true;
-            }
-
-            String sceneTag = cfg.canonicalSceneTag(currentSceneName);
-            if (sceneTag != null && !sceneTag.isBlank()
-                    && cfg.projectDirectoryPath != null && !cfg.projectDirectoryPath.isBlank()) {
-                if (AtlasStudioService.isRepackRequired(new FileHandle(cfg.projectDirectoryPath), sceneTag)) {
-                return true;
-                }
-            }
-
-            if (currentSceneHudExportIsStale(cfg, runtimeRoot)) {
-                return true;
-            }
-
-            return sceneExportIsStale(cfg, new FileHandle(runtimeRoot.toFile()), scenes, scenesDir);
-        } catch (RuntimeException | IOException ex) {
-            return true;
+        } catch (IOException | GdxRuntimeException | SerializationException | IllegalArgumentException ex) {
+            // Missing or unreadable delivery. Let the existing save path diagnose any authoring failure.
         }
+        return new PreviewDecision(true, null);
     }
 
     private static boolean currentSceneHudExportIsStale(ProjectConfig cfg,
@@ -522,8 +475,15 @@ public final class SceneService {
                 && Files.mismatch(authored, exported) == -1L;
     }
 
-    private static boolean sceneExportIsStale(ProjectConfig cfg, FileHandle runtime, JsonValue scenes,
-                                               String scenesDir) {
+    private static boolean sceneExportIsStale(ProjectConfig cfg, FileHandle runtime, JsonValue root) {
+        var scenes = root.get("scenes");
+        if (scenes == null || !scenes.isObject() || !scenes.has(cfg.getCurrentSceneName())) {
+            return true;
+        }
+        String scenesDir = root.getString("scenesDir", RuntimeFs.DIR_SCENES);
+        if (scenesDir == null || scenesDir.isBlank()) {
+            scenesDir = RuntimeFs.DIR_SCENES;
+        }
         FileHandle project = cfg.projectDirectoryPath == null ? null : new FileHandle(cfg.projectDirectoryPath);
         var exported = TiledSceneDependencies.index(TileAnimationsIO.load(runtime.child(RuntimeFs.FILE_TILE_ANIMATIONS_JSON)));
         // A standalone export can still be checked for cell coverage without an authoring directory.
@@ -535,23 +495,23 @@ public final class SceneService {
         IntSet required = new IntSet();
         for (ObjectMap.Entry<String, SceneMeta> entry : cfg.getScenesMap()) {
             JsonValue scene = scenes.get(entry.key);
-            if (scene == null) return true;
-            String name = RuntimeFs.filenameOnly(scene.getString("file", null));
-            if (name == null || name.isBlank()) return true;
+            String tag = cfg.canonicalSceneTag(entry.key);
+            if (!RuntimeExport.matchesSceneMeta(entry.key, entry.value, scene)
+                    || (project != null && AtlasStudioService.isRepackRequired(project, tag))) {
+                return true;
+            }
+            String name = RuntimeFs.filenameOnly(entry.value.getFile());
             FileHandle file = runtime.child(scenesDir).child(name);
-            if (!file.exists() || file.length() == 0) return true;
-            FileHandle source = authored
-                    ? project.child(StudioFs.DIR_SCENES).child(RuntimeFs.filenameOnly(entry.value.getFile()))
-                    : file;
+            FileHandle source = authored ? project.child(StudioFs.DIR_SCENES).child(name) : file;
             var graph = new JsonReader().parse(source);
-            if (authored && !RuntimeExport.projectRuntimeScene(graph).equals(file.readString("UTF-8"))) {
+            if (graph == null || (authored && !RuntimeExport.matchesSceneGraph(graph, file))) {
                 return true;
             }
             var dependencies = new TiledSceneDependencies(entry.key, definitions, assets);
             dependencies.collect(graph, null);
             dependencies.availability(entry.value.runtimeAvailability);
-            var descriptor = runtime.child(RuntimeFs.DIR_ATLASES).child(cfg.canonicalSceneTag(entry.key) + ".atlas");
-            if (authored && !SceneAtlasCoverage.covers(descriptor, dependencies.sources(project))) {
+            var descriptor = runtime.child(RuntimeFs.DIR_ATLASES).child(tag + ".atlas");
+            if (authored && !SceneAtlasCoverage.covers(descriptor, dependencies.sources(project, false))) {
                 return true;
             }
             required.addAll(dependencies.tiles());
@@ -565,9 +525,6 @@ public final class SceneService {
                         || !Arrays.equals(actual.frameDurationsMs, expected.frameDurationsMs)) {
                     return true;
                 }
-            }
-            if (authored && AtlasStudioService.isRepackRequired(project, cfg.canonicalSceneTag(entry.key))) {
-                return true;
             }
         }
         if (required.isEmpty()) return false;
@@ -590,14 +547,6 @@ public final class SceneService {
             }
         }
         return false;
-    }
-
-    private static boolean isEmptyFile(Path file) {
-        try {
-            return Files.size(file) <= 0L;
-        } catch (IOException ex) {
-            return true;
-        }
     }
 
     private void clearCurrentSceneSaveRequired() {
@@ -1355,7 +1304,25 @@ public final class SceneService {
             steps.add(saveStep(plan, 0.65f, "Rebuilding tiled sparse data...", () -> rebuildPlannedScene(plan)));
             steps.add(saveStep(plan, 0.75f, "Saving scene...", () -> savePlannedScene(plan)));
             steps.add(saveStep(plan, 0.82f, "Saving tiled animations...", () -> saveTileAnimations(plan)));
-            steps.add(saveStep(plan, 0.90f, "Exporting runtime...", () -> exportRuntime(plan.cfg(), plan.studioDir())));
+            steps.add(saveStep(plan, 0.90f, "Exporting runtime...", () -> {
+                try {
+                    exportRuntime(plan.cfg(), plan.studioDir());
+                } catch (RuntimeException failure) {
+                    boolean replacement = failure instanceof IllegalStateException
+                            && failure.getCause() instanceof DirectoryIOException;
+                    if (replacement) {
+                        // Only the delivery move failed. Retry through the stale delivery check.
+                        requireSavePlanCurrent(plan);
+                        plan.source().markSaved();
+                    }
+                    if (replacement || failure instanceof DirectoryIOException
+                            || failure instanceof CancellationException || failure instanceof GdxRuntimeException
+                            || failure instanceof SerializationException || failure instanceof IllegalArgumentException) {
+                        throw new DeliveryFailure(failure, replacement);
+                    }
+                    throw failure;
+                }
+            }));
             steps.add(saveStep(plan, 0.99f, "Finalizing...", () -> finishSaveWithScene(plan)));
         }
 
@@ -1419,7 +1386,7 @@ public final class SceneService {
 
     private SaveExecutionPlan prepareSaveExecutionPlan(boolean requireExportRoot) {
         if (atlasStudioService.isImporting()) {
-            throw new IllegalStateException("Tileset import in progress. Save again after it completes.");
+            throw new CancellationException("Tileset import in progress. Save again after it completes.");
         }
         final ProjectConfig cfg = ProjectConfig.getInstance();
 
@@ -1453,7 +1420,7 @@ public final class SceneService {
         SceneEditorContext source = sceneContext();
         if (canonicalTag == null || !canonicalTag.equals(source.sceneIdentity())
                 || source.sceneMeta() != meta) {
-            throw new IllegalStateException("Select the Scene document before saving or launching Preview; "
+            throw new CancellationException("Select the Scene document before saving or launching Preview; "
                     + "an asset editor cannot be saved as the project Scene.");
         }
         SaveExecutionPlan plan = new SaveExecutionPlan(cfg, studioDir, sceneName, sceneFile,
@@ -1472,11 +1439,11 @@ public final class SceneService {
         if (ProjectConfig.getInstance() != plan.cfg()
                 || !plan.studioDir().equals(StudioFs.requireStudioProjectDir(plan.cfg()))
                 || !Objects.equals(plan.exportRoot(), plan.cfg().exportRootPathDir)) {
-            throw new IllegalStateException("Save cancelled: the project or its destination changed.");
+            throw new CancellationException("Save cancelled: the project or its destination changed.");
         }
         if (!plan.hasSceneToSave()) {
             if (plan.cfg().getCurrentSceneMeta() != null)
-                throw new IllegalStateException("Save cancelled: the current Scene changed.");
+                throw new CancellationException("Save cancelled: the current Scene changed.");
             return;
         }
         SceneEditorContext source = plan.source();
@@ -1489,7 +1456,7 @@ public final class SceneService {
                 || !Objects.equals(plan.cfg().getCurrentSceneName(), plan.sceneName())
                 || !plan.sceneFile().equals(plan.studioDir().child(StudioFs.DIR_SCENES)
                 .child(plan.sourceMeta().getFile()))) {
-            throw new IllegalStateException("Save cancelled: the Scene document changed or was closed. "
+            throw new CancellationException("Save cancelled: the Scene document changed or was closed. "
                     + "Save again from the intended Scene document.");
         }
     }
@@ -1533,6 +1500,16 @@ public final class SceneService {
 
         maybeRepackAtlas(plan);
         persistAndExport(plan);
+    }
+
+    /** The progress runner has completed all authoring writes before entering the delivery step. */
+    public static final class DeliveryFailure extends RuntimeException {
+        public final boolean replacementFailed;
+
+        private DeliveryFailure(RuntimeException cause, boolean replacementFailed) {
+            super(cause.getMessage(), cause);
+            this.replacementFailed = replacementFailed;
+        }
     }
 
     private void persistAndExport(SaveExecutionPlan plan) {
@@ -2249,7 +2226,7 @@ public final class SceneService {
             long currentGeneration = atlasStudioService.currentPackGeneration();
             if (currentGeneration != generation) {
                 if (!canonicalTag.equals(atlasStudioService.currentPackSceneTag())) {
-                    throw new IllegalStateException("Atlas pack for scene '" + canonicalTag
+                    throw new CancellationException("Atlas pack for scene '" + canonicalTag
                             + "' was superseded by another scene");
                 }
                 generation = currentGeneration;
@@ -2266,7 +2243,7 @@ public final class SceneService {
 
             var sample = atlasStudioService.packProgress(plan.source(), generation);
             if (sample == null) {
-                throw new IllegalStateException("Atlas owner changed before save publication: " + canonicalTag);
+                throw new CancellationException("Atlas owner changed before save publication: " + canonicalTag);
             }
             String label = sample.message();
             if (replacement && sample.phase() == AtlasPackProgress.Phase.WAITING) {
@@ -4691,7 +4668,7 @@ public final class SceneService {
         String exportRoot = cfg.exportRootPathDir;
         if (exportRoot == null || exportRoot.isBlank()) {
             String op = (operation == null || operation.isBlank()) ? "operation" : operation;
-            throw new IllegalStateException(op + ": exportRootPathDir is required and cannot be blank.");
+            throw new CancellationException(op + ": exportRootPathDir is required and cannot be blank.");
         }
         try {
             RuntimeExportPaths.userRootPath(Path.of(exportRoot));

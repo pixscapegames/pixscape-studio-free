@@ -19,11 +19,12 @@ public class PreviewSaveIntegrationContractTest {
 
         String launchPreviewWithSaveGuardBody = methodBody(source, "private void launchPreviewWithSaveGuard()");
 
-        assertTrue(launchPreviewWithSaveGuardBody.contains("if (!app.getSceneService().requiresSaveBeforePreview())"));
-        assertTrue(launchPreviewWithSaveGuardBody.contains("launchPreviewNow();"));
+        assertTrue(launchPreviewWithSaveGuardBody.contains("var decision = app.getSceneService().previewDecision();"));
+        assertTrue(launchPreviewWithSaveGuardBody.contains("if (!decision.requiresSave())"));
+        assertTrue(launchPreviewWithSaveGuardBody.contains("launchPreviewNow(decision.project());"));
         assertTrue(launchPreviewWithSaveGuardBody.contains("return;"));
         assertTrue(launchPreviewWithSaveGuardBody.contains("app.getSceneService().saveProjectAndCurrentSceneWithProgress("));
-        assertTrue(launchPreviewWithSaveGuardBody.contains("this::launchPreviewNow"));
+        assertTrue(launchPreviewWithSaveGuardBody.contains("() -> launchPreviewNow(null)"));
     }
 
     @Test

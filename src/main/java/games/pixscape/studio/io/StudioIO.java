@@ -1,6 +1,7 @@
 package games.pixscape.studio.io;
 
 import com.badlogic.gdx.files.FileHandle;
+import com.badlogic.gdx.utils.GdxRuntimeException;
 
 import java.io.OutputStream;
 
@@ -70,6 +71,9 @@ public final class StudioIO {
                 if (tmp.exists()) tmp.delete();
             } catch (Exception ignored) {
             }
+            if (e instanceof java.io.IOException || e instanceof GdxRuntimeException) {
+                throw new GdxRuntimeException("Atomic write failed: " + target.path(), e);
+            }
             throw new RuntimeException("Atomic write failed: " + target.path(), e);
         }
 
@@ -91,11 +95,11 @@ public final class StudioIO {
             }
         } catch (java.io.IOException failure) {
             if (tmp.exists()) tmp.delete();
-            throw new RuntimeException("Atomic replace failed: " + target.path(), failure);
+            throw new GdxRuntimeException("Atomic replace failed: " + target.path(), failure);
         }
 
         if (!target.exists()) {
-            throw new RuntimeException("Atomic replace failed: " + target.path());
+            throw new GdxRuntimeException("Atomic replace failed: " + target.path());
         }
     }
 }

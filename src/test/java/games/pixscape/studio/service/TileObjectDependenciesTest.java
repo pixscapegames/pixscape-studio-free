@@ -333,7 +333,7 @@ public class TileObjectDependenciesTest {
     }
 
     // Observe completed PNG encodes, even when the new file is byte-identical.
-    private static int encodes(Runnable operation) {
+    public static int encodes(Runnable operation) {
         var registry = IIORegistry.getDefaultInstance();
         var original = registry.getServiceProviders(ImageWriterSpi.class,
                 provider -> List.of(((ImageWriterSpi) provider).getFormatNames()).contains("png"), true).next();
@@ -508,6 +508,8 @@ public class TileObjectDependenciesTest {
         assertTrue(stale());
         p.saveAndRepack();
         assertFalse(stale());
+        // A valid delivery stays reusable without consulting original PNGs.
+        assertTrue(p.dir.child(p.tile(5).sourceRelPath()).delete());
         assertFalse(stale());
     }
 
