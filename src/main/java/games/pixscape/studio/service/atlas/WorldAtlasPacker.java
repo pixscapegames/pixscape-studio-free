@@ -262,8 +262,17 @@ public final class WorldAtlasPacker {
         return new Result(new Plan(this, regions, pages, descriptor, Set.of()), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     }
 
+    static Key tileColorKey(Path file, int tileId) {
+        Key key = colorKey(file.getFileName().toString());
+        int id = assetId(key.name());
+        if ((id > 0 && id != tileId) || NormalMapAtlas.isEmbedded(key.name()) || key.equals(WHITE.key())) {
+            throw new IllegalArgumentException("Invalid WORLD color for tile " + tileId + ": " + file);
+        }
+        return key;
+    }
+
     static Key colorKey(String filename) {
-        String name = filename.substring(0, filename.lastIndexOf('.'));
+        String name = imageName(Path.of(filename));
         var frame = INDEX.matcher(name);
         return frame.matches() ? new Key(frame.group(1), Integer.parseInt(frame.group(2))) : new Key(name, -1);
     }
@@ -507,7 +516,7 @@ public final class WorldAtlasPacker {
         }
     }
 
-    private static void checkInterrupted() {
+    static void checkInterrupted() {
         if (Thread.currentThread().isInterrupted()) {
             throw new java.util.concurrent.CancellationException("WORLD packing interrupted");
         }

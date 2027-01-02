@@ -17,8 +17,36 @@ public final class AtlasPackingService {
     private AtlasPackingService() {
     }
 
+    static final WorldAtlasPacker.Format WORLD = new WorldAtlasPacker.Format(2048, 2048, Integer.MAX_VALUE);
+
     static WorldAtlasPacker worldProducer(String tag) {
-        return new WorldAtlasPacker(tag, new WorldAtlasPacker.Format(2048, 2048, Integer.MAX_VALUE));
+        return new WorldAtlasPacker(tag, WORLD);
+    }
+
+    /** A tileset is not a scene. With unlimited pages only the bordered size of each tile matters. */
+    public static void validateTileColor(Path file, int tileId, Set<WorldAtlasPacker.Key> keys,
+                                         int width, int height, boolean sliced) {
+        games.pixscape.studio.io.AtomicDirectoryPublication.rejectSymlinks(file);
+        WorldAtlasPacker.checkInterrupted();
+        var key = WorldAtlasPacker.tileColorKey(file, tileId);
+        if (!keys.add(key)) {
+            throw new IllegalArgumentException("Duplicate WORLD region: " + key);
+        }
+        if (!sliced) {
+            // Collections can change after confirmation. Decode the acquired bytes with the WORLD reader.
+            try {
+                var image = WorldAtlasImages.decode(file, java.nio.file.Files.readAllBytes(file));
+                if (width > 0 && (width != image.getWidth() || height != image.getHeight())) {
+                    throw new IllegalArgumentException("Tile dimensions changed after preparation: " + file);
+                }
+                width = image.getWidth();
+                height = image.getHeight();
+            } catch (IOException failure) {
+                throw new IllegalArgumentException("Cannot read WORLD tile " + tileId + ": " + file, failure);
+            }
+        }
+        WorldAtlasLayout.bordered(key, width, WORLD.width());
+        WorldAtlasLayout.bordered(key, height, WORLD.height());
     }
 
     public static WorldAtlasPacker.Result packScene(FileHandle project, java.util.Collection<Source> sources,

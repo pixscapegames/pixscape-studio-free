@@ -171,27 +171,6 @@ public final class AtlasStudioService extends AtlasRuntimeService {
     }
 
     /**
-     * Import preflight uses the scene packer policy without publishing any atlas generation.
-     */
-    public static void validateTilesetImportCandidate(FileHandle project, java.util.List<String> colors) {
-        if (colors.isEmpty()) {
-            return;
-        }
-        var work = games.pixscape.studio.io.AtomicDirectoryPublication.createCandidate(project.child("import-check"));
-        try {
-            var sources = new java.util.ArrayList<WorldAtlasPacker.Source>();
-            for (String path : colors) {
-                var relative = java.nio.file.Path.of(path);
-                sources.add(new WorldAtlasPacker.Source(WorldAtlasPacker.colorKey(relative.getFileName().toString()),
-                        relative, null));
-            }
-            AtlasPackingService.packScene(project, sources, work, "import-check", null, null, java.util.Set.of());
-        } finally {
-            games.pixscape.studio.io.AtomicDirectoryPublication.discardCandidate(work);
-        }
-    }
-
-    /**
      * One synchronous import boundary: all packs finish before any visible page set is replaced.
      * The caller holds the source/catalog backup until this operation and resource acceptance succeed.
      */

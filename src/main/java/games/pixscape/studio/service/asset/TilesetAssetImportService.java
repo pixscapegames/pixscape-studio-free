@@ -369,7 +369,7 @@ public final class TilesetAssetImportService {
         );
     }
 
-    private static FileHandle[] listTilesetFolderImages(FileHandle directory) {
+    static FileHandle[] listTilesetFolderImages(FileHandle directory) {
         if (directory == null || !directory.exists() || !directory.isDirectory()) {
             return new FileHandle[0];
         }
@@ -545,13 +545,10 @@ public final class TilesetAssetImportService {
                 (ext == null || ext.isBlank() ? file.name() : ("." + ext.toLowerCase(Locale.ROOT))));
     }
 
-    void splitGridImage(FileHandle sourceFile,
-                        FileHandle outputDir,
-                        int tileWidth,
-                        int tileHeight,
-                        int spacing,
-                        int margin,
-                        String prefix) {
+    TilesetSliceLayout.Layout splitGridImage(FileHandle sourceFile, FileHandle outputDir,
+                                             TilesetAtlasImportRequest request) {
+        int tileWidth = request.tileWidth(), tileHeight = request.tileHeight();
+        int spacing = request.spacing(), margin = request.margin();
         if (sourceFile == null || !sourceFile.exists()) {
             throw new IllegalArgumentException("Source image is missing");
         }
@@ -610,13 +607,13 @@ public final class TilesetAssetImportService {
                             rect.width(), rect.height()
                     );
 
-                    String fileName = buildSplitTileFileName(prefix, index);
-                    FileHandle out = outputDir.child(fileName);
+                    FileHandle out = outputDir.child(index + StudioFs.EXT_PNG);
                     PixmapIO.writePNG(out, tile);
                 } finally {
                     tile.dispose();
                 }
             }
+            return layout;
         } finally {
             source.dispose();
         }
@@ -629,13 +626,6 @@ public final class TilesetAssetImportService {
         if (spacing < 0 || margin < 0) {
             throw new IllegalArgumentException("Tileset spacing and margin must be >= 0");
         }
-    }
-
-    private String buildSplitTileFileName(String prefix, int index) {
-        if (prefix == null || prefix.isBlank()) {
-            return index + StudioFs.EXT_PNG;
-        }
-        return prefix + "_" + String.format(Locale.ROOT, "%04d", index) + StudioFs.EXT_PNG;
     }
 
     private static boolean isImage(FileHandle f) {

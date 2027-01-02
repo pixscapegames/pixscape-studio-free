@@ -176,7 +176,6 @@ public class AtlasRepackRecoveryIntegrationTest {
             long timestamp = first.lastModified();
             largeTile(first, 0xff0000ff);
             assertTrue(first.file().setLastModified(timestamp));
-            AtlasStudioService.validateTilesetImportCandidate(first.parent(), java.util.List.of(first.name()));
             assertSame(same, inputs.capture(project, "scene").accepted());
             sync.run();
             request.set(inputs.capture(project, "scene"));
@@ -443,7 +442,7 @@ public class AtlasRepackRecoveryIntegrationTest {
         }
     }
 
-    private static void largeTile(FileHandle file, int color) throws Exception {
+    static void largeTile(FileHandle file, int color) throws Exception {
         file.parent().mkdirs();
         var image = new BufferedImage(1024, 1024, BufferedImage.TYPE_INT_ARGB);
         image.setRGB(4, 4, color);
@@ -454,7 +453,7 @@ public class AtlasRepackRecoveryIntegrationTest {
         return project.child("atlases/scene.repack-required");
     }
 
-    private static int regionPixel(FileHandle atlas, String name) throws Exception {
+    static int regionPixel(FileHandle atlas, String name) throws Exception {
         TextureAtlasData data = new TextureAtlasData(atlas, atlas.parent(), false);
         for (TextureAtlasData.Region region : data.getRegions()) {
             if (name.equals(region.name)) {

@@ -5,7 +5,8 @@ import com.badlogic.gdx.graphics.Pixmap;
 import games.pixscape.studio.asset.*;
 import games.pixscape.studio.io.AtomicDirectoryPublication;
 import games.pixscape.studio.io.StudioFs;
-import games.pixscape.studio.service.atlas.AtlasStudioService;
+import games.pixscape.studio.service.atlas.AtlasPackingService;
+import games.pixscape.studio.service.atlas.WorldAtlasPacker;
 
 import java.util.*;
 
@@ -24,11 +25,6 @@ public final class TilesetReimportService {
     @FunctionalInterface
     public interface UsageProof {
         Map<Integer, String> retentionReasons(Set<Integer> missingIds);
-    }
-
-    @FunctionalInterface
-    public interface PackingValidation {
-        void validate(FileHandle project, List<String> colorFiles);
     }
 
     public record Source(String key, FileHandle color, FileHandle normal, int index,
@@ -69,17 +65,16 @@ public final class TilesetReimportService {
         if (targetId > 0) validateProvenance(targetId);
         if (!request.directory().exists() || !request.directory().isDirectory())
             throw new IllegalArgumentException("Collection source directory is missing.");
-        var analysis = analyzeDirectory(request.directory());
         List<Source> sources = new ArrayList<>();
         Set<String> keys = new HashSet<>();
         List<String> notices = new ArrayList<>();
-        for (FileHandle file : analysis.sourceTiles()) {
+        for (FileHandle file : listTilesetFolderImages(request.directory())) {
             String key = relative(request.directory(), file);
             if (!keys.add(key.toLowerCase(Locale.ROOT)))
                 throw new IllegalArgumentException("Ambiguous source path: " + key);
             int[] size = size(file);
             FileHandle normal = companion(file);
-            validateNormal(file, normal);
+            validateNormal(size, normal);
             sources.add(new Source(key, file, normal.exists() ? normal : null,
                     sources.size(), size[0], size[1]));
         }
@@ -88,7 +83,8 @@ public final class TilesetReimportService {
         collectOrphans(request.directory(), request.directory(), keys, notices);
         return prepare(request.tilesRoot(), request.directory(), StudioFs.baseName(request.directory().name()),
                 "collection", request.profileSettings() != null ? request.profileSettings()
-                        : TilesetProfileImportSettings.defaults(analysis.referenceTileWidth(), analysis.referenceTileHeight()),
+                        : TilesetProfileImportSettings.defaults(sources.stream().mapToInt(Source::width).min().orElse(0),
+                        sources.stream().mapToInt(Source::height).min().orElse(0)),
                 null, targetId, sources, usage, notices, null);
     }
 
@@ -101,7 +97,7 @@ public final class TilesetReimportService {
                 request.spacing(), request.margin());
         if (!layout.hasTiles()) throw new IllegalArgumentException("The requested grid contains no tiles.");
         FileHandle normal = companion(request.sourceFile());
-        validateNormal(request.sourceFile(), normal);
+        validateNormal(size, normal);
         if (targetId > 0) {
             TilesetAssetMeta old = requireSet(targetId);
             if (old.imageWidth != size[0] || old.imageHeight > size[1]
@@ -150,8 +146,8 @@ public final class TilesetReimportService {
             if (isNormalCompanion(tile.imageFile().name()))
                 throw new IllegalArgumentException("A normal companion cannot be imported as a color tile.");
             FileHandle normal = companion(tile.imageFile());
-            validateNormal(tile.imageFile(), normal);
             int[] dimensions = size(tile.imageFile());
+            validateNormal(dimensions, normal);
             sources.add(new Source(relative(file.parent(), tile.imageFile()), tile.imageFile(),
                     normal.exists() ? normal : null, tile.localTileId(), dimensions[0], dimensions[1]));
         }
@@ -214,12 +210,11 @@ public final class TilesetReimportService {
                 List.copyOf(notices), db.toSnapshotJson(), tsx);
     }
 
-    public TilesetImportResult apply(Plan plan, PackingValidation packing, Runnable saveCatalog) {
-        return apply(plan, packing, result -> {
-        }, saveCatalog);
+    public TilesetImportResult apply(Plan plan, Runnable saveCatalog) {
+        return apply(plan, result -> {}, saveCatalog);
     }
 
-    public TilesetImportResult apply(Plan plan, PackingValidation packing,
+    public TilesetImportResult apply(Plan plan,
                                      java.util.function.Consumer<TilesetImportResult> prepareMetadata, Runnable saveCatalog) {
         if (!db.toSnapshotJson().equals(plan.catalogSnapshot()))
             throw new IllegalArgumentException("Asset metadata changed. Review the tileset update again.");
@@ -252,14 +247,12 @@ public final class TilesetReimportService {
                 var req = plan.grid();
                 split = candidate.child(".split");
                 var importer = new TilesetAssetImportService(db);
-                importer.splitGridImage(req.sourceFile(), split, req.tileWidth(), req.tileHeight(), req.spacing(), req.margin(), null);
+                var layout = importer.splitGridImage(req.sourceFile(), split, req);
                 FileHandle normal = companion(req.sourceFile());
-                if (normal.exists()) importer.splitGridImage(normal, split.child("normals"),
-                        req.tileWidth(), req.tileHeight(), req.spacing(), req.margin(), null);
-                int[] imageSize = size(req.sourceFile());
-                var layout = TilesetSliceLayout.calculate(imageSize[0], imageSize[1], req.tileWidth(), req.tileHeight(), req.spacing(), req.margin());
-                set.imageWidth = imageSize[0];
-                set.imageHeight = imageSize[1];
+                if (normal.exists() && !layout.equals(importer.splitGridImage(normal, split.child("normals"), req)))
+                    throw new IllegalArgumentException("Normal dimensions differ from color: " + normal.name());
+                set.imageWidth = layout.imageWidth();
+                set.imageHeight = layout.imageHeight();
                 set.tileWidth = req.tileWidth();
                 set.tileHeight = req.tileHeight();
                 set.columns = layout.columns();
@@ -275,6 +268,7 @@ public final class TilesetReimportService {
             for (int i = 0; i < db.size(); i++)
                 if (db.assetAt(i) instanceof TileAssetMeta tile && tile.normalSourceRelPath != null)
                     normalOwners.merge(tile.normalSourceRelPath, 1, Integer::sum);
+            var keys = new HashSet<WorldAtlasPacker.Key>();
             for (Source source : plan.sources()) {
                 Integer id = plan.matches().get(plan.tsx() != null && plan.grid() == null
                         ? Integer.toString(source.index()) : source.key());
@@ -295,6 +289,8 @@ public final class TilesetReimportService {
                     colorName = "owned-" + UUID.randomUUID() + "__a" + tile.id() + ".png";
                 FileHandle color = split == null ? source.color() : split.child(source.index() + ".png");
                 color.copyTo(candidate.child(colorName));
+                AtlasPackingService.validateTileColor(candidate.child(colorName).file().toPath(), tile.id(), keys,
+                        source.width(), source.height(), split != null);
                 db.updateSourceRelPath(tile.id(), prefix + colorName);
                 tile.importSourceKey = source.key();
                 String oldNormal = tile.normalSourceRelPath;
@@ -306,7 +302,7 @@ public final class TilesetReimportService {
                         normalName = "normals/owned-" + tile.id() + "-" + UUID.randomUUID() + ".png";
                     FileHandle normal = split == null ? source.normal() : split.child("normals/" + source.index() + ".png");
                     normal.copyTo(candidate.child(normalName));
-                    validateNormal(candidate.child(colorName), candidate.child(normalName));
+                    if (split == null) validateNormal(new int[]{source.width(), source.height()}, candidate.child(normalName));
                     tile.normalSourceRelPath = prefix + normalName;
                 }
                 ids.put(source.index(), tile.id());
@@ -324,21 +320,19 @@ public final class TilesetReimportService {
             prepareMetadata.accept(result);
             // Delete only previously owned files that no surviving asset still references.
             Set<String> referenced = new HashSet<>();
-            List<String> colors = new ArrayList<>();
             for (int i = 0; i < db.size(); i++) {
                 AssetMeta meta = db.assetAt(i);
                 if (meta.sourceRelPath() != null) referenced.add(meta.sourceRelPath());
                 if (meta instanceof TileAssetMeta tile) {
                     if (tile.normalSourceRelPath != null) referenced.add(tile.normalSourceRelPath);
-                    if (tile.tilesetId == set.id()) {
+                    if (tile.tilesetId == set.id() && plan.retained().containsKey(tile.id())) {
                         String path = tile.sourceRelPath();
                         if (path == null)
                             throw new IllegalArgumentException("Tile color resource is missing: " + tile.id());
-                        if (path.startsWith(prefix)) {
-                            var staged = candidate.child(path.substring(prefix.length())).file().toPath();
-                            path = catalogFile.parent().file().toPath().toAbsolutePath().normalize().relativize(staged).toString();
-                        }
-                        colors.add(path);
+                        WorldAtlasPacker.requireRelative(java.nio.file.Path.of(path));
+                        var color = path.startsWith(prefix) ? candidate.child(path.substring(prefix.length()))
+                                : catalogFile.parent().child(path);
+                        AtlasPackingService.validateTileColor(color.file().toPath(), tile.id(), keys, 0, 0, false);
                     }
                 }
             }
@@ -349,7 +343,6 @@ public final class TilesetReimportService {
                             candidate.child(path.substring(prefix.length())).delete();
                 }
             if (split != null) split.deleteDirectory();
-            packing.validate(catalogFile.parent(), colors);
             try (var publication = AtomicDirectoryPublication.publish(candidate, target)) {
                 saveCatalog.run();
                 publication.commit();
@@ -370,15 +363,11 @@ public final class TilesetReimportService {
     }
 
     public TilesetImportResult importNew(TilesetDirectoryImportRequest request) {
-        return apply(prepareDirectory(request, -1, ids -> Map.of()),
-                AtlasStudioService::validateTilesetImportCandidate, () -> {
-                });
+        return apply(prepareDirectory(request, -1, ids -> Map.of()), () -> {});
     }
 
     public TilesetImportResult importNew(TilesetAtlasImportRequest request) {
-        return apply(prepareAtlas(request, -1, ids -> Map.of()),
-                AtlasStudioService::validateTilesetImportCandidate, () -> {
-                });
+        return apply(prepareAtlas(request, -1, ids -> Map.of()), () -> {});
     }
 
     private TilesetAssetMeta requireSet(int id) {
@@ -447,8 +436,12 @@ public final class TilesetReimportService {
     }
 
     static void validateNormal(FileHandle color, FileHandle normal) {
+        if (normal.exists()) validateNormal(size(color), normal);
+    }
+
+    private static void validateNormal(int[] dimensions, FileHandle normal) {
         if (!normal.exists()) return;
-        if (!Arrays.equals(size(color), size(normal)))
+        if (!Arrays.equals(dimensions, size(normal)))
             throw new IllegalArgumentException("Normal dimensions differ from color: " + normal.name());
     }
 

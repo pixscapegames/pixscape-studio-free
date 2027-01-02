@@ -69,12 +69,16 @@ final class WorldAtlasLayout {
         placed.put(key, slot);
     }
 
-    private Slot reserve(Key key, Pixels pixels, Region old, Map<Slot, Pixels> retained) {
-        int w = pixels.width() + 2;
-        int h = pixels.height() + 2;
-        if (w > format.width() || h > format.height()) {
-            throw new IllegalArgumentException(key + " requires " + w + "x" + h + " including borders, page " + format);
+    static int bordered(Key key, int size, int limit) {
+        if (size > limit - 2) {
+            throw new IllegalArgumentException(key + " requires " + (size + 2L) + " pixels including borders, limit " + limit);
         }
+        return size + 2;
+    }
+
+    private Slot reserve(Key key, Pixels pixels, Region old, Map<Slot, Pixels> retained) {
+        int w = bordered(key, pixels.width(), format.width());
+        int h = bordered(key, pixels.height(), format.height());
         if (old != null && !retained.containsKey(old.slot())) {
             Slot before = old.slot();
             Page page = pages.computeIfAbsent(before.page(), Page::new);

@@ -76,16 +76,7 @@ final class WorldAtlasImages {
             bytes += data.length;
             reads += System.nanoTime() - start;
             start = System.nanoTime();
-            var stream = new MemoryCacheImageInputStream(new ByteArrayInputStream(data));
-            try {
-                image = ImageIO.read(stream);
-            } catch (IOException failure) {
-                throw new IOException("Cannot decode WORLD source " + path, failure);
-            }
-            if (image == null) {
-                stream.close();
-                throw new IOException("Unsupported WORLD image: " + path);
-            }
+            image = decode(path, data);
             // Store just one buffer for ordinary PNGs. Keep palette and other source types for
             // the normal-map checks, which need to know their original format.
             if (image.getType() == BufferedImage.TYPE_4BYTE_ABGR || image.getType() == BufferedImage.TYPE_3BYTE_BGR) {
@@ -120,6 +111,21 @@ final class WorldAtlasImages {
         }
         decoding += System.nanoTime() - start;
         return result;
+    }
+
+    static BufferedImage decode(Path path, byte[] data) throws IOException {
+        var stream = new MemoryCacheImageInputStream(new ByteArrayInputStream(data));
+        BufferedImage image;
+        try {
+            image = ImageIO.read(stream);
+        } catch (IOException failure) {
+            throw new IOException("Cannot decode WORLD source " + path, failure);
+        }
+        if (image == null) {
+            stream.close();
+            throw new IOException("Unsupported WORLD image: " + path);
+        }
+        return image;
     }
 
     // ImageProcessor keeps ABGR bytes directly. SrcOver would round semitransparent colours.

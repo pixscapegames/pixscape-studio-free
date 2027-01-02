@@ -83,8 +83,7 @@ public class TsxTilesetReimportTest {
         String snapshot = db.toSnapshotJson();
         byte[] saved = catalog.readBytes();
         var plan = importer.prepareTsx(second, root.child("orig/tiles"), one.tilesetAssetId(), ids -> Map.of());
-        assertThrows(IllegalStateException.class, () -> importer.apply(plan, (candidate, colors) -> {
-        }, () -> {
+        assertThrows(IllegalStateException.class, () -> importer.apply(plan, () -> {
             assertTile(db, one.localTileAssetIds().get(7), 9);
             db.save(catalog);
             throw new IllegalStateException("Rejected publication");
@@ -169,8 +168,7 @@ public class TsxTilesetReimportTest {
 
     private TilesetAssetImportService.TilesetImportResult apply(FileHandle tsx, int target) {
         var plan = importer.prepareTsx(tsx, root.child("orig/tiles"), target, ids -> Map.of());
-        return importer.apply(plan, (candidate, colors) -> {
-        }, () -> db.save(catalog));
+        return importer.apply(plan, () -> db.save(catalog));
     }
 
     private FileHandle collection(String file, int cost) {

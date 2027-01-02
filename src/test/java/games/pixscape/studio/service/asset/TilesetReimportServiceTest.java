@@ -17,7 +17,6 @@ import games.pixscape.studio.configuration.ProjectConfig;
 import games.pixscape.studio.configuration.RuntimeExport;
 import games.pixscape.studio.configuration.SceneMeta;
 import games.pixscape.studio.io.StudioFs;
-import games.pixscape.studio.service.atlas.AtlasStudioService;
 import org.junit.Test;
 
 import java.nio.file.Files;
@@ -34,7 +33,6 @@ public class TilesetReimportServiceTest {
         GdxNativesLoader.load();
     }
 
-    private static final TilesetReimportService.PackingValidation PACK = AtlasStudioService::validateTilesetImportCandidate;
     private static final TilesetReimportService.UsageProof UNUSED = ids -> Map.of();
 
     private static final class Fixture {
@@ -54,7 +52,7 @@ public class TilesetReimportServiceTest {
         }
 
         TilesetImportResult apply(TilesetReimportService.Plan plan) {
-            return service.apply(plan, PACK, () -> db.save(project.child("assets.json")));
+            return service.apply(plan, () -> db.save(project.child("assets.json")));
         }
 
         TileAssetMeta tile(String key) {
@@ -196,7 +194,7 @@ public class TilesetReimportServiceTest {
                 ids -> new AssetUsageScanner(null, cfg, reloaded).tileRetentionReasons(ids, List.of()));
         assertEquals(Set.of(c), plan.removed());
         assertTrue(plan.retained().containsKey(b));
-        service.apply(plan, PACK, () -> reloaded.save(f.project.child("assets.json")));
+        service.apply(plan, () -> reloaded.save(f.project.child("assets.json")));
         assertNull(reloaded.findById(c));
         assertNotNull(((TileAssetMeta) reloaded.findById(f.tile("a.png").id())).normalSourceRelPath);
         assertNotNull(reloaded.findById(b));
@@ -238,7 +236,7 @@ public class TilesetReimportServiceTest {
         var update = service.prepareDirectory(new TilesetDirectoryImportRequest(f.source, f.tiles), set, UNUSED);
         assertEquals(Integer.valueOf(id), update.matches().get(north));
         assertTrue(update.notices().isEmpty());
-        service.apply(update, PACK, () -> reloaded.save(f.project.child("assets.json")));
+        service.apply(update, () -> reloaded.save(f.project.child("assets.json")));
         var tile = (TileAssetMeta) reloaded.findById(id);
         assertEquals(north, tile.importSourceKey);
         assertArrayEquals(f.source.child(north).readBytes(), f.project.child(tile.sourceRelPath()).readBytes());
@@ -300,6 +298,47 @@ public class TilesetReimportServiceTest {
     }
 
     @Test
+    public void retainedColorsAreValidatedEvenWhenAbsentFromTheUpdatedCollection() throws Exception {
+        Fixture f = new Fixture();
+        png(f.source.child("a.png"), 8, 8, 0xff0000ff);
+        png(f.source.child("b.png"), 8, 8, 0xff0000ff);
+        int set = f.apply(f.plan(-1, UNUSED)).tilesetAssetId();
+        var b = f.tile("b.png");
+        var retained = f.project.child(b.sourceRelPath());
+        assertTrue(f.source.child("b.png").delete());
+        var plan = f.plan(set, ids -> Map.of(b.id(), "in use"));
+        byte[] valid = retained.readBytes();
+        retained.writeString("broken", false);
+        assertThrows(IllegalArgumentException.class, () -> f.apply(plan));
+        retained.writeBytes(valid, false);
+        f.apply(f.plan(set, ids -> Map.of(b.id(), "in use")));
+        assertEquals(b.id(), f.tile("b.png").id());
+    }
+
+    @Test
+    public void retainedPathsCannotClaimTheSameWorldRegionOrAnotherTileId() throws Exception {
+        Fixture f = new Fixture();
+        for (String name : List.of("a.png", "b.png")) png(f.source.child(name), 8, 8, 0xff0000ff);
+        int set = f.apply(f.plan(-1, UNUSED)).tilesetAssetId();
+        int a = f.tile("a.png").id(), b = f.tile("b.png").id();
+        assertTrue(f.source.child("a.png").delete());
+        assertTrue(f.source.child("b.png").delete());
+        for (int id : List.of(a, b)) {
+            String path = "orig/shared/" + id + "/same.png";
+            png(f.project.child(path), 8, 8, 0xff0000ff);
+            f.db.updateSourceRelPath(id, path);
+        }
+        TilesetReimportService.UsageProof used = ids -> Map.of(a, "used", b, "used");
+        var duplicate = assertThrows(IllegalArgumentException.class, () -> f.apply(f.plan(set, used)));
+        assertTrue(duplicate.getMessage(), duplicate.getMessage().contains("Duplicate WORLD region"));
+        String foreign = "orig/shared/other__a" + a + ".png";
+        png(f.project.child(foreign), 8, 8, 0xff0000ff);
+        f.db.updateSourceRelPath(b, foreign);
+        var conflict = assertThrows(IllegalArgumentException.class, () -> f.apply(f.plan(set, used)));
+        assertTrue(conflict.getMessage(), conflict.getMessage().contains("Invalid WORLD color"));
+    }
+
+    @Test
     public void incompatibleNormalOrColorIsRejectedBeforePublication() throws Exception {
         Fixture f = new Fixture();
         png(f.source.child("a.png"), 8, 8, 0xffffffff);
@@ -307,6 +346,10 @@ public class TilesetReimportServiceTest {
         String before = f.db.toSnapshotJson();
         png(f.source.child("a_n.png"), 9, 8, 0x12345640);
         assertThrows(IllegalArgumentException.class, () -> f.plan(set, UNUSED));
+        png(f.source.child("a_n.png"), 8, 8, 0x12345640);
+        var prepared = f.plan(set, UNUSED);
+        png(f.source.child("a_n.png"), 9, 8, 0x12345640);
+        assertThrows(IllegalArgumentException.class, () -> f.apply(prepared));
         f.source.child("a_n.png").delete();
         png(f.source.child("a.png"), 9, 8, 0xffffffff);
         assertThrows(IllegalArgumentException.class, () -> f.plan(set, UNUSED));
@@ -314,28 +357,28 @@ public class TilesetReimportServiceTest {
     }
 
     @Test
-    public void packingAndCatalogFailureRollBackFilesMetadataAndKeepAllocatorHighWater() throws Exception {
+    public void invalidColorAndCatalogFailureRollBackFilesMetadataAndKeepAllocatorHighWater() throws Exception {
         Fixture f = new Fixture();
         png(f.source.child("a.png"), 8, 8, 0xff0000ff);
         int set = f.apply(f.plan(-1, UNUSED)).tilesetAssetId();
         int id = f.tile("a.png").id();
         String path = f.tile("a.png").sourceRelPath();
         byte[] before = f.project.child(path).readBytes();
-        byte[] catalog = f.project.child("assets.json").readBytes();
         int next = f.db.nextId();
         png(f.source.child("a.png"), 8, 8, 0x00ff00ff);
         png(f.source.child("b.png"), 8, 8, 0xffffffff);
-        assertThrows(IllegalStateException.class, () -> f.service.apply(f.plan(set, UNUSED),
-                (candidate, colors) -> {
-                    throw new IllegalStateException("Injected packing failure");
-                }, () -> {
-                }));
+        var prepared = f.plan(set, UNUSED);
+        var b = f.source.child("b.png");
+        byte[] valid = b.readBytes();
+        b.writeBytes(java.util.Arrays.copyOf(valid, 33), false); // Valid PNG header, no image data.
+        assertThrows(IllegalArgumentException.class, () -> f.apply(prepared));
+        b.writeBytes(valid, false);
         assertNull(f.db.findByLogicalPath("tiles/terrain/1"));
         assertTrue(f.db.nextId() > next);
         assertArrayEquals(before, f.project.child(path).readBytes());
         assertEquals(f.db.nextId(), AssetMetaDatabase.load(f.project.child("assets.json")).nextId());
         assertEquals(id, f.tile("a.png").id());
-        assertThrows(IllegalStateException.class, () -> f.service.apply(f.plan(set, UNUSED), PACK, () -> {
+        assertThrows(IllegalStateException.class, () -> f.service.apply(f.plan(set, UNUSED), () -> {
             f.db.save(f.project.child("assets.json"));
             throw new IllegalStateException("Injected catalog acceptance failure");
         }));
@@ -344,6 +387,9 @@ public class TilesetReimportServiceTest {
         assertEquals(2, restored.size());
         assertEquals(f.db.nextId(), restored.nextId());
         assertEquals(path, restored.findById(id).sourceRelPath());
+        f.apply(f.plan(set, UNUSED));
+        assertEquals(0x00ff00ff, pixel(f.project.child(path)));
+        assertNotNull(f.tile("b.png"));
     }
 
     @Test

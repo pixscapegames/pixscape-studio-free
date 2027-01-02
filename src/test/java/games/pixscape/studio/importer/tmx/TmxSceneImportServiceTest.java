@@ -84,7 +84,7 @@ public class TmxSceneImportServiceTest {
             var reimporter = new games.pixscape.studio.service.asset.TilesetReimportService(reopened);
             var unusedPlan = reimporter.prepareTsx(tsx, h.projectDir.child(StudioFs.DIR_ORIG_TILES),
                     -1, ids -> java.util.Map.of());
-            var unused = reimporter.apply(unusedPlan, (candidate, colors) -> {}, () -> reopened.save(catalog));
+            var unused = reimporter.apply(unusedPlan, () -> reopened.save(catalog));
             assertNotEquals(tilesetId, unused.tilesetAssetId());
 
             var engine = new games.pixscape.runtime.engine.PixscapeEngine();
@@ -102,7 +102,7 @@ public class TmxSceneImportServiceTest {
                     tsx.writeString(updated, false);
                     var plan = reimporter.prepareTsx(tsx, h.projectDir.child(StudioFs.DIR_ORIG_TILES),
                             tilesetId, ids -> java.util.Map.of());
-                    var result = reimporter.apply(plan, (candidate, colors) -> {}, () -> reopened.save(catalog));
+                    var result = reimporter.apply(plan, () -> reopened.save(catalog));
                     assertEquals(tilesetId, result.tilesetAssetId());
                 }
                 AssetMetaDatabase saved = AssetMetaDatabase.load(catalog);

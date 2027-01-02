@@ -9,6 +9,7 @@ import com.badlogic.gdx.graphics.Pixmap;
 import com.badlogic.gdx.graphics.PixmapIO;
 import games.pixscape.studio.asset.AssetMetaDatabase;
 import games.pixscape.studio.configuration.ProjectConfig;
+import games.pixscape.studio.service.asset.TilesetAssetImportService.TilesetAtlasImportRequest;
 import games.pixscape.studio.service.asset.TilesetAssetImportService.TilesetDirectoryImportRequest;
 import games.pixscape.studio.service.asset.TilesetReimportService;
 import org.junit.Test;
@@ -33,7 +34,7 @@ public class TilesetImportAtlasTransactionTest {
         var importer = new TilesetReimportService(db);
         var req = new TilesetDirectoryImportRequest(source, tiles);
         int set = importer.apply(importer.prepareDirectory(req, -1, ids -> Map.of()),
-                AtlasStudioService::validateTilesetImportCandidate, () -> db.save(project.child("assets.json"))).tilesetAssetId();
+                () -> db.save(project.child("assets.json"))).tilesetAssetId();
         String color = db.assetAt(1).sourceRelPath();
         byte[] original = project.child(color).readBytes();
         Set<String> tags = new LinkedHashSet<>(List.of("scene1", "scene2"));
@@ -46,7 +47,7 @@ public class TilesetImportAtlasTransactionTest {
         }
         png(source.child("a.png"), 0x00ff00ff);
         assertThrows(IllegalStateException.class, () -> importer.apply(importer.prepareDirectory(req, set, ids -> Map.of()),
-                AtlasStudioService::validateTilesetImportCandidate, () -> AtlasStudioService.repackImportedScenes(
+                () -> AtlasStudioService.repackImportedScenes(
                         new ProjectConfig(), project, tags,
                         () -> fail("No resources may be accepted before every pack succeeds"),
                         (cfg, tag, root, output) -> {
@@ -200,9 +201,84 @@ public class TilesetImportAtlasTransactionTest {
         assertFalse(project.child("atlases/input/scene1/.repack-required").exists());
     }
 
+    @Test
+    public void reimportUpdatesOnlyTheScenePageUsingTheChangedTile() throws Exception {
+        var root = project();
+        var source = root.child("external/terrain");
+        var request = new TilesetDirectoryImportRequest(source, root.child("orig/tiles"));
+        var db = new AssetMetaDatabase();
+        var importer = new TilesetReimportService(db);
+        var catalog = root.child("assets.json");
+        AtlasRepackRecoveryIntegrationTest.largeTile(source.child("a.png"), 0xffff0000);
+        AtlasRepackRecoveryIntegrationTest.largeTile(source.child("b.png"), 0xff00ff00);
+        var imported = importer.apply(importer.prepareDirectory(request, -1, ids -> Map.of()),
+                () -> db.save(catalog));
+        var a = db.findById(imported.localTileAssetIds().get(0));
+        var b = db.findById(imported.localTileAssetIds().get(1));
+        var colors = Set.of(a.sourceRelPath(), b.sourceRelPath());
+        var inputs = new SceneAtlasInputService();
+        var cfg = new ProjectConfig();
+        cfg.projectDirectoryPath = root.path();
+        var atlas = root.child("atlases/scene1.atlas");
+        assertFalse(atlas.exists());
+        inputs.select(root, "scene1", colors, db);
+        SceneAtlasLoaderService.packSceneAtlas(cfg, "scene1", root, inputs);
+        assertEquals(2, inputs.installedPlan(root, "scene1").pages().size());
+        String first = root.child(a.sourceRelPath()).nameWithoutExtension();
+        String other = root.child(b.sourceRelPath()).nameWithoutExtension();
+        assertEquals(0xffff0000, AtlasRepackRecoveryIntegrationTest.regionPixel(atlas, first));
+        AtlasRepackRecoveryIntegrationTest.largeTile(source.child("a.png"), 0xff0000ff);
+        assertTrue(source.child("b.png").delete());
+        var plan = importer.prepareDirectory(request, imported.tilesetAssetId(), ids -> Map.of(b.id(), "in use"));
+        assertTrue(plan.retained().containsKey(b.id()));
+        inputs.invalidate(root, "scene1", Set.of(java.nio.file.Path.of(a.sourceRelPath())));
+        importer.apply(plan, () -> {
+            inputs.select(root, "scene1", colors, db);
+            AtlasStudioService.repackImportedScenes(cfg, root, Set.of("scene1"), () -> db.save(catalog),
+                    inputs, ignored -> {}, Runnable::run);
+        });
+        assertEquals(1, inputs.capture(root, "scene1").accepted().encoded());
+        assertEquals(0xff0000ff, AtlasRepackRecoveryIntegrationTest.regionPixel(atlas, first));
+        assertEquals(0xff00ff00, AtlasRepackRecoveryIntegrationTest.regionPixel(atlas, other));
+        assertEquals(b.sourceRelPath(), AssetMetaDatabase.load(catalog).findById(b.id()).sourceRelPath());
+    }
+
+    @Test
+    public void tilesMustFitWithBordersButTheirSourceSheetMayBeLargerThanAPage() throws Exception {
+        var root = project();
+        var db = new AssetMetaDatabase();
+        var importer = new TilesetReimportService(db);
+        var tiles = root.child("orig/tiles");
+        var source = root.child("external/terrain");
+        var request = new TilesetDirectoryImportRequest(source, tiles);
+        int width = AtlasPackingService.WORLD.width() - 2;
+        int height = AtlasPackingService.WORLD.height() - 2;
+        var a = source.child("a.png");
+        for (boolean horizontal : List.of(true, false)) {
+            png(a, horizontal ? width + 1 : 8, horizontal ? 8 : height + 1, 0xff0000ff);
+            var failure = assertThrows(IllegalArgumentException.class, () -> importer.importNew(request));
+            assertTrue(failure.getMessage(), failure.getMessage().contains("including borders"));
+            assertEquals(0, db.size());
+            assertFalse(tiles.child("terrain").exists());
+        }
+        png(a, width, 8, 0xff0000ff);
+        png(source.child("b.png"), 8, height, 0xff0000ff);
+        assertEquals(2, importer.importNew(request).localTileAssetIds().size());
+        var sheet = root.child("sheet.png");
+        png(sheet, width * 2, 8, 0xff0000ff);
+        var grid = importer.importNew(new TilesetAtlasImportRequest(sheet, tiles, width, 8, 0, 0));
+        assertEquals(2, grid.localTileAssetIds().size());
+        assertNotEquals(grid.localTileAssetIds().get(0), grid.localTileAssetIds().get(1));
+        assertFalse(root.child("atlases").exists());
+    }
+
     private static void png(FileHandle file, int color) {
+        png(file, 8, 8, color);
+    }
+
+    private static void png(FileHandle file, int width, int height, int color) {
         file.parent().mkdirs();
-        Pixmap p = new Pixmap(8, 8, Pixmap.Format.RGBA8888);
+        Pixmap p = new Pixmap(width, height, Pixmap.Format.RGBA8888);
         try {
             p.setBlending(Pixmap.Blending.None);
             p.setColor(color);

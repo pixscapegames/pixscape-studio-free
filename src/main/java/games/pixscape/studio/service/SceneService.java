@@ -4082,11 +4082,8 @@ public final class SceneService {
 
         TilesetImportResult result;
         try {
-            progress.accept("Copying color and normal sources...");
-            result = importer.apply(prepared, (candidate, colors) -> {
-                progress.accept("Validating color packing...");
-                AtlasStudioService.validateTilesetImportCandidate(candidate, colors);
-            }, imported -> {
+            progress.accept("Copying and validating color and normal sources...");
+            result = importer.apply(prepared, imported -> {
                 if (importAnimations) {
                     TiledAnimationImportSupport.importTileAnimations(catalog, candidateAnimations,
                             prepared.base(), prepared.tsx().tileAnimations(), imported.localTileAssetIds());
