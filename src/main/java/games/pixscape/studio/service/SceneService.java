@@ -1970,11 +1970,11 @@ public final class SceneService {
         for (AssetMeta meta : metasToDelete) {
             var usage = usages.get(meta);
             if (usage.used()) {
-                throw new IllegalStateException(buildAssetInUseMessage(meta, usage));
+                throw new AssetUsageScanner.AssetDeletionRejectedException(buildAssetInUseMessage(meta, usage));
             }
         }
         if (!selected.isEmpty()) {
-            AssetUsageScanner.requireUnusedByModels(cfg, selected);
+            AssetUsageScanner.requireUnusedByModels(cfg, catalog, selected);
         }
 
         var removals = prepareAvailabilityRemoval(cfg, scene ->
@@ -2000,16 +2000,21 @@ public final class SceneService {
         HashSet<Integer> seen = new HashSet<>();
 
         for (Integer assetId : assetIds) {
-            if (assetId == null || assetId <= 0 || !seen.add(assetId)) {
+            if (!seen.add(assetId)) {
                 continue;
             }
 
-            AssetMeta meta = catalog.findById(assetId);
+            AssetMeta meta = assetId == null ? null : catalog.findById(assetId);
             if (meta == null) {
-                throw new IllegalStateException("Asset metadata not found for id: " + assetId);
+                throw new AssetUsageScanner.AssetDeletionRejectedException("Asset metadata not found for id: " + assetId);
             }
-            if (meta.sourceRelPath() != null && catalog.sourceOwnerCount(meta.sourceRelPath()) > 1) {
-                throw new IllegalStateException("Cannot delete a shared original: " + meta.sourceRelPath());
+            if (meta.sourceRelPath() == null || meta.sourceRelPath().isBlank()) {
+                throw new AssetUsageScanner.AssetDeletionRejectedException(
+                        "Cannot delete asset without a source path: " + meta.logicalPath());
+            }
+            if (catalog.sourceOwnerCount(meta.sourceRelPath()) > 1) {
+                throw new AssetUsageScanner.AssetDeletionRejectedException(
+                        "Cannot delete a shared original: " + meta.sourceRelPath());
             }
             metas.add(meta);
         }
@@ -2018,10 +2023,6 @@ public final class SceneService {
     }
 
     private void deleteAssetSource(FileHandle projectDir, AssetMeta meta) {
-        if (meta.sourceRelPath() == null || meta.sourceRelPath().isBlank()) {
-            return;
-        }
-
         FileHandle file = projectDir.child(meta.sourceRelPath());
         if (meta.type() == AssetType.FONT || meta.type() == AssetType.SKIN) file = file.parent();
         if (!file.exists()) {
@@ -2045,27 +2046,13 @@ public final class SceneService {
                 .append(meta.logicalPath() != null ? meta.logicalPath() : meta.id())
                 .append("\" because it is still used in the project.");
 
-        if (usage != null && usage.sceneNames() != null && usage.sceneNames().size > 0) {
-            message.append(" Used in scene");
-            if (usage.sceneNames().size > 1) {
-                message.append("s");
-            }
-            message.append(": ");
-
-            for (int i = 0; i < usage.sceneNames().size; i++) {
-                if (i > 0) message.append(", ");
-                message.append(usage.sceneNames().get(i));
-            }
+        if (usage.sceneNames().notEmpty()) {
+            message.append(" Used in scene").append(usage.sceneNames().size > 1 ? "s: " : ": ")
+                    .append(usage.sceneNames().toString(", "));
         }
-
-        if (usage != null && usage.documentNames() != null && usage.documentNames().size > 0) {
-            message.append(" Used in HUD document");
-            if (usage.documentNames().size > 1) message.append("s");
-            message.append(": ");
-            for (int i = 0; i < usage.documentNames().size; i++) {
-                if (i > 0) message.append(", ");
-                message.append(usage.documentNames().get(i));
-            }
+        if (usage.documentNames().notEmpty()) {
+            message.append(" Used in HUD document").append(usage.documentNames().size > 1 ? "s: " : ": ")
+                    .append(usage.documentNames().toString(", "));
         }
         return message.toString();
     }

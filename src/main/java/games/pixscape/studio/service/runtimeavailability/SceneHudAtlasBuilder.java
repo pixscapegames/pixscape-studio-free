@@ -186,6 +186,9 @@ public final class SceneHudAtlasBuilder {
                     || page.width != PROFILE.pageWidth() || page.height != PROFILE.pageHeight())
                 throw new IllegalStateException("Scene HUD requires RGBA8888 straight-alpha pages (pma: false).");
         }
+        if (names.isEmpty()) {
+            throw new IllegalStateException("HUD atlas declares no pages: " + directory.child(ATLAS).path());
+        }
         names.add(ATLAS);
         return names;
     }

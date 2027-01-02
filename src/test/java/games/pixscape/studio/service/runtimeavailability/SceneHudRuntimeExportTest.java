@@ -801,6 +801,59 @@ public class SceneHudRuntimeExportTest {
         checkEditorConflict(true);
     }
 
+    @Test
+    public void editorReplacementRefusesColdDescriptorWithoutPages() throws Exception {
+        checkColdDescriptor(false);
+    }
+
+    @Test
+    public void editorRetirementRefusesColdDescriptorWithoutPages() throws Exception {
+        checkColdDescriptor(true);
+    }
+
+    private void checkColdDescriptor(boolean retire) throws Exception {
+        Fixture f = fixture();
+        var icon = f.image("icon", 0xffff0000);
+        var doc = group();
+        addRegion(doc, resourceName(icon));
+        f.save("main", new HudScreenAsset(), doc);
+        f.select(retire ? null : "hud/main");
+        var output = f.root.child("atlases/hud/scene1");
+        var foreign = output.child("hud.atlas");
+        write(foreign, "owner: external");
+        var bytes = foreign.readBytes();
+        var executor = new ControlledAtlasExecutor();
+        var failures = new ArrayList<RuntimeException>();
+        try (var live = f.live(executor)) {
+            live.setErrorHandler(failures::add);
+            live.invalidateScene("scene1");
+            live.update();
+            executor.runNext();
+            live.update();
+            assertTrue(foreign.path(), foreign.exists());
+            assertArrayEquals(bytes, foreign.readBytes());
+            assertEquals(0, live.publishedGeneration("scene1"));
+            assertEquals(1, failures.size());
+            assertTrue(failures.toString(), failures.getFirst().getMessage().contains("hud.atlas"));
+            f.noCandidates();
+
+            assertTrue(foreign.delete());
+            live.invalidateScene("scene1");
+            live.update();
+            executor.runNext();
+            live.update();
+            assertEquals(1, failures.size());
+            assertEquals(2, live.publishedGeneration("scene1"));
+            if (retire) {
+                assertFalse(output.exists());
+            } else {
+                assertRegionPixel(output, resourceName(icon), 0xff0000ff);
+                assertDescriptorMembership(output);
+            }
+        }
+        f.noCandidates();
+    }
+
     private void checkEditorConflict(boolean retire) throws Exception {
         Fixture f = fixture();
         var icon = f.image("icon", 0xffff0000);

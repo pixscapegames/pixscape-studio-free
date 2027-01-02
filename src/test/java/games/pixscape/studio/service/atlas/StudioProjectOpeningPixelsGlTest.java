@@ -33,6 +33,11 @@ public class StudioProjectOpeningPixelsGlTest {
             @Override
             public void create() {
                 try {
+                    for (boolean animated : new boolean[]{false, true}) {
+                        check = new StudioForwardDropGlCheck();
+                        check.verifyObjectRemoval(animated);
+                        check.close();
+                    }
                     check = new StudioForwardDropGlCheck();
                     check.verifyMutation(true);
                     check.close();

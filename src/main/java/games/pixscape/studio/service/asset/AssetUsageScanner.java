@@ -13,6 +13,7 @@ import com.badlogic.gdx.utils.SerializationException;
 import games.pixscape.runtime.component.AnimationComponent;
 import games.pixscape.runtime.component.AssetRefComponent;
 import games.pixscape.runtime.component.ParticleEmitterComponent;
+import games.pixscape.runtime.component.TiledAnimationComponent;
 import games.pixscape.runtime.component.TiledLayerComponent;
 import games.pixscape.runtime.hud.HudScreenAsset;
 import games.pixscape.runtime.hud.document.HudDocumentCodec;
@@ -45,6 +46,12 @@ import java.util.List;
 import java.util.Objects;
 
 public final class AssetUsageScanner {
+
+    public static final class AssetDeletionRejectedException extends IllegalStateException {
+        public AssetDeletionRejectedException(String message) {
+            super(message);
+        }
+    }
 
     private final World world;
     private final ProjectConfig projectConfig;
@@ -291,19 +298,17 @@ public final class AssetUsageScanner {
     public static AssetUsageReport scanTileset(ProjectConfig cfg, AssetMetaDatabase assets, int tilesetId,
                                                Collection<SceneEditorContext> openScenes) {
         var tiles = collectTileAssetIdsForTileset(assets, tilesetId);
-        requireUnusedByModels(cfg, tiles);
-        return scanProjectTileCells(cfg, tiles, openScenes);
+        requireUnusedByModels(cfg, assets, tiles);
+        return scanProjectTiles(cfg, tiles, false, openScenes);
     }
 
     public static AssetUsageReport scanTileAnimation(ProjectConfig cfg, int animationId,
                                                      Collection<SceneEditorContext> openScenes) {
-        IntSet ids = new IntSet();
-        ids.add(animationId);
-        return scanProjectTileCells(cfg, ids, openScenes);
+        return scanProjectTiles(cfg, IntSet.with(animationId), true, openScenes);
     }
 
-    private static AssetUsageReport scanProjectTileCells(ProjectConfig cfg, IntSet ids,
-                                                         Collection<SceneEditorContext> openScenes) {
+    private static AssetUsageReport scanProjectTiles(ProjectConfig cfg, IntSet ids, boolean animation,
+                                                     Collection<SceneEditorContext> openScenes) {
         UsageAccumulator acc = new UsageAccumulator();
         FileHandle scenesDir = StudioFs.requireScenesDir(cfg);
         for (String name : cfg.getSceneNames()) {
@@ -315,16 +320,17 @@ public final class AssetUsageScanner {
             FileHandle file = scenesDir.child(meta.getFile());
             JsonValue scene = readSceneForTileUsage(file, name);
             try {
-                scanSavedTileCells(scene, name, ids, acc);
+                scanSavedTiles(scene, name, ids, animation, acc);
             } catch (IllegalArgumentException invalid) {
                 throw new TileCatalogEditRejectedException("Check scene '" + name + "' in " + file.path()
                         + " and try again.\n" + invalid.getMessage(), invalid);
             }
         }
-        // An open tab and its last save can each contain cells absent from the other.
+        // An open tab and its last save can each contain references absent from the other.
         for (SceneEditorContext context : openScenes) {
             String name = context.sceneMeta().getName();
-            if (scanWorldTiles(context.world(), ids, acc, name) && Objects.equals(name, cfg.getCurrentSceneName())) {
+            if (scanWorldTiles(context.world(), ids, animation, acc, name)
+                    && Objects.equals(name, cfg.getCurrentSceneName())) {
                 acc.referencedInCurrentLoadedScene = true;
             }
         }
@@ -348,7 +354,7 @@ public final class AssetUsageScanner {
         }
     }
 
-    public static void requireUnusedByModels(ProjectConfig cfg, IntSet selection) {
+    public static void requireUnusedByModels(ProjectConfig cfg, AssetMetaDatabase assets, IntSet selection) {
         var loader = new games.pixscape.runtime.gameobject.GameObjectAssetLoader();
         var checked = new java.util.HashSet<String>();
         for (String name : cfg.getSceneNames()) {
@@ -361,7 +367,8 @@ public final class AssetUsageScanner {
                     var model = loader.load(StudioFs.requireGameObjectFile(cfg, id));
                     java.util.function.IntConsumer check = asset -> {
                         if (selection.contains(asset)) {
-                            throw new IllegalStateException("Asset " + asset + " is used by Game Object "
+                            throw new AssetDeletionRejectedException("Cannot delete asset "
+                                    + assets.findById(asset).logicalPath() + " used by Game Object "
                                     + id + " available in scene " + name);
                         }
                     };
@@ -382,7 +389,7 @@ public final class AssetUsageScanner {
                     animation.animationAssetIds != null && animation.animationAssetIds.contains(asset.id()), acc);
             case PARTICLE -> count(world, ParticleEmitterComponent.class,
                     particle -> matchesParticleEffectPath(asset, particle.effectPath), acc);
-            case TILE -> scanWorldTiles(world, IntSet.with(asset.id()), acc, name);
+            case TILE -> scanWorldTiles(world, IntSet.with(asset.id()), false, acc, name);
         }
         if (acc.occurrenceCount > before) {
             acc.addScene(name);
@@ -528,10 +535,14 @@ public final class AssetUsageScanner {
         if (found) acc.addDocument(documentName);
     }
 
-    private static boolean scanWorldTiles(World world, IntSet tileAssetIds,
-                                          UsageAccumulator acc,
-                                          String sceneName) {
-        boolean found = false;
+    private static boolean scanWorldTiles(World world, IntSet ids, boolean animation,
+                                          UsageAccumulator acc, String sceneName) {
+        int before = acc.occurrenceCount;
+        if (animation) {
+            count(world, TiledAnimationComponent.class, ref -> ids.contains(ref.animationId), acc);
+        } else {
+            count(world, AssetRefComponent.class, ref -> ids.contains(ref.assetId), acc);
+        }
 
         ComponentMapper<TiledLayerComponent> mTiled = world.getMapper(TiledLayerComponent.class);
         IntBag bag = world.getAspectSubscriptionManager()
@@ -547,11 +558,9 @@ public final class AssetUsageScanner {
             if (tiled.tileAssetIds != null) {
                 for (int j = 0; j < tiled.tileAssetIds.size; j++) {
                     int assetId = tiled.tileAssetIds.get(j);
-                    if (assetId <= 0) continue;
-                    if (!tileAssetIds.contains(assetId)) continue;
-
-                    acc.occurrenceCount++;
-                    found = true;
+                    if (assetId > 0 && ids.contains(assetId)) {
+                        acc.occurrenceCount++;
+                    }
                 }
             }
 
@@ -564,26 +573,24 @@ public final class AssetUsageScanner {
                 for (int ly = 0; ly < chunk.chunkHeight; ly++) {
                     for (int lx = 0; lx < chunk.chunkWidth; lx++) {
                         int assetId = chunk.get(lx, ly);
-                        if (assetId <= 0) continue;
-                        if (!tileAssetIds.contains(assetId)) continue;
-
-                        acc.occurrenceCount++;
-                        found = true;
+                        if (assetId > 0 && ids.contains(assetId)) {
+                            acc.occurrenceCount++;
+                        }
                     }
                 }
             }
         }
 
-        if (found) {
-            acc.addScene(sceneName);
+        if (acc.occurrenceCount == before) {
+            return false;
         }
-
-        return found;
+        acc.addScene(sceneName);
+        return true;
     }
 
     private static void scanSaved(JsonValue root, String name, AssetMeta asset, UsageAccumulator acc) {
         if (asset.type() == games.pixscape.studio.asset.AssetType.TILE) {
-            scanSavedTileCells(root, name, IntSet.with(asset.id()), acc);
+            scanSavedTiles(root, name, IntSet.with(asset.id()), false, acc);
             return;
         }
         JsonValue entities = root.get("entities");
@@ -626,12 +633,23 @@ public final class AssetUsageScanner {
         return false;
     }
 
-    private static void scanSavedTileCells(JsonValue root, String sceneName, IntSet ids, UsageAccumulator acc) {
+    private static void scanSavedTiles(JsonValue root, String sceneName, IntSet ids, boolean animation,
+                                       UsageAccumulator acc) {
         int before = acc.occurrenceCount;
         TiledLayerTileIds.forEach(root, id -> {
-            if (ids.contains(id)) acc.occurrenceCount++;
+            if (ids.contains(id)) {
+                acc.occurrenceCount++;
+            }
+        }, components -> {
+            // Animated objects carry both their base tile and a separate definition ID.
+            var ref = components.get(animation ? "TiledAnimationComponent" : "AssetRefComponent");
+            if (ref != null && ids.contains(ref.getInt(animation ? "animationId" : "assetId", -1))) {
+                acc.occurrenceCount++;
+            }
         });
-        if (acc.occurrenceCount > before) acc.addScene(sceneName);
+        if (acc.occurrenceCount > before) {
+            acc.addScene(sceneName);
+        }
     }
 
     private static IntSet collectTileAssetIdsForTileset(AssetMetaDatabase assetMetaDatabase, int tilesetId) {

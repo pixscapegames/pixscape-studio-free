@@ -1,10 +1,13 @@
 package games.pixscape.studio.service;
 
+import com.artemis.Aspect;
 import com.artemis.World;
 import com.artemis.WorldConfiguration;
 import com.artemis.managers.WorldSerializationManager;
 import com.badlogic.gdx.files.FileHandle;
+import com.badlogic.gdx.utils.IntArray;
 import com.badlogic.gdx.utils.Json;
+import games.pixscape.runtime.component.AssetRefComponent;
 import games.pixscape.runtime.helper.RuntimeFs;
 import games.pixscape.runtime.loading.SceneLoader;
 import games.pixscape.studio.asset.AssetMetaDatabase;
@@ -13,13 +16,16 @@ import games.pixscape.studio.asset.TileAssetMeta;
 import games.pixscape.studio.configuration.ProjectConfig;
 import games.pixscape.studio.configuration.RuntimeExport;
 import games.pixscape.studio.configuration.SceneMeta;
+import games.pixscape.studio.history.commands.DeleteEntitiesCommandFactory;
 import games.pixscape.studio.importer.tmx.TmxSceneImportRequest;
 import games.pixscape.studio.importer.tmx.TmxSceneImportService;
 import games.pixscape.studio.io.StudioFs;
 import games.pixscape.studio.io.TileAnimationsIO;
+import games.pixscape.studio.service.asset.AssetUsageScanner;
 import games.pixscape.studio.service.atlas.SceneAtlasInputService;
 import games.pixscape.studio.service.atlas.SceneAtlasLoaderService;
 import games.pixscape.studio.service.runtimeavailability.RuntimeAvailabilityService;
+import games.pixscape.studio.ui.main.StudioApplicationAdapter;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
@@ -29,7 +35,7 @@ import java.util.List;
 
 import static org.junit.Assert.*;
 
-final class TileObjectProject {
+public final class TileObjectProject {
     final FileHandle dir;
     final FileHandle output;
     final FileHandle runtime;
@@ -39,6 +45,10 @@ final class TileObjectProject {
     AssetMetaDatabase assets = new AssetMetaDatabase();
 
     TileObjectProject(File root) throws IOException {
+        this(root, true);
+    }
+
+    private TileObjectProject(File root, boolean includeAnimations) throws IOException {
         dir = new FileHandle(root).child("studio");
         output = new FileHandle(root).child("export");
         runtime = output.child(RuntimeExport.RUNTIME_DIR_NAME);
@@ -57,7 +67,7 @@ final class TileObjectProject {
         for (int i = 0; i < colors.length; i++) {
             image("t" + i + ".png", colors[i]);
             tsx.append("<tile id='%d'><image width='32' height='32' source='t%d.png'/>".formatted(i, i));
-            if (i == 3 || i == 6) {
+            if (includeAnimations && (i == 3 || i == 6)) {
                 tsx.append("""
                         <animation><frame tileid="%d" duration="250"/><frame tileid="%d" duration="250"/></animation>
                         """.formatted(i + 1, i + 2));
@@ -65,6 +75,75 @@ final class TileObjectProject {
             tsx.append("</tile>");
         }
         dir.child("Audit.tsx").writeString(tsx.append("</tileset>").toString(), false);
+    }
+
+    public static void verifyObjectRemoval(File root, StudioApplicationAdapter app, boolean animated) throws Exception {
+        // A static object must be the sole reason to retain its tileset.
+        var p = new TileObjectProject(root, animated);
+        p.importMap("Objects", "0,0,0", "", animated ? 4 : 2);
+        p.clearDeclarations();
+        var project = StudioFs.requireStudioProjectFile(p.cfg);
+        ProjectConfig.ProjectIO.saveProject(p.cfg, project);
+        var service = app.getSceneService();
+        service.tryOpenProject(project, "objects").ifPresent(error -> { throw new AssertionError(error.cause()); });
+        var documents = app.getEditorDocumentManager();
+        var tile = p.tile(animated ? 3 : 1);
+        var source = p.dir.child(tile.sourceRelPath());
+        var catalog = p.dir.child(StudioFs.FILE_ASSETS_JSON);
+        var image = source.readBytes();
+        var assets = catalog.readBytes();
+        var saved = project.readBytes();
+        var definitions = TileAnimationsIO.load(p.definitions);
+        assertEquals(animated ? 2 : 0, definitions.animations.size);
+        int animation = animated ? p.animation(3).id : -1;
+        String dependency = animated ? p.animation(3).name : "Audit";
+        Runnable remove = animated ? () -> service.deleteTileAnimation(animation)
+                : () -> service.deleteTilesetDirectory("Audit");
+
+        documents.closeNow(documents.activeDocument().key());
+        assertNull(app.getMostRecentSceneEditorContext());
+        var failure = assertThrows(IllegalStateException.class, remove::run);
+        assertTrue(failure.getMessage(), failure.getMessage().contains("Objects"));
+        assertTrue(failure.getMessage(), failure.getMessage().contains(dependency));
+        assertArrayEquals(image, source.readBytes());
+        assertArrayEquals(assets, catalog.readBytes());
+        assertArrayEquals(saved, project.readBytes());
+        assertNotNull(AssetMetaDatabase.load(catalog).findById(tile.id()));
+        assertEquals(definitions.animations.size, TileAnimationsIO.load(p.definitions).animations.size);
+        if (animated) {
+            assertEquals(animation, p.animation(3).id);
+        }
+        var reopened = ProjectConfig.ProjectIO.loadProject(project).getSceneMeta("Objects");
+        assertTrue(reopened.runtimeAvailability.tiledAnimationIds.isEmpty());
+        assertTrue(reopened.runtimeAvailability.tiledTileAssetIds.isEmpty());
+
+        // Save the deletion, then undo it so only the inactive tab retains the object.
+        service.tryOpenProject(project, "objects").ifPresent(error -> { throw new AssertionError(error.cause()); });
+        var context = app.getCanvas().getAttachedSceneContext();
+        var world = context.world();
+        var refs = world.getAspectSubscriptionManager().get(Aspect.all(AssetRefComponent.class));
+        assertEquals(1, refs.getEntities().size());
+        var history = context.historyManager();
+        history.execute(DeleteEntitiesCommandFactory.create(world, history.historyIds(),
+                IntArray.with(refs.getEntities().get(0)), null));
+        world.process();
+        assertEquals(0, refs.getEntities().size());
+        service.saveProjectAndCurrentScene();
+        var persisted = animated
+                ? AssetUsageScanner.scanTileAnimation(p.cfg, animation, List.of())
+                : AssetUsageScanner.scanTileset(p.cfg, p.assets, tile.tilesetId, List.of());
+        assertFalse(persisted.used());
+        history.undo();
+        world.process();
+        assertEquals(1, refs.getEntities().size());
+        service.createNewScene("Other");
+        assertTrue(history.isDirty());
+        var draft = assertThrows(IllegalStateException.class, remove::run);
+        assertTrue(draft.getMessage(), draft.getMessage().contains("Objects"));
+        assertTrue(draft.getMessage(), draft.getMessage().contains(dependency));
+        assertArrayEquals(image, source.readBytes());
+        assertArrayEquals(assets, catalog.readBytes());
+        assertEquals(definitions.animations.size, TileAnimationsIO.load(p.definitions).animations.size);
     }
 
     void image(String name, int... colors) throws IOException {

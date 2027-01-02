@@ -26,7 +26,10 @@ import games.pixscape.studio.configuration.ProjectConfig;
 import games.pixscape.studio.configuration.RuntimeExport;
 import games.pixscape.studio.io.StudioFs;
 import games.pixscape.studio.io.TileAnimationsIO;
+import games.pixscape.studio.ui.asset.AssetNode;
+import games.pixscape.studio.ui.asset.AssetsThumbsView;
 import games.pixscape.studio.ui.asset.ImportDialog;
+import games.pixscape.studio.ui.modal.StudioDialog;
 import games.pixscape.studio.history.commands.EditLightingCommand;
 import games.pixscape.studio.service.SceneService;
 import games.pixscape.studio.service.StudioGlTestScope;
@@ -669,6 +672,12 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         assertFalse(ProjectConfig.ProjectIO.loadProject(projectFile).getCurrentSceneMeta().runtimeAvailability.spriteAssetIds.contains(later));
     }
 
+    void verifyObjectRemoval(boolean animated) throws Exception {
+        var fixture = initialize(1);
+        app.getSceneService().unloadProjectToEmptyEditor();
+        games.pixscape.studio.service.TileObjectProject.verifyObjectRemoval(fixture.root().file(), app, animated);
+    }
+
     void verifyMutation(boolean reimport) throws Exception {
         var fixture = initialize(1);
         var root = fixture.root();
@@ -797,6 +806,37 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         assertEquals(colors.length, count);
     }
 
+    private void confirmImageDeletion(AssetMeta free, AssetMeta image, String expectedUsage) throws Exception {
+        var panel = app.getAssetsPanel();
+        var view = field(panel.getClass(), "thumbsView").get(panel);
+        var command = AssetsThumbsView.class.getDeclaredMethod("showDeleteAssetDialog", Array.class);
+        command.setAccessible(true);
+        var actors = app.getUiStage().getActors();
+        int before = actors.size;
+        var selection = Array.with(
+                AssetNode.fromAssetMeta(AssetNode.Kind.IMAGE, AssetNode.Root.IMAGES, free.sourceRelPath(), free),
+                AssetNode.fromAssetMeta(AssetNode.Kind.IMAGE, AssetNode.Root.IMAGES, image.sourceRelPath(), image));
+        command.invoke(view, selection);
+        var confirmation = (StudioDialog) actors.peek();
+        assertEquals("Delete Asset", confirmation.getTitleLabel().getText().toString());
+        var confirm = confirmation.getClass().getDeclaredMethod("result", Object.class);
+        confirm.setAccessible(true);
+        selection.clear();
+        confirm.invoke(confirmation, true);
+        confirmation.remove();
+        if (expectedUsage != null) {
+            assertEquals(before + 1, actors.size);
+            var refusal = (StudioDialog) actors.peek();
+            assertEquals("Asset In Use", refusal.getTitleLabel().getText().toString());
+            String message = refusal.getContentTable().getChildren().first().toString();
+            assertTrue(message, message.contains(expectedUsage));
+            assertTrue(message, message.contains(image.logicalPath()));
+            refusal.remove();
+        }
+        assertEquals(before, actors.size);
+        app.getUiStage().act(0f);
+    }
+
     private void verifyRemovals(Fixture fixture, ProjectConfig cfg) throws Exception {
         var scene = app.getSceneService();
         var root = fixture.root();
@@ -850,6 +890,13 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         closed.gameObjectIds.add("gameobjects/guard.gameobject");
         closed.spriteAssetIds.remove(Integer.valueOf(last.id()));
         ProjectConfig.ProjectIO.saveProject(cfg, project);
+        var firstMarker = root.child("atlases/scene1.repack-required");
+        byte[] markerBefore = firstMarker.readBytes();
+        byte[] withModel = project.readBytes();
+        confirmImageDeletion(first, last, "guard.gameobject");
+        assertArrayEquals(markerBefore, firstMarker.readBytes());
+        assertArrayEquals(withModel, project.readBytes());
+        assertFalse(marker.exists());
         var failure = assertThrows(IllegalStateException.class, () -> scene.deleteProjectAssets(selected));
         assertTrue(failure.getMessage(), failure.getMessage().contains("guard.gameobject"));
         assertArrayEquals(original, root.child(first.sourceRelPath()).readBytes());
@@ -860,7 +907,7 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         closed.gameObjectIds.clear();
         closed.spriteAssetIds.add(last.id());
         ProjectConfig.ProjectIO.saveProject(cfg, project);
-        scene.deleteProjectAssets(selected);
+        confirmImageDeletion(first, last, null);
         var reopened = ProjectConfig.ProjectIO.loadProject(project);
         assertFalse(reopened.getCurrentSceneMeta().runtimeAvailability.spriteAssetIds.contains(first.id()));
         assertFalse(reopened.getSceneMeta("Stored").runtimeAvailability.spriteAssetIds.contains(last.id()));
@@ -1189,6 +1236,19 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
             var before = catalog.readBytes();
             var used = db.findByLogicalPath("spark");
             var unused = db.findByLogicalPath("benchmark");
+            var history = secondContext.historyManager();
+            var revision = history.getMutationRevision();
+            var head = history.undoHead();
+            assertNotNull(head);
+            byte[] original = fixture.root().child(used.sourceRelPath()).readBytes();
+            byte[] other = fixture.root().child(unused.sourceRelPath()).readBytes();
+            confirmImageDeletion(unused, used, "Second");
+            assertSame(head, history.undoHead());
+            assertEquals(revision, history.getMutationRevision());
+            assertTrue(history.isDirty());
+            assertTrue(secondContext.world().getEntityManager().isActive(secondSprite));
+            assertArrayEquals(original, fixture.root().child(used.sourceRelPath()).readBytes());
+            assertArrayEquals(other, fixture.root().child(unused.sourceRelPath()).readBytes());
             var failure = assertThrows(IllegalStateException.class, () -> app.getSceneService()
                     .deleteProjectAssets(Array.with(unused.id(), used.id())));
             assertTrue(failure.getMessage(), failure.getMessage().contains("Second"));

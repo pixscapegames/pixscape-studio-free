@@ -2,6 +2,7 @@ package games.pixscape.studio.io;
 
 import com.badlogic.gdx.utils.JsonValue;
 
+import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 
 /**
@@ -12,6 +13,10 @@ public final class TiledLayerTileIds {
     }
 
     public static void forEach(JsonValue scene, IntConsumer consumer) {
+        forEach(scene, consumer, null);
+    }
+
+    public static void forEach(JsonValue scene, IntConsumer consumer, Consumer<JsonValue> visitComponents) {
         if (scene == null || !scene.isObject()) throw new IllegalArgumentException("Expected a Scene object.");
         JsonValue entities = scene.get("entities");
         if (entities == null) return;
@@ -21,6 +26,9 @@ public final class TiledLayerTileIds {
             JsonValue components = entity.get("components");
             if (components == null) continue;
             if (!components.isObject()) throw new IllegalArgumentException("Expected a Scene components object.");
+            if (visitComponents != null) {
+                visitComponents.accept(components);
+            }
             JsonValue tiled = components.get("TiledLayerComponent");
             if (tiled == null) continue;
             if (!tiled.isObject()) throw new IllegalArgumentException("Invalid TiledLayerComponent.");

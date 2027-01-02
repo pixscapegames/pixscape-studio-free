@@ -1218,40 +1218,33 @@ public final class AssetsThumbsView extends VisTable {
     }
 
     private void showDeleteAssetDialog(Array<AssetNode> nodes) {
-        Array<AssetNode> targets = new Array<>();
-        if (nodes != null) {
-            targets.addAll(nodes);
-        }
-
-        if (targets.size == 0) {
+        if (nodes == null || nodes.isEmpty()) {
             return;
+        }
+        var project = ProjectConfig.getInstance();
+        var assetIds = new Array<Integer>(nodes.size);
+        for (var node : nodes) {
+            assetIds.add(node.assetId);
         }
 
         VisDialog dialog = new StudioDialog("Delete Asset") {
             @Override
             protected void result(Object object) {
-                if (!Boolean.TRUE.equals(object)) return;
-
-                ProjectConfig cfg = ProjectConfig.getInstance();
-                FileHandle projectDir = StudioFs.requireStudioProjectDir(cfg);
-                FileHandle metaFile = projectDir.child(StudioFs.FILE_ASSETS_JSON);
-
-                AssetMetaDatabase db = AssetMetaDatabase.load(metaFile);
-
-                Array<DeleteAssetTarget> resolvedTargets = resolveDeleteTargets(targets, db);
-                if (resolvedTargets.size == 0) return;
-
-                DeleteAssetTarget usedTarget = firstUsedDeleteTarget(resolvedTargets);
-                if (usedTarget != null) {
-                    showAssetInUseDialog(usedTarget.node, usedTarget.usageReport);
+                if (!Boolean.TRUE.equals(object) || ProjectConfig.getInstance() != project) {
                     return;
                 }
-
-                deleteAssets(resolvedTargets);
+                try {
+                    app.getSceneService().deleteProjectAssets(assetIds);
+                } catch (AssetUsageScanner.AssetDeletionRejectedException refusal) {
+                    VisDialog error = new StudioDialog("Asset In Use");
+                    error.text(refusal.getMessage());
+                    error.button("OK");
+                    error.show(AssetsThumbsView.this.getStage());
+                }
             }
         };
 
-        dialog.text(deleteDialogText(targets));
+        dialog.text(deleteDialogText(nodes));
         dialog.button("Delete", true);
         dialog.button("Cancel", false);
 
@@ -1382,53 +1375,6 @@ public final class AssetsThumbsView extends VisTable {
                 games.pixscape.studio.document.EditorDocumentType.HUD_SCREEN, screenId));
     }
 
-    private Array<DeleteAssetTarget> resolveDeleteTargets(Array<AssetNode> nodes, AssetMetaDatabase db) {
-        Array<DeleteAssetTarget> targets = new Array<>();
-
-        for (AssetNode node : nodes) {
-            String sourceRelPath = node.assetInfo != null
-                    ? node.assetInfo.sourcePath()
-                    : buildSourceRelPath(node);
-            if (sourceRelPath == null || sourceRelPath.isBlank()) {
-                continue;
-            }
-
-            int assetId = node.assetId;
-
-            if (assetId <= 0) {
-                Gdx.app.error("AssetDelete", "Asset id not found for " + sourceRelPath);
-                continue;
-            }
-
-            AssetMeta meta = db.findById(assetId);
-            if (meta == null) {
-                Gdx.app.error("AssetDelete", "Asset metadata not found for " + sourceRelPath);
-                continue;
-            }
-            com.artemis.World usageWorld = meta.type() == AssetType.FONT || meta.type() == AssetType.SKIN
-                    ? null : app.getCanvas().getEcsWorld();
-            AssetUsageScanner usageScanner = new AssetUsageScanner(
-                    usageWorld, ProjectConfig.getInstance(), db,
-                    app.getEditorDocumentManager().documents().stream()
-                            .filter(games.pixscape.studio.document.HudScreenEditorDocument.class::isInstance)
-                            .map(games.pixscape.studio.document.HudScreenEditorDocument.class::cast).toList());
-            AssetUsageScanner.AssetUsageReport report = usageScanner.scanAsset(assetId);
-
-            targets.add(new DeleteAssetTarget(node, assetId, sourceRelPath, report));
-        }
-
-        return targets;
-    }
-
-    private DeleteAssetTarget firstUsedDeleteTarget(Array<DeleteAssetTarget> targets) {
-        for (DeleteAssetTarget target : targets) {
-            if (target.usageReport != null && target.usageReport.used()) {
-                return target;
-            }
-        }
-        return null;
-    }
-
     private String deleteDialogText(Array<AssetNode> targets) {
         if (targets.size == 1) {
             return "Delete asset \"" + targets.first().name + "\"?\n\nThis action cannot be undone.";
@@ -1437,55 +1383,6 @@ public final class AssetsThumbsView extends VisTable {
         return "Delete " + targets.size + " selected "
                 + pluralAssetTypeLabel(targets)
                 + "?\n\nThis action cannot be undone.";
-    }
-
-    private void deleteAssets(Array<DeleteAssetTarget> targets) {
-        Array<Integer> assetIds = new Array<>();
-        for (DeleteAssetTarget target : targets) {
-            if (target.assetId > 0) {
-                assetIds.add(target.assetId);
-            }
-        }
-
-        if (assetIds.size > 0) {
-            app.getSceneService().deleteProjectAssets(assetIds);
-        }
-    }
-
-    private record DeleteAssetTarget(AssetNode node,
-                                     int assetId,
-                                     String sourceRelPath,
-                                     AssetUsageScanner.AssetUsageReport usageReport) {
-    }
-
-    private void showAssetInUseDialog(AssetNode node, AssetUsageScanner.AssetUsageReport report) {
-        VisDialog dialog = new StudioDialog("Asset In Use");
-
-        StringBuilder message = new StringBuilder();
-        message.append("Cannot delete \"")
-                .append(node.name)
-                .append("\" because it is still used in the project.");
-
-        if (report != null && report.sceneNames() != null && report.sceneNames().size > 0) {
-            message.append("\n\nUsed in scene");
-            if (report.sceneNames().size > 1) {
-                message.append("s");
-            }
-            message.append(":");
-
-            for (String sceneName : report.sceneNames()) {
-                message.append("\n- ").append(sceneName);
-            }
-        }
-
-        if (report != null && report.occurrenceCount() > 0) {
-            message.append("\n\nOccurrences: ").append(report.occurrenceCount());
-        }
-
-        dialog.text(message.toString());
-        dialog.button("OK");
-
-        dialog.show(getStage());
     }
 
     private Actor buildGameObjectThumb(AssetNode node) {
