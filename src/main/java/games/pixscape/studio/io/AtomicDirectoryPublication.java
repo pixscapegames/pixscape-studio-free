@@ -129,9 +129,16 @@ public final class AtomicDirectoryPublication {
         @Override
         public void close() {
             if (finished) return;
-            deleteTree(live);
-            if (backup != null) move(new FileHandle(backup.toFile()), new FileHandle(live.toFile()));
-            finished = true;
+            try {
+                deleteTree(live);
+                if (backup != null) {
+                    move(new FileHandle(backup.toFile()), new FileHandle(live.toFile()));
+                }
+                finished = true;
+            } catch (RuntimeException failure) {
+                String recovery = backup == null ? "" : " Check the backup at " + backup + ".";
+                throw new IllegalStateException("Directory restoration uncertain for " + live + "." + recovery, failure);
+            }
         }
     }
 

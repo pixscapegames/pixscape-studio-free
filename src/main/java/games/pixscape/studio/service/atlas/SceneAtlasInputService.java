@@ -176,7 +176,7 @@ public final class SceneAtlasInputService {
             String tag = cfg.canonicalSceneTag(name);
             var state = inputs.get(scope(project, tag));
             if (openOwners.contains(tag) || (state != null && state.required != null
-                    && state.required.stream().anyMatch(source -> paths.contains(source.path())))) {
+                    && state.required.stream().anyMatch(source -> paths.contains(source.path()) || affected.test(source.key())))) {
                 invalidate(project, tag, paths);
             } else if (state != null && state.accepted != null) {
                 if (state.accepted.plan().regions().keySet().stream().anyMatch(affected)) {
@@ -260,6 +260,14 @@ public final class SceneAtlasInputService {
         state.required = sources;
         state.revision++;
         return true;
+    }
+
+    /** Normal-only edits still belong to the tile, even when its color did not change. */
+    public boolean usesTiles(ProjectConfig cfg, World world, SceneMeta scene, AssetMetaDatabase assets,
+                             TileAnimationsMetaDatabase animations, Set<Integer> ids, Set<String> paths) {
+        var tiles = new IntSet();
+        var other = collect(cfg, world, scene, assets, animations, tiles);
+        return ids.stream().anyMatch(tiles::contains) || !java.util.Collections.disjoint(other, paths);
     }
 
     public boolean selectScene(ProjectConfig cfg, World world, SceneMeta scene, AssetMetaDatabase assets,

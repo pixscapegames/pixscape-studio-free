@@ -747,6 +747,13 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         var graph = root.child("scenes").child(owner.sceneMeta().getFile());
         var graphBefore = graph.readBytes();
 
+        games.pixscape.studio.service.asset.TilesetReimportService.Plan beforeUndo = null;
+        if (action == CellAction.REIMPORT) {
+            assertTrue(source.child("a.png").delete());
+            assertTrue(source.child("a_n.png").delete());
+            beforeUndo = scene.prepareTilesetDirectoryImport(source, null, set);
+            assertTrue(beforeUndo.removed().contains(used));
+        }
         long frames = owner.processedFrameCount();
         assertTrue(app.undoActiveDocument());
         assertTrue(documents.activate(second));
@@ -761,6 +768,13 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         if (action == CellAction.REIMPORT) {
             assertEquals(1, AssetUsageScanner.scanTileset(cfg, assets, set, List.of(other, owner)).occurrenceCount());
             assertFalse(all.getActiveEntityIds().get(restored));
+            var stale = beforeUndo;
+            assertThrows(IllegalArgumentException.class, () -> scene.applyTilesetImportPlan(stale));
+            assertArrayEquals(before, catalog.readBytes());
+            assertArrayEquals(normals, normal.readBytes());
+            assertArrayEquals(pixels, color.readBytes());
+            png(source.child("a.png"), Color.ORANGE);
+            png(source.child("a_n.png"), Color.BLUE);
             reimportMissing(source, set, used, unused, owner.sceneMeta().getName(), root, free);
             assertEquals(frames, owner.processedFrameCount());
             assertFalse(layers.getActiveEntityIds().get(restored));
@@ -2097,6 +2111,175 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
             source.writeBytes(authored, false);
         }
         preview(fixture, false, false);
+    }
+
+    void reimportFullCollection() throws Exception {
+        var fixture = initialize(1);
+        var root = fixture.root();
+        var scene = app.getSceneService();
+        var canvas = app.getCanvas();
+        var atlas = canvas.getAtlasService();
+        var inputs = atlas.inputService();
+        var source = root.child("external/Ground");
+        var a = source.child("a.png");
+        var b = source.child("b.png");
+        solidTile(a, Color.RED);
+        solidTile(b, Color.GREEN);
+        var imported = scene.applyTilesetImportPlan(scene.prepareTilesetDirectoryImport(source, null, -1));
+        int set = imported.tilesetAssetId();
+        int id = imported.localTileAssetIds().get(0);
+        int witness = imported.localTileAssetIds().get(1);
+        var first = WorldAtlasPacker.tileColorKey(java.nio.file.Path.of(fixture.db().findById(id).sourceRelPath()), id);
+        var second = WorldAtlasPacker.tileColorKey(java.nio.file.Path.of(fixture.db().findById(witness).sourceRelPath()), witness);
+        assertTrue(scene.addRuntimeAvailableTiledTile(id));
+        assertTrue(scene.addRuntimeAvailableTiledTile(witness));
+        saveForPreview(canvas, fixture.executor());
+        var file = scene.getStudioProjectFile();
+        String tag = "scene1";
+        boolean reused = false;
+        int encoded = -1;
+        for (boolean change : new boolean[]{false, true}) {
+            scene.tryOpenProject(file, "collection").ifPresent(error -> { throw new AssertionError(error.cause()); });
+            var cold = inputs.capture(root, tag).accepted();
+            assertNotNull(cold);
+            var regions = cold.plan().regions();
+            assertNull(regions.get(second).pixels().identity());
+            assertNotEquals(regions.get(first).slot().page(), regions.get(second).slot().page());
+            var installed = atlas.getAtlas(tag);
+            if (change) {
+                var time = Files.getLastModifiedTime(a.file().toPath());
+                long size = a.length();
+                solidTile(a, Color.BLUE);
+                Files.setLastModifiedTime(a.file().toPath(), time);
+                assertEquals(size, a.length());
+                assertEquals(time, Files.getLastModifiedTime(a.file().toPath()));
+            }
+            var plan = scene.prepareTilesetDirectoryImport(source, null, set);
+            assertEquals(2, plan.matches().size());
+            scene.applyTilesetImportPlan(plan);
+            var after = inputs.capture(root, tag).accepted();
+            System.out.printf("Collection changed=%b reused=%b atlas=%b reads=%d encoded=%d%n",
+                    change, after == cold, installed == atlas.getAtlas(tag), after.reads(), after.encoded());
+            regions.forEach((key, region) -> assertEquals(region.slot(), after.plan().regions().get(key).slot()));
+            assertPixel(after.plan(), first, change ? 0xff0000ff : 0xffff0000);
+            assertPixel(after.plan(), second, 0xff00ff00);
+            if (change) {
+                encoded = after.encoded();
+            } else {
+                reused = after == cold && installed == atlas.getAtlas(tag);
+            }
+        }
+        assertEquals(1, encoded);
+        assertTrue("An identical collection must keep the accepted plan and GL atlas", reused);
+        var warm = inputs.capture(root, tag).accepted();
+        scene.applyTilesetImportPlan(scene.prepareTilesetDirectoryImport(source, null, set));
+        assertSame(warm, inputs.capture(root, tag).accepted());
+        solidTile(a, Color.RED);
+        scene.applyTilesetImportPlan(scene.prepareTilesetDirectoryImport(source, null, set));
+        var red = inputs.capture(root, tag).accepted();
+        assertEquals(1, red.encoded());
+        assertPixel(red.plan(), first, 0xffff0000);
+        assertFalse(AtlasStudioService.isRepackRequired(root, tag));
+        assertPixel(red.plan(), second, 0xff00ff00);
+        checkReimportOwners(fixture, set, id, witness, first, second);
+    }
+
+    private void checkReimportOwners(Fixture fixture, int set, int id, int witness, WorldAtlasPacker.Key first,
+                                     WorldAtlasPacker.Key second) throws Exception {
+        var scene = app.getSceneService();
+        var atlas = app.getCanvas().getAtlasService();
+        var inputs = atlas.inputService();
+        var root = fixture.root();
+        var source = root.child("external/Ground");
+        var a = source.child("a.png");
+        var b = source.child("b.png");
+        var original = root.child(scene.getAssetMetaDatabase().findById(id).sourceRelPath());
+        var previous = original.readBytes();
+        var review = scene.prepareTilesetDirectoryImport(source, null, set);
+        assertTrue(b.delete());
+        assertThrows(IllegalArgumentException.class, () -> scene.applyTilesetImportPlan(review));
+        solidTile(b, Color.GREEN);
+        png(a, Color.BLUE);
+        assertThrows(IllegalArgumentException.class, () -> scene.applyTilesetImportPlan(review));
+        assertArrayEquals(previous, original.readBytes());
+        solidTile(a, Color.BLUE);
+
+        // A closed owner has no in-memory plan. Its durable descriptor must still protect it.
+        scene.createNewScene("Neighbor");
+        assertTrue(scene.addRuntimeAvailableTiledTile(witness));
+        saveForPreview(app.getCanvas(), fixture.executor());
+        var file = scene.getStudioProjectFile();
+        scene.tryOpenProject(file, "neighbor").ifPresent(error -> { throw new AssertionError(error.cause()); });
+        assertNull(inputs.capture(root, "scene1").accepted());
+        var independent = inputs.capture(root, "scene2").accepted();
+        assertNotNull(independent);
+        var installed = atlas.getAtlas("scene2");
+        var marker = root.child("atlases/scene1.repack-required");
+        marker.writeString("foreign", false);
+        var plan = scene.prepareTilesetDirectoryImport(source, null, set);
+        var catalog = root.child("assets.json").readBytes();
+        var rejected = assertThrows(IllegalArgumentException.class, () -> scene.applyTilesetImportPlan(plan));
+        assertTrue(rejected.getMessage(), rejected.getMessage().contains("marker"));
+        assertArrayEquals(previous, original.readBytes());
+        assertArrayEquals(catalog, root.child("assets.json").readBytes());
+        assertEquals("foreign", marker.readString());
+        assertTrue(marker.delete());
+        scene.applyTilesetImportPlan(plan);
+        assertTrue(AtlasStudioService.isRepackRequired(root, "scene1"));
+        assertFalse(AtlasStudioService.isRepackRequired(root, "scene2"));
+        assertSame(independent, inputs.capture(root, "scene2").accepted());
+        assertSame(installed, atlas.getAtlas("scene2"));
+        assertPixel(independent.plan(), second, 0xff00ff00);
+        scene.changeSceneNow("Preview");
+        saveForPreview(app.getCanvas(), fixture.executor());
+        assertFalse(AtlasStudioService.isRepackRequired(root, "scene1"));
+        assertPixel(inputs.publishedPlan(root, "scene1"), first, 0xff0000ff);
+
+        // Reject catalog publication after both page sets have been installed.
+        var sceneOne = inputs.capture(root, "scene1").accepted();
+        var sceneTwo = inputs.capture(root, "scene2").accepted();
+        var oldPath = java.nio.file.Path.of(scene.getAssetMetaDatabase().findById(id).sourceRelPath());
+        var newPath = java.nio.file.Path.of(scene.getAssetMetaDatabase().findById(witness).sourceRelPath());
+        var green = root.child(newPath.toString()).readBytes();
+        var assets = root.child("assets.json");
+        var saved = assets.readBytes();
+        inputs.invalidate(root, "scene1", Set.of(oldPath));
+        solidTile(b, Color.MAGENTA);
+        var both = scene.prepareTilesetDirectoryImport(source, null, set);
+        try (var lock = java.nio.channels.FileChannel.open(assets.file().toPath(),
+                java.nio.file.StandardOpenOption.READ, com.sun.nio.file.ExtendedOpenOption.NOSHARE_DELETE)) {
+            var failure = assertThrows(IllegalArgumentException.class, () -> scene.applyTilesetImportPlan(both));
+            assertTrue(failure.getMessage(), failure.getMessage().contains("assets.json"));
+        }
+        assertArrayEquals(green, root.child(newPath.toString()).readBytes());
+        assertArrayEquals(saved, assets.readBytes());
+        assertSame(sceneOne, inputs.capture(root, "scene1").accepted());
+        assertSame(sceneTwo, inputs.capture(root, "scene2").accepted());
+        assertTrue(inputs.capture(root, "scene1").changed().containsAll(Set.of(oldPath, newPath)));
+        for (String tag : java.util.List.of("scene1", "scene2")) {
+            assertTrue(AtlasStudioService.isRepackRequired(root, tag));
+            assertNull(inputs.publishedPlan(root, tag));
+            assertPixel(inputs.installedPlan(root, tag), second, 0xff00ff00);
+        }
+        scene.applyTilesetImportPlan(both);
+        for (String tag : java.util.List.of("scene1", "scene2")) {
+            assertFalse(AtlasStudioService.isRepackRequired(root, tag));
+            assertTrue(inputs.capture(root, tag).changed().isEmpty());
+            assertPixel(inputs.publishedPlan(root, tag), second, 0xffff00ff);
+        }
+        assertPixel(inputs.publishedPlan(root, "scene1"), first, 0xff0000ff);
+    }
+
+    private static void solidTile(FileHandle file, Color color) {
+        file.parent().mkdirs();
+        var pixels = new Pixmap(1100, 1100, Pixmap.Format.RGBA8888);
+        try {
+            pixels.setColor(color);
+            pixels.fill();
+            PixmapIO.writePNG(file, pixels, 0, false);
+        } finally {
+            pixels.dispose();
+        }
     }
 
     void previewAfterPixelChange(boolean reopen, boolean bestEffort) throws Exception {

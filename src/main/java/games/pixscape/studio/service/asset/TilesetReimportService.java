@@ -8,6 +8,8 @@ import games.pixscape.studio.io.StudioFs;
 import games.pixscape.studio.service.atlas.AtlasPackingService;
 import games.pixscape.studio.service.atlas.WorldAtlasPacker;
 
+import java.io.IOException;
+import java.nio.file.Files;
 import java.util.*;
 
 import static games.pixscape.studio.service.asset.TilesetAssetImportService.*;
@@ -72,7 +74,7 @@ public final class TilesetReimportService {
             String key = relative(request.directory(), file);
             if (!keys.add(key.toLowerCase(Locale.ROOT)))
                 throw new IllegalArgumentException("Ambiguous source path: " + key);
-            int[] size = size(file);
+            int[] size = colorSize(file);
             FileHandle normal = companion(file);
             validateNormal(size, normal);
             sources.add(new Source(key, file, normal.exists() ? normal : null,
@@ -146,7 +148,7 @@ public final class TilesetReimportService {
             if (isNormalCompanion(tile.imageFile().name()))
                 throw new IllegalArgumentException("A normal companion cannot be imported as a color tile.");
             FileHandle normal = companion(tile.imageFile());
-            int[] dimensions = size(tile.imageFile());
+            int[] dimensions = colorSize(tile.imageFile());
             validateNormal(dimensions, normal);
             sources.add(new Source(relative(file.parent(), tile.imageFile()), tile.imageFile(),
                     normal.exists() ? normal : null, tile.localTileId(), dimensions[0], dimensions[1]));
@@ -189,7 +191,7 @@ public final class TilesetReimportService {
             Integer id = byKey.get(tsx != null ? Integer.toString(item.index()) : item.key());
             if (id == null) continue;
             TileAssetMeta tile = (TileAssetMeta) db.findById(id);
-            int[] oldSize = size(project.child(tile.sourceRelPath()));
+            int[] oldSize = colorSize(project.child(tile.sourceRelPath()));
             if (oldSize[0] != item.width() || oldSize[1] != item.height())
                 throw new IllegalArgumentException("Dimensions changed for tile " + id + " (" + item.key()
                         + "). Update refused; edited geometry and alignment need an explicit review.");
@@ -210,12 +212,58 @@ public final class TilesetReimportService {
                 List.copyOf(notices), db.toSnapshotJson(), tsx);
     }
 
+    /** Differences in acquired tile resources, independent of the set of files protected by the transaction. */
+    public static final class Changes {
+        private final Set<Integer> tiles = new HashSet<>();
+        private final Set<String> paths = new HashSet<>();
+        private boolean catalogChanged;
+
+        public Set<Integer> tiles() {
+            return Collections.unmodifiableSet(tiles);
+        }
+
+        public Set<String> paths() {
+            return Collections.unmodifiableSet(paths);
+        }
+
+        public boolean catalogChanged() {
+            return catalogChanged;
+        }
+
+        private void record(int id, String previous, String installed) {
+            tiles.add(id);
+            if (previous != null) {
+                paths.add(previous);
+            }
+            if (installed != null) {
+                paths.add(installed);
+            }
+        }
+    }
+
+    // The candidate already contains the incoming copy. Only the live original can prove equality.
+    private static boolean unchanged(FileHandle project, String path, FileHandle incoming, FileHandle acquired) {
+        var original = project.child(path).file().toPath();
+        try {
+            return Files.isRegularFile(original, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                    && !Files.isSameFile(incoming.file().toPath(), original)
+                    && Files.mismatch(original, acquired.file().toPath()) == -1;
+        } catch (IOException uncertain) {
+            return false;
+        }
+    }
+
     public TilesetImportResult apply(Plan plan, Runnable saveCatalog) {
         return apply(plan, result -> {}, saveCatalog);
     }
 
     public TilesetImportResult apply(Plan plan,
                                      java.util.function.Consumer<TilesetImportResult> prepareMetadata, Runnable saveCatalog) {
+        return apply(plan, prepareMetadata, new Changes(), () -> {}, saveCatalog);
+    }
+
+    public TilesetImportResult apply(Plan plan, java.util.function.Consumer<TilesetImportResult> prepareMetadata,
+                                     Changes changes, Runnable beforeReplace, Runnable saveCatalog) {
         if (!db.toSnapshotJson().equals(plan.catalogSnapshot()))
             throw new IllegalArgumentException("Asset metadata changed. Review the tileset update again.");
         FileHandle target = plan.tilesRoot().child(plan.base());
@@ -223,6 +271,7 @@ public final class TilesetReimportService {
         AssetMetaDatabase before = AssetMetaDatabase.fromSnapshotJson(plan.catalogSnapshot());
         FileHandle catalogFile = plan.tilesRoot().parent().parent().child(StudioFs.FILE_ASSETS_JSON);
         byte[] catalogBytes = games.pixscape.studio.service.ProjectFileCleanupService.snapshotFile(catalogFile);
+        boolean publishing = false;
         Map<Integer, Integer> ids = new LinkedHashMap<>();
         try {
             if (target.exists()) copyContents(target, candidate);
@@ -285,12 +334,19 @@ public final class TilesetReimportService {
                 }
                 // An asset-owned destination prevents overwriting a resource shared by another asset.
                 String colorName = tile.sheetIndex + "__a" + tile.id() + ".png";
-                if (db.sourceOwnerCount(prefix + colorName) > 1 || normalOwners.getOrDefault(prefix + colorName, 0) > 0)
+                String oldColor = tile.sourceRelPath();
+                if (db.sourceOwnerCount(prefix + colorName) > ((prefix + colorName).equals(oldColor) ? 1 : 0)
+                        || normalOwners.getOrDefault(prefix + colorName, 0) > 0) {
                     colorName = "owned-" + UUID.randomUUID() + "__a" + tile.id() + ".png";
+                }
                 FileHandle color = split == null ? source.color() : split.child(source.index() + ".png");
                 color.copyTo(candidate.child(colorName));
                 AtlasPackingService.validateTileColor(candidate.child(colorName).file().toPath(), tile.id(), keys,
                         source.width(), source.height(), split != null);
+                if (!(prefix + colorName).equals(oldColor) || !source.key().equals(tile.importSourceKey)
+                        || !unchanged(catalogFile.parent(), oldColor, color, candidate.child(colorName))) {
+                    changes.record(tile.id(), oldColor, prefix + colorName);
+                }
                 db.updateSourceRelPath(tile.id(), prefix + colorName);
                 tile.importSourceKey = source.key();
                 String oldNormal = tile.normalSourceRelPath;
@@ -304,12 +360,22 @@ public final class TilesetReimportService {
                     normal.copyTo(candidate.child(normalName));
                     if (split == null) validateNormal(new int[]{source.width(), source.height()}, candidate.child(normalName));
                     tile.normalSourceRelPath = prefix + normalName;
+                    if (!tile.normalSourceRelPath.equals(oldNormal)
+                            || !unchanged(catalogFile.parent(), oldNormal, normal, candidate.child(normalName))) {
+                        changes.record(tile.id(), oldNormal, tile.normalSourceRelPath);
+                    }
+                } else if (oldNormal != null) {
+                    changes.record(tile.id(), oldNormal, null);
                 }
                 ids.put(source.index(), tile.id());
             }
             if (plan.grid() == null) set.columns = Math.max(set.columns, plan.tsx() == null ? nextIndex
                     : plan.sources().stream().mapToInt(Source::index).max().orElse(-1) + 1);
-            for (int id : plan.removed()) db.removeById(id);
+            for (int id : plan.removed()) {
+                var old = (TileAssetMeta) db.findById(id);
+                changes.record(id, old.sourceRelPath(), old.normalSourceRelPath);
+                db.removeById(id);
+            }
             TilesetImportResult result = new TilesetImportResult(1, set.id(), set.logicalPath(), ids);
             if (plan.tsx() != null) {
                 for (int id : ids.values())
@@ -343,7 +409,10 @@ public final class TilesetReimportService {
                             candidate.child(path.substring(prefix.length())).delete();
                 }
             if (split != null) split.deleteDirectory();
+            changes.catalogChanged = !db.toSnapshotJson().equals(plan.catalogSnapshot());
+            beforeReplace.run();
             try (var publication = AtomicDirectoryPublication.publish(candidate, target)) {
+                publishing = true;
                 saveCatalog.run();
                 publication.commit();
             }
@@ -351,7 +420,9 @@ public final class TilesetReimportService {
         } catch (RuntimeException | Error failure) {
             db.restoreAfterFailedImport(before);
             try {
-                games.pixscape.studio.service.ProjectFileCleanupService.restoreFileFromSnapshot(catalogFile, catalogBytes);
+                if (publishing) {
+                    games.pixscape.studio.service.ProjectFileCleanupService.restoreFileFromSnapshot(catalogFile, catalogBytes);
+                }
                 if (db.nextId() > before.nextId()) db.save(catalogFile);
             } catch (RuntimeException rollbackFailure) {
                 failure.addSuppressed(rollbackFailure);
@@ -443,6 +514,24 @@ public final class TilesetReimportService {
         if (!normal.exists()) return;
         if (!Arrays.equals(dimensions, size(normal)))
             throw new IllegalArgumentException("Normal dimensions differ from color: " + normal.name());
+    }
+
+    /** Review needs geometry. The WORLD decoder still verifies every acquired collection color. */
+    private static int[] colorSize(FileHandle file) {
+        if (!file.extension().equalsIgnoreCase("png")) {
+            return size(file);
+        }
+        try (var input = new javax.imageio.stream.FileImageInputStream(file.file())) {
+            var reader = javax.imageio.ImageIO.getImageReadersByFormatName("png").next();
+            try {
+                reader.setInput(input, true, true);
+                return new int[]{reader.getWidth(0), reader.getHeight(0)};
+            } finally {
+                reader.dispose();
+            }
+        } catch (IOException invalid) {
+            throw new IllegalArgumentException("Cannot read tile dimensions: " + file, invalid);
+        }
     }
 
     static int[] size(FileHandle file) {

@@ -4082,44 +4082,49 @@ public final class SceneService {
         if (!assetMetaDatabase.toSnapshotJson().equals(plan.catalogSnapshot())) {
             throw new IllegalArgumentException("Asset metadata changed. Review the tileset update again.");
         }
-        invalidateRuntimeExport();
-        var changed = new HashSet<>(plan.matches().values());
-        changed.addAll(plan.removed());
-        var previous = new HashSet<String>();
-        for (int id : changed) {
-            if (assetMetaDatabase.findById(id) instanceof TileAssetMeta tile && tile.sourceRelPath() != null) {
-                previous.add(tile.sourceRelPath());
-                if (tile.normalSourceRelPath != null) {
-                    previous.add(tile.normalSourceRelPath);
-                }
-            }
+        var missing = new HashSet<>(plan.removed());
+        missing.addAll(plan.retained().keySet());
+        var retained = missing.isEmpty() ? Map.<Integer, String>of() : tilesetUsageProof().retentionReasons(missing);
+        if (!retained.equals(plan.retained())) {
+            throw new IllegalArgumentException("Tile usage changed. Review the tileset update again.");
         }
-        var repackTags = new LinkedHashSet<String>();
-        if (!previous.isEmpty()) {
-            for (var entry : openScenes.entrySet()) {
-                var scene = entry.getValue();
-                var paths = sceneAtlasInputService.collectRequiredAtlasInputPathsForScene(cfg, scene.world(),
-                        scene.sceneMeta(), assetMetaDatabase, tileAnimationsMetaDatabase);
-                if (!Collections.disjoint(paths, previous)) {
-                    repackTags.add(entry.getKey());
-                }
-            }
-            sceneAtlasInputService.invalidateSources(cfg, project, previous, repackTags, changed);
-        }
-        java.util.Set<Integer> members = new java.util.HashSet<>();
-        if (plan.targetId() > 0) for (int i = 0; i < assetMetaDatabase.size(); i++)
-            if (assetMetaDatabase.assetAt(i) instanceof TileAssetMeta tile && tile.tilesetId == plan.targetId())
-                members.add(tile.id());
-        var retained = members.isEmpty() ? java.util.Map.<Integer, String>of() : tilesetUsageProof().retentionReasons(members);
         TilesetReimportService.UsageProof usage = ids -> {
-            java.util.Map<Integer, String> reasons = new java.util.LinkedHashMap<>();
-            for (int id : ids) if (retained.containsKey(id)) reasons.put(id, retained.get(id));
-            return reasons;
+            if (!ids.equals(missing)) {
+                throw new IllegalArgumentException("Source membership changed. Review the tileset update again.");
+            }
+            return retained;
         };
         String animationJson = plan.tsx() != null && plan.targetId() <= 0 && !plan.tsx().tileAnimations().isEmpty()
                 && tileAnimationsMetaDatabase != null ? new com.badlogic.gdx.utils.Json().toJson(tileAnimationsMetaDatabase) : null;
-        return new TilesetImportInputs(cfg, project, openScenes, repackTags, tileAnimationsMetaDatabase,
+        return new TilesetImportInputs(cfg, project, openScenes, new LinkedHashSet<>(), tileAnimationsMetaDatabase,
                 animationJson, tilesetImportContexts(), usage);
+    }
+
+    private void protectTilesetImport(TilesetImportInputs inputs, TilesetReimportService.Plan plan,
+                                      TilesetReimportService.Changes changes) {
+        var cfg = inputs.cfg();
+        var project = inputs.project();
+        if (cfg != ProjectConfig.getInstance() || !project.equals(StudioFs.requireStudioProjectDir(cfg))
+                || !project.child(StudioFs.DIR_ORIG_TILES).equals(plan.tilesRoot())
+                || !inputs.openScenes().equals(openSceneContexts()) || !inputs.contexts().equals(tilesetImportContexts())
+                || !assetMetaDatabase.toSnapshotJson().equals(plan.catalogSnapshot())
+                || atlasStudioService.hasAsyncPackQueuedOrRunningFor(null)) {
+            throw new IllegalArgumentException("The project changed. Review the tileset update again.");
+        }
+        if (changes.catalogChanged() || !changes.tiles().isEmpty()) {
+            invalidateRuntimeExport();
+        }
+        if (plan.targetId() <= 0 || changes.tiles().isEmpty()) {
+            return;
+        }
+        for (var entry : inputs.openScenes().entrySet()) {
+            var scene = entry.getValue();
+            if (sceneAtlasInputService.usesTiles(cfg, scene.world(), scene.sceneMeta(), assetMetaDatabase,
+                    tileAnimationsMetaDatabase, changes.tiles(), changes.paths())) {
+                inputs.repackTags().add(entry.getKey());
+            }
+        }
+        sceneAtlasInputService.invalidateSources(cfg, project, changes.paths(), inputs.repackTags(), changes.tiles());
     }
 
     public TilesetImportResult applyTilesetImportPlan(TilesetReimportService.Plan plan) {
@@ -4209,15 +4214,8 @@ public final class SceneService {
                 : inputs.animationJson() == null ? TileAnimationsIO.load(animationFile)
                 : new com.badlogic.gdx.utils.Json().fromJson(TileAnimationsMetaDatabase.class, inputs.animationJson());
         var openScenes = inputs.openScenes();
-        java.util.Set<Integer> changed = new java.util.HashSet<>(plan.matches().values());
-        changed.addAll(plan.removed());
-        java.util.Set<String> previousPaths = new java.util.HashSet<>();
-        for (int id : changed) {
-            var meta = catalog.findById(id);
-            if (meta != null && meta.sourceRelPath() != null) {
-                previousPaths.add(meta.sourceRelPath());
-            }
-        }
+        var changes = new TilesetReimportService.Changes();
+        boolean[] acceptingResources = {false};
         var repackTags = inputs.repackTags();
 
         TilesetImportResult result;
@@ -4228,14 +4226,9 @@ public final class SceneService {
                     TiledAnimationImportSupport.importTileAnimations(catalog, candidateAnimations,
                             prepared.base(), prepared.tsx().tileAnimations(), imported.localTileAssetIds());
                 }
-            }, () -> {
-                java.util.Set<String> paths = new java.util.HashSet<>();
-                for (int i = 0; i < catalog.size(); i++) {
-                    AssetMeta meta = catalog.assetAt(i);
-                    if (meta instanceof TileAssetMeta tile && meta.logicalPath().startsWith("tiles/" + prepared.base() + "/")) {
-                        paths.add(tile.sourceRelPath());
-                        changed.add(tile.id());
-                    }
+            }, changes, () -> onUi.accept(() -> protectTilesetImport(inputs, plan, changes)), () -> {
+                if (!changes.catalogChanged() && changes.tiles().isEmpty()) {
+                    return;
                 }
                 if (!repackTags.isEmpty()) {
                     onUi.accept(() -> {
@@ -4251,67 +4244,105 @@ public final class SceneService {
                     catalog.save(project.child(StudioFs.FILE_ASSETS_JSON));
                     progress.accept("Uploading and rebinding loaded resources...");
                     onUi.accept(() -> {
-                    if (plan.targetId() > 0) {
-                        assetMetaDatabase.replaceStateFrom(catalog);
-                    } else {
-                        assetMetaDatabase.appendImportedAssets(catalog);
-                    }
-                        StandaloneTextureCache.reloadProjectRelative(paths);
-                        if (importAnimations) tileAnimationsMetaDatabase = candidateAnimations;
-                        canvas.publishAssetMetaDatabase(assetMetaDatabase);
-                        if (importAnimations) reloadTileAnimationRegistryFromProjectData();
-                        // Invalidate the old generations before loading the newly prepared color atlases.
-                        if (!previousPaths.isEmpty()) canvas.importedAssetPixelsChanged(changed);
-                        for (String tag : repackTags)
-                            if (atlasStudioService.getAtlas(tag) != null || openScenes.containsKey(tag))
-                                atlasStudioService.load(tag, project.child(StudioFs.DIR_ATLASES).child(tag + ".atlas"));
-                        if (!repackTags.isEmpty()) canvas.rebindImportedSceneResources(repackTags);
-                        for (SceneEditorContext context : inputs.contexts())
-                            if (context.sceneIdentity() == null)
-                                prepareGameObjectNormals(context.world(), context.sceneMeta());
+                        acceptingResources[0] = true;
+                        if (changes.catalogChanged()) {
+                            if (plan.targetId() > 0) {
+                                assetMetaDatabase.replaceStateFrom(catalog);
+                            } else {
+                                assetMetaDatabase.appendImportedAssets(catalog);
+                            }
+                        }
+                        if (importAnimations) {
+                            tileAnimationsMetaDatabase = candidateAnimations;
+                        }
+                        refreshImportedTiles(inputs, changes, plan.targetId() > 0, importAnimations);
                     });
                 }, progress, onUi);
             });
         } catch (RuntimeException failure) {
             progress.accept("Restoring previous resources...");
             try {
-                if (importAnimations) ProjectFileCleanupService.restoreFileFromSnapshot(animationFile, animationBytes);
+                if (importAnimations) {
+                    ProjectFileCleanupService.restoreFileFromSnapshot(animationFile, animationBytes);
+                }
                 onUi.accept(() -> {
-                    assetMetaDatabase.restoreAfterFailedImport(catalog);
+                    if (cfg != ProjectConfig.getInstance() || !project.equals(StudioFs.requireStudioProjectDir(cfg))) {
+                        return;
+                    }
+                    if (acceptingResources[0] || assetMetaDatabase.nextId() < catalog.nextId()) {
+                        assetMetaDatabase.restoreAfterFailedImport(catalog);
+                    }
                     if (importAnimations) {
                         tileAnimationsMetaDatabase = inputs.previousAnimations();
                     }
-                    StandaloneTextureCache.reloadProjectRelative(previousPaths);
-                    canvas.publishAssetMetaDatabase(assetMetaDatabase);
-                    if (importAnimations) reloadTileAnimationRegistryFromProjectData();
-                    canvas.importedAssetPixelsChanged(changed);
-                    for (String tag : repackTags) {
-                        sceneAtlasInputService.invalidate(project, tag, Set.of());
-                        FileHandle atlas = project.child(StudioFs.DIR_ATLASES).child(tag + ".atlas");
-                        if (atlasStudioService.getAtlas(tag) != null) {
-                            if (atlas.exists()) atlasStudioService.load(tag, atlas);
-                            else atlasStudioService.unload(tag);
-                        }
+                    if (acceptingResources[0] && !restorationUncertain(failure)) {
+                        refreshImportedTiles(inputs, changes, plan.targetId() > 0, importAnimations);
+                        refreshAssetsPanel();
                     }
-                    if (!repackTags.isEmpty()) canvas.rebindImportedSceneResources(repackTags);
-                    for (SceneEditorContext context : inputs.contexts())
-                        if (context.sceneIdentity() == null)
-                            prepareGameObjectNormals(context.world(), context.sceneMeta());
-                    refreshAssetsPanel();
                 });
             } catch (RuntimeException rollbackFailure) {
                 failure.addSuppressed(rollbackFailure);
             }
-            throw new IllegalArgumentException("Tileset update failed; previous resources restored. " + failure.getMessage(), failure);
+            throw tilesetImportFailure(failure);
         }
         onUi.accept(() -> {
-            if (!previousPaths.isEmpty())
-                for (SceneEditorContext context : inputs.contexts())
+            if (plan.targetId() > 0 && (changes.catalogChanged() || !changes.tiles().isEmpty())) {
+                for (SceneEditorContext context : inputs.contexts()) {
                     context.historyManager().resetAfterIrreversibleChange();
+                }
+            }
             refreshAssetsPanel();
             StudioLog.info("Tileset import applied (not undoable). " + plan.summary());
         });
         return result;
+    }
+
+    private void refreshImportedTiles(TilesetImportInputs inputs, TilesetReimportService.Changes changes,
+                                      boolean reimport, boolean animations) {
+        if (changes.catalogChanged()) {
+            canvas.publishAssetMetaDatabase(assetMetaDatabase);
+        }
+        if (animations) {
+            reloadTileAnimationRegistryFromProjectData();
+        }
+        if (!reimport || changes.tiles().isEmpty()) {
+            return;
+        }
+        StandaloneTextureCache.reloadProjectRelative(changes.paths());
+        // Retire old bindings before replacing textures. Suspended owners rebind on attachment.
+        canvas.importedAssetPixelsChanged(changes.tiles(), inputs.repackTags());
+        for (String tag : inputs.repackTags()) {
+            var atlas = inputs.project().child(StudioFs.DIR_ATLASES).child(tag + ".atlas");
+            if (atlas.exists()) {
+                atlasStudioService.load(tag, atlas);
+            } else {
+                atlasStudioService.unload(tag);
+            }
+        }
+        if (!inputs.repackTags().isEmpty()) {
+            canvas.rebindImportedSceneResources(inputs.repackTags());
+        }
+        for (SceneEditorContext context : inputs.contexts()) {
+            if (context.sceneIdentity() == null) {
+                prepareGameObjectNormals(context.world(), context.sceneMeta());
+            }
+        }
+    }
+
+    private static boolean restorationUncertain(Throwable failure) {
+        return failure.getSuppressed().length != 0
+                || (failure.getCause() != null && failure.getCause().getSuppressed().length != 0);
+    }
+
+    static IllegalArgumentException tilesetImportFailure(RuntimeException failure) {
+        String message = "Tileset update failed. " + failure.getMessage();
+        if (restorationUncertain(failure)) {
+            message += " Restoration uncertain.";
+            for (Throwable error : failure.getSuppressed()) {
+                message += " " + error.getMessage();
+            }
+        }
+        return new IllegalArgumentException(message, failure);
     }
 
     public int importTilesetDirectory(FileHandle directory, TilesetProfileImportSettings profileSettings) {

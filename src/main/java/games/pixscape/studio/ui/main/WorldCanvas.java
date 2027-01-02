@@ -1018,33 +1018,42 @@ public class WorldCanvas implements SpatialPreviewInvariantBoundary.FrameProcess
     }
 
     public void importedAssetPixelsChanged(java.util.Set<Integer> changedIds) {
+        var tags = new java.util.HashSet<String>();
+        for (String tag : atlasStudioService.listTags()) {
+            tags.add(tag);
+        }
+        importedAssetPixelsChanged(changedIds, tags);
+    }
+
+    public void importedAssetPixelsChanged(java.util.Set<Integer> changedIds, java.util.Set<String> atlasTags) {
         EventFlow.i().publish(new EventFlow.AssetVisualsChanged(changedIds));
         assetVisualResolver.invalidateImportedPixels(changedIds);
         requestTiledFallbackValidation();
-        for (SceneBinding binding : sceneBindings.values())
-            if (binding.tiledFallbackSystem != null) binding.tiledFallbackSystem.requestValidation();
-        rebindImportedSceneResources();
-    }
-
-    public void rebindImportedSceneResources() {
-        java.util.Set<String> tags = new java.util.HashSet<>();
-        for (String tag : atlasStudioService.listTags()) tags.add(tag);
-        rebindImportedSceneResources(tags);
+        for (SceneBinding binding : sceneBindings.values()) {
+            if (binding.tiledFallbackSystem != null) {
+                binding.tiledFallbackSystem.requestValidation();
+            }
+        }
+        rebindImportedSceneResources(atlasTags);
     }
 
     public void rebindImportedSceneResources(java.util.Set<String> atlasTags) {
         for (SceneEditorContext context : sceneBindings.keySet()) {
+            if (context.sceneIdentity() != null && !atlasTags.contains(context.sceneIdentity())) {
+                continue;
+            }
+            importedRebindPending.add(context);
             World world = context.world();
             var mapper = world.getMapper(TiledLayerComponent.class);
             var entities = world.getAspectSubscriptionManager().get(com.artemis.Aspect.all(TiledLayerComponent.class)).getEntities();
             for (int i = 0; i < entities.size(); i++) {
                 TiledLayerComponent tiled = mapper.get(entities.get(i));
-                if (tiled != null && tiled.data != null && atlasTags.contains(tiled.atlasTag))
+                if (tiled != null && tiled.data != null && atlasTags.contains(tiled.atlasTag)) {
                     tiled.data.markAllChunksContentDirty();
+                }
             }
         }
-        importedRebindPending.addAll(sceneBindings.keySet());
-        if (sceneEditorContext != null) {
+        if (sceneEditorContext != null && importedRebindPending.contains(sceneEditorContext)) {
             RenderRebindHelper.rebindAfterAtlasChange(this, sceneEditorContext.sceneIdentity(), assetVisualResolver);
             importedRebindPending.remove(sceneEditorContext);
         }

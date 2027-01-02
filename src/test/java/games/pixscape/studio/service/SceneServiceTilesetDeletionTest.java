@@ -4,9 +4,48 @@ import com.badlogic.gdx.utils.Array;
 import games.pixscape.studio.asset.*;
 import org.junit.Test;
 
-import static org.junit.Assert.assertEquals;
+import com.badlogic.gdx.files.FileHandle;
+import games.pixscape.studio.io.AtomicDirectoryPublication;
+import org.junit.Rule;
+import org.junit.rules.TemporaryFolder;
+
+import static org.junit.Assert.*;
 
 public class SceneServiceTilesetDeletionTest {
+
+    @Rule
+    public final TemporaryFolder temporary = new TemporaryFolder();
+
+    @Test
+    public void reimportReportsTheBackupWhenAFilePreventsRestoringOriginals() throws Exception {
+        org.junit.Assume.assumeTrue(System.getProperty("os.name").startsWith("Windows"));
+        var root = new FileHandle(temporary.newFolder());
+        var live = root.child("Sol");
+        live.child("tile").writeString("old", false);
+        var candidate = AtomicDirectoryPublication.createCandidate(live);
+        candidate.child("tile").writeString("new", false);
+        var rejected = new IllegalStateException("Resource acceptance failed");
+        java.nio.channels.FileChannel lock = null;
+        try (var publication = AtomicDirectoryPublication.publish(candidate, live)) {
+            lock = java.nio.channels.FileChannel.open(live.child("tile").file().toPath(),
+                    java.nio.file.StandardOpenOption.READ, com.sun.nio.file.ExtendedOpenOption.NOSHARE_DELETE);
+            throw rejected;
+        } catch (IllegalStateException failure) {
+            var reported = SceneService.tilesetImportFailure(failure);
+            assertSame(rejected, reported.getCause());
+            assertEquals(1, rejected.getSuppressed().length);
+            assertNotNull(rejected.getSuppressed()[0].getCause());
+            var backup = root.list(f -> f.getName().startsWith(".backup-Sol-"))[0];
+            assertEquals("old", backup.child("tile").readString());
+            assertTrue(reported.getMessage().contains(rejected.getMessage()));
+            assertTrue(reported.getMessage().contains("uncertain"));
+            assertTrue(reported.getMessage().contains(backup.file().getAbsolutePath()));
+        } finally {
+            if (lock != null) {
+                lock.close();
+            }
+        }
+    }
 
     @Test
     public void findTileAnimationsUsingTileset_reportsAnimationsReferencingItsTiles() {

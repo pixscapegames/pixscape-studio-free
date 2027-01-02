@@ -93,11 +93,20 @@ public class TsxTilesetReimportTest {
     }
 
     @Test
-    public void updateKeepsDistinctDefinitionsSharingAnImage() {
+    public void updateKeepsDistinctDefinitionsSharingAnImage() throws Exception {
         first.writeString(first.readString().replace("</tileset>",
                 "<tile id=\"19\"><image source=\"shared.png\" width=\"8\" height=\"8\"/></tile></tileset>"), false);
         var one = apply(first, -1);
-        var update = apply(first, one.tilesetAssetId());
+        var image = new BufferedImage(8, 8, BufferedImage.TYPE_INT_ARGB);
+        image.setRGB(1, 1, 0xff0000ff);
+        ImageIO.write(image, "png", source.child("shared.png").file());
+        var changes = new TilesetReimportService.Changes();
+        var plan = importer.prepareTsx(first, root.child("orig/tiles"), one.tilesetAssetId(), ids -> Map.of());
+        var update = importer.apply(plan, result -> {}, changes, () -> {}, () -> db.save(catalog));
+        assertEquals(java.util.Set.copyOf(one.localTileAssetIds().values()), changes.tiles());
+        for (int id : changes.tiles()) {
+            assertEquals(0xff0000ff, ImageIO.read(root.child(db.findById(id).sourceRelPath()).file()).getRGB(1, 1));
+        }
         assertEquals(one.localTileAssetIds(), update.localTileAssetIds());
         assertNotEquals(update.localTileAssetIds().get(7), update.localTileAssetIds().get(19));
         assertEquals(19, ((TileAssetMeta) db.findById(update.localTileAssetIds().get(19))).sheetIndex);
@@ -132,7 +141,12 @@ public class TsxTilesetReimportTest {
 
             tsx.writeString(skeleton.formatted(pathProperties("../elsewhere/new file.txt"),
                     pathProperties("../elsewhere/new file.txt")), false);
-            var updated = apply(tsx, id);
+            var properties = new TilesetReimportService.Changes();
+            var updated = importer.apply(importer.prepareTsx(tsx, root.child("orig/tiles"), id, ids -> Map.of()),
+                    result -> {}, properties, () -> {}, () -> db.save(catalog));
+            assertTrue(properties.catalogChanged());
+            assertTrue(properties.tiles().isEmpty());
+            assertTrue(properties.paths().isEmpty());
             assertEquals(imported.localTileAssetIds(), updated.localTileAssetIds());
             loaded = AssetMetaDatabase.load(catalog);
             assertPaths(((TilesetAssetMeta) loaded.findById(id)).properties, "../elsewhere/new file.txt");

@@ -61,6 +61,12 @@ public class TilesetReimportServiceTest {
             return service.apply(plan, () -> db.save(project.child("assets.json")));
         }
 
+        TilesetReimportService.Changes update(TilesetReimportService.Plan plan) {
+            var changes = new TilesetReimportService.Changes();
+            service.apply(plan, result -> {}, changes, () -> {}, () -> db.save(project.child("assets.json")));
+            return changes;
+        }
+
         TileAssetMeta tile(String key) {
             for (int i = 0; i < db.size(); i++)
                 if (db.assetAt(i) instanceof TileAssetMeta tile && key.equals(tile.importSourceKey)) return tile;
@@ -410,6 +416,68 @@ public class TilesetReimportServiceTest {
             if (f.db.assetAt(i) instanceof TileAssetMeta tile)
                 assertEquals(0x12345640, pixel(f.project.child(tile.normalSourceRelPath)));
         assertThrows(IllegalArgumentException.class, () -> f.service.prepareAtlas(new TilesetAtlasImportRequest(color, f.tiles, 16, 8, 0, 0), set, UNUSED));
+    }
+
+    @Test
+    public void gridOnlyReportsTheReplacedCellAndItsOwnNormal() throws Exception {
+        Fixture f = new Fixture();
+        var sheet = f.project.child("sheet.png");
+        var normal = f.project.child("sheet_n.png");
+        png(sheet, 16, 8, 0x112233ff);
+        var request = new TilesetAtlasImportRequest(sheet, f.tiles, 8, 8, 0, 0);
+        int set = f.apply(f.service.prepareAtlas(request, -1, UNUSED)).tilesetAssetId();
+        var first = f.tile("cell:0:0");
+        var second = f.tile("cell:1:0");
+        assertTrue(f.update(f.service.prepareAtlas(request, set, UNUSED)).tiles().isEmpty());
+        changePixel(sheet, 8, 0x00ff00ff);
+        var color = f.update(f.service.prepareAtlas(request, set, UNUSED));
+        assertEquals(Set.of(second.id()), color.tiles());
+        assertEquals(Set.of(second.sourceRelPath()), color.paths());
+        assertEquals(0x112233ff, pixel(f.project.child(first.sourceRelPath())));
+        assertEquals(0x00ff00ff, pixel(f.project.child(second.sourceRelPath())));
+
+        png(normal, 16, 8, 0x123456ff);
+        var added = f.update(f.service.prepareAtlas(request, set, UNUSED));
+        assertEquals(Set.of(first.normalSourceRelPath, second.normalSourceRelPath), added.paths());
+        String path = first.normalSourceRelPath;
+        changePixel(normal, 0, 0x00ffffff);
+        var replaced = f.update(f.service.prepareAtlas(request, set, UNUSED));
+        assertEquals(Set.of(first.id()), replaced.tiles());
+        assertEquals(Set.of(path), replaced.paths());
+        assertEquals(0x00ffffff, pixel(f.project.child(path)));
+        assertEquals(0x123456ff, pixel(f.project.child(second.normalSourceRelPath)));
+        assertTrue(normal.delete());
+        var removed = f.update(f.service.prepareAtlas(request, set, UNUSED));
+        assertEquals(added.paths(), removed.paths());
+        assertNull(first.normalSourceRelPath);
+        assertFalse(f.project.child(path).exists());
+    }
+
+    private static void changePixel(FileHandle file, int x, int rgba) {
+        Pixmap p = new Pixmap(file);
+        try {
+            p.drawPixel(x, 0, rgba);
+            PixmapIO.writePNG(file, p);
+        } finally {
+            p.dispose();
+        }
+    }
+
+    @Test
+    public void sourcePointingAtTheEditedOriginalCannotProveEquality() throws Exception {
+        Fixture f = new Fixture();
+        png(f.source.child("color.png"), 8, 8, 0xff0000ff);
+        int set = f.apply(f.plan(-1, UNUSED)).tilesetAssetId();
+        var tile = f.tile("color.png");
+        var original = f.project.child(tile.sourceRelPath());
+        tile.importSourceKey = original.name();
+        png(original, 8, 8, 0x0000ffff);
+        var plan = f.service.prepareDirectory(new TilesetDirectoryImportRequest(original.parent(), f.tiles), set, UNUSED);
+        assertEquals(1, plan.matches().size());
+        var changes = f.update(plan);
+        assertEquals(Set.of(tile.id()), changes.tiles());
+        assertEquals(Set.of(tile.sourceRelPath()), changes.paths());
+        assertEquals(0x0000ffff, pixel(original));
     }
 
     @Test
