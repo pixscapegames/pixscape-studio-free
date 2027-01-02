@@ -124,7 +124,7 @@ public final class WorldAtlasPacker {
             occupancy = (double) occupied / ((long) pages.size() * owner.format.width() * owner.format.height());
         }
 
-        // Studio publishes by copying the candidate and then discards its directory.
+        // Retention describes the transition to this plan and ends at publication.
         private Plan(Plan candidate, Path directory) {
             retained = Set.of();
             owner = candidate.owner;

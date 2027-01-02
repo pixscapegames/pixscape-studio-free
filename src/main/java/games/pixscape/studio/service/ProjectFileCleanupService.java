@@ -40,7 +40,7 @@ public final class ProjectFileCleanupService {
         return isAtlasPageFile(sceneTag, fileName) || isAtlasPageFile(sceneTag + games.pixscape.runtime.service.NormalMapAtlas.SUFFIX, fileName);
     }
 
-    private static boolean isAtlasPageFile(String sceneTag, String fileName) {
+    public static boolean isAtlasPageFile(String sceneTag, String fileName) {
         if (sceneTag == null || sceneTag.isBlank()) return false;
         if (fileName == null || fileName.isBlank()) return false;
 

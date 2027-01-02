@@ -64,7 +64,10 @@ public class SceneServiceAtlasRepackFlowContractTest {
                 Path.of("src/main/java/games/pixscape/studio/service/atlas/AtlasStudioService.java"),
                 StandardCharsets.UTF_8
         );
-        assertTrue(atlasService.contains("ProjectFileCleanupService.deleteSceneAtlasFiles(project, tag);"));
+        assertTrue(atlasService.contains("publication.install();"));
+        assertTrue(atlasService.contains("publication.rollback(failure)"));
+        assertFalse(atlasService.contains("snapshotAtlasPages("));
+        assertFalse(atlasService.contains("deleteSceneAtlasFiles("));
     }
 
     @Test

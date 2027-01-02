@@ -1970,6 +1970,11 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         int green = pixel(canvas, sprite);
         var installed = checkGpu(fixture, "image", Color.GREEN);
         var added = checkGpu(fixture, "page-2", new Color(2 / 12f, .25f, .5f, 1));
+        var descriptorBefore = Files.readAllBytes(visible.descriptor());
+        var pagesBefore = new java.util.HashMap<java.nio.file.Path, byte[]>();
+        for (var page : visible.pages().values()) {
+            pagesBefore.put(page, Files.readAllBytes(page));
+        }
         png(root.child(path), Color.BLUE);
         inputs.invalidate(root, "scene1", java.util.Set.of(java.nio.file.Path.of(path)));
         inputs.select(root, "scene1", paths, db);
@@ -1991,6 +1996,11 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         } finally {
             batch.set(manager, delegate);
         }
+        assertArrayEquals(descriptorBefore, Files.readAllBytes(visible.descriptor()));
+        for (var page : pagesBefore.entrySet()) {
+            assertArrayEquals(page.getValue(), Files.readAllBytes(page.getKey()));
+        }
+        assertTrue(AtlasStudioService.isRepackRequired(root, "scene1"));
         frame(canvas);
         assertSame(grown, bundle(canvas));
         assertSame(visible, inputs.installedPlan(root, "scene1"));

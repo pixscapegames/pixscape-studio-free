@@ -5,9 +5,11 @@ import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.files.FileHandle;
 import com.badlogic.gdx.graphics.g2d.TextureAtlas;
 import games.pixscape.runtime.service.AtlasRuntimeService;
+import games.pixscape.runtime.service.NormalMapAtlas;
 import games.pixscape.studio.asset.AssetMetaDatabase;
 import games.pixscape.studio.configuration.ProjectConfig;
 import games.pixscape.studio.scene.SceneEditorContext;
+import games.pixscape.studio.io.AtomicDirectoryPublication;
 import games.pixscape.studio.io.StudioFs;
 import games.pixscape.studio.service.GpuSnapshotManager;
 import games.pixscape.studio.service.PreparedAtlasPublication;
@@ -18,7 +20,11 @@ import games.pixscape.studio.ui.main.WorldCanvas;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.function.LongSupplier;
@@ -205,87 +211,67 @@ public final class AtlasStudioService extends AtlasRuntimeService {
         WorldAtlasPacker.Result pack(ProjectConfig cfg, String tag, FileHandle project, FileHandle output);
     }
 
-    static void repackImportedScenes(ProjectConfig cfg, FileHandle project, java.util.Set<String> tags,
+    private static void repackImportedScenes(ProjectConfig cfg, FileHandle project, java.util.Set<String> tags,
                                      Runnable acceptResources, ImportScenePacker packer,
-                                     SceneAtlasInputService inputs, java.util.function.Consumer<Runnable> onUi) {
+                                     SceneAtlasInputService inputs, java.util.function.Consumer<Runnable> onUi,
+                                     Map<String, SceneAtlasInputService.InputRequest> requests) {
         var packed = new HashMap<String, WorldAtlasPacker.Result>();
         FileHandle atlasRoot = project.child(StudioFs.DIR_ATLASES);
-        Map<String, com.badlogic.gdx.utils.Array<ProjectFileCleanupService.FileSnapshotEntry>> oldPages = new HashMap<>();
+        var publication = new PagePublication(atlasRoot);
         Map<String, FileHandle> outputs = new HashMap<>();
-        boolean publicationStarted = false;
-        Throwable operationFailure = null;
         try {
             for (String tag : tags) {
-                oldPages.put(tag, ProjectFileCleanupService.snapshotAtlasPages(atlasRoot, tag));
-            }
-            for (String tag : tags) {
-                FileHandle output = games.pixscape.studio.io.AtomicDirectoryPublication.createCandidate(atlasRoot.child(tag));
+                FileHandle output = AtomicDirectoryPublication.createCandidate(atlasRoot.child(tag));
                 outputs.put(tag, output);
-                var checked = packer.pack(cfg, tag, project, output);
-                if (inputs != null) {
-                    packed.put(tag, checked);
-                }
+                packed.put(tag, packer.pack(cfg, tag, project, output));
             }
-            publicationStarted = true;
             for (String tag : tags) {
-                ProjectFileCleanupService.deleteSceneAtlasFiles(project, tag);
-                FileHandle output = outputs.get(tag);
-                FileHandle descriptor = output.child(tag + ".atlas");
-                for (FileHandle file : output.list()) {
-                    if (!file.equals(descriptor)) {
-                        moveAtlasFile(tag, output, atlasRoot, file.file().toPath());
-                    }
-                }
-                moveAtlasFile(tag, output, atlasRoot, descriptor.file().toPath());
+                publication.prepare(tag, outputs.get(tag), packed.get(tag), requests.get(tag));
             }
-            // Required cleanup still belongs to the reversible part of the import.
-            for (FileHandle output : outputs.values())
-                games.pixscape.studio.io.AtomicDirectoryPublication.discardCandidate(output);
+            publication.install();
+            // Only private entries remain here, including links to retained pages.
+            for (FileHandle output : outputs.values()) {
+                AtomicDirectoryPublication.discardCandidate(output);
+            }
             outputs.clear();
             acceptResources.run();
             for (String tag : tags) {
                 clearRepackRequired(project, tag);
             }
+            publication.commit();
         } catch (RuntimeException | Error failure) {
-            operationFailure = failure;
-            for (String tag : oldPages.keySet()) {
+            boolean restored = publication.rollback(failure);
+            for (String tag : tags) {
                 try {
                     requireRepack(project, tag);
                 } catch (RuntimeException markerFailure) {
                     failure.addSuppressed(markerFailure);
                 }
-                try {
-                    if (publicationStarted) {
-                        ProjectFileCleanupService.deleteSceneAtlasFiles(project, tag);
-                        ProjectFileCleanupService.restoreAtlasPagesFromSnapshot(atlasRoot, oldPages.get(tag));
-                    }
-                } catch (RuntimeException rollbackFailure) {
-                    if (publicationStarted && inputs != null) {
-                        onUi.accept(() -> inputs.forgetReplacedPages(project, tag));
-                    }
-                    failure.addSuppressed(rollbackFailure);
-                }
             }
-            throw failure;
-        } finally {
             for (FileHandle output : outputs.values()) {
                 try {
-                    games.pixscape.studio.io.AtomicDirectoryPublication.discardCandidate(output);
+                    AtomicDirectoryPublication.discardCandidate(output);
                 } catch (RuntimeException cleanupFailure) {
-                    if (operationFailure != null) operationFailure.addSuppressed(cleanupFailure);
-                    else throw cleanupFailure;
+                    failure.addSuppressed(cleanupFailure);
                 }
             }
+            if (!restored) {
+                if (inputs != null) {
+                    onUi.accept(() -> tags.forEach(tag -> inputs.forgetReplacedPages(project, tag)));
+                }
+                throw publication.uncertain(failure);
+            }
+            throw failure;
         }
         // Only the entire accepted batch can become a source of reusable pages.
-        if (!packed.isEmpty()) {
+        if (inputs != null && !packed.isEmpty()) {
             onUi.accept(() -> packed.forEach((tag, result) -> inputs.accept(project, tag, result)));
         }
     }
 
     static void repackImportedScenes(ProjectConfig cfg, FileHandle project, java.util.Set<String> tags,
                                      Runnable acceptResources, ImportScenePacker packer) {
-        repackImportedScenes(cfg, project, tags, acceptResources, packer, null, Runnable::run);
+        repackImportedScenes(cfg, project, tags, acceptResources, packer, null, Runnable::run, Map.of());
     }
 
     static void repackImportedScenes(ProjectConfig cfg, FileHandle project, java.util.Set<String> tags,
@@ -310,7 +296,7 @@ public final class AtlasStudioService extends AtlasRuntimeService {
         }, (config, tag, root, output) -> {
             progress.accept("Packing scene " + tag + "...");
             return SceneAtlasLoaderService.pack(requests.get(tag), output, null);
-        }, inputs, onUi);
+        }, inputs, onUi, requests);
     }
 
     private StudioAssetVisualResolver assetVisualResolver;
@@ -358,7 +344,7 @@ public final class AtlasStudioService extends AtlasRuntimeService {
                 preparedPublication = null;
             }
             try {
-                if (outputDir.exists()) outputDir.deleteDirectory();
+                if (outputDir.exists()) AtomicDirectoryPublication.discardCandidate(outputDir);
             } catch (RuntimeException ignored) {
             }
         }
@@ -567,10 +553,14 @@ public final class AtlasStudioService extends AtlasRuntimeService {
         FileHandle tmpRoot = atlasesDir.child(".tmp");
         FileHandle outputDir = tmpRoot.child(sceneTag + "-gen" + generation);
 
-        if (outputDir.exists()) {
-            outputDir.deleteDirectory();
+        checkDirectory(atlasesDir.file().toPath());
+        checkDirectory(tmpRoot.file().toPath());
+        try {
+            Files.createDirectories(tmpRoot.file().toPath());
+            Files.createDirectory(outputDir.file().toPath());
+        } catch (IOException failure) {
+            throw new IllegalStateException("Cannot create private WORLD output: " + outputDir, failure);
         }
-        outputDir.mkdirs();
 
         PreparedAtlasPublication preparedPublication = null;
         try {
@@ -586,7 +576,11 @@ public final class AtlasStudioService extends AtlasRuntimeService {
             return result;
         } catch (RuntimeException | Error failure) {
             if (preparedPublication != null) preparedPublication.close();
-            outputDir.deleteDirectory();
+            try {
+                AtomicDirectoryPublication.discardCandidate(outputDir);
+            } catch (RuntimeException cleanup) {
+                failure.addSuppressed(cleanup);
+            }
             throw failure;
         }
     }
@@ -615,11 +609,10 @@ public final class AtlasStudioService extends AtlasRuntimeService {
         Gdx.app.log(TAG, "Applying async pack for scene=" + tag + " gen=" + generation);
 
         PreparedAtlasPublication.Uploaded uploaded = null;
-        com.badlogic.gdx.utils.Array<ProjectFileCleanupService.FileSnapshotEntry> previousPageFiles = null;
-        FileHandle replacementRoot = null;
-        boolean replacingFiles = false, runtimePublished = false;
+        PagePublication publication = null;
+        TextureAtlas previousAtlas = null;
         long applyStarted = System.nanoTime();
-        long deleteAndCopyNs = 0L;
+        long fileReplaceNs = 0L;
         long atlasPublicationNs = 0L;
         long publishNs = 0L;
         long workerPagePreparationNs = 0L;
@@ -654,54 +647,54 @@ public final class AtlasStudioService extends AtlasRuntimeService {
                 return;
             }
 
-            if (preparedPublisher != null) {
-                replacementRoot = atlasesDir;
-                preparedPublisher.publish(artifact, atlasesDir);
-                SceneAtlasCoverage.checkFiles(artifact.packing.plan(), atlasesDir.file().toPath());
-                completePublishedPack(tag, generation, artifact, projectDir);
-                return;
-            }
-            GpuSnapshotManager snapshotManager = canvas.getGpuSnapshotManager();
-            if (snapshotManager == null) {
-                throw new IllegalStateException("GPU snapshot manager is unavailable.");
-            }
+            GpuSnapshotManager snapshotManager = preparedPublisher == null ? canvas.getGpuSnapshotManager() : null;
+            if (preparedPublisher == null) {
+                if (snapshotManager == null) {
+                    throw new IllegalStateException("GPU snapshot manager is unavailable.");
+                }
 
-            PreparedAtlasPublication preparedPublication = artifact.takePreparedPublication();
-            if (preparedPublication == null) {
-                throw new IllegalStateException("Atlas artifact has no prepared publication candidate.");
-            }
-            if (preparedPublication.reusesPages() && !inputService.installed(artifact.inputs, getAtlas(tag))) {
-                preparedPublication.close();
-                requestAsyncPack(tag);
-                return;
-            }
-            if (!usesNormalMaps(tag)) preparedPublication.omitNormalMaps();
-            long currentGeneration = repackCoordinator.currentGeneration();
-            if (!snapshotManager.acceptPreparedPublication(preparedPublication, currentGeneration)) return;
+                PreparedAtlasPublication preparedPublication = artifact.takePreparedPublication();
+                if (preparedPublication == null) {
+                    throw new IllegalStateException("Atlas artifact has no prepared publication candidate.");
+                }
+                if (preparedPublication.reusesPages() && !inputService.installed(artifact.inputs, getAtlas(tag))) {
+                    preparedPublication.close();
+                    requestAsyncPack(tag);
+                    return;
+                }
+                if (!usesNormalMaps(tag)) preparedPublication.omitNormalMaps();
+                long currentGeneration = repackCoordinator.currentGeneration();
+                if (!snapshotManager.acceptPreparedPublication(preparedPublication, currentGeneration)) return;
 
-            uploaded = snapshotManager.uploadPreparedPublication(
-                    tag,
-                    generation,
-                    currentGeneration,
-                    atlasesDir
-            );
-            if (uploaded == null) return;
-            workerPagePreparationNs = uploaded.pagePixelsPreparationNs();
-            workerPageFileReadNs = uploaded.pageFileReadNs();
-            workerPageDecodeNormalizeNs = uploaded.pageDecodeNormalizeNs();
-            pageTextureUploadNs = uploaded.pageTextureUploadNs();
-            textureArrayUploadNs = uploaded.textureArrayUploadNs();
-            atlasAssemblyNs = uploaded.atlasAssemblyNs();
-            if (generation != repackCoordinator.currentGeneration()) return;
+                uploaded = snapshotManager.uploadPreparedPublication(
+                        tag,
+                        generation,
+                        currentGeneration,
+                        atlasesDir
+                );
+                if (uploaded == null) return;
+                workerPagePreparationNs = uploaded.pagePixelsPreparationNs();
+                workerPageFileReadNs = uploaded.pageFileReadNs();
+                workerPageDecodeNormalizeNs = uploaded.pageDecodeNormalizeNs();
+                pageTextureUploadNs = uploaded.pageTextureUploadNs();
+                textureArrayUploadNs = uploaded.textureArrayUploadNs();
+                atlasAssemblyNs = uploaded.atlasAssemblyNs();
+                if (generation != repackCoordinator.currentGeneration()) return;
+            }
 
             long phaseStarted = System.nanoTime();
-            replacementRoot = atlasesDir;
-            previousPageFiles = ProjectFileCleanupService.snapshotAtlasPages(atlasesDir, tag);
-            replacingFiles = true;
-            ProjectFileCleanupService.deleteSceneAtlasFiles(projectDir, tag);
-            moveAtlasArtifactToFinalDir(artifact, atlasesDir);
-            deleteAndCopyNs = System.nanoTime() - phaseStarted;
+            previousAtlas = getAtlas(tag);
+            publication = new PagePublication(atlasesDir);
+            publication.prepare(tag, artifact.outputDir(), artifact.packing, artifact.inputs);
+            publication.install();
+            fileReplaceNs = System.nanoTime() - phaseStarted;
             SceneAtlasCoverage.checkFiles(artifact.packing.plan(), atlasesDir.file().toPath());
+            if (preparedPublisher != null) {
+                preparedPublisher.publish(artifact, atlasesDir);
+                completePublishedPack(tag, generation, artifact, projectDir);
+                publication.commit();
+                return;
+            }
             phaseStarted = System.nanoTime();
             // The option may have been re-enabled since the worker prepared color pages.
             if (usesNormalMaps(tag)) {
@@ -728,25 +721,27 @@ public final class AtlasStudioService extends AtlasRuntimeService {
                 throw new IllegalStateException("Prepared GPU snapshot became stale during publication.");
             }
 
-            runtimePublished = true;
+            publication.commit();
             // Inactive owners catch up during attach, before their first render. Never touch
             // the World currently displayed merely because it shares this render surface.
             canvas.synchronizeAtlasPublication(artifact.contextOwner);
             completePublishedPack(tag, generation, artifact, projectDir);
         } catch (RuntimeException | Error failure) {
-            if (replacingFiles && !runtimePublished) try {
-                ProjectFileCleanupService.deleteSceneAtlasFiles(replacementRoot.parent(), tag);
-                ProjectFileCleanupService.restoreAtlasPagesFromSnapshot(replacementRoot, previousPageFiles);
-                replacementRoot = null;
-            } catch (RuntimeException rollbackFailure) {
-                failure.addSuppressed(rollbackFailure);
+            Throwable reported = failure;
+            if (publication != null) {
+                // Runtime may already own the new textures even if a later notification failed.
+                if (getAtlas(tag) != previousAtlas) {
+                    publication.commit();
+                    inputService.forgetReplacedPages(artifact.inputs.project(), tag);
+                } else if (!publication.rollback(failure)) {
+                    reported = publication.uncertain(failure);
+                    inputService.forgetReplacedPages(artifact.inputs.project(), tag);
+                }
             }
-            if (replacementRoot != null) {
-                inputService.forgetReplacedPages(replacementRoot.parent(), tag);
+            lastCompletion = new PackCompletion(tag, generation, reported);
+            if (Gdx.app != null) {
+                Gdx.app.error(TAG, "Atlas publication failed scene=" + tag + " gen=" + generation, reported);
             }
-            lastCompletion = new PackCompletion(tag, generation, failure);
-            if (Gdx.app != null) Gdx.app.error(TAG,
-                    "Atlas publication failed scene=" + tag + " gen=" + generation, failure);
         } finally {
             if (uploaded != null) uploaded.close();
             if (pendingPack != null && pendingPack.generation() == generation) {
@@ -757,7 +752,7 @@ public final class AtlasStudioService extends AtlasRuntimeService {
                 Gdx.app.log(TAG,
                         "PREPARED_ATLAS_APPLY scene=" + tag
                                 + " generation=" + generation
-                                + " fileReplaceMs=" + ms(deleteAndCopyNs)
+                                + " fileReplaceMs=" + ms(fileReplaceNs)
                                 + " workerPageDecodePrepareMs=" + ms(workerPagePreparationNs)
                                 + " workerPageFileReadMs=" + ms(workerPageFileReadNs)
                                 + " workerPageDecodeNormalizeMs=" + ms(workerPageDecodeNormalizeNs)
@@ -815,35 +810,176 @@ public final class AtlasStudioService extends AtlasRuntimeService {
         return ns / 1_000_000f;
     }
 
-    // A reused candidate page may still share a file with the old publication if deletion failed.
-    private static void requireRemoved(FileHandle target) {
-        if (!Files.notExists(target.file().toPath(), LinkOption.NOFOLLOW_LINKS)) {
-            throw new IllegalStateException("Cannot replace existing atlas file: " + target);
+    // One reversible set of moves for a single upload or an entire import. No file contents are buffered.
+    private static final class PagePublication {
+        private final Path root;
+        private final List<Path> previous = new ArrayList<>();
+        private final List<Path> candidates = new ArrayList<>();
+        private Path backup;
+        private int saved;
+        private int installed;
+
+        PagePublication(FileHandle atlases) {
+            root = atlases.file().toPath().toAbsolutePath().normalize();
+            checkDirectory(root);
+            checkDirectory(root.resolve(".tmp"));
+        }
+
+        void prepare(String tag, FileHandle output, WorldAtlasPacker.Result result,
+                     SceneAtlasInputService.InputRequest request) {
+            Path directory = output.file().toPath().toAbsolutePath().normalize();
+            checkDirectory(directory);
+            var prior = request == null ? null : request.accepted();
+            var old = files(root, tag, prior);
+            old.addAll(files(root, tag + NormalMapAtlas.SUFFIX, null));
+            var next = files(directory, tag, result);
+            if (!next.contains(directory.resolve(tag + ".atlas"))) {
+                throw new IllegalStateException("Missing WORLD descriptor for " + tag);
+            }
+            for (Path file : next) {
+                Path target = root.resolve(file.getFileName());
+                if (result != null && result.plan().retained.contains(file.getFileName().toString())) {
+                    if (!old.remove(target)) {
+                        throw new IllegalStateException("Missing retained WORLD page: " + target);
+                    }
+                    continue;
+                }
+                if (!old.contains(target) && !Files.notExists(target, LinkOption.NOFOLLOW_LINKS)) {
+                    throw new IllegalStateException("Cannot replace unowned WORLD file: " + target);
+                }
+                candidates.add(file);
+            }
+            previous.addAll(old.reversed());
+        }
+
+        // A live plan identifies its files. At cold start and for separate normals use the descriptor,
+        // never the directory's contents or a prefix match. Keep the descriptor last for installation.
+        private LinkedHashSet<Path> files(Path directory, String tag, WorldAtlasPacker.Result result) {
+            Path descriptor = directory.resolve(tag + ".atlas");
+            var files = new LinkedHashSet<Path>();
+            if (result != null && result.plan().descriptor() != null) {
+                if (!descriptor.equals(result.plan().descriptor())) {
+                    throw new IllegalStateException("Unexpected WORLD descriptor: " + result.plan().descriptor());
+                }
+                files.addAll(result.plan().pages().values());
+            } else {
+                if (Files.notExists(descriptor, LinkOption.NOFOLLOW_LINKS)) {
+                    return files;
+                }
+                requireRegular(descriptor);
+                var data = new TextureAtlas.TextureAtlasData(new FileHandle(descriptor.toFile()),
+                        new FileHandle(directory.toFile()), false);
+                for (var page : data.getPages()) {
+                    Path path = directory.resolve(page.name);
+                    if (!page.name.equals(path.getFileName().toString())) {
+                        throw new IllegalStateException("Unexpected WORLD page name: " + page.name);
+                    }
+                    files.add(path);
+                }
+                if (files.isEmpty() || files.size() != data.getPages().size || data.getRegions().isEmpty()) {
+                    throw new IllegalStateException("Unrecognized WORLD descriptor: " + descriptor);
+                }
+            }
+            for (Path page : files) {
+                String name = page.getFileName().toString();
+                if (!directory.equals(page.getParent()) || !name.endsWith(".png")
+                        || !ProjectFileCleanupService.isAtlasPageFile(tag, name)) {
+                    throw new IllegalStateException("Unexpected WORLD page: " + page);
+                }
+            }
+            files.add(descriptor);
+            if (directory.equals(root)) {
+                files.removeIf(file -> Files.notExists(file, LinkOption.NOFOLLOW_LINKS));
+            }
+            files.forEach(PagePublication::requireRegular);
+            return files;
+        }
+
+        private static void requireRegular(Path path) {
+            if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
+                throw new IllegalStateException("Unsafe WORLD file: " + path);
+            }
+        }
+
+        void install() {
+            try {
+                if (!previous.isEmpty()) {
+                    backup = Files.createTempDirectory(root, ".backup-world-");
+                    for (Path file : previous) {
+                        Files.move(file, backup.resolve(file.getFileName()));
+                        saved++;
+                    }
+                }
+                for (Path file : candidates) {
+                    Files.move(file, root.resolve(file.getFileName()));
+                    installed++;
+                }
+            } catch (IOException failure) {
+                throw new IllegalStateException("Cannot publish WORLD files: " + failure.getMessage(), failure);
+            }
+        }
+
+        boolean rollback(Throwable failure) {
+            boolean restored = true;
+            while (installed > 0) {
+                Path file = candidates.get(--installed);
+                try {
+                    Files.deleteIfExists(root.resolve(file.getFileName()));
+                } catch (IOException | RuntimeException error) {
+                    failure.addSuppressed(error);
+                    restored = false;
+                }
+            }
+            while (saved > 0) {
+                Path file = previous.get(--saved);
+                try {
+                    Files.move(backup.resolve(file.getFileName()), file);
+                } catch (IOException | RuntimeException error) {
+                    failure.addSuppressed(error);
+                    restored = false;
+                }
+            }
+            if (restored) {
+                commit();
+            }
+            return restored;
+        }
+
+        IllegalStateException uncertain(Throwable failure) {
+            return new IllegalStateException("WORLD publication state uncertain. Check " +
+                    (backup == null ? root : backup), failure);
+        }
+
+        void commit() {
+            if (backup == null) {
+                return;
+            }
+            try {
+                for (int i = 0; i < saved; i++) {
+                    Files.delete(backup.resolve(previous.get(i).getFileName()));
+                }
+                Files.delete(backup);
+                backup = null;
+            } catch (IOException | RuntimeException cleanup) {
+                if (Gdx.app != null) {
+                    Gdx.app.error(TAG, "Cannot clean up WORLD backup " + backup, cleanup);
+                }
+            }
         }
     }
 
-    static void moveAtlasArtifactToFinalDir(ScenePrepared artifact, FileHandle atlasesDir) {
-        // Upload has finished. Transfer only the validated generation, descriptor last.
-        var plan = artifact.packing.plan();
-        for (var page : plan.pages().values()) {
-            moveAtlasFile(artifact.sceneTag(), artifact.outputDir(), atlasesDir, page);
-        }
-        moveAtlasFile(artifact.sceneTag(), artifact.outputDir(), atlasesDir, plan.descriptor());
-    }
-
-    private static void moveAtlasFile(String tag, FileHandle output, FileHandle root, java.nio.file.Path source) {
-        String name = source.getFileName().toString();
-        if (!source.getParent().equals(output.file().toPath().toAbsolutePath().normalize())
-                || !ProjectFileCleanupService.isSceneAtlasFile(tag, name)
-                || !Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS)) {
-            throw new IllegalStateException("Invalid atlas candidate file: " + source);
-        }
-        FileHandle target = root.child(name);
-        requireRemoved(target);
+    private static void checkDirectory(Path path) {
+        AtomicDirectoryPublication.rejectSymlinks(path);
         try {
-            Files.move(source, target.file().toPath());
+            Path existing = path.toAbsolutePath().normalize();
+            while (existing.getParent() != null && Files.notExists(existing, LinkOption.NOFOLLOW_LINKS)) {
+                existing = existing.getParent();
+            }
+            if (!existing.equals(existing.toRealPath())) {
+                throw new IllegalStateException("Unsafe WORLD directory: " + path);
+            }
         } catch (IOException failure) {
-            throw new IllegalStateException("Cannot publish atlas file: " + target, failure);
+            throw new IllegalStateException("Cannot inspect WORLD directory: " + path, failure);
         }
     }
 

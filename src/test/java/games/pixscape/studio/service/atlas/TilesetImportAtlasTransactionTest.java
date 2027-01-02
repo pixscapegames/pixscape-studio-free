@@ -66,25 +66,97 @@ public class TilesetImportAtlasTransactionTest {
         }
     }
 
+    private static String descriptor(String page, String region) {
+        return page + "\nsize:8,8\nformat:RGBA8888\nfilter:Nearest,Nearest\nrepeat:none\n"
+                + region + "\nbounds:0,0,8,8\n";
+    }
+
     @Test
     public void failedResourceAcceptanceRollsBackPublishedPageSetAndInputs() throws Exception {
         FileHandle project = project();
-        project.child("atlases/scene1.atlas").writeString("old", false);
-        project.child("atlases/scene1-2.png").writeBytes(new byte[]{1}, false);
-        assertThrows(IllegalStateException.class, () -> AtlasStudioService.repackImportedScenes(new ProjectConfig(), project, Set.of("scene1"),
-                () -> {
-                    assertEquals("new", project.child("atlases/scene1.atlas").readString());
-                    throw new IllegalStateException("Rejected resources");
-                },
-                (cfg, tag, root, output) -> {
-                    output.child(tag + ".atlas").writeString("new", false);
+        var atlas = project.child("atlases");
+        var tags = new LinkedHashSet<>(List.of("scene1", "scene2"));
+        for (String tag : tags) {
+            atlas.child(tag + ".atlas").writeString(descriptor(tag + "-2.png", "old"), false);
+            atlas.child(tag + "-2.png").writeBytes(new byte[]{1}, false);
+        }
+        var normal = atlas.child("scene1.normals.atlas");
+        normal.writeString(descriptor("scene1.normals.png", "old"), false);
+        normal.sibling("scene1.normals.png").writeBytes(new byte[]{2}, false);
+        var rejected = new IllegalStateException("Rejected resources");
+        var failure = assertThrows(IllegalStateException.class, () -> AtlasStudioService.repackImportedScenes(
+                new ProjectConfig(), project, tags, () -> {
+                    for (String tag : tags) {
+                        assertEquals(descriptor(tag + ".png", "new"), atlas.child(tag + ".atlas").readString());
+                        assertArrayEquals(new byte[]{3}, atlas.child(tag + ".png").readBytes());
+                        assertFalse(atlas.child(tag + "-2.png").exists());
+                    }
+                    assertFalse(normal.exists());
+                    assertFalse(normal.sibling("scene1.normals.png").exists());
+                    throw rejected;
+                }, (cfg, tag, root, output) -> {
+                    output.child(tag + ".atlas").writeString(descriptor(tag + ".png", "new"), false);
                     output.child(tag + ".png").writeBytes(new byte[]{3}, false);
                     return null;
                 }));
-        assertEquals("old", project.child("atlases/scene1.atlas").readString());
-        assertTrue(project.child("atlases/scene1-2.png").exists());
-        assertFalse(project.child("atlases/scene1.png").exists());
-        assertFalse(project.child("atlases/input/scene1").exists());
+        assertSame(rejected, failure);
+        for (String tag : tags) {
+            assertEquals(descriptor(tag + "-2.png", "old"), atlas.child(tag + ".atlas").readString());
+            assertArrayEquals(new byte[]{1}, atlas.child(tag + "-2.png").readBytes());
+            assertFalse(atlas.child(tag + ".png").exists());
+            assertFalse(atlas.child("input/" + tag).exists());
+            assertTrue(AtlasStudioService.isRepackRequired(project, tag));
+        }
+        assertEquals(descriptor("scene1.normals.png", "old"), normal.readString());
+        assertArrayEquals(new byte[]{2}, normal.sibling("scene1.normals.png").readBytes());
+    }
+
+    @Test
+    public void failedRestorationKeepsTheLockedBackupAndBothCauses() throws Exception {
+        if (java.io.File.separatorChar != '\\') {
+            return;
+        }
+        var project = project();
+        var atlas = project.child("atlases");
+        var cfg = new ProjectConfig();
+        cfg.projectDirectoryPath = project.path();
+        var inputs = new SceneAtlasInputService();
+        var db = new AssetMetaDatabase();
+        var source = project.child("orig/image.png");
+        png(source, 0xff0000ff);
+        inputs.select(project, "scene1", Set.of("orig/image.png"), db);
+        SceneAtlasLoaderService.packSceneAtlas(cfg, "scene1", project, inputs);
+        var original = atlas.child("scene1.png").readBytes();
+        png(source, 0x00ff00ff);
+        inputs.invalidate(project, "scene1", Set.of(java.nio.file.Path.of("orig/image.png")));
+        inputs.select(project, "scene1", Set.of("orig/image.png"), db);
+        var rejected = new IllegalStateException("Rejected resources");
+        var locks = new ArrayList<java.nio.channels.FileChannel>();
+        try {
+            var failure = assertThrows(IllegalStateException.class, () -> AtlasStudioService.repackImportedScenes(
+                    cfg, project, Set.of("scene1"), () -> {
+                        var backup = atlas.list(file -> file.getName().startsWith(".backup-world-"))[0];
+                        try {
+                            locks.add(java.nio.channels.FileChannel.open(backup.child("scene1.png").file().toPath(),
+                                    java.nio.file.StandardOpenOption.READ, com.sun.nio.file.ExtendedOpenOption.NOSHARE_DELETE));
+                        } catch (java.io.IOException error) {
+                            throw new AssertionError(error);
+                        }
+                        throw rejected;
+                    }, inputs, ignored -> {}, Runnable::run));
+            assertSame(rejected, failure.getCause());
+            assertEquals(1, rejected.getSuppressed().length);
+            var backup = atlas.list(file -> file.getName().startsWith(".backup-world-"))[0];
+            assertTrue(failure.getMessage(), failure.getMessage().contains(backup.file().getAbsolutePath()));
+            assertTrue(failure.getMessage().contains("uncertain"));
+            assertArrayEquals(original, backup.child("scene1.png").readBytes());
+            assertTrue(AtlasStudioService.isRepackRequired(project, "scene1"));
+            assertNull(inputs.installedPlan(project, "scene1"));
+        } finally {
+            for (var lock : locks) {
+                lock.close();
+            }
+        }
     }
 
     @Test
@@ -104,6 +176,22 @@ public class TilesetImportAtlasTransactionTest {
         png(project.child(color), 0x00ff00ff);
         project.child("atlases/input/scene1/.repack-required").writeString("", false);
         inputs.select(project, "scene1", Set.of(color), db);
+        if (java.io.File.separatorChar == '\\') {
+            var descriptor = project.child("atlases/scene1.atlas");
+            var old = descriptor.readBytes();
+            var plan = inputs.installedPlan(project, "scene1");
+            // Refuse the page move after the descriptor has already been put aside.
+            try (var lock = java.nio.channels.FileChannel.open(descriptor.sibling("scene1.png").file().toPath(),
+                    java.nio.file.StandardOpenOption.READ, com.sun.nio.file.ExtendedOpenOption.NOSHARE_DELETE)) {
+                var failure = assertThrows(IllegalStateException.class, () ->
+                        SceneAtlasLoaderService.packSceneAtlas(cfg, "scene1", project, inputs));
+                assertTrue(failure.getCause() instanceof java.io.IOException);
+                assertArrayEquals(old, descriptor.readBytes());
+                assertArrayEquals(before, descriptor.sibling("scene1.png").readBytes());
+                assertSame(plan, inputs.installedPlan(project, "scene1"));
+                assertTrue(AtlasStudioService.isRepackRequired(project, "scene1"));
+            }
+        }
         SceneAtlasLoaderService.packSceneAtlas(cfg, "scene1", project, inputs);
         assertFalse(Arrays.equals(before, project.child("atlases/scene1.png").readBytes()));
         String descriptor = project.child("atlases/scene1.atlas").readString();

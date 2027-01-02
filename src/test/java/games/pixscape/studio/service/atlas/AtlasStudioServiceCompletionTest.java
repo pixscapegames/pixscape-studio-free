@@ -33,7 +33,7 @@ public class AtlasStudioServiceCompletionTest {
         CountDownLatch started = new CountDownLatch(1);
         CountDownLatch finish = new CountDownLatch(1);
         AtlasStudioService service = new AtlasStudioService(null, (tag, generation, reason) -> {
-            FileHandle output = root.child("gen" + generation);
+            FileHandle output = root.child(".tmp/gen" + generation);
             output.mkdirs();
             if (generation == 1) {
                 started.countDown();
@@ -55,7 +55,7 @@ public class AtlasStudioServiceCompletionTest {
             service.unloadAll();
             finish.countDown();
             ControlledAtlasExecutor.join(worker);
-            assertFalse(root.child("gen1").exists());
+            assertFalse(root.child(".tmp/gen1").exists());
             assertFalse(service.hasAsyncPackQueuedOrRunningFor(null));
             assertFalse(service.isPublicationPending("scene1"));
             assertTrue(service.inputService().capture(root, "scene1").sources().isEmpty());
@@ -63,7 +63,7 @@ public class AtlasStudioServiceCompletionTest {
             service.requestAsyncPack("scene1");
             service.updateAsyncPack();
             executor.runNext();
-            FileHandle ready = root.child("gen" + service.currentPackGeneration());
+            FileHandle ready = root.child(".tmp/gen" + service.currentPackGeneration());
             assertTrue(ready.exists());
             service.unloadAll();
             assertFalse(ready.exists());

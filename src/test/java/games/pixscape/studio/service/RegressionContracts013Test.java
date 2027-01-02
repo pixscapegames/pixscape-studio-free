@@ -94,10 +94,13 @@ public class RegressionContracts013Test {
                 "static void repackImportedScenes(ProjectConfig cfg, FileHandle project, java.util.Set<String> tags,");
         assertOrdered(publication,
                 "packer.pack(cfg, tag, project, output)",
-                "ProjectFileCleanupService.deleteSceneAtlasFiles(project, tag)",
-                "moveAtlasFile(tag, output, atlasRoot, descriptor.file().toPath())",
+                "publication.prepare(",
+                "publication.install()",
                 "acceptResources.run()",
-                "clearRepackRequired(project, tag)");
+                "clearRepackRequired(project, tag)",
+                "publication.commit()");
+        assertOrdered(methodBody(atomicPublication, "void install()"),
+                "Files.move(file, backup.resolve", "Files.move(file, root.resolve");
     }
 
     @Test
