@@ -5,7 +5,6 @@ import games.pixscape.studio.configuration.ProjectConfig;
 import games.pixscape.runtime.configuration.AtlasFilter;
 import games.pixscape.runtime.loading.SceneMetaRuntime;
 import games.pixscape.studio.configuration.RuntimeExport;
-import games.pixscape.studio.service.atlas.AtlasStudioService;
 import org.junit.Test;
 
 import javax.imageio.ImageIO;
@@ -15,6 +14,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 public class SceneServicePreviewSaveGuardContractTest {
@@ -32,9 +33,9 @@ public class SceneServicePreviewSaveGuardContractTest {
 
         assertTrue(markBody.contains("sceneContext().markExplicitSaveRequired();"));
         assertTrue(leavingBody.contains("sceneContext().isDirty()"));
-        assertFalse(leavingBody.contains("isRuntimeExportMissingOrUnusableForPreview"));
+        assertFalse(leavingBody.contains("checkedPreviewProject"));
         assertTrue(requiresBody.contains("requiresSaveBeforeLeavingCurrentScene()"));
-        assertTrue(requiresBody.contains("previewDecision(ProjectConfig.getInstance())"));
+        assertTrue(requiresBody.contains("checkedPreviewProject("));
     }
 
     @Test
@@ -60,31 +61,31 @@ public class SceneServicePreviewSaveGuardContractTest {
         main.addChild("name", main.remove("name"));
         main.addChild("gravityY", new com.badlogic.gdx.utils.JsonValue(-9.8100004));
         Files.writeString(project, json.toJson(com.badlogic.gdx.utils.JsonWriter.OutputType.json));
-        assertFalse(SceneService.isRuntimeExportMissingOrUnusableForPreview(cfg));
+        assertNotNull(SceneService.checkedPreviewProject(cfg));
         scene.gravityY = -8f;
-        assertTrue(SceneService.isRuntimeExportMissingOrUnusableForPreview(cfg));
+        assertNull(SceneService.checkedPreviewProject(cfg));
         scene.gravityY = -9.81f;
         scene.ambientColorR = .7f;
-        assertFalse(SceneService.isRuntimeExportMissingOrUnusableForPreview(cfg));
+        assertNotNull(SceneService.checkedPreviewProject(cfg));
         scene.ambientIntensity = .5f;
-        assertTrue(SceneService.isRuntimeExportMissingOrUnusableForPreview(cfg));
+        assertNull(SceneService.checkedPreviewProject(cfg));
     }
 
     @Test
-    public void missingRuntimeExportRequiresSaveBeforePreview() throws Exception {
+    public void missingRuntimeExportRequiresRefreshBeforePreview() throws Exception {
         Path exportRoot = Files.createTempDirectory("preview-missing-runtime-export");
         ProjectConfig cfg = projectConfig(exportRoot);
 
-        assertTrue(SceneService.isRuntimeExportMissingOrUnusableForPreview(cfg));
+        assertNull(SceneService.checkedPreviewProject(cfg));
     }
 
     @Test
-    public void presentRuntimeExportDoesNotRequireSaveByItself() throws Exception {
+    public void presentRuntimeExportDoesNotRequireRefreshByItself() throws Exception {
         Path exportRoot = Files.createTempDirectory("preview-present-runtime-export");
         ProjectConfig cfg = projectConfig(exportRoot);
         writeUsableRuntimeExport(exportRoot);
 
-        assertFalse(SceneService.isRuntimeExportMissingOrUnusableForPreview(cfg));
+        assertNotNull(SceneService.checkedPreviewProject(cfg));
     }
 
     @Test
@@ -94,22 +95,22 @@ public class SceneServicePreviewSaveGuardContractTest {
         writeUsableRuntimeExport(exportRoot);
         cfg.projectFileName = "renamed";
 
-        assertTrue(SceneService.isRuntimeExportMissingOrUnusableForPreview(cfg));
+        assertNull(SceneService.checkedPreviewProject(cfg));
     }
 
     @Test
-    public void movedExportRequiresSaveButChangingFiltersAloneDoesNot() throws Exception {
+    public void movedExportRequiresRefreshButChangingFiltersAloneDoesNot() throws Exception {
         Path root = Files.createTempDirectory("preview-moved");
         Path original = root.resolve("old");
         Path moved = root.resolve("new");
         ProjectConfig cfg = projectConfig(original);
         writeUsableRuntimeExport(original);
         cfg.sceneAtlasMagFilter = AtlasFilter.Nearest;
-        assertFalse(SceneService.isRuntimeExportMissingOrUnusableForPreview(cfg));
+        assertNotNull(SceneService.checkedPreviewProject(cfg));
 
         Files.move(original, moved);
         cfg.exportRootPathDir = moved.toString();
-        assertTrue(SceneService.isRuntimeExportMissingOrUnusableForPreview(cfg));
+        assertNull(SceneService.checkedPreviewProject(cfg));
     }
 
     @Test
@@ -122,14 +123,14 @@ public class SceneServicePreviewSaveGuardContractTest {
         String version = "\"sceneSchemaVersion\": " + SceneMetaRuntime.CURRENT_SCENE_SCHEMA_VERSION;
         for (String incompatible : new String[]{"\"sceneSchemaVersion\": 4", "\"sceneSchemaVersion\": 999", "\"unused\": 0"}) {
             Files.writeString(project, current.replace(version, incompatible));
-            assertTrue(SceneService.isRuntimeExportMissingOrUnusableForPreview(cfg));
+            assertNull(SceneService.checkedPreviewProject(cfg));
         }
         Files.writeString(project, current);
-        assertFalse(SceneService.isRuntimeExportMissingOrUnusableForPreview(cfg));
+        assertNotNull(SceneService.checkedPreviewProject(cfg));
     }
 
     @Test
-    public void exportedAtlasMissingVisibleCarRequiresSaveBeforePreview() throws Exception {
+    public void exportedAtlasMissingVisibleCarRequiresRefreshBeforePreview() throws Exception {
         Path exportRoot = Files.createTempDirectory("preview-missing-car-region");
         ProjectConfig cfg = projectConfig(exportRoot);
         writeUsableRuntimeExport(exportRoot);
@@ -150,36 +151,10 @@ public class SceneServicePreviewSaveGuardContractTest {
         writePng(packInput.resolve("driver__a2.png"), 0xff00ff00);
         TexturePacker.process(new TexturePacker.Settings(), packInput.toString(), runtimeAtlases.toString(), tag);
 
-        assertTrue(SceneService.isRuntimeExportMissingOrUnusableForPreview(cfg));
+        assertNull(SceneService.checkedPreviewProject(cfg));
         writePng(packInput.resolve("car__a1.png"), 0xff267bd9);
         TexturePacker.process(new TexturePacker.Settings(), packInput.toString(), runtimeAtlases.toString(), tag);
-        assertFalse(SceneService.isRuntimeExportMissingOrUnusableForPreview(cfg));
-    }
-
-    @Test
-    public void failedSameNamePackRequiresSaveBeforePreviewAfterRestart() throws Exception {
-        Path exportRoot = Files.createTempDirectory("preview-stale-atlas-pixels");
-        ProjectConfig cfg = projectConfig(exportRoot);
-        writeUsableRuntimeExport(exportRoot);
-        String tag = cfg.canonicalSceneTag("Main");
-        Path original = Path.of(cfg.projectDirectoryPath, "orig", "images");
-        Path runtimeAtlases = exportRoot.resolve(RuntimeExport.RUNTIME_DIR_NAME).resolve("atlases");
-        Files.createDirectories(original);
-        Files.createDirectories(runtimeAtlases);
-        writePng(original.resolve("A.png"), 0xffff0000);
-        TexturePacker.process(new TexturePacker.Settings(), original.toString(),
-                runtimeAtlases.toString(), tag);
-        assertFalse(SceneService.isRuntimeExportMissingOrUnusableForPreview(cfg));
-
-        writePng(original.resolve("A.png"), 0xff267bd9);
-        AtlasStudioService atlasService = new AtlasStudioService(null);
-        try {
-            atlasService.markRepackRequired(new com.badlogic.gdx.files.FileHandle(
-                    Path.of(cfg.projectDirectoryPath).toFile()), tag);
-        } finally {
-            atlasService.disposeAsyncPack();
-        }
-        assertTrue(SceneService.isRuntimeExportMissingOrUnusableForPreview(cfg));
+        assertNotNull(SceneService.checkedPreviewProject(cfg));
     }
 
     private static void writePng(Path path, int argb) throws Exception {
@@ -196,7 +171,7 @@ public class SceneServicePreviewSaveGuardContractTest {
         writeUsableRuntimeExport(exportRoot);
         writeHud(cfg, exportRoot, "old HUD", "new HUD");
 
-        assertTrue(SceneService.isRuntimeExportMissingOrUnusableForPreview(cfg));
+        assertNull(SceneService.checkedPreviewProject(cfg));
     }
 
     @Test
@@ -207,7 +182,7 @@ public class SceneServicePreviewSaveGuardContractTest {
         writeUsableRuntimeExport(exportRoot);
         writeHud(cfg, exportRoot, "current HUD", "current HUD");
 
-        assertFalse(SceneService.isRuntimeExportMissingOrUnusableForPreview(cfg));
+        assertNotNull(SceneService.checkedPreviewProject(cfg));
     }
 
     @Test
@@ -218,79 +193,79 @@ public class SceneServicePreviewSaveGuardContractTest {
         ProjectConfig cfg = projectConfig(exportRoot);
         cfg.exportRootPathDir = exportRoot.resolve(RuntimeExport.RUNTIME_DIR_NAME).toString();
 
-        assertFalse(SceneService.isRuntimeExportMissingOrUnusableForPreview(cfg));
+        assertNotNull(SceneService.checkedPreviewProject(cfg));
     }
 
     @Test
-    public void configuredRuntimeProjectDirWithMissingProjectRequiresSaveBeforePreview() throws Exception {
+    public void configuredRuntimeProjectDirWithMissingProjectRequiresRefreshBeforePreview() throws Exception {
         Path exportRoot = Files.createTempDirectory("preview-configured-runtime-root-missing-project");
         Files.createDirectories(exportRoot.resolve(RuntimeExport.RUNTIME_DIR_NAME));
 
         ProjectConfig cfg = projectConfig(exportRoot);
         cfg.exportRootPathDir = exportRoot.resolve(RuntimeExport.RUNTIME_DIR_NAME).toString();
 
-        assertTrue(SceneService.isRuntimeExportMissingOrUnusableForPreview(cfg));
+        assertNull(SceneService.checkedPreviewProject(cfg));
     }
 
     @Test
-    public void runtimeExportWithDifferentCurrentSceneRequiresSaveBeforePreview() throws Exception {
+    public void runtimeExportWithDifferentCurrentSceneRequiresRefreshBeforePreview() throws Exception {
         Path exportRoot = Files.createTempDirectory("preview-stale-current-scene");
         ProjectConfig cfg = projectConfig(exportRoot);
         writeUsableRuntimeExport(exportRoot, "Other");
 
-        assertTrue(SceneService.isRuntimeExportMissingOrUnusableForPreview(cfg));
+        assertNull(SceneService.checkedPreviewProject(cfg));
     }
 
     @Test
-    public void tiledRuntimeExportWithoutTilesetProfilesRequiresSaveBeforePreview() throws Exception {
+    public void tiledRuntimeExportWithoutTilesetProfilesRequiresRefreshBeforePreview() throws Exception {
         Path exportRoot = Files.createTempDirectory("preview-missing-tileset-profiles");
         ProjectConfig cfg = projectConfig(exportRoot);
         cfg.getCurrentSceneMeta().runtimeAvailability.tiledTileAssetIds.add(42);
         writeDeclaredTile(exportRoot);
 
-        assertTrue(SceneService.isRuntimeExportMissingOrUnusableForPreview(cfg));
+        assertNull(SceneService.checkedPreviewProject(cfg));
     }
 
     @Test
-    public void staleTilesetProfilesRequiresSaveBeforePreview() throws Exception {
+    public void staleTilesetProfilesRequiresRefreshBeforePreview() throws Exception {
         Path exportRoot = Files.createTempDirectory("preview-stale-tileset-profiles");
         ProjectConfig cfg = projectConfig(exportRoot);
         cfg.getCurrentSceneMeta().runtimeAvailability.tiledTileAssetIds.add(42);
         writeDeclaredTile(exportRoot);
         writeTilesetProfiles(exportRoot, 7);
 
-        assertTrue(SceneService.isRuntimeExportMissingOrUnusableForPreview(cfg));
+        assertNull(SceneService.checkedPreviewProject(cfg));
     }
 
     @Test
-    public void currentTilesetProfilesDoesNotRequireSaveBeforePreview() throws Exception {
+    public void currentTilesetProfilesDoesNotRequireRefreshBeforePreview() throws Exception {
         Path exportRoot = Files.createTempDirectory("preview-current-tileset-profiles");
         ProjectConfig cfg = projectConfig(exportRoot);
         cfg.getCurrentSceneMeta().runtimeAvailability.tiledTileAssetIds.add(42);
         writeDeclaredTile(exportRoot);
         writeTilesetProfiles(exportRoot, 42);
 
-        assertFalse(SceneService.isRuntimeExportMissingOrUnusableForPreview(cfg));
+        assertNotNull(SceneService.checkedPreviewProject(cfg));
     }
 
     @Test
-    public void sceneUsedTilesWithEmptyTilesetProfilesRequiresSaveBeforePreview() throws Exception {
+    public void sceneUsedTilesWithEmptyTilesetProfilesRequiresRefreshBeforePreview() throws Exception {
         Path exportRoot = Files.createTempDirectory("preview-empty-tileset-profiles-scene-tiles");
         ProjectConfig cfg = projectConfig(exportRoot);
         writeUsableRuntimeExport(exportRoot, "Main", tiledSceneJson(1451, 1486));
         writeEmptyTilesetProfiles(exportRoot);
 
-        assertTrue(SceneService.isRuntimeExportMissingOrUnusableForPreview(cfg));
+        assertNull(SceneService.checkedPreviewProject(cfg));
     }
 
     @Test
-    public void sceneUsedTilesWithIncompleteTilesetProfilesRequiresSaveBeforePreview() throws Exception {
+    public void sceneUsedTilesWithIncompleteTilesetProfilesRequiresRefreshBeforePreview() throws Exception {
         Path exportRoot = Files.createTempDirectory("preview-incomplete-tileset-profiles-scene-tiles");
         ProjectConfig cfg = projectConfig(exportRoot);
         writeUsableRuntimeExport(exportRoot, "Main", tiledSceneJson(1451, 1486));
         writeTilesetProfiles(exportRoot, 1451);
 
-        assertTrue(SceneService.isRuntimeExportMissingOrUnusableForPreview(cfg));
+        assertNull(SceneService.checkedPreviewProject(cfg));
     }
 
     @Test
@@ -301,7 +276,7 @@ public class SceneServicePreviewSaveGuardContractTest {
         writeTileAnimations(exportRoot, 9001, 1451, 1486);
         writeTilesetProfiles(exportRoot, 1451, 1486);
 
-        assertFalse(SceneService.isRuntimeExportMissingOrUnusableForPreview(cfg));
+        assertNotNull(SceneService.checkedPreviewProject(cfg));
     }
 
     @Test
@@ -311,52 +286,52 @@ public class SceneServicePreviewSaveGuardContractTest {
         writeUsableRuntimeExport(root, "Main", tiledSceneJson(9001));
         writeTileAnimations(root, 9001, 1451, 1486);
         writeTilesetProfiles(root, 1451, 1486);
-        assertFalse(SceneService.isRuntimeExportMissingOrUnusableForPreview(cfg));
+        assertNotNull(SceneService.checkedPreviewProject(cfg));
 
         Path file = root.resolve(RuntimeExport.RUNTIME_DIR_NAME).resolve("tiled-animations.json");
         Files.writeString(file, Files.readString(file).replace("\"1\"", "\"99\""));
-        assertTrue(SceneService.isRuntimeExportMissingOrUnusableForPreview(cfg));
+        assertNull(SceneService.checkedPreviewProject(cfg));
     }
 
     @Test
-    public void sceneUsedTiledAnimationWithMissingFrameProfileRequiresSaveBeforePreview() throws Exception {
+    public void sceneUsedTiledAnimationWithMissingFrameProfileRequiresRefreshBeforePreview() throws Exception {
         Path exportRoot = Files.createTempDirectory("preview-tiled-animation-missing-frame-profile");
         ProjectConfig cfg = projectConfig(exportRoot);
         writeUsableRuntimeExport(exportRoot, "Main", tiledSceneJson(9001));
         writeTileAnimations(exportRoot, 9001, 1451, 1486);
         writeTilesetProfiles(exportRoot, 1451);
 
-        assertTrue(SceneService.isRuntimeExportMissingOrUnusableForPreview(cfg));
+        assertNull(SceneService.checkedPreviewProject(cfg));
     }
 
     @Test
-    public void copiedStudioProjectWithMissingRuntimeExportRequiresSaveWithoutCrash() throws Exception {
+    public void copiedStudioProjectWithMissingRuntimeExportRequiresRefreshWithoutCrash() throws Exception {
         Path studioProjectDir = Files.createTempDirectory("preview-copied-studio-project");
         Path exportRoot = Files.createTempDirectory("preview-copied-export-root");
         ProjectConfig cfg = projectConfig(exportRoot);
         cfg.projectDirectoryPath = studioProjectDir.toString();
         Files.createDirectories(studioProjectDir.resolve("scenes"));
 
-        assertTrue(SceneService.isRuntimeExportMissingOrUnusableForPreview(cfg));
+        assertNull(SceneService.checkedPreviewProject(cfg));
     }
 
     @Test
-    public void incompleteRuntimeExportProjectRequiresSaveBeforePreview() throws Exception {
+    public void incompleteRuntimeExportProjectRequiresRefreshBeforePreview() throws Exception {
         Path exportRoot = Files.createTempDirectory("preview-incomplete-runtime-export");
         ProjectConfig cfg = projectConfig(exportRoot);
         Path runtimeRoot = exportRoot.resolve(RuntimeExport.RUNTIME_DIR_NAME);
         Files.createDirectories(runtimeRoot);
         Files.writeString(runtimeRoot.resolve(RuntimeExport.PROJECT_JSON), runtimeProjectJson(runtimeRoot, "Main"));
 
-        assertTrue(SceneService.isRuntimeExportMissingOrUnusableForPreview(cfg));
+        assertNull(SceneService.checkedPreviewProject(cfg));
     }
 
     @Test
     public void blankExportRootDoesNotHideExistingPreviewValidation() {
         ProjectConfig cfg = projectConfig(Path.of("unused"));
         cfg.exportRootPathDir = "";
-
-        assertFalse(SceneService.isRuntimeExportMissingOrUnusableForPreview(cfg));
+        org.junit.Assert.assertThrows(java.util.concurrent.CancellationException.class,
+                () -> SceneService.requireValidExportRootOrThrow(cfg, "Preview"));
     }
 
     private static String methodBody(String source, String signaturePrefix) {

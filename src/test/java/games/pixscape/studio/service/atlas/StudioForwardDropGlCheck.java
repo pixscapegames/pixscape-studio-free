@@ -1630,6 +1630,7 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         assertEquals("Tab changes do not rebuild GPU resources", stableRebuilds, rebuilds(canvas));
         assertEquals("Tab changes do not pack", generation, atlas.currentPackGeneration());
         if (route.equals("HUD") && java.io.File.separatorChar == '\\') {
+            assertEquals(SceneService.PreviewAction.SAVE, app.getSceneService().previewDecision().action());
             previewWithLockedHudImage(fixture, red);
         }
     }
@@ -1649,7 +1650,7 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         long generation = canvas.getAtlasService().currentPackGeneration();
         canvas.getEditorOps().applyTransform(IntArray.with(sprite), 45678f, null, null, null, null, null, null, null, null);
         frame(canvas);
-        assertTrue(scene.previewDecision().requiresSave());
+        assertEquals(SceneService.PreviewAction.SAVE, scene.previewDecision().action());
         var errors = new java.util.ArrayList<Throwable>();
         try (var lock = java.nio.channels.FileChannel.open(source.file().toPath(),
                 java.nio.file.StandardOpenOption.READ, com.sun.nio.file.ExtendedOpenOption.NOSHARE_READ)) {
@@ -1677,8 +1678,8 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         assertEquals(saved, root.child("scenes/scene1.json").readString());
         history.redo();
         assertFalse(history.isDirty());
-        assertTrue(scene.previewDecision().requiresSave());
-        saveForPreview(canvas, fixture.executor());
+        assertEquals(SceneService.PreviewAction.EXPORT, scene.previewDecision().action());
+        preview(fixture, true, false);
         assertTrue(graph.readString().contains("45678"));
         assertTrue(runtime.child("hud/meter.json").exists());
         assertEquals(generation, canvas.getAtlasService().currentPackGeneration());
@@ -1805,7 +1806,7 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
             assertFalse(root.child("atlases/input/" + tag + "/" + frameName).exists());
             assertNull(canvas.getAtlasService().resolveBinding(assetId, tag));
             assertExportedAnimation(root, assetId, false);
-            assertFalse(scene.requiresSaveBeforePreview());
+            assertEquals(SceneService.PreviewAction.LAUNCH, scene.previewDecision().action());
             var oldBundle = bundle(canvas);
             long oldRebuilds = rebuilds(canvas);
             history.redo();
@@ -1819,12 +1820,12 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
             assertEquals(-80, transform.y, .001f);
             assertSame("Redo renders immediately using the saved GPU snapshot", oldBundle, bundle(canvas));
             assertEquals(oldRebuilds, rebuilds(canvas));
-            assertTrue("Redo makes the scene require Save before Preview", scene.requiresSaveBeforePreview());
+            assertEquals(SceneService.PreviewAction.SAVE, scene.previewDecision().action());
             saveForPreview(canvas, executor);
             assertPacked(canvas, restored);
             assertFalse(root.child("atlases/input").exists());
             assertExportedAnimation(root, assetId, true);
-            assertFalse(scene.requiresSaveBeforePreview());
+            assertEquals(SceneService.PreviewAction.LAUNCH, scene.previewDecision().action());
         }
     }
 
@@ -1980,15 +1981,29 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
     }
 
     private void preview(Fixture fixture, boolean refresh, boolean html) throws Exception {
-        var decision = app.getSceneService().previewDecision();
-        assertEquals("Refresh before player handoff", refresh, decision.requiresSave());
-        if (refresh) {
-            saveForPreview(app.getCanvas(), fixture.executor());
-        } else {
-            assertNotNull(decision.project());
-        }
-        games.pixscape.studio.ui.preview.HtmlPreviewPipelineTest.checkHandoff(
-                ProjectConfig.getInstance(), decision.project(), html);
+        var cfg = ProjectConfig.getInstance();
+        cfg.previewTarget = html ? games.pixscape.studio.ui.preview.PreviewTarget.HTML
+                : games.pixscape.studio.ui.preview.PreviewTarget.DESKTOP;
+        var launches = new java.util.ArrayList<com.badlogic.gdx.utils.JsonValue>();
+        runSave(app.getCanvas(), fixture.executor(), (done, fail) ->
+                app.getSceneService().preparePreviewWithProgress(app.getUiStage(), project -> {
+                    launches.add(project);
+                    done.run();
+                }, fail));
+        assertEquals(1, launches.size());
+        assertEquals("Only immediate handoffs reuse JSON", refresh, launches.getFirst() == null);
+        games.pixscape.studio.ui.preview.HtmlPreviewPipelineTest.checkHandoff(cfg, launches.getFirst(), html);
+    }
+
+    private Throwable refusedPreview(Fixture fixture) throws Exception {
+        var errors = new java.util.ArrayList<Throwable>();
+        runSave(app.getCanvas(), fixture.executor(), (done, fail) ->
+                app.getSceneService().preparePreviewWithProgress(app.getUiStage(), project -> fail("Unexpected launch"), error -> {
+                    errors.add(error);
+                    done.run();
+                }));
+        assertEquals(1, errors.size());
+        return errors.getFirst();
     }
 
     private void ambientPreview(Fixture fixture) throws Exception {
@@ -2084,6 +2099,185 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         preview(fixture, false, false);
     }
 
+    void previewAfterPixelChange(boolean reopen, boolean bestEffort) throws Exception {
+        var fixture = initialize(1);
+        var root = fixture.root();
+        var output = root.child("export");
+        output.mkdirs();
+        var runtime = output.child(RuntimeExport.RUNTIME_DIR_NAME);
+        var scene = app.getSceneService();
+        var canvas = app.getCanvas();
+        var source = root.child("external/Ground");
+        png(source.child("a.png"), Color.RED);
+        var imported = scene.applyTilesetImportPlan(scene.prepareTilesetDirectoryImport(source, null, -1));
+        int tile = imported.localTileAssetIds().get(0);
+        var key = WorldAtlasPacker.tileColorKey(java.nio.file.Path.of(fixture.db().findById(tile).sourceRelPath()), tile);
+        int layer = canvas.getLayerService().getLayerEntity(0);
+        int map = canvas.getEditorOps().addTiledMap(layer, 2, 2, TiledProjection.ORTHO, 32, 32, 2);
+        var history = canvas.getHistoryManager();
+        var brush = new TiledBrushSession(map);
+        brush.apply(canvas.getEcsWorld().getMapper(TiledLayerComponent.class).get(map), 0, 0, tile);
+        history.execute(new TiledBrushCommand(canvas.getEcsWorld(), scene, history.historyIds(),
+                history.historyIds().ensureForEntity(map), brush.toPlan(), new TiledSpatialMutationPlanner()));
+        frame(canvas);
+        saveForPreview(canvas, fixture.executor());
+        var project = scene.getStudioProjectFile();
+        try (var noSecondDelivery = protectAuthor(runtime.child("project.json"))) {
+            preview(fixture, false, false);
+        }
+        var descriptor = runtime.child("atlases/scene1.atlas");
+        var graph = runtime.child("scenes/scene1.json");
+        var previous = graph.readBytes();
+        var author = root.child("scenes/scene1.json").readBytes();
+        assertEquals(0xffff0000, deliveredPixel(descriptor, key));
+        protectedBundle = null;
+        png(source.child("a.png"), Color.BLUE);
+        var result = scene.applyTilesetImportPlan(scene.prepareTilesetDirectoryImport(source, null, imported.tilesetAssetId()));
+        int reimported = result.localTileAssetIds().get(0);
+        assertEquals(tile, reimported);
+        frame(canvas);
+        var plan = canvas.getAtlasService().inputService().publishedPlan(root, "scene1");
+        assertNotNull(plan);
+        assertPixel(plan, key, 0xff0000ff);
+        assertFalse(AtlasStudioService.isRepackRequired(root, "scene1"));
+        assertEquals(0xffff0000, deliveredPixel(descriptor, key));
+        assertTrue(scene.requiresSaveBeforeLeavingCurrentScene());
+        var errors = new java.util.ArrayList<Throwable>();
+        int cursor = history.getCursor();
+        var target = runtime.child("project.json");
+        try (var lock = java.nio.channels.FileChannel.open(target.file().toPath(),
+                java.nio.file.StandardOpenOption.READ, com.sun.nio.file.ExtendedOpenOption.NOSHARE_DELETE)) {
+            if (bestEffort) {
+                scene.saveProjectAndCurrentScene();
+            } else {
+                runSave(canvas, fixture.executor(), (done, fail) ->
+                        scene.saveProjectAndCurrentSceneWithProgress(app.getUiStage(), () -> fail("Unexpected launch"), error -> {
+                            errors.add(error);
+                            done.run();
+                        }));
+                assertEquals(1, errors.size());
+                games.pixscape.studio.ui.main.PreviewLaunchSupportTest.checkReplacementFailure(errors.getFirst());
+            }
+            assertTrue(lock.isOpen());
+        }
+        assertFalse(scene.requiresSaveBeforeLeavingCurrentScene());
+        assertEquals(cursor, history.getSavedCursor());
+        assertArrayEquals(author, root.child("scenes/scene1.json").readBytes());
+        assertArrayEquals(previous, graph.readBytes());
+        assertEquals(0xffff0000, deliveredPixel(descriptor, key));
+        if (reopen) {
+            var previousConfig = ProjectConfig.getInstance();
+            scene.tryOpenProject(project, "reopen").ifPresent(error -> { throw new AssertionError(error.cause()); });
+            assertNotSame(previousConfig, ProjectConfig.getInstance());
+            assertEquals(0xffff0000, deliveredPixel(descriptor, key));
+            var animationFile = root.child("tiled-animations.json");
+            String original = animationFile.readString();
+            String future = original.replaceFirst("\"1\"", "\"99\"");
+            assertNotEquals(original, future);
+            animationFile.writeString(future, false);
+            assertTrue(refusedPreview(fixture).getMessage().contains("99"));
+            assertEquals(future, animationFile.readString());
+            assertEquals(0xffff0000, deliveredPixel(descriptor, key));
+            animationFile.writeString(original, false);
+        }
+        assertFalse(AtlasStudioService.isRepackRequired(root, "scene1"));
+        assertFalse(scene.requiresSaveBeforeLeavingCurrentScene());
+        var active = app.getEditorDocumentManager().activeDocument();
+        var current = canvas.getHistoryManager();
+        long revision = current.getMutationRevision();
+        int saved = current.getSavedCursor();
+        int position = current.getCursor();
+        boolean redo = current.canRedo();
+        long generation = canvas.getAtlasService().currentPackGeneration();
+        assertEquals(SceneService.PreviewAction.EXPORT, scene.previewDecision().action());
+        try (var configLock = protectAuthor(project);
+             var sceneLock = protectAuthor(root.child("scenes/scene1.json"));
+             var animationsLock = protectAuthor(root.child("tiled-animations.json"))) {
+            preview(fixture, true, false);
+            int received = deliveredPixel(descriptor, key);
+            System.out.printf("Pixel handoff after refusal reopen=%b bestEffort=%b ARGB=%08x%n",
+                    reopen, bestEffort, received);
+            assertEquals("Stale V1 at Preview handoff", 0xff0000ff, received);
+            try (var deliveryLock = protectAuthor(target)) {
+                preview(fixture, false, true);
+                assertEquals(0xff0000ff, deliveredPixel(descriptor, key));
+            }
+        }
+        assertSame(active, app.getEditorDocumentManager().activeDocument());
+        assertEquals(generation, canvas.getAtlasService().currentPackGeneration());
+        assertEquals(revision, current.getMutationRevision());
+        assertEquals(saved, current.getSavedCursor());
+        assertEquals(position, current.getCursor());
+        assertEquals(redo, current.canRedo());
+        if (reopen) {
+            // Recover a failed same-name pack after restart without acknowledging Studio's marker.
+            png(root.child(scene.getAssetMetaDatabase().findById(tile).sourceRelPath()), Color.RED);
+            canvas.getAtlasService().markRepackRequired(root, "scene1");
+            scene.tryOpenProject(project, "recovery").ifPresent(error -> { throw new AssertionError(error.cause()); });
+            assertEquals(0xff0000ff, deliveredPixel(descriptor, key));
+            assertTrue(AtlasStudioService.isRepackRequired(root, "scene1"));
+            assertEquals(SceneService.PreviewAction.EXPORT, scene.previewDecision().action());
+            preview(fixture, true, false);
+            assertEquals(0xffff0000, deliveredPixel(descriptor, key));
+            preview(fixture, false, true);
+            assertTrue(AtlasStudioService.isRepackRequired(root, "scene1"));
+        } else if (!bestEffort) {
+            checkPreviewDestinations(fixture);
+        }
+    }
+
+    private void checkPreviewDestinations(Fixture fixture) throws Exception {
+        var scene = app.getSceneService();
+        var cfg = ProjectConfig.getInstance();
+        var root = fixture.root();
+        var first = root.child("export");
+        var second = root.child("second");
+        var target = second.child(RuntimeExport.RUNTIME_DIR_NAME);
+        cfg.exportRootPathDir = second.path();
+        var refusals = new java.util.ArrayList<Throwable>();
+        runSave(app.getCanvas(), fixture.executor(), (done, fail) -> {
+            scene.preparePreviewWithProgress(app.getUiStage(), project -> fail("Obsolete launch"), refused -> {
+                refusals.add(refused);
+                done.run();
+            });
+            cfg.exportRootPathDir = first.path();
+        });
+        assertTrue(refusals.getFirst() instanceof java.util.concurrent.CancellationException);
+        assertFalse(target.exists());
+        preview(fixture, true, false);
+        cfg.exportRootPathDir = second.path();
+        preview(fixture, true, true);
+        assertTrue(target.child("project.json").exists());
+        cfg.exportRootPathDir = first.path();
+        preview(fixture, true, false);
+        preview(fixture, false, false);
+
+        var keep = target.child("scenes/keep.txt");
+        keep.writeString("foreign", false);
+        cfg.exportRootPathDir = second.path();
+        assertTrue(refusedPreview(fixture) instanceof SceneService.DeliveryFailure);
+        assertEquals("foreign", keep.readString());
+        cfg.exportRootPathDir = first.path();
+    }
+
+    private static java.nio.channels.FileChannel protectAuthor(FileHandle file) throws Exception {
+        return java.nio.channels.FileChannel.open(file.file().toPath(), java.nio.file.StandardOpenOption.READ,
+                com.sun.nio.file.ExtendedOpenOption.NOSHARE_WRITE, com.sun.nio.file.ExtendedOpenOption.NOSHARE_DELETE);
+    }
+
+    private static int deliveredPixel(FileHandle file, WorldAtlasPacker.Key key) throws Exception {
+        var atlas = new com.badlogic.gdx.graphics.g2d.TextureAtlas.TextureAtlasData(file, file.parent(), false);
+        for (var region : atlas.getRegions()) {
+            if (key.name().equals(region.name) && key.index() == region.index) {
+                assertEquals(32, region.width);
+                assertEquals(32, region.height);
+                var image = javax.imageio.ImageIO.read(region.page.textureFile.file());
+                return image.getRGB(region.left, region.top);
+            }
+        }
+        throw new AssertionError("Missing region " + key);
+    }
+
     private void previewWithLockedDelivery(Fixture fixture) throws Exception {
         var canvas = app.getCanvas();
         var scene = app.getSceneService();
@@ -2101,24 +2295,23 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         int cursor = history.getCursor();
         long revision = history.getMutationRevision();
         assertTrue(history.isDirty());
-        assertTrue(scene.previewDecision().requiresSave());
-        var errors = new java.util.ArrayList<Throwable>();
-        var launches = new java.util.ArrayList<String>();
+        assertEquals(SceneService.PreviewAction.SAVE, scene.previewDecision().action());
+        int saved = history.getSavedCursor();
+        try (var lock = protectAuthor(scene.getStudioProjectFile())) {
+            var authorFailure = refusedPreview(fixture);
+            assertTrue(authorFailure instanceof com.badlogic.gdx.utils.GdxRuntimeException);
+            assertTrue(authorFailure.getMessage().contains(scene.getStudioProjectFile().name()));
+            assertTrue(history.isDirty());
+            assertEquals(saved, history.getSavedCursor());
+            assertEquals(v1, graph.readString());
+        }
+
+        Throwable failure;
         try (var lock = java.nio.channels.FileChannel.open(project.file().toPath(),
                 java.nio.file.StandardOpenOption.READ, com.sun.nio.file.ExtendedOpenOption.NOSHARE_DELETE)) {
-            runSave(canvas, fixture.executor(), (done, fail) ->
-                    scene.saveProjectAndCurrentSceneWithProgress(app.getUiStage(), () -> {
-                        launches.add(graph.readString());
-                        done.run();
-                    }, error -> {
-                        errors.add(error);
-                        done.run();
-                    }));
+            failure = refusedPreview(fixture);
             assertTrue(lock.isOpen());
         }
-        assertTrue(launches.isEmpty());
-        assertEquals(1, errors.size());
-        var failure = errors.getFirst();
         assertTrue(root.child("scenes/scene1.json").readString().contains("45678"));
         assertEquals(v1, graph.readString());
         assertArrayEquals(v1Project, project.readBytes());
@@ -2140,11 +2333,25 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         assertTrue(root.child("scenes/scene1.json").readString().contains("45678"));
         history.redo();
         assertFalse(scene.requiresSaveBeforeLeavingCurrentScene());
+        canvas.getEditorOps().applyTransform(IntArray.with(sprite), 12f, null, null, null, null, null, null, null, null);
+        history.undo();
+        assertTrue(history.canRedo());
+        assertFalse(scene.requiresSaveBeforeLeavingCurrentScene());
         revision = history.getMutationRevision();
         preview(fixture, true, false);
+        assertTrue(history.canRedo());
+        assertEquals(cursor, history.getCursor());
+        assertEquals(cursor, history.getSavedCursor());
         assertTrue(graph.readString().contains("45678"));
         assertEquals(revision, history.getMutationRevision());
         preview(fixture, false, true);
+
+        history.redo();
+        assertTrue(scene.requiresSaveBeforeLeavingCurrentScene());
+        preview(fixture, true, true);
+        assertFalse(scene.requiresSaveBeforeLeavingCurrentScene());
+        assertFalse(graph.readString().contains("45678"));
+        preview(fixture, false, false);
     }
 
     void incrementalWorld() throws Exception {
@@ -2460,7 +2667,7 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         var saved = catalog.readBytes();
         catalog.writeString("{", false);
         try {
-            assertTrue(scene.requiresSaveBeforePreview());
+            assertEquals(SceneService.PreviewAction.EXPORT, scene.previewDecision().action());
             runSave(canvas, fixture.executor(), (done, fail) ->
                     scene.saveProjectAndCurrentSceneWithProgress(app.getUiStage(), launch, error -> {
                         errors.add(error);
@@ -2478,16 +2685,12 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         }
         assertFalse(scene.requiresSaveBeforeLeavingCurrentScene());
         for (int click = 1; click <= 2; click++) {
-            if (scene.requiresSaveBeforePreview()) {
-                assertEquals("Unchanged Preview must reuse V2", 1, click);
-                runSave(canvas, fixture.executor(), (done, fail) ->
-                        scene.saveProjectAndCurrentSceneWithProgress(app.getUiStage(), () -> {
-                            launch.run();
-                            done.run();
-                        }, fail));
-            } else {
-                launch.run();
-            }
+            runSave(canvas, fixture.executor(), (done, fail) ->
+                    scene.preparePreviewWithProgress(app.getUiStage(), checked -> {
+                        assertEquals("Unchanged Preview must reuse V2", launches.isEmpty(), checked == null);
+                        launch.run();
+                        done.run();
+                    }, fail));
             assertEquals(click, launches.size());
             assertTrue("Reader received V1 instead of V2", launches.getLast().contains("12345"));
             assertTrue(descriptor.readString().contains(region));

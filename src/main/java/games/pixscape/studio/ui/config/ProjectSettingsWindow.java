@@ -250,6 +250,11 @@ public final class ProjectSettingsWindow extends StudioModalWindow {
         boolean locationChanged = false;
         try {
             FileHandle targetProjectDir = Gdx.files.absolute(projectDirectory);
+            if (!java.util.Objects.equals(cfg.exportRootPathDir, RuntimeExportPaths.normalizeExportRootPath(exportRoot))
+                    || !targetProjectDir.path().equals(originalStudioDir.path()) || !newProjectFileName.equals(cfg.projectFileName)
+                    || cfg.glSamples != samplesBox.getSelected()) {
+                app.getSceneService().invalidateRuntimeExport();
+            }
             cfg.exportRootPathDir = RuntimeExportPaths.normalizeExportRootPath(exportRoot);
             SceneService.requireValidExportRootOrThrow(cfg, "projectSettings");
 

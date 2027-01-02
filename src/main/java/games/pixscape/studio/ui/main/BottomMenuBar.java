@@ -307,36 +307,12 @@ public class BottomMenuBar extends VisTable {
 
     private void launchPreviewWithSaveGuard() {
         try {
-            var decision = app.getSceneService().previewDecision();
-            if (!decision.requiresSave()) {
-                launchPreviewNow(decision.project());
-                return;
-            }
+            app.getSceneService().preparePreviewWithProgress(app.getUiStage(), this::launchPreviewNow,
+                    failure -> Dialogs.showOKDialog(getStage(), "Preview failed",
+                            PreviewLaunchSupport.saveFailureMessage(failure)));
         } catch (java.util.concurrent.CancellationException refusal) {
             Dialogs.showOKDialog(getStage(), "Preview failed", refusal.getMessage());
-            return;
         }
-
-        app.getSceneService().saveProjectAndCurrentSceneWithProgress(
-                app.getUiStage(),
-                () -> launchPreviewNow(null),
-                throwable -> {
-                    if (throwable instanceof HtmlPreviewNotReadyException) {
-                        Dialogs.showOKDialog(
-                                getStage(),
-                                "HTML Preview",
-                                throwable.getMessage()
-                        );
-                        return;
-                    }
-
-                    Dialogs.showOKDialog(
-                            getStage(),
-                            "Preview failed",
-                            PreviewLaunchSupport.saveFailureMessage(throwable)
-                    );
-                }
-        );
     }
 
     private void launchPreviewNow(com.badlogic.gdx.utils.JsonValue checkedProject) {

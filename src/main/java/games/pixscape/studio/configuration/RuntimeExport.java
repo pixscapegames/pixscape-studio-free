@@ -82,6 +82,13 @@ public final class RuntimeExport {
     public static RuntimeConfig exportRuntime(ProjectConfig studioCfg, FileHandle studioProjectDir,
                                               FileHandle userProjectDir, SceneAtlasInputService inputs,
                                               SceneHudRuntimePreparationService preparation) {
+        return exportRuntime(studioCfg, studioProjectDir, userProjectDir, inputs, preparation, false);
+    }
+
+    /** Preview cannot silently retire an existing file absent from the newly generated tree. */
+    public static RuntimeConfig exportRuntime(ProjectConfig studioCfg, FileHandle studioProjectDir,
+                                              FileHandle userProjectDir, SceneAtlasInputService inputs,
+                                              SceneHudRuntimePreparationService preparation, boolean preview) {
         if (studioCfg == null) throw new GdxRuntimeException("studioCfg is null");
         if (studioProjectDir == null) throw new GdxRuntimeException("studioProjectDir is null");
         if (userProjectDir == null) throw new GdxRuntimeException("userProjectDir is null");
@@ -91,10 +98,16 @@ public final class RuntimeExport {
         }
 
         FileHandle target = userProjectDir.child(RUNTIME_DIR_NAME);
+        if (preview) {
+            RuntimeExportPaths.requireDedicatedDestination(studioCfg, target.file().toPath().toAbsolutePath());
+        }
         try (var hud = new SceneHudRuntimeExport().prepare(studioProjectDir, studioCfg, preparation)) {
             FileHandle candidate = AtomicDirectoryPublication.createCandidate(target);
             try {
                 RuntimeConfig config = exportPrepared(studioCfg, studioProjectDir, candidate, target, hud, inputs);
+                if (preview) {
+                    RuntimeExportPaths.requireGeneratedContents(target.file().toPath(), candidate.file().toPath());
+                }
                 try (var publication = AtomicDirectoryPublication.publish(candidate, target)) {
                     publication.commit();
                 }
@@ -728,12 +741,6 @@ public final class RuntimeExport {
     private static void projectRuntimeScene(JsonValue root) {
         exportLayerNames(root);
         removeStudioOnlyArtemisComponents(root, RUNTIME_EXCLUDED_COMPONENTS);
-    }
-
-    /** The caller already owns the parsed graph and uses its projected components for coverage. */
-    public static boolean matchesSceneGraph(JsonValue graph, FileHandle delivered) {
-        projectRuntimeScene(graph);
-        return sameJson(graph, new JsonReader().parse(delivered));
     }
 
     private static boolean sameJson(JsonValue a, JsonValue b) {

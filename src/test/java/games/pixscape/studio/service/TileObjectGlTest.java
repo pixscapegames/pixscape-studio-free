@@ -46,7 +46,7 @@ public class TileObjectGlTest {
                             p.importMap("Test", "0,0,0", "", animated ? 4 : 2);
                             p.clearDeclarations();
                             p.saveAndRepack();
-                            assertFalse(SceneService.isRuntimeExportMissingOrUnusableForPreview(p.cfg));
+                            assertNotNull(SceneService.checkedPreviewProject(p.cfg));
                             preview(p, animated);
                             direct(p, animated);
                         }

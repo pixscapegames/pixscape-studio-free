@@ -49,10 +49,10 @@ final class PreviewLaunchSupport {
             throw error;
         }
         if (failure instanceof games.pixscape.studio.service.SceneService.DeliveryFailure delivery) {
-            if (delivery.replacementFailed) {
-                return "Project and scene saved. Runtime export could not be replaced: " + userMessageFor(delivery.getCause());
-            }
-            return "Project and scene saved. Runtime export failed: " + userMessageFor(failure.getCause());
+            String prefix = delivery.action == games.pixscape.studio.service.SceneService.PreviewAction.SAVE
+                    ? "Project and scene saved. " : "";
+            String message = delivery.replacementFailed ? "Runtime export could not be replaced: " : "Runtime export failed: ";
+            return prefix + message + userMessageFor(delivery.getCause());
         }
         if (failure instanceof java.util.concurrent.CancellationException) {
             return userMessageFor(failure);

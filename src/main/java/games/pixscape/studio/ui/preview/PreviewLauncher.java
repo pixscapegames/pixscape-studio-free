@@ -52,7 +52,8 @@ public final class PreviewLauncher {
     static void preparePreviewExport(ProjectConfig cfg, FileHandle runtimeDir, JsonValue checkedProject) throws IOException {
         Path file = runtimeDir.child(RuntimeExport.PROJECT_JSON).file().toPath();
         JsonValue root = checkedProject != null ? checkedProject : new JsonReader().parse(Files.readString(file));
-        if (!RuntimeExportPaths.matchesPreviewExport(cfg, file.getParent(), root)) {
+        // Only the synchronous decision supplies a checked project. A publication invalidates that JSON.
+        if (checkedProject == null && !RuntimeExportPaths.matchesPreviewExport(cfg, file.getParent(), root)) {
             throw new IOException("Preview export does not match the project, scene or location. Save before Preview.");
         }
         RuntimeExport.validatePreviewGraphs(runtimeDir);

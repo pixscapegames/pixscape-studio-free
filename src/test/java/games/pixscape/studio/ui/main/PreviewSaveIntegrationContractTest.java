@@ -11,7 +11,7 @@ import static org.junit.Assert.assertTrue;
 public class PreviewSaveIntegrationContractTest {
 
     @Test
-    public void bottomMenuBar_previewFlow_runsSaveProgressOnlyWhenGuardRequiresIt() throws Exception {
+    public void bottomMenuBar_delegatesPreviewAndHandoffToTheSharedDecision() throws Exception {
         String source = Files.readString(
                 Path.of("src/main/java/games/pixscape/studio/ui/main/BottomMenuBar.java"),
                 StandardCharsets.UTF_8
@@ -19,12 +19,8 @@ public class PreviewSaveIntegrationContractTest {
 
         String launchPreviewWithSaveGuardBody = methodBody(source, "private void launchPreviewWithSaveGuard()");
 
-        assertTrue(launchPreviewWithSaveGuardBody.contains("var decision = app.getSceneService().previewDecision();"));
-        assertTrue(launchPreviewWithSaveGuardBody.contains("if (!decision.requiresSave())"));
-        assertTrue(launchPreviewWithSaveGuardBody.contains("launchPreviewNow(decision.project());"));
-        assertTrue(launchPreviewWithSaveGuardBody.contains("return;"));
-        assertTrue(launchPreviewWithSaveGuardBody.contains("app.getSceneService().saveProjectAndCurrentSceneWithProgress("));
-        assertTrue(launchPreviewWithSaveGuardBody.contains("() -> launchPreviewNow(null)"));
+        assertTrue(launchPreviewWithSaveGuardBody.contains("app.getSceneService().preparePreviewWithProgress("));
+        assertTrue(launchPreviewWithSaveGuardBody.contains("this::launchPreviewNow"));
     }
 
     @Test

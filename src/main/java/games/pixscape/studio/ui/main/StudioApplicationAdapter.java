@@ -623,8 +623,7 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
         boolean saved = false;
         for (OpenEditorDocument document : editorDocumentManager.documents()) {
             if (document instanceof HudScreenEditorDocument hud && hud.isDirty()) {
-                hudDocumentPersistenceService.save(projectDir, hud);
-                hudEditorSession.refreshDocumentMetadata(hud);
+                persistHudDocument(projectDir, hud);
                 saved = true;
             }
         }
@@ -632,10 +631,14 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
     }
 
     private void saveHudDocument(HudScreenEditorDocument hud) {
-        hudDocumentPersistenceService.save(
-                StudioFs.requireStudioProjectDir(ProjectConfig.getInstance()), hud);
-        hudEditorSession.refreshDocumentMetadata(hud);
+        persistHudDocument(StudioFs.requireStudioProjectDir(ProjectConfig.getInstance()), hud);
         sceneService.exportRuntimeAfterHudSave();
+    }
+
+    private void persistHudDocument(FileHandle projectDir, HudScreenEditorDocument hud) {
+        sceneService.invalidateRuntimeExport();
+        hudDocumentPersistenceService.save(projectDir, hud);
+        hudEditorSession.refreshDocumentMetadata(hud);
     }
 
     public WorldCanvas getCanvas() {
@@ -897,6 +900,7 @@ public class StudioApplicationAdapter extends ApplicationAdapter {
         SceneEditorContext context = document.context();
         IntArray root = new IntArray(new int[]{document.rootEntityId()});
         var graph = new EntityGraphCaptureService(context.world()).captureForGameObject(root);
+        sceneService.invalidateRuntimeExport();
         new GameObjectAssetService(
                 context.world(), null, null, null, null, null,
                 canvas.physicsServiceFor(context)).saveGameObject(document.assetFile(), graph);

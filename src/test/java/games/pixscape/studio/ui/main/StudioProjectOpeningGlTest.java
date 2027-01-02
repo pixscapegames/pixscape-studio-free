@@ -279,7 +279,9 @@ public class StudioProjectOpeningGlTest {
                             if (++settled == 19) {
                                 // Exercise Recent Projects through its actual menu continuation.
                                 assertFalse("Startup must leave all documents clean", hasDirtyEditorDocuments());
-                                assertTrue("The fixture has no runtime export", getSceneService().requiresSaveBeforePreview());
+                                assertEquals("The fixture has no runtime export",
+                                        games.pixscape.studio.service.SceneService.PreviewAction.EXPORT,
+                                        getSceneService().previewDecision().action());
                                 lastProgress = 0;
                                 Object menu = get(this, "topMenuBar");
                                 var method = TopMenuBar.class.getDeclaredMethod("openRecentProject", String.class);

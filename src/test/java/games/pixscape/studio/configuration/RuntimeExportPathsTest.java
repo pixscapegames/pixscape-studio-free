@@ -1,12 +1,29 @@
 package games.pixscape.studio.configuration;
 
+import org.junit.Rule;
+import org.junit.rules.TemporaryFolder;
 import org.junit.Test;
 
 import java.nio.file.Path;
 
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertEquals;
 
 public class RuntimeExportPathsTest {
+
+    @Rule
+    public final TemporaryFolder temporary = new TemporaryFolder();
+
+    @Test
+    public void missingDeliveryWithRecoveryBackupCannotBeReplaced() throws Exception {
+        ProjectConfig cfg = new ProjectConfig();
+        cfg.projectDirectoryPath = temporary.newFolder("studio").getAbsolutePath();
+        cfg.exportRootPathDir = temporary.newFolder("delivery").getAbsolutePath();
+        Path root = RuntimeExportPaths.runtimeRootPath(cfg);
+        RuntimeExportPaths.requireDedicatedDestination(cfg, root);
+        java.nio.file.Files.createDirectory(root.resolveSibling(".backup-" + root.getFileName() + "-recovery"));
+        assertThrows(IllegalArgumentException.class, () -> RuntimeExportPaths.requireDedicatedDestination(cfg, root));
+    }
 
     @Test
     public void userRootPathKeepsConfiguredParentExportRoot() {

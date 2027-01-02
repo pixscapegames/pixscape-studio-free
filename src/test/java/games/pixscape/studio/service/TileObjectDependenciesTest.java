@@ -514,7 +514,7 @@ public class TileObjectDependenciesTest {
     }
 
     private boolean stale() {
-        return SceneService.isRuntimeExportMissingOrUnusableForPreview(p.cfg);
+        return SceneService.checkedPreviewProject(p.cfg) == null;
     }
 
     @Test
