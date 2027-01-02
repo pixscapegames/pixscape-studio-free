@@ -1557,7 +1557,8 @@ public final class SceneService {
             throw new IllegalStateException("Runtime export root is not configured.");
         }
         userRootDir.mkdirs();
-        RuntimeExport.exportRuntime(cfg, studioDir, userRootDir, sceneAtlasInputService);
+        RuntimeExport.exportRuntime(cfg, studioDir, userRootDir, sceneAtlasInputService,
+                app.getSceneHudRuntimePreparationService());
     }
 
     private void finishSaveWithoutScene() {

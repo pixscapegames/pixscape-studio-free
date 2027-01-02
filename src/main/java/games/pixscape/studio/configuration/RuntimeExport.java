@@ -26,6 +26,7 @@ import games.pixscape.studio.service.atlas.SceneAtlasInputService;
 import games.pixscape.studio.service.atlas.TiledSceneDependencies;
 import games.pixscape.studio.service.asset.StudioAnimationAssets;
 import games.pixscape.studio.service.runtimeavailability.SceneHudRuntimeExport;
+import games.pixscape.studio.service.runtimeavailability.SceneHudRuntimePreparationService;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -75,6 +76,12 @@ public final class RuntimeExport {
                                               FileHandle studioProjectDir,
                                               FileHandle userProjectDir,
                                               SceneAtlasInputService inputs) {
+        return exportRuntime(studioCfg, studioProjectDir, userProjectDir, inputs, null);
+    }
+
+    public static RuntimeConfig exportRuntime(ProjectConfig studioCfg, FileHandle studioProjectDir,
+                                              FileHandle userProjectDir, SceneAtlasInputService inputs,
+                                              SceneHudRuntimePreparationService preparation) {
         if (studioCfg == null) throw new GdxRuntimeException("studioCfg is null");
         if (studioProjectDir == null) throw new GdxRuntimeException("studioProjectDir is null");
         if (userProjectDir == null) throw new GdxRuntimeException("userProjectDir is null");
@@ -84,7 +91,7 @@ public final class RuntimeExport {
         }
 
         FileHandle target = userProjectDir.child(RUNTIME_DIR_NAME);
-        try (var hud = new SceneHudRuntimeExport().prepare(studioProjectDir, studioCfg)) {
+        try (var hud = new SceneHudRuntimeExport().prepare(studioProjectDir, studioCfg, preparation)) {
             FileHandle candidate = AtomicDirectoryPublication.createCandidate(target);
             try {
                 RuntimeConfig config = exportPrepared(studioCfg, studioProjectDir, candidate, target, hud, inputs);

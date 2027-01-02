@@ -46,6 +46,15 @@ public final class SceneHudAtlasBuilder {
             pagePaths = List.copyOf(pagePaths);
         }
 
+        List<String> files() {
+            List<String> names = new ArrayList<>();
+            names.add(ATLAS);
+            for (String page : pagePaths) {
+                names.add(new FileHandle(page).name());
+            }
+            return names;
+        }
+
         public int pageCount() {
             return pagePaths.size();
         }

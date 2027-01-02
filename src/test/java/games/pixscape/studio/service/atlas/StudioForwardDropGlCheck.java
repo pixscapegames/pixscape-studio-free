@@ -1263,6 +1263,49 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         assertEquals("Tab changes do not rebind", stableRebinds, owner.atlasSynchronizationCount());
         assertEquals("Tab changes do not rebuild GPU resources", stableRebuilds, rebuilds(canvas));
         assertEquals("Tab changes do not pack", generation, atlas.currentPackGeneration());
+        if (route.equals("HUD") && java.io.File.separatorChar == '\\') {
+            previewWithLockedHudImage(fixture, red);
+        }
+    }
+
+    private void previewWithLockedHudImage(Fixture fixture, int sprite) throws Exception {
+        var scene = app.getSceneService();
+        var canvas = app.getCanvas();
+        var root = fixture.root();
+        app.bindHudRuntimeProject(root);
+        saveForPreview(canvas, fixture.executor());
+        var runtime = root.child("export").child(RuntimeExport.RUNTIME_DIR_NAME);
+        var graph = runtime.child("scenes/scene1.json");
+        var previous = graph.readString();
+        var asset = fixture.db().findByLogicalPath("spark");
+        var source = root.child(asset.sourceRelPath());
+        games.pixscape.studio.service.runtimeavailability.SceneHudRuntimeExportTest.saveRegionScreen(root, source);
+        long generation = canvas.getAtlasService().currentPackGeneration();
+        canvas.getEditorOps().applyTransform(IntArray.with(sprite), 45678f, null, null, null, null, null, null, null, null);
+        frame(canvas);
+        assertTrue(scene.previewDecision().requiresSave());
+        var errors = new java.util.ArrayList<Throwable>();
+        try (var lock = java.nio.channels.FileChannel.open(source.file().toPath(),
+                java.nio.file.StandardOpenOption.READ, com.sun.nio.file.ExtendedOpenOption.NOSHARE_READ)) {
+            runSave(canvas, fixture.executor(), (done, fail) ->
+                    scene.saveProjectAndCurrentSceneWithProgress(app.getUiStage(), () -> fail("Must not launch"), error -> {
+                        errors.add(error);
+                        done.run();
+                    }));
+            assertTrue(lock.isOpen());
+        }
+        assertEquals(1, errors.size());
+        var failure = errors.getFirst();
+        games.pixscape.studio.ui.main.PreviewLaunchSupportTest.checkSaveFailure(failure, true);
+        assertTrue(failure.getCause().getMessage().contains(source.name()));
+        assertTrue(failure.getCause().getCause() instanceof java.io.IOException);
+        assertEquals(previous, graph.readString());
+        assertFalse(runtime.child("hud/meter.json").exists());
+        assertTrue(scene.previewDecision().requiresSave());
+        saveForPreview(canvas, fixture.executor());
+        assertTrue(graph.readString().contains("45678"));
+        assertTrue(runtime.child("hud/meter.json").exists());
+        assertEquals(generation, canvas.getAtlasService().currentPackGeneration());
     }
 
     public void publicationLifecycle(String scenario) throws Exception {

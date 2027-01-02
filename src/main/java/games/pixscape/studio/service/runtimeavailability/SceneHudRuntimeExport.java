@@ -1,7 +1,6 @@
 package games.pixscape.studio.service.runtimeavailability;
 
 import com.badlogic.gdx.files.FileHandle;
-import com.badlogic.gdx.graphics.g2d.TextureAtlas.TextureAtlasData;
 import com.badlogic.gdx.utils.Json;
 import com.badlogic.gdx.utils.JsonReader;
 import com.badlogic.gdx.utils.JsonValue;
@@ -23,7 +22,7 @@ import java.util.*;
 import java.util.concurrent.CancellationException;
 
 /**
- * Saved-state, file-only export preparation. Never consumes or publishes Studio live atlases.
+ * Saved documents only. Capture accepted Studio pages privately before any new pack.
  */
 public final class SceneHudRuntimeExport {
     private final SceneHudAtlasBuilder builder;
@@ -63,6 +62,10 @@ public final class SceneHudRuntimeExport {
      * Completes every Scene build before the caller may replace its previous Runtime export.
      */
     public PreparedExport prepare(FileHandle project, ProjectConfig config) {
+        return prepare(project, config, null);
+    }
+
+    public PreparedExport prepare(FileHandle project, ProjectConfig config, SceneHudRuntimePreparationService studio) {
         Objects.requireNonNull(project, "project");
         Objects.requireNonNull(config, "config");
         Map<String, List<String>> scenes = new LinkedHashMap<>();
@@ -83,59 +86,86 @@ public final class SceneHudRuntimeExport {
         var standaloneRoots = authoredScreenIds(project);
         standaloneRoots.removeAll(allRoots);
         allRoots.addAll(standaloneRoots);
-        if (allRoots.isEmpty()) return new PreparedExport(null, List.of());
+        if (allRoots.isEmpty()) return new PreparedExport(null, Map.of());
 
         var database = AssetMetaDatabase.load(project.child(StudioFs.FILE_ASSETS_JSON));
         var collector = new SceneHudDependencyCollector();
         var closure = collector.collect(project, database, List.copyOf(allRoots), List.of());
-        String capturedStamp = SceneHudBuildStamp.of(project, closure);
+        for (String id : standaloneRoots) {
+            scenes.put(standaloneTag(id), List.of(id));
+        }
         // Snapshot asset/document objects once for the whole export, not separately between Scene builds.
         var screens = closure.selectedHudScreens().stream()
                 .map(screen -> new SceneHudScreenSnapshot(screen.screenId(), screen.asset(), screen.document())).toList();
         FileHandle workspace = AtomicDirectoryPublication.createCandidate(project.child(StudioFs.DIR_ATLASES)
                 .child("hud-export"));
         try {
-            FileHandle sources = workspace.child("sources");
-            SceneHudBuildStamp.copySources(project, closure, sources);
-            closure = collector.collect(sources, database, List.copyOf(allRoots), screens);
-            if (!capturedStamp.equals(SceneHudBuildStamp.of(sources, closure)))
-                throw new IllegalStateException("Scene HUD sources changed while capturing export; retry export.");
-
             FileHandle artifacts = workspace.child("artifacts");
-            var paths = new TreeSet<String>();
-            Json json = new Json();
-            json.setUsePrototypes(false);
-            json.setTypeName(null);
-            json.setOutputType(JsonWriter.OutputType.json);
-            for (var screen : closure.selectedHudScreens()) {
-                var asset = standaloneRoots.contains(screen.screenId())
-                        ? standaloneAsset(screen.asset(), screen.screenId()) : screen.asset();
-                writeArtifact(artifacts, paths, screen.screenId() + HudScreenAsset.EXTENSION,
-                        json.prettyPrint(asset).getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                writeArtifact(artifacts, paths, asset.documentId,
-                        new HudDocumentCodec().write(screen.document()).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            var paths = new TreeMap<String, FileHandle>();
+            writeDocuments(project, closure, standaloneRoots, artifacts, paths);
+
+            // One projection per saved selection. Different selections can still require the same pixels.
+            record Atlas(SceneHudPackInputPlan plan, List<String> tags) {
             }
-            for (var skin : closure.skinDependencies())
-                for (var file : skin.files()) {
-                    if (file.kind() == SceneHudDependencyClosure.FileKind.SKIN_JSON
-                            || file.kind() == SceneHudDependencyClosure.FileKind.BITMAP_FONT_DESCRIPTOR)
-                        writeArtifact(artifacts, paths, file.projectRelativePath(),
-                                sources.child(file.projectRelativePath()).readBytes());
-                }
-            for (var font : closure.fontDependencies()) {
-                writeArtifact(artifacts, paths,
-                        HudBitmapFontResource.descriptorId(font.assetId()),
-                        sources.child(font.descriptorPath()).readBytes());
-            }
+            var groups = new LinkedHashMap<SceneHudPackFingerprint.Inputs, Atlas>();
+            var selections = new LinkedHashMap<List<String>, List<String>>();
             for (var scene : scenes.entrySet()) {
-                pack(sources, database, collector, screens, workspace, artifacts, paths,
-                        scene.getValue(), "atlases/hud/" + scene.getKey());
+                String prefix = "atlases/hud/" + scene.getKey() + "/";
+                String next = paths.ceilingKey(prefix);
+                if (next != null && next.startsWith(prefix)) {
+                    throw new IllegalArgumentException("Authored artifact overlaps generated HUD output: " + prefix);
+                }
+                selections.computeIfAbsent(scene.getValue(), ignored -> new ArrayList<>()).add(scene.getKey());
             }
-            for (String id : standaloneRoots) {
-                pack(sources, database, collector, screens, workspace, artifacts, paths,
-                        List.of(id), standaloneAtlasDirectory(id));
+            for (var selection : selections.entrySet()) {
+                var selected = selections.size() == 1 ? closure
+                        : collector.collect(project, database, selection.getKey(), screens);
+                var plan = new SceneHudPackInputProjector().project(project, selected);
+                requireDrawableSources(project, selected, plan);
+                var inputs = SceneHudPackFingerprint.Inputs.of(project, plan);
+                groups.computeIfAbsent(inputs, ignored -> new Atlas(plan, new ArrayList<>()))
+                        .tags.addAll(selection.getValue());
             }
-            return new PreparedExport(workspace, List.copyOf(paths));
+
+            boolean attached = studio != null && studio.owns(project, config);
+            var missing = new TreeSet<String>();
+            var builds = new ArrayList<Atlas>();
+            for (var group : groups.entrySet()) {
+                Atlas atlas = group.getValue();
+                FileHandle output = child(artifacts, "atlases/hud/" + atlas.tags.getFirst());
+                if (attached) {
+                    var files = studio.capturePublished(project, atlas.tags, group.getKey(), atlas.plan, output);
+                    if (!files.isEmpty()) {
+                        includeAtlas(paths, atlas.tags, output, files);
+                        continue;
+                    }
+                }
+                builds.add(atlas);
+                missing.addAll(atlas.plan.rootIds());
+            }
+            if (!builds.isEmpty()) {
+                var roots = List.copyOf(missing);
+                var required = missing.equals(allRoots) ? closure : collector.collect(project, database, roots, screens);
+                FileHandle sources = workspace.child("sources");
+                String stamp = SceneHudBuildStamp.of(project, required);
+                SceneHudBuildStamp.copySources(project, required, sources);
+                var captured = collector.collect(sources, database, roots, screens);
+                if (!stamp.equals(SceneHudBuildStamp.of(sources, captured))) {
+                    throw new IllegalStateException("Scene HUD sources changed while capturing export; retry export.");
+                }
+                for (Atlas atlas : builds) {
+                    var selected = builds.size() == 1 ? captured
+                            : collector.collect(sources, database, atlas.plan.rootIds(), screens);
+                    var plan = new SceneHudPackInputProjector().project(sources, selected);
+                    requireDrawableSources(sources, selected, plan);
+                    String outputPath = "atlases/hud/" + atlas.tags.getFirst();
+                    var inputs = workspace.child("inputs").child(outputPath);
+                    var manifest = new SceneHudPackInputMaterializer().materialize(sources, inputs, plan);
+                    var output = child(artifacts, outputPath);
+                    includeAtlas(paths, atlas.tags, output, builder.build(inputs, manifest, output).files());
+                }
+            }
+            return new PreparedExport(workspace, paths);
         } catch (RuntimeException | Error failure) {
             try {
                 AtomicDirectoryPublication.discardCandidate(workspace);
@@ -146,23 +176,43 @@ public final class SceneHudRuntimeExport {
         }
     }
 
-    private void pack(FileHandle sources, AssetMetaDatabase database,
-                      SceneHudDependencyCollector collector, List<SceneHudScreenSnapshot> screens,
-                      FileHandle workspace, FileHandle artifacts, TreeSet<String> paths,
-                      List<String> roots, String outputPath) {
-        var selected = collector.collect(sources, database, roots, screens);
-        var plan = new SceneHudPackInputProjector().project(sources, selected);
-        requireDrawableSources(sources, selected, plan);
-        FileHandle inputs = workspace.child("inputs").child(outputPath);
-        var manifest = new SceneHudPackInputMaterializer().materialize(sources, inputs, plan);
-        FileHandle output = child(artifacts, outputPath);
-        if (paths.stream().anyMatch(path -> path.startsWith(outputPath + "/")))
-            throw new IllegalArgumentException("Authored artifact overlaps generated HUD output: " + outputPath);
-        builder.build(inputs, manifest, output);
-        // Descriptor membership, not guessed filenames or a recursive output-directory copy.
-        var atlas = new TextureAtlasData(output.child("hud.atlas"), output, false);
-        paths.add(outputPath + "/hud.atlas");
-        for (var page : atlas.getPages()) paths.add(outputPath + "/" + page.name);
+    private static void includeAtlas(Map<String, FileHandle> paths, List<String> tags,
+                                     FileHandle output, List<String> files) {
+        for (String tag : tags) {
+            for (String file : files) {
+                paths.put("atlases/hud/" + tag + "/" + file, output.child(file));
+            }
+        }
+    }
+
+    private static void writeDocuments(FileHandle project, SceneHudDependencyClosure closure,
+                                       Set<String> standaloneRoots, FileHandle artifacts, Map<String, FileHandle> paths) {
+        Json json = new Json();
+        json.setUsePrototypes(false);
+        json.setTypeName(null);
+        json.setOutputType(JsonWriter.OutputType.json);
+        for (var screen : closure.selectedHudScreens()) {
+            var asset = standaloneRoots.contains(screen.screenId())
+                    ? standaloneAsset(screen.asset(), screen.screenId()) : screen.asset();
+            writeArtifact(artifacts, paths, screen.screenId() + HudScreenAsset.EXTENSION,
+                    json.prettyPrint(asset).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            writeArtifact(artifacts, paths, asset.documentId,
+                    new HudDocumentCodec().write(screen.document()).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+        for (var skin : closure.skinDependencies()) {
+            for (var file : skin.files()) {
+                if (file.kind() == SceneHudDependencyClosure.FileKind.SKIN_JSON
+                        || file.kind() == SceneHudDependencyClosure.FileKind.BITMAP_FONT_DESCRIPTOR) {
+                    writeArtifact(artifacts, paths, file.projectRelativePath(),
+                            SceneHudBuildStamp.read(project, file.projectRelativePath()));
+                }
+            }
+        }
+        for (var font : closure.fontDependencies()) {
+            writeArtifact(artifacts, paths,
+                    HudBitmapFontResource.descriptorId(font.assetId()),
+                    SceneHudBuildStamp.read(project, font.descriptorPath()));
+        }
     }
 
     private static HudScreenAsset standaloneAsset(HudScreenAsset authored, String id) {
@@ -171,15 +221,15 @@ public final class SceneHudRuntimeExport {
         exported.documentId = authored.documentId;
         exported.skinId = authored.skinId;
         exported.textureProfileId = authored.textureProfileId;
-        exported.atlasId = standaloneAtlasDirectory(id) + "/hud.atlas";
+        exported.atlasId = "atlases/hud/" + standaloneTag(id) + "/hud.atlas";
         exported.validate();
         return exported;
     }
 
-    private static String standaloneAtlasDirectory(String id) {
+    static String standaloneTag(String id) {
         java.util.UUID stable = java.util.UUID.nameUUIDFromBytes(
                 id.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        return "atlases/hud/screens/" + stable;
+        return "screens/" + stable;
     }
 
     private static void requireDrawableSources(FileHandle sources, SceneHudDependencyClosure closure,
@@ -217,17 +267,17 @@ public final class SceneHudRuntimeExport {
                 + image.resourceName + "'.");
     }
 
-    private static void writeArtifact(FileHandle artifacts, TreeSet<String> paths, String relative, byte[] bytes) {
+    private static void writeArtifact(FileHandle artifacts, Map<String, FileHandle> paths, String relative, byte[] bytes) {
         String canonical = relative.trim().replace('\\', '/');
         FileHandle target = child(artifacts, canonical);
-        if (paths.contains(canonical)) {
+        if (paths.containsKey(canonical)) {
             if (!Arrays.equals(target.readBytes(), bytes))
                 throw new IllegalArgumentException("Conflicting authored HUD export artifact: " + canonical);
             return;
         }
         target.parent().mkdirs();
         target.writeBytes(bytes, false);
-        paths.add(canonical);
+        paths.put(canonical, target);
     }
 
     private static FileHandle child(FileHandle root, String relative) {
@@ -244,24 +294,24 @@ public final class SceneHudRuntimeExport {
      */
     public static final class PreparedExport implements AutoCloseable {
         private final FileHandle workspace;
-        private final List<String> artifactPaths;
+        private final Map<String, FileHandle> artifacts;
         private boolean closed;
 
-        private PreparedExport(FileHandle workspace, List<String> artifactPaths) {
+        private PreparedExport(FileHandle workspace, Map<String, FileHandle> artifacts) {
             this.workspace = workspace;
-            this.artifactPaths = List.copyOf(artifactPaths);
+            this.artifacts = artifacts;
         }
 
         public List<String> artifactPaths() {
-            return artifactPaths;
+            return List.copyOf(artifacts.keySet());
         }
 
         public void copyTo(FileHandle runtimeDirectory) {
             if (closed) throw new IllegalStateException("HUD export preparation is closed.");
-            for (String path : artifactPaths) {
-                FileHandle target = child(runtimeDirectory, path);
+            for (var artifact : artifacts.entrySet()) {
+                FileHandle target = child(runtimeDirectory, artifact.getKey());
                 target.parent().mkdirs();
-                child(workspace.child("artifacts"), path).copyTo(target);
+                artifact.getValue().copyTo(target);
             }
         }
 

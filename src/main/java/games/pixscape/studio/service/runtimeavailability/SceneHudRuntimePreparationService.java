@@ -17,6 +17,8 @@ import games.pixscape.studio.io.StudioFs;
 import games.pixscape.studio.service.atlas.AsyncAtlasRepackCoordinator;
 import games.pixscape.studio.service.hud.HudDocumentEditSession;
 import games.pixscape.studio.service.hud.HudDocumentPersistenceService;
+import games.pixscape.studio.service.runtimeavailability.SceneHudPackFingerprint.Inputs;
+import games.pixscape.studio.service.runtimeavailability.SceneHudPackFingerprint.Version;
 
 import java.io.IOException;
 import java.util.*;
@@ -60,7 +62,7 @@ public final class SceneHudRuntimePreparationService implements AutoCloseable {
     }
 
     private record Request(ProjectIdentity project, String sceneTag, long generation, Snapshot snapshot,
-                           SceneHudDependencyClosure closure) {
+                           SceneHudDependencyClosure closure, String packKey) {
     }
 
     private static final class SceneWork {
@@ -70,13 +72,30 @@ public final class SceneHudRuntimePreparationService implements AutoCloseable {
         Snapshot currentSnapshot;
         SceneHudDependencyClosure currentClosure;
         String currentPackKey;
-        String currentRequestPackKey;
         String publishedPackKey;
+        Inputs verifiedInputs;
+        Map<String, Version> publishedFiles = Map.of();
+
         long compositionRevision;
         long publishedCompositionRevision;
         long resourceRevision;
         long publishedResourceRevision;
         long publishedGeneration;
+
+        void remember(FileHandle directory, SceneHudAtlasBuilder.Result result) {
+            var files = new LinkedHashMap<String, Version>();
+            if (result != null) {
+                for (String file : result.files()) {
+                    files.put(file, Objects.requireNonNull(Version.of(directory.child(file))));
+                }
+            }
+            publishedFiles = files;
+        }
+
+        boolean available(FileHandle directory) {
+            return !publishedFiles.isEmpty() && publishedFiles.entrySet().stream()
+                    .allMatch(entry -> entry.getValue().equals(Version.of(directory.child(entry.getKey()))));
+        }
     }
 
     private final Thread studioThread = Thread.currentThread();
@@ -88,7 +107,8 @@ public final class SceneHudRuntimePreparationService implements AutoCloseable {
     private final AtomicDirectoryPublication.Publisher publisher;
     private final Function<AsyncAtlasRepackCoordinator.PackRunner<PreparedSceneHudEnvironment>,
             AsyncAtlasRepackCoordinator<PreparedSceneHudEnvironment>> coordinatorFactory;
-    private final Map<String, SceneWork> scenes = new LinkedHashMap<>();
+    private final Map<String, SceneWork> scenes = new HashMap<>();
+    private final Set<SceneWork> active = new LinkedHashSet<>();
     // Interactive previews only. Each published atlas and worker remains owned by its Scene.
     private final Map<String, String> previewSources = new HashMap<>();
     private final Map<HudScreenEditorDocument, HudDocumentEditSession.AuthoredPublicationListener> listeners =
@@ -166,7 +186,7 @@ public final class SceneHudRuntimePreparationService implements AutoCloseable {
         project = null; // Block requests before detach/disposal callbacks.
         for (var hud : List.copyOf(listeners.keySet())) detach(hud);
         for (var work : scenes.values()) {
-            work.request = null;
+            clearRequestIfCurrent(work, work.request);
             work.coordinator.dispose();
         }
         scenes.clear();
@@ -187,9 +207,13 @@ public final class SceneHudRuntimePreparationService implements AutoCloseable {
             String tag = SceneHudEnvironmentPaths.sceneTag(sceneTag);
             SceneMeta scene = findScene(tag);
             if (scene == null) return false;
-            Snapshot snapshot = capture(scene);
-            SceneWork work = scenes.computeIfAbsent(tag, ignored -> createWork());
-            requestIfPhysicalInputsChanged(tag, work, snapshot);
+            SceneWork work = scenes.computeIfAbsent(tag, ignored -> {
+                var created = new SceneWork();
+                created.coordinator = coordinatorFor(created);
+                return created;
+            });
+            work.verifiedInputs = null;
+            requestIfPhysicalInputsChanged(tag, work, capture(scene));
             return true;
         } catch (RuntimeException failure) {
             report(failure);
@@ -201,7 +225,8 @@ public final class SceneHudRuntimePreparationService implements AutoCloseable {
         FileHandle root = new FileHandle(project.root);
         SceneHudDependencyClosure closure = new SceneHudDependencyCollector().collect(
                 root, snapshot.database, snapshot.roots, snapshot.screens);
-        String packKey = packKey(root, snapshot, closure);
+        var plan = project(root, snapshot, closure);
+        String packKey = plan == null ? "empty" : SceneHudPackFingerprint.of(root, plan);
         if (work.currentSnapshot != null && !work.currentSnapshot.roots.equals(snapshot.roots)) {
             for (String id : work.currentSnapshot.roots) {
                 previewSources.remove(id, tag);
@@ -212,34 +237,66 @@ public final class SceneHudRuntimePreparationService implements AutoCloseable {
         work.currentPackKey = packKey;
         work.compositionRevision++;
         work.resourceRevision++;
-        if (work.request != null && packKey.equals(work.currentRequestPackKey)) return;
-        if (work.publishedGeneration > 0L && packKey.equals(work.publishedPackKey)
-                && publishedAtlasAvailable(root, tag, snapshot)) {
-            if (work.request != null) {
-                work.request = null;
-                work.currentRequestPackKey = null;
-                work.coordinator.dispose();
-                work.coordinator = coordinatorFor(work);
-            }
+        if (work.request != null && packKey.equals(work.request.packKey)) {
+            return;
+        }
+        if (packKey.equals(work.publishedPackKey)
+                && (plan == null || work.available(SceneHudEnvironmentPaths.liveDirectory(root, tag)))) {
+            work.verifiedInputs = plan == null ? null : Inputs.of(root, plan);
+            cancelRequest(work);
             work.publishedCompositionRevision = work.compositionRevision;
             work.publishedResourceRevision = work.resourceRevision;
             return;
         }
         long generation = work.coordinator.requestAsyncPack(tag, AsyncAtlasRepackCoordinator.RepackReason.GENERIC);
-        work.currentRequestPackKey = packKey;
-        work.request = new Request(project, tag, generation, snapshot, closure);
+        work.request = new Request(project, tag, generation, snapshot, closure, packKey);
+        active.add(work);
     }
 
-    private static String packKey(FileHandle root, Snapshot snapshot, SceneHudDependencyClosure closure) {
-        return snapshot.roots.isEmpty() ? "empty" : SceneHudPackFingerprint.of(root,
-                new SceneHudPackInputProjector().project(root, closure));
+    private void cancelRequest(SceneWork work) {
+        if (work.request != null) {
+            clearRequestIfCurrent(work, work.request);
+            work.coordinator.dispose();
+            work.coordinator = coordinatorFor(work);
+        }
     }
 
-    private static boolean publishedAtlasAvailable(FileHandle root, String tag, Snapshot snapshot) {
-        if (snapshot.roots.isEmpty()) return true; // An empty closure has no atlas artifact.
-        FileHandle descriptor = SceneHudEnvironmentPaths.liveDirectory(root, tag)
-                .child(SceneHudEnvironmentPaths.ATLAS_FILE);
-        return descriptor.exists() && !descriptor.isDirectory();
+    private static SceneHudPackInputPlan project(FileHandle root, Snapshot snapshot, SceneHudDependencyClosure closure) {
+        return snapshot.roots.isEmpty() ? null : new SceneHudPackInputProjector().project(root, closure);
+    }
+
+    // Only the owning Studio thread can replace live files, including during synchronous export.
+    boolean owns(FileHandle root, ProjectConfig config) {
+        checkThread();
+        return currentProject() && configuration.get() == config && project.root.equals(canonicalRoot(root));
+    }
+
+    List<String> capturePublished(FileHandle root, List<String> tags, Inputs inputs,
+                                  SceneHudPackInputPlan plan, FileHandle output) {
+        String key = null;
+        for (String tag : tags) {
+            SceneWork work = scenes.get(tag);
+            if (work == null || work.publishedFiles.isEmpty()) {
+                continue;
+            }
+            if (!inputs.equals(work.verifiedInputs)) {
+                if (key == null) {
+                    key = SceneHudPackFingerprint.of(root, plan);
+                }
+                if (!key.equals(work.publishedPackKey)) {
+                    continue;
+                }
+            }
+            FileHandle live = SceneHudEnvironmentPaths.liveDirectory(root, tag);
+            if (work.available(live)) {
+                output.mkdirs();
+                for (String name : work.publishedFiles.keySet()) {
+                    live.child(name).copyTo(output.child(name));
+                }
+                return List.copyOf(work.publishedFiles.keySet());
+            }
+        }
+        return List.of();
     }
 
     /** A single-root HUD can use another Scene's environment in this project, including in-flight work. */
@@ -412,6 +469,12 @@ public final class SceneHudRuntimePreparationService implements AutoCloseable {
         if (!currentProject()) return new ReimportImpact(Set.of(), Set.of(), Set.of(), Set.of());
         FileHandle root = new FileHandle(project.root);
         var collector = new SceneHudDependencyCollector();
+        for (SceneWork work : scenes.values()) {
+            if (work.currentClosure == null || target.runtimeUses(work.currentClosure)
+                    || !Objects.equals(work.currentPackKey, work.publishedPackKey)) {
+                work.verifiedInputs = null;
+            }
+        }
         Map<String, SceneHudScreenSnapshot> open = new LinkedHashMap<>();
         Map<String, SceneHudDependencyCollector.HudUsage> resolved = new LinkedHashMap<>();
         Map<String, RuntimeException> failures = new LinkedHashMap<>();
@@ -486,6 +549,12 @@ public final class SceneHudRuntimePreparationService implements AutoCloseable {
             report(failure);
             return;
         }
+        if (authored == null) {
+            // A changed source can also be used by a different screen. Drop shortcuts before any callback.
+            for (var work : scenes.values()) {
+                work.verifiedInputs = null;
+            }
+        }
         ProjectConfig cfg = configuration.get();
         for (String name : cfg.getSceneNames()) {
             SceneMeta scene = cfg.getSceneMeta(name);
@@ -519,33 +588,35 @@ public final class SceneHudRuntimePreparationService implements AutoCloseable {
 
     public void update() {
         checkThread();
-        if (!currentProject()) return;
-        for (var entry : List.copyOf(scenes.entrySet())) {
-            SceneWork work = entry.getValue();
-            work.coordinator.update();
-            var failure = work.coordinator.pollFailure();
-            if (failure != null) {
-                Request failed = work.request;
-                if (failed != null && failed.generation == failure.generation()
-                        && failed.sceneTag.equals(failure.targetKey())) clearRequestIfCurrent(work, failed);
-                report(new IllegalStateException("Scene HUD preparation failed for " + entry.getKey(), failure.cause()));
+        if (active.isEmpty()) {
+            return;
+        }
+        for (SceneWork work : List.copyOf(active)) {
+            Request current = work.request;
+            if (current == null || current.project != project) {
+                continue;
             }
-            var ready = work.coordinator.pollReadyAsyncPack();
-            if (ready == null) continue;
-            Request consumed = work.request;
-            try (var payload = ready.takePayload()) {
-                apply(work, payload);
-            } catch (RuntimeException failureDuringApply) {
-                clearRequestIfCurrent(work, consumed);
-                report(failureDuringApply);
+            var coordinator = work.coordinator;
+            coordinator.update();
+            if (work.request != current) {
+                continue;
+            }
+            var failure = coordinator.pollFailure();
+            if (failure != null) {
+                clearRequestIfCurrent(work, current);
+                report(new IllegalStateException("Scene HUD preparation failed for " + current.sceneTag, failure.cause()));
+                continue;
+            }
+            var ready = coordinator.pollReadyAsyncPack();
+            if (ready != null) {
+                try (var payload = ready.takePayload()) {
+                    apply(work, current, payload);
+                } catch (RuntimeException invalid) {
+                    clearRequestIfCurrent(work, current);
+                    report(invalid);
+                }
             }
         }
-    }
-
-    private SceneWork createWork() {
-        SceneWork work = new SceneWork();
-        work.coordinator = coordinatorFor(work);
-        return work;
     }
 
     private AsyncAtlasRepackCoordinator<PreparedSceneHudEnvironment> coordinatorFor(SceneWork work) {
@@ -602,23 +673,26 @@ public final class SceneHudRuntimePreparationService implements AutoCloseable {
                 stamp, physicalKey, workspace, atlas, result);
     }
 
-    private void apply(SceneWork work, PreparedSceneHudEnvironment payload) {
-        if (!currentProject() || payload.projectEpoch != project.epoch || !payload.projectRoot.equals(project.root))
+    private void apply(SceneWork work, Request consumed, PreparedSceneHudEnvironment payload) {
+        if (work.request != consumed || consumed.project != project || payload.projectEpoch != project.epoch
+                || !payload.projectRoot.equals(project.root) || consumed.generation != payload.generation
+                || !consumed.sceneTag.equals(payload.sceneTag)) {
             return;
-        Request consumed = work.request;
-        if (consumed == null || work.coordinator.currentGeneration() != payload.generation
-                || consumed.generation != payload.generation || !consumed.project.equals(project)
-                || !consumed.sceneTag.equals(payload.sceneTag)) return;
+        }
         SceneMeta scene = findScene(payload.sceneTag);
         if (scene == null) {
             clearRequestIfCurrent(work, consumed);
             return;
         }
         Snapshot current = capture(scene);
+        if (work.request != consumed) {
+            return;
+        }
         FileHandle root = new FileHandle(project.root);
         var closure = new SceneHudDependencyCollector().collect(root,
                 current.database, current.roots, current.screens);
-        String currentPackKey = packKey(root, current, closure);
+        var plan = project(root, current, closure);
+        String currentPackKey = plan == null ? "empty" : SceneHudPackFingerprint.of(root, plan);
         if (!payload.physicalKey.equals(currentPackKey)) {
             // This ready result consumed the request. Keeping it would deduplicate a needed
             // retry if source bytes changed during copy and then returned to the request key.
@@ -636,15 +710,20 @@ public final class SceneHudRuntimePreparationService implements AutoCloseable {
             // Refresh logical resources even when its pixels do not change the physical key.
             work.resourceRevision++;
         }
-        // No callback can interleave a new generation/project switch: all API calls enforce Studio affinity.
         FileHandle live = SceneHudEnvironmentPaths.liveDirectory(root, payload.sceneTag);
-        if (!Objects.equals(work.publishedPackKey, currentPackKey) || work.publishedGeneration == 0L
-                || !publishedAtlasAvailable(root, payload.sceneTag, current)) {
-            if (payload.empty()) AtomicDirectoryPublication.retire(live);
-            else try (var publication = AtomicDirectoryPublication.publish(payload.atlasCandidate, live, publisher)) {
+        if (payload.empty()) {
+            AtomicDirectoryPublication.retire(live);
+            work.remember(live, null);
+        } else if (!Objects.equals(work.publishedPackKey, currentPackKey) || !work.available(live)) {
+            try (var publication = AtomicDirectoryPublication.publish(payload.atlasCandidate, live, publisher)) {
+                if (work.request != consumed) {
+                    return;
+                }
                 publication.commit();
             }
+            work.remember(live, payload.result);
         }
+        work.verifiedInputs = plan == null ? null : Inputs.of(root, plan);
         work.publishedPackKey = currentPackKey;
         work.publishedGeneration = payload.generation;
         work.publishedCompositionRevision = work.compositionRevision;
@@ -652,10 +731,10 @@ public final class SceneHudRuntimePreparationService implements AutoCloseable {
         clearRequestIfCurrent(work, consumed);
     }
 
-    private static void clearRequestIfCurrent(SceneWork work, Request expected) {
+    private void clearRequestIfCurrent(SceneWork work, Request expected) {
         if (expected != null && work.request == expected) {
             work.request = null;
-            work.currentRequestPackKey = null;
+            active.remove(work);
         }
     }
 

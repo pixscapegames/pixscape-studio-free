@@ -1,6 +1,7 @@
 package games.pixscape.studio.service.runtimeavailability;
 
 import com.badlogic.gdx.files.FileHandle;
+import com.badlogic.gdx.utils.GdxRuntimeException;
 import com.badlogic.gdx.utils.Json;
 import games.pixscape.runtime.hud.document.HudDocumentCodec;
 import games.pixscape.studio.io.AtomicDirectoryPublication;
@@ -37,10 +38,10 @@ final class SceneHudBuildStamp {
             for (var font : closure.fontDependencies()) add(hash, font.toString());
             for (String relative : files(closure)) {
                 add(hash, relative);
-                add(hash, Files.readAllBytes(source(project, relative)));
+                add(hash, read(project, relative));
             }
             return HexFormat.of().formatHex(hash.digest());
-        } catch (IOException | NoSuchAlgorithmException failure) {
+        } catch (NoSuchAlgorithmException failure) {
             throw new IllegalStateException("Unable to stamp Scene HUD dependencies", failure);
         }
     }
@@ -60,7 +61,7 @@ final class SceneHudBuildStamp {
                 Files.copy(source, target);
             }
         } catch (IOException failure) {
-            throw new IllegalStateException("Unable to snapshot Scene HUD dependency sources", failure);
+            throw new GdxRuntimeException("Cannot copy Scene HUD source: " + failure.getMessage(), failure);
         }
     }
 
@@ -70,6 +71,14 @@ final class SceneHudBuildStamp {
         for (var skin : closure.skinDependencies()) for (var file : skin.files()) paths.add(file.projectRelativePath());
         for (var font : closure.fontDependencies()) for (var file : font.files()) paths.add(file.projectRelativePath());
         return paths;
+    }
+
+    static byte[] read(FileHandle project, String relative) {
+        try {
+            return Files.readAllBytes(source(project, relative));
+        } catch (IOException failure) {
+            throw new GdxRuntimeException("Cannot read Scene HUD source " + relative, failure);
+        }
     }
 
     static Path source(FileHandle project, String relative) throws IOException {

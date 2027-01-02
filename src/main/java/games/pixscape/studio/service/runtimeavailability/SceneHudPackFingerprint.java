@@ -1,15 +1,22 @@
 package games.pixscape.studio.service.runtimeavailability;
 
 import com.badlogic.gdx.files.FileHandle;
+import com.badlogic.gdx.utils.GdxRuntimeException;
 import games.pixscape.runtime.hud.HudTextureProfile;
+import games.pixscape.studio.io.AtomicDirectoryPublication;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileTime;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.HexFormat;
 import java.util.Map;
 import java.util.TreeMap;
@@ -19,6 +26,41 @@ import java.util.TreeMap;
  */
 final class SceneHudPackFingerprint {
     private SceneHudPackFingerprint() {
+    }
+
+    // Session shortcut only. Explicit reimports always require a fresh content comparison.
+    record Version(Object file, FileTime modified, long size) {
+        static Version of(FileHandle file) {
+            var path = file.file().toPath();
+            AtomicDirectoryPublication.rejectSymlinks(path);
+            try {
+                var attributes = Files.readAttributes(path, BasicFileAttributes.class);
+                return new Version(attributes.fileKey(), attributes.lastModifiedTime(), attributes.size());
+            } catch (NoSuchFileException missing) {
+                return null;
+            } catch (IOException failure) {
+                throw new GdxRuntimeException("Cannot inspect Scene HUD file " + path, failure);
+            }
+        }
+    }
+
+    private record Input(SceneHudPackInputPlan.AtlasKey key, SceneHudPackInputPlan.MaterialKind kind,
+                         String source, SceneHudPackInputPlan.AtlasRegionMetadata region) {
+    }
+
+    record Inputs(List<Input> entries, List<SceneHudPackInputPlan.BitmapFontProjection> fonts,
+                  Map<String, Version> sources) {
+        static Inputs of(FileHandle root, SceneHudPackInputPlan plan) {
+            var sources = new HashMap<String, Version>();
+            var entries = new ArrayList<Input>();
+            for (var entry : plan.entries()) {
+                entries.add(new Input(entry.key(), entry.materialKind(), entry.sourcePath(), entry.atlasRegion()));
+                if (entry.sourcePath() != null) {
+                    sources.computeIfAbsent(entry.sourcePath(), path -> Version.of(root.child(path)));
+                }
+            }
+            return new Inputs(entries, plan.bitmapFonts(), sources);
+        }
     }
 
     static String of(FileHandle project, SceneHudPackInputPlan plan) {
@@ -44,7 +86,7 @@ final class SceneHudPackFingerprint {
                 if (entry.sourcePath() != null) {
                     byte[] bytes = sourceBytes.get(entry.sourcePath());
                     if (bytes == null) {
-                        bytes = Files.readAllBytes(SceneHudBuildStamp.source(project, entry.sourcePath()));
+                        bytes = SceneHudBuildStamp.read(project, entry.sourcePath());
                         sourceBytes.put(entry.sourcePath(), bytes);
                     }
                     add(digest, bytes);
@@ -72,7 +114,7 @@ final class SceneHudPackFingerprint {
                 }
             }
             return HexFormat.of().formatHex(digest.digest());
-        } catch (IOException | NoSuchAlgorithmException failure) {
+        } catch (NoSuchAlgorithmException failure) {
             throw new IllegalStateException("Unable to fingerprint Scene HUD pack inputs", failure);
         }
     }
