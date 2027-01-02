@@ -710,6 +710,7 @@ public final class AtlasStudioService extends AtlasRuntimeService {
             atlasPublicationNs = System.nanoTime() - phaseStarted;
 
             phaseStarted = System.nanoTime();
+            refreshSceneFilters();
             boolean published = snapshotManager.publishPreparedSnapshot(
                     tag,
                     generation,
@@ -783,15 +784,19 @@ public final class AtlasStudioService extends AtlasRuntimeService {
     /** Load-only publication of an existing atlas; no packing or file replacement. */
     public void publishLoadedAtlas(PreparedAtlasPublication.Uploaded uploaded) {
         String tag = uploaded.sceneTag();
+        refreshSceneFilters();
         publishPreparedAtlas(tag, uploaded);
         requestTiledFallbackValidation();
     }
 
-    private void publishPreparedAtlas(String tag, PreparedAtlasPublication.Uploaded uploaded) {
+    private void refreshSceneFilters() {
         // The owner has been checked. A settings save may precede its queued GL refresh.
         if (canvas != null) {
             setSceneFilters(ProjectConfig.getInstance().sceneFilters());
         }
+    }
+
+    private void publishPreparedAtlas(String tag, PreparedAtlasPublication.Uploaded uploaded) {
         TextureAtlas previous = getAtlas(tag);
         // Runtime disposes the owned set on either rejection or replacement. Shared textures
         // stay outside both disposal sets until the surviving owner is known.

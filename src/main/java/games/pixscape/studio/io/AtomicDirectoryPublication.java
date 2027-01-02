@@ -94,6 +94,9 @@ public final class AtomicDirectoryPublication {
                 if (movedLive) move(new FileHandle(backup.toFile()), target);
             } catch (RuntimeException | Error rollbackFailure) {
                 failure.addSuppressed(rollbackFailure);
+                String recovery = movedLive ? " Check the backup at " + backup + "." : "";
+                throw new IllegalStateException("Publication and rollback failed for " + target
+                        + ". The directory state is uncertain." + recovery, failure);
             }
             throw new IllegalStateException("Directory publication failed: " + target, failure);
         }

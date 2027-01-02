@@ -489,9 +489,17 @@ public final class SceneService {
         // A standalone export can still be checked for cell coverage without an authoring directory.
         boolean authored = project != null && project.child(StudioFs.FILE_ASSETS_JSON).exists();
         AssetMetaDatabase assets = authored ? AssetMetaDatabase.load(project.child(StudioFs.FILE_ASSETS_JSON)) : null;
-        var definitions = authored
-                ? TiledSceneDependencies.index(TileAnimationsIO.load(project.child(RuntimeFs.FILE_TILE_ANIMATIONS_JSON)))
-                : exported;
+        var definitions = exported;
+        if (authored) {
+            try {
+                var source = TileAnimationsIO.load(project.child(RuntimeFs.FILE_TILE_ANIMATIONS_JSON));
+                definitions = TiledSceneDependencies.index(source);
+            } catch (IllegalArgumentException invalid) {
+                var refusal = new CancellationException("Preview stopped. " + invalid.getMessage());
+                refusal.initCause(invalid);
+                throw refusal;
+            }
+        }
         IntSet required = new IntSet();
         for (ObjectMap.Entry<String, SceneMeta> entry : cfg.getScenesMap()) {
             JsonValue scene = scenes.get(entry.key);
@@ -1247,7 +1255,7 @@ public final class SceneService {
         maybeRepackAtlas(plan);
         rebuildPlannedScene(plan);
         savePlannedScene(plan);
-        saveTileAnimations(plan);
+        finishAuthoringSave(plan);
         exportRuntimeBestEffort(plan.cfg(), plan.studioDir());
         finishSaveWithScene(plan);
     }
@@ -1303,18 +1311,13 @@ public final class SceneService {
                     }));
             steps.add(saveStep(plan, 0.65f, "Rebuilding tiled sparse data...", () -> rebuildPlannedScene(plan)));
             steps.add(saveStep(plan, 0.75f, "Saving scene...", () -> savePlannedScene(plan)));
-            steps.add(saveStep(plan, 0.82f, "Saving tiled animations...", () -> saveTileAnimations(plan)));
+            steps.add(saveStep(plan, 0.82f, "Saving tiled animations...", () -> finishAuthoringSave(plan)));
             steps.add(saveStep(plan, 0.90f, "Exporting runtime...", () -> {
                 try {
                     exportRuntime(plan.cfg(), plan.studioDir());
                 } catch (RuntimeException failure) {
                     boolean replacement = failure instanceof IllegalStateException
                             && failure.getCause() instanceof DirectoryIOException;
-                    if (replacement) {
-                        // Only the delivery move failed. Retry through the stale delivery check.
-                        requireSavePlanCurrent(plan);
-                        plan.source().markSaved();
-                    }
                     if (replacement || failure instanceof DirectoryIOException
                             || failure instanceof CancellationException || failure instanceof GdxRuntimeException
                             || failure instanceof SerializationException || failure instanceof IllegalArgumentException) {
@@ -1515,9 +1518,14 @@ public final class SceneService {
     private void persistAndExport(SaveExecutionPlan plan) {
         rebuildPlannedScene(plan);
         savePlannedScene(plan);
-        saveTileAnimations(plan);
+        finishAuthoringSave(plan);
         exportRuntime(plan.cfg(), plan.studioDir());
         finishSaveWithScene(plan);
+    }
+
+    private void finishAuthoringSave(SaveExecutionPlan plan) {
+        saveTileAnimations(plan);
+        plan.source().markSaved();
     }
 
     private void saveTileAnimations(SaveExecutionPlan plan) {
@@ -1570,7 +1578,6 @@ public final class SceneService {
     private void finishSaveWithScene(SaveExecutionPlan plan) {
         requireSavePlanCurrent(plan);
         Gdx.graphics.setTitle(STUDIO_TITLE + " (" + plan.cfg().projectTitle + ")");
-        plan.source().markSaved();
         StudioLog.info("Project saved successfully");
     }
 
@@ -1945,26 +1952,29 @@ public final class SceneService {
             return;
         }
 
-        boolean requiresLiveScene = false;
+        var selected = new IntSet();
         for (AssetMeta meta : metasToDelete) {
             if (meta.type() != AssetType.FONT && meta.type() != AssetType.SKIN) {
-                requiresLiveScene = true;
-                break;
+                selected.add(meta.id());
             }
         }
         AssetUsageScanner usageScanner = new AssetUsageScanner(
-                requiresLiveScene ? sceneContext().world() : null,
+                selected.isEmpty() ? null : sceneContext().world(),
                 cfg,
                 catalog,
                 app.getEditorDocumentManager().documents().stream()
                         .filter(HudScreenEditorDocument.class::isInstance)
                         .map(HudScreenEditorDocument.class::cast).toList()
         );
+        var usages = usageScanner.scanAssets(metasToDelete, openSceneContexts().values());
         for (AssetMeta meta : metasToDelete) {
-            AssetUsageScanner.AssetUsageReport usage = usageScanner.scanAsset(meta.id());
+            var usage = usages.get(meta);
             if (usage.used()) {
                 throw new IllegalStateException(buildAssetInUseMessage(meta, usage));
             }
+        }
+        if (!selected.isEmpty()) {
+            AssetUsageScanner.requireUnusedByModels(cfg, selected);
         }
 
         var removals = prepareAvailabilityRemoval(cfg, scene ->
@@ -2088,7 +2098,6 @@ public final class SceneService {
     private Map<SceneMeta, SceneRuntimeAvailabilityData> prepareAvailabilityRemoval(
             ProjectConfig cfg, java.util.function.Predicate<SceneMeta> remove) {
         atlasStudioService.requireWritableSources();
-        sceneContext(); // Irreversible edits require a live owner for the save obligation.
         var project = StudioFs.requireStudioProjectDir(cfg);
         var removals = new LinkedHashMap<SceneMeta, SceneRuntimeAvailabilityData>();
         for (String name : cfg.getSceneNames()) {
@@ -2111,9 +2120,13 @@ public final class SceneService {
         removals.forEach((scene, data) -> scene.runtimeAvailability = data);
         // The catalog deletion has already committed. Persist the matching references
         // even if maintenance of the derived atlas subsequently fails.
-        markCurrentSceneSaveRequired();
         saveProjectFile(cfg);
-        if (removals.containsKey(cfg.getCurrentSceneMeta())) {
+        var active = canvas.getAttachedSceneContext();
+        if (active == null) {
+            return;
+        }
+        active.markExplicitSaveRequired();
+        if (removals.containsKey(active.sceneMeta()) && active.sceneMeta() == cfg.getCurrentSceneMeta()) {
             requestAvailabilityPack(cfg, selectCurrentScene(cfg));
         }
     }
@@ -3273,7 +3286,9 @@ public final class SceneService {
         TileAnimationsIO.save(tileAnimationsMetaDatabase, tileAnimationsFile);
 
         reloadTileAnimationRegistryFromProjectData();
-        markCurrentSceneSaveRequired();
+        if (canvas.getAttachedSceneContext() != null) {
+            markCurrentSceneSaveRequired();
+        }
 
         canvas.clearRemovedTileAnimationBrush(tileAnimationId);
 
@@ -4245,7 +4260,9 @@ public final class SceneService {
         assetMetaDatabase.save(projectDir.child(StudioFs.FILE_ASSETS_JSON));
 
         // Clear current tile selection if it pointed to a removed tile
-        canvas.getTiledPaintService().setActiveTileAssetId(-1);
+        if (canvas.getAttachedSceneContext() != null) {
+            canvas.getTiledPaintService().setActiveTileAssetId(-1);
+        }
 
         persistRuntimeAvailabilityRemoval(cfg, removals);
         refreshAssetsPanel();

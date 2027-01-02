@@ -39,6 +39,8 @@ import java.nio.file.InvalidPathException;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.List;
 import java.util.Objects;
 
@@ -48,10 +50,6 @@ public final class AssetUsageScanner {
     private final ProjectConfig projectConfig;
     private final AssetMetaDatabase assetMetaDatabase;
     private final List<HudScreenEditorDocument> openHudDocuments;
-
-    private final ComponentMapper<AssetRefComponent> mAssetRef;
-    private final ComponentMapper<AnimationComponent> mAnimation;
-    private final ComponentMapper<ParticleEmitterComponent> mParticle;
 
     public AssetUsageScanner(World world,
                              ProjectConfig projectConfig,
@@ -66,41 +64,47 @@ public final class AssetUsageScanner {
         this.projectConfig = Objects.requireNonNull(projectConfig, "projectConfig");
         this.assetMetaDatabase = Objects.requireNonNull(assetMetaDatabase, "assetMetaDatabase");
         this.openHudDocuments = List.copyOf(openHudDocuments != null ? openHudDocuments : List.of());
-
-        this.mAssetRef = world != null ? world.getMapper(AssetRefComponent.class) : null;
-        this.mAnimation = world != null ? world.getMapper(AnimationComponent.class) : null;
-        this.mParticle = world != null ? world.getMapper(ParticleEmitterComponent.class) : null;
     }
 
     public AssetUsageReport scanAsset(int assetId) {
-        if (assetId <= 0) {
-            return AssetUsageReport.empty();
+        var asset = assetId > 0 ? assetMetaDatabase.findById(assetId) : null;
+        return asset == null ? AssetUsageReport.empty() : scanAssets(List.of(asset), List.of()).get(asset);
+    }
+
+    public Map<AssetMeta, AssetUsageReport> scanAssets(Iterable<AssetMeta> selection,
+                                                               Collection<SceneEditorContext> openScenes) {
+        var reports = new LinkedHashMap<AssetMeta, AssetUsageReport>();
+        var targets = new LinkedHashMap<AssetMeta, UsageAccumulator>();
+        for (var asset : selection) {
+            var acc = new UsageAccumulator();
+            switch (asset.type()) {
+                case FONT -> scanBitmapFontHudDocuments(asset.id(), acc);
+                case SKIN -> scanSkinHudDocuments(asset.sourceRelPath(), acc);
+                default -> {
+                    targets.put(asset, acc);
+                    continue;
+                }
+            }
+            reports.put(asset, acc.toReport());
         }
-
-        AssetMeta assetMeta = assetMetaDatabase.findById(assetId);
-        if (assetMeta == null) {
-            return AssetUsageReport.empty();
+        if (!targets.isEmpty()) {
+            if (world == null) {
+                throw new IllegalStateException("A live Scene is required to inspect this Asset type.");
+            }
+            String current = projectConfig.getCurrentSceneName();
+            targets.forEach((asset, acc) -> {
+                scanWorld(world, current, asset, acc);
+                acc.referencedInCurrentLoadedScene = acc.occurrenceCount > 0;
+                for (var context : openScenes) {
+                    if (context.world() != world) {
+                        scanWorld(context.world(), context.sceneMeta().getName(), asset, acc);
+                    }
+                }
+            });
+            scanSavedScenes(targets, openScenes.isEmpty() ? current : null);
+            targets.forEach((asset, acc) -> reports.put(asset, acc.toReport()));
         }
-
-        UsageAccumulator acc = new UsageAccumulator();
-
-        if (assetMeta.type() == games.pixscape.studio.asset.AssetType.FONT) {
-            scanBitmapFontHudDocuments(assetId, acc);
-            return acc.toReport();
-        }
-        if (assetMeta.type() == games.pixscape.studio.asset.AssetType.SKIN) {
-            scanSkinHudDocuments(assetMeta.sourceRelPath(), acc);
-            return acc.toReport();
-        }
-
-        if (world == null) {
-            throw new IllegalStateException("A live Scene is required to inspect this Asset type.");
-        }
-
-        scanCurrentLoadedScene(assetMeta, acc);
-        scanOtherProjectSceneFiles(assetMeta, acc);
-
-        return acc.toReport();
+        return reports;
     }
 
     /**
@@ -286,7 +290,9 @@ public final class AssetUsageScanner {
 
     public static AssetUsageReport scanTileset(ProjectConfig cfg, AssetMetaDatabase assets, int tilesetId,
                                                Collection<SceneEditorContext> openScenes) {
-        return scanProjectTileCells(cfg, collectTileAssetIdsForTileset(assets, tilesetId), openScenes);
+        var tiles = collectTileAssetIdsForTileset(assets, tilesetId);
+        requireUnusedByModels(cfg, tiles);
+        return scanProjectTileCells(cfg, tiles, openScenes);
     }
 
     public static AssetUsageReport scanTileAnimation(ProjectConfig cfg, int animationId,
@@ -342,64 +348,75 @@ public final class AssetUsageScanner {
         }
     }
 
-    private void scanCurrentLoadedScene(AssetMeta assetMeta, UsageAccumulator acc) {
-        String currentSceneName = projectConfig.getCurrentSceneName();
-        if (currentSceneName == null || currentSceneName.isBlank()) {
-            return;
-        }
-
-        boolean found = switch (assetMeta.type()) {
-            case IMAGE -> scanCurrentWorldByAssetId(assetMeta.id(), acc, currentSceneName);
-            case ANIMATION -> scanCurrentWorldAnimationAssetId(assetMeta.id(), acc, currentSceneName);
-            case TILE -> scanCurrentWorldTile(assetMeta.id(), acc, currentSceneName);
-            case PARTICLE -> scanCurrentWorldParticle(assetMeta, acc, currentSceneName);
-            case TILESET -> false;
-            case FONT -> false;
-            case SKIN -> false;
-        };
-
-        if (found) {
-            acc.referencedInCurrentLoadedScene = true;
+    public static void requireUnusedByModels(ProjectConfig cfg, IntSet selection) {
+        var loader = new games.pixscape.runtime.gameobject.GameObjectAssetLoader();
+        var checked = new java.util.HashSet<String>();
+        for (String name : cfg.getSceneNames()) {
+            var data = cfg.getSceneMeta(name).runtimeAvailability;
+            if (data == null || data.gameObjectIds == null) {
+                continue;
+            }
+            for (String id : data.gameObjectIds) {
+                if (checked.add(id)) {
+                    var model = loader.load(StudioFs.requireGameObjectFile(cfg, id));
+                    java.util.function.IntConsumer check = asset -> {
+                        if (selection.contains(asset)) {
+                            throw new IllegalStateException("Asset " + asset + " is used by Game Object "
+                                    + id + " available in scene " + name);
+                        }
+                    };
+                    games.pixscape.studio.service.atlas.SceneAtlasInputService.collectModelAssets(model, check, check);
+                }
+            }
         }
     }
 
-    private void scanOtherProjectSceneFiles(AssetMeta assetMeta, UsageAccumulator acc) {
-        FileHandle scenesDir = resolveScenesDir();
-        if (scenesDir == null || !scenesDir.exists()) {
+    private static void scanWorld(World world, String name, AssetMeta asset, UsageAccumulator acc) {
+        if (name == null || name.isBlank()) {
             return;
         }
+        int before = acc.occurrenceCount;
+        switch (asset.type()) {
+            case IMAGE -> count(world, AssetRefComponent.class, ref -> ref.assetId == asset.id(), acc);
+            case ANIMATION -> count(world, AnimationComponent.class, animation ->
+                    animation.animationAssetIds != null && animation.animationAssetIds.contains(asset.id()), acc);
+            case PARTICLE -> count(world, ParticleEmitterComponent.class,
+                    particle -> matchesParticleEffectPath(asset, particle.effectPath), acc);
+            case TILE -> scanWorldTiles(world, IntSet.with(asset.id()), acc, name);
+        }
+        if (acc.occurrenceCount > before) {
+            acc.addScene(name);
+        }
+    }
 
-        String currentSceneName = projectConfig.getCurrentSceneName();
+    private static <C extends com.artemis.Component> void count(World world, Class<C> type,
+                                                               java.util.function.Predicate<C> matches, UsageAccumulator acc) {
+        var mapper = world.getMapper(type);
+        var entities = world.getAspectSubscriptionManager().get(Aspect.all(type)).getEntities();
+        for (int i = 0; i < entities.size(); i++) {
+            C component = mapper.getSafe(entities.get(i), null);
+            if (component != null && matches.test(component)) {
+                acc.occurrenceCount++;
+            }
+        }
+    }
 
-        for (String sceneName : projectConfig.getSceneNames()) {
-            if (sceneName == null || sceneName.isBlank()) continue;
-            if (sceneName.equals(currentSceneName)) continue;
-
-            SceneMeta sceneMeta = projectConfig.getSceneMeta(sceneName);
-            if (sceneMeta == null || sceneMeta.getFile() == null || sceneMeta.getFile().isBlank()) {
+    private void scanSavedScenes(Map<AssetMeta, UsageAccumulator> targets, String skip) {
+        var dir = resolveScenesDir();
+        for (String name : projectConfig.getSceneNames()) {
+            if (name == null || name.isBlank() || name.equals(skip)) {
                 continue;
             }
-
-            FileHandle sceneFile = scenesDir.child(sceneMeta.getFile());
-            if (!sceneFile.exists() || sceneFile.isDirectory()) {
+            var scene = projectConfig.getSceneMeta(name);
+            if (scene == null || scene.getFile() == null || scene.getFile().isBlank()) {
                 continue;
             }
-
-            switch (assetMeta.type()) {
-                case IMAGE -> scanSceneFileByAssetId(sceneFile, sceneName, assetMeta.id(), acc);
-                case ANIMATION -> scanSceneFileAnimationAssetId(sceneFile, sceneName, assetMeta.id(), acc);
-                case TILE -> scanSceneFileTile(sceneFile, sceneName, assetMeta.id(), acc);
-                case PARTICLE -> scanSceneFileParticle(sceneFile, sceneName, assetMeta, acc);
-                case TILESET -> {
-                    // no-op
-                }
-                case FONT -> {
-                    // Font usage is scanned across all HUD documents above.
-                }
-                case SKIN -> {
-                    // Skin usage is scanned across all HUD assets above.
-                }
+            FileHandle file = dir.child(scene.getFile());
+            if (!file.exists()) {
+                continue;
             }
+            JsonValue root = new JsonReader().parse(file);
+            targets.forEach((asset, acc) -> scanSaved(root, name, asset, acc));
         }
     }
 
@@ -511,84 +528,6 @@ public final class AssetUsageScanner {
         if (found) acc.addDocument(documentName);
     }
 
-    private boolean scanCurrentWorldByAssetId(int assetId,
-                                              UsageAccumulator acc,
-                                              String sceneName) {
-        boolean found = false;
-
-        IntBag bag = world.getAspectSubscriptionManager()
-                .get(Aspect.all(AssetRefComponent.class))
-                .getEntities();
-
-        int[] data = bag.getData();
-        for (int i = 0; i < bag.size(); i++) {
-            int e = data[i];
-            AssetRefComponent ref = mAssetRef.getSafe(e, null);
-            if (ref == null) continue;
-            if (ref.assetId != assetId) continue;
-
-            acc.occurrenceCount++;
-            found = true;
-        }
-
-        if (found) {
-            acc.addScene(sceneName);
-        }
-
-        return found;
-    }
-
-    private boolean scanCurrentWorldAnimationAssetId(int assetId,
-                                                     UsageAccumulator acc,
-                                                     String sceneName) {
-        boolean found = false;
-        IntBag bag = world.getAspectSubscriptionManager()
-                .get(Aspect.all(AnimationComponent.class)).getEntities();
-        int[] data = bag.getData();
-        for (int i = 0; i < bag.size(); i++) {
-            AnimationComponent animation = mAnimation.getSafe(data[i], null);
-            if (animation == null || animation.animationAssetIds == null
-                    || !animation.animationAssetIds.contains(assetId)) {
-                continue;
-            }
-            acc.occurrenceCount++;
-            found = true;
-        }
-        if (found) acc.addScene(sceneName);
-        return found;
-    }
-
-    private boolean scanCurrentWorldParticle(AssetMeta assetMeta,
-                                             UsageAccumulator acc,
-                                             String sceneName) {
-        if (assetMeta.sourceRelPath() == null || assetMeta.sourceRelPath().isBlank()) {
-            return false;
-        }
-
-        boolean found = false;
-
-        IntBag bag = world.getAspectSubscriptionManager()
-                .get(Aspect.all(ParticleEmitterComponent.class))
-                .getEntities();
-
-        int[] data = bag.getData();
-        for (int i = 0; i < bag.size(); i++) {
-            int e = data[i];
-            ParticleEmitterComponent particle = mParticle.getSafe(e, null);
-            if (particle == null) continue;
-            if (!matchesParticleEffectPath(assetMeta, particle.effectPath)) continue;
-
-            acc.occurrenceCount++;
-            found = true;
-        }
-
-        if (found) {
-            acc.addScene(sceneName);
-        }
-
-        return found;
-    }
-
     private static boolean scanWorldTiles(World world, IntSet tileAssetIds,
                                           UsageAccumulator acc,
                                           String sceneName) {
@@ -642,105 +581,49 @@ public final class AssetUsageScanner {
         return found;
     }
 
-    private boolean scanCurrentWorldTile(int tileAssetId,
-                                         UsageAccumulator acc,
-                                         String sceneName) {
-        IntSet ids = new IntSet();
-        ids.add(tileAssetId);
-        return scanWorldTiles(world, ids, acc, sceneName);
-    }
-
-    private void scanSceneFileByAssetId(FileHandle sceneFile,
-                                        String sceneName,
-                                        int assetId,
-                                        UsageAccumulator acc) {
-        JsonValue root = parseScene(sceneFile);
-        if (root == null) return;
-
-        JsonValue entities = root.get("entities");
-        if (entities == null || !entities.isObject()) return;
-
-        boolean found = false;
-
-        for (JsonValue ent = entities.child; ent != null; ent = ent.next) {
-            JsonValue components = ent.get("components");
-            if (components == null || !components.isObject()) continue;
-
-            JsonValue assetRef = components.get("AssetRefComponent");
-            if (assetRef == null || !assetRef.isObject()) continue;
-
-            int refId = assetRef.getInt("assetId", -1);
-            if (refId != assetId) continue;
-
-            acc.occurrenceCount++;
-            found = true;
-        }
-
-        if (found) {
-            acc.addScene(sceneName);
-        }
-    }
-
-    private void scanSceneFileAnimationAssetId(FileHandle sceneFile,
-                                               String sceneName,
-                                               int assetId,
-                                               UsageAccumulator acc) {
-        JsonValue root = parseScene(sceneFile);
-        if (root == null) return;
-        JsonValue entities = root.get("entities");
-        if (entities == null || !entities.isObject()) return;
-
-        boolean found = false;
-        for (JsonValue ent = entities.child; ent != null; ent = ent.next) {
-            JsonValue components = ent.get("components");
-            if (components == null || !components.isObject()) continue;
-            JsonValue animation = components.get("AnimationComponent");
-            if (animation == null || !animation.isObject()) continue;
-            JsonValue ids = animation.get("animationAssetIds");
-            if (ids == null || !ids.isArray()) continue;
-            for (JsonValue id = ids.child; id != null; id = id.next) {
-                if (id.asInt() != assetId) continue;
-                acc.occurrenceCount++;
-                found = true;
-                break;
-            }
-        }
-        if (found) acc.addScene(sceneName);
-    }
-
-    private void scanSceneFileParticle(FileHandle sceneFile,
-                                       String sceneName,
-                                       AssetMeta assetMeta,
-                                       UsageAccumulator acc) {
-        if (assetMeta.sourceRelPath() == null || assetMeta.sourceRelPath().isBlank()) {
+    private static void scanSaved(JsonValue root, String name, AssetMeta asset, UsageAccumulator acc) {
+        if (asset.type() == games.pixscape.studio.asset.AssetType.TILE) {
+            scanSavedTileCells(root, name, IntSet.with(asset.id()), acc);
             return;
         }
-
-        JsonValue root = parseScene(sceneFile);
-        if (root == null) return;
-
         JsonValue entities = root.get("entities");
-        if (entities == null || !entities.isObject()) return;
-
-        boolean found = false;
-
-        for (JsonValue ent = entities.child; ent != null; ent = ent.next) {
-            JsonValue components = ent.get("components");
-            if (components == null || !components.isObject()) continue;
-
-            JsonValue particle = components.get("ParticleEmitterComponent");
-            if (particle == null || !particle.isObject()) continue;
-
-            String effectPath = particle.getString("effectPath", null);
-            if (!matchesParticleEffectPath(assetMeta, effectPath)) continue;
-
-            acc.occurrenceCount++;
-            found = true;
+        if (entities == null || !entities.isObject()) {
+            return;
         }
-
-        if (found) {
-            acc.addScene(sceneName);
+        for (JsonValue entity = entities.child; entity != null; entity = entity.next) {
+            JsonValue components = entity.get("components");
+            if (components == null || !components.isObject()) {
+                continue;
+            }
+            boolean used = switch (asset.type()) {
+                case IMAGE -> {
+                    var ref = components.get("AssetRefComponent");
+                    yield ref != null && ref.getInt("assetId", -1) == asset.id();
+                }
+                case ANIMATION -> referencesAnimation(components.get("AnimationComponent"), asset.id());
+                case PARTICLE -> {
+                    var particle = components.get("ParticleEmitterComponent");
+                    yield particle != null && matchesParticleEffectPath(asset, particle.getString("effectPath", null));
+                }
+                default -> false;
+            };
+            if (used) {
+                acc.occurrenceCount++;
+                acc.addScene(name);
+            }
         }
+    }
+
+    private static boolean referencesAnimation(JsonValue animation, int assetId) {
+        JsonValue ids = animation == null ? null : animation.get("animationAssetIds");
+        if (ids != null && ids.isArray()) {
+            for (JsonValue id = ids.child; id != null; id = id.next) {
+                if (id.asInt() == assetId) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static void scanSavedTileCells(JsonValue root, String sceneName, IntSet ids, UsageAccumulator acc) {
@@ -749,14 +632,6 @@ public final class AssetUsageScanner {
             if (ids.contains(id)) acc.occurrenceCount++;
         });
         if (acc.occurrenceCount > before) acc.addScene(sceneName);
-    }
-
-    private void scanSceneFileTile(FileHandle sceneFile, String sceneName, int tileAssetId, UsageAccumulator acc) {
-        JsonValue root = parseScene(sceneFile);
-        if (root == null) return;
-        IntSet ids = new IntSet();
-        ids.add(tileAssetId);
-        scanSavedTileCells(root, sceneName, ids, acc);
     }
 
     private static IntSet collectTileAssetIdsForTileset(AssetMetaDatabase assetMetaDatabase, int tilesetId) {
@@ -782,14 +657,6 @@ public final class AssetUsageScanner {
             return new FileHandle(new File(projectConfig.projectDirectoryPath));
         }
         return StudioFs.requireStudioProjectDir(projectConfig);
-    }
-
-    private JsonValue parseScene(FileHandle sceneFile) {
-        try {
-            return new JsonReader().parse(sceneFile);
-        } catch (RuntimeException ex) {
-            return null;
-        }
     }
 
     private static boolean matchesParticleEffectPath(AssetMeta assetMeta, String effectPath) {

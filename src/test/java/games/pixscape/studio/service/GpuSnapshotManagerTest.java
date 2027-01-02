@@ -1,5 +1,8 @@
 package games.pixscape.studio.service;
 
+import com.badlogic.gdx.Gdx;
+import com.badlogic.gdx.graphics.GL30;
+import games.pixscape.runtime.render.InternalTextures;
 import com.badlogic.gdx.utils.IntIntMap;
 import games.pixscape.runtime.service.AtlasRuntimeService;
 import games.pixscape.studio.debug.StudioFrameProfiler;
@@ -12,6 +15,50 @@ import java.util.List;
 import static org.junit.Assert.*;
 
 public class GpuSnapshotManagerTest {
+
+    @Test
+    public void reusedGlNameCannotBeCopiedOrDeletedByThePreviousContext() throws Exception {
+        var token = InternalTextures.class.getDeclaredField("context");
+        token.setAccessible(true);
+        var original = InternalTextures.contextToken();
+        var gl = Gdx.gl;
+        var gl20 = Gdx.gl20;
+        var gl30 = Gdx.gl30;
+        var deleted = new ArrayList<Integer>();
+        var manager = new GpuSnapshotManager(null, null);
+        int size = AtlasRuntimeService.fixedLayerSize();
+        try {
+            Gdx.gl = Gdx.gl20 = Gdx.gl30 = (GL30) Proxy.newProxyInstance(getClass().getClassLoader(),
+                    new Class<?>[]{GL30.class}, (proxy, method, args) -> switch (method.getName()) {
+                        case "glGenTexture" -> 17;
+                        case "glIsTexture" -> !deleted.contains(17);
+                        case "glDeleteTexture" -> {
+                            deleted.add((int) args[0]);
+                            yield null;
+                        }
+                        default -> null;
+                    });
+            var first = ProjectTextureArrayData.allocate(size, 2);
+            manager.replaceActiveSnapshot("scene", new AtlasRuntimeService.TextureArrayBundle(first, new IntIntMap()));
+            assertTrue(manager.canCopyLayers("scene"));
+            assertEquals(17, first.getTextureObjectHandle());
+            token.set(null, new Object());
+            var second = ProjectTextureArrayData.allocate(size, 2);
+            assertEquals(17, second.getTextureObjectHandle());
+            boolean copied = manager.canCopyLayers("scene");
+            manager.replaceActiveSnapshot("scene", new AtlasRuntimeService.TextureArrayBundle(second, new IntIntMap()));
+            manager.flushDeferredDisposals();
+            assertTrue("copy allowed=" + copied + ", deleted=" + deleted, !copied && deleted.isEmpty());
+            assertTrue(manager.canCopyLayers("scene"));
+            manager.disposeAll();
+            assertEquals(List.of(17), deleted);
+        } finally {
+            token.set(null, original);
+            Gdx.gl = gl;
+            Gdx.gl20 = gl20;
+            Gdx.gl30 = gl30;
+        }
+    }
 
     @Test
     public void boundSnapshotRequiresSceneTagAndExactActiveIdentity() {

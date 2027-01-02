@@ -91,11 +91,11 @@ public final class ProjectRenameService {
                 target.mkdirs();
                 for (var item : child.list()) {
                     if (!"input".equalsIgnoreCase(item.name()) && !".tmp".equals(item.name())) {
-                        item.copyTo(target.child(item.name()));
+                        item.copyTo(target);
                     }
                 }
             } else {
-                child.copyTo(target);
+                child.copyTo(targetDir);
             }
         }
     }

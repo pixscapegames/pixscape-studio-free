@@ -652,10 +652,19 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         current.getCurrentSceneMeta().runtimeAvailability.spriteAssetIds.add(later);
         ProjectConfig.ProjectIO.saveProject(current, projectFile);
         assertTrue(inputs.selectScene(current, canvas.getEcsWorld(), current.getCurrentSceneMeta(), db, new TileAnimationsMetaDatabase()));
-        // A missing model fails derived synchronization after the catalogue edit.
+        // An unreadable model prevents proving that the selection is unused.
         current.getCurrentSceneMeta().runtimeAvailability.gameObjectIds.add("gameobjects/missing.gameobject");
         var failure = assertThrows(RuntimeException.class, () -> scene.deleteProjectAssets(Array.with(later)));
         assertTrue(failure.getMessage(), failure.getMessage().contains("missing.gameobject"));
+        assertNotNull(scene.getAssetMetaDatabase().findById(later));
+        assertTrue(ProjectConfig.ProjectIO.loadProject(projectFile).getCurrentSceneMeta().runtimeAvailability.spriteAssetIds.contains(later));
+        current.getCurrentSceneMeta().runtimeAvailability.gameObjectIds.clear();
+        // Keep the post-commit failure witness using a missing frame during derived synchronization.
+        var walk = db.findByLogicalPath("walk");
+        current.getCurrentSceneMeta().runtimeAvailability.animationAssetIds.add(walk.id());
+        assertTrue(root.child(walk.sourceRelPath()).list()[0].delete());
+        var syncFailure = assertThrows(RuntimeException.class, () -> scene.deleteProjectAssets(Array.with(later)));
+        assertTrue(syncFailure.getMessage(), syncFailure.getMessage().contains("animation"));
         assertNull(scene.getAssetMetaDatabase().findById(later));
         assertFalse(ProjectConfig.ProjectIO.loadProject(projectFile).getCurrentSceneMeta().runtimeAvailability.spriteAssetIds.contains(later));
     }
@@ -820,6 +829,37 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         assertTrue(ProjectConfig.ProjectIO.loadProject(project).getSceneMeta("Stored").runtimeAvailability.spriteAssetIds.contains(last.id()));
         assertEquals("foreign", marker.readString());
         assertTrue(marker.delete());
+        var file = StudioFs.requireGameObjectFile(cfg, "gameobjects/guard.gameobject");
+        var model = new games.pixscape.runtime.gameobject.GameObjectAsset();
+        model.rootSourceEntityId = 1;
+        var parent = new games.pixscape.runtime.gameobject.GameObjectAsset.GameObjectEntityData();
+        parent.sourceEntityId = 1;
+        parent.transform = new games.pixscape.runtime.gameobject.GameObjectAsset.TransformData();
+        parent.transform.scaleX = parent.transform.scaleY = 1f;
+        parent.gameObject = new games.pixscape.runtime.gameobject.GameObjectAsset.GameObjectData();
+        model.entities.add(parent);
+        var visual = new games.pixscape.runtime.gameobject.GameObjectAsset.GameObjectEntityData();
+        visual.sourceEntityId = 2;
+        visual.parentSourceEntityId = 1;
+        visual.transform = new games.pixscape.runtime.gameobject.GameObjectAsset.TransformData();
+        visual.transform.scaleX = visual.transform.scaleY = 1f;
+        visual.assetRef = new games.pixscape.runtime.gameobject.GameObjectAsset.AssetRefData();
+        visual.assetRef.assetId = last.id();
+        model.entities.add(visual);
+        new games.pixscape.runtime.gameobject.GameObjectAssetLoader().save(file, model);
+        closed.gameObjectIds.add("gameobjects/guard.gameobject");
+        closed.spriteAssetIds.remove(Integer.valueOf(last.id()));
+        ProjectConfig.ProjectIO.saveProject(cfg, project);
+        var failure = assertThrows(IllegalStateException.class, () -> scene.deleteProjectAssets(selected));
+        assertTrue(failure.getMessage(), failure.getMessage().contains("guard.gameobject"));
+        assertArrayEquals(original, root.child(first.sourceRelPath()).readBytes());
+        assertArrayEquals(other, root.child(last.sourceRelPath()).readBytes());
+        assertArrayEquals(catalog, root.child("assets.json").readBytes());
+        assertTrue(ProjectConfig.ProjectIO.loadProject(project).getSceneMeta("Stored")
+                .runtimeAvailability.gameObjectIds.contains("gameobjects/guard.gameobject"));
+        closed.gameObjectIds.clear();
+        closed.spriteAssetIds.add(last.id());
+        ProjectConfig.ProjectIO.saveProject(cfg, project);
         scene.deleteProjectAssets(selected);
         var reopened = ProjectConfig.ProjectIO.loadProject(project);
         assertFalse(reopened.getCurrentSceneMeta().runtimeAvailability.spriteAssetIds.contains(first.id()));
@@ -863,6 +903,16 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         assertTrue(ProjectConfig.ProjectIO.loadProject(project).getSceneMeta("Stored").runtimeAvailability.tiledTileAssetIds.contains(tile.id()));
         assertEquals("foreign", marker.readString());
         assertTrue(marker.delete());
+        int unusedAnimation = scene.createEmptyTileAnimation("unused without a tab");
+        cfg.getSceneMeta("Stored").runtimeAvailability.tiledAnimationIds.add(unusedAnimation);
+        ProjectConfig.ProjectIO.saveProject(cfg, project);
+        var manager = app.getEditorDocumentManager();
+        manager.closeNow(manager.activeDocument().key());
+        assertNull(app.getMostRecentSceneEditorContext());
+        scene.deleteTileAnimation(unusedAnimation);
+        assertFalse(ProjectConfig.ProjectIO.loadProject(project).getSceneMeta("Stored")
+                .runtimeAvailability.tiledAnimationIds.contains(unusedAnimation));
+        assertEquals(0, TileAnimationsIO.load(definitions).animations.size);
         scene.deleteTilesetDirectory("unused");
         assertFalse(image.exists());
         assertFalse(ProjectConfig.ProjectIO.loadProject(project).getSceneMeta("Stored").runtimeAvailability.tiledTileAssetIds.contains(tile.id()));
@@ -1135,6 +1185,17 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
             protectedBundle = null;
             manager.activate(scene.key());
             frame(canvas);
+            var catalog = fixture.root().child("assets.json");
+            var before = catalog.readBytes();
+            var used = db.findByLogicalPath("spark");
+            var unused = db.findByLogicalPath("benchmark");
+            var failure = assertThrows(IllegalStateException.class, () -> app.getSceneService()
+                    .deleteProjectAssets(Array.with(unused.id(), used.id())));
+            assertTrue(failure.getMessage(), failure.getMessage().contains("Second"));
+            assertArrayEquals(before, catalog.readBytes());
+            assertNotNull(AssetMetaDatabase.load(catalog).findById(used.id()));
+            assertTrue(fixture.root().child(used.sourceRelPath()).exists());
+            assertTrue(fixture.root().child(unused.sourceRelPath()).exists());
         }
         int foreground = canvas.getLayerService().addLayerTop("Foreground");
         canvas.getSelectionService().setActivelayerId(canvas.getLayerService().getLayerEntity(foreground));
@@ -1301,6 +1362,16 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         assertTrue(failure.getCause().getCause() instanceof java.io.IOException);
         assertEquals(previous, graph.readString());
         assertFalse(runtime.child("hud/meter.json").exists());
+        var history = canvas.getHistoryManager();
+        var saved = root.child("scenes/scene1.json").readString();
+        assertTrue(saved.contains("45678"));
+        assertEquals(history.getCursor(), history.getSavedCursor());
+        history.undo();
+        assertTrue(history.isDirty());
+        assertTrue(scene.requiresSaveBeforeLeavingCurrentScene());
+        assertEquals(saved, root.child("scenes/scene1.json").readString());
+        history.redo();
+        assertFalse(history.isDirty());
         assertTrue(scene.previewDecision().requiresSave());
         saveForPreview(canvas, fixture.executor());
         assertTrue(graph.readString().contains("45678"));
@@ -1694,6 +1765,18 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         assertEquals(valid, delivery.readString());
         assertArrayEquals(authored, source.readBytes());
         preview(fixture, false, false);
+        source.writeString(valid.replaceFirst("\"1\"", "\"99\""), false);
+        var unsupported = source.readBytes();
+        try {
+            var failure = assertThrows(java.util.concurrent.CancellationException.class, scene::previewDecision);
+            assertTrue(failure.getMessage(), failure.getMessage().contains("tiled-animations.json"));
+            assertTrue(failure.getMessage(), failure.getMessage().contains("99"));
+            assertArrayEquals(unsupported, source.readBytes());
+            assertEquals(valid, delivery.readString());
+        } finally {
+            source.writeBytes(authored, false);
+        }
+        preview(fixture, false, false);
     }
 
     private void previewWithLockedDelivery(Fixture fixture) throws Exception {
@@ -1746,6 +1829,13 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         games.pixscape.studio.ui.main.PreviewLaunchSupportTest.checkReplacementFailure(failure);
         assertEquals(cursor, history.getSavedCursor());
         assertFalse(scene.requiresSaveBeforeLeavingCurrentScene());
+        history.undo();
+        assertTrue(scene.requiresSaveBeforeLeavingCurrentScene());
+        assertEquals(cursor, history.getSavedCursor());
+        assertTrue(root.child("scenes/scene1.json").readString().contains("45678"));
+        history.redo();
+        assertFalse(scene.requiresSaveBeforeLeavingCurrentScene());
+        revision = history.getMutationRevision();
         preview(fixture, true, false);
         assertTrue(graph.readString().contains("45678"));
         assertEquals(revision, history.getMutationRevision());
@@ -1787,6 +1877,11 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         inputs.invalidate(root, "scene1", java.util.Set.of(java.nio.file.Path.of(path)));
         inputs.select(root, "scene1", paths, db);
         gpuStep(fixture, "one", true);
+        var cfg = ProjectConfig.getInstance();
+        checkFilter(bundle(canvas).textureArray, cfg.sceneAtlasMinFilter, cfg.sceneAtlasMagFilter);
+        checkFilter(witness, cfg.sceneAtlasMinFilter, cfg.sceneAtlasMagFilter);
+        checkFilter(checkGpu(fixture, "image", Color.GREEN), cfg.sceneAtlasMinFilter, cfg.sceneAtlasMagFilter);
+        canvas.applySceneFilter(cfg.sceneFilters());
         frame(canvas);
         assertNotEquals(red, pixel(canvas, sprite));
         assertNotSame(original, bundle(canvas));
@@ -1946,6 +2041,12 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
             clock.addAndGet(AsyncAtlasRepackCoordinator.PACK_DEBOUNCE_MS);
             atlas.updateAsyncPack();
             while (fixture.executor().queued() > 0) ControlledAtlasExecutor.join(fixture.executor().startNext(), 120000);
+            if (gesture.equals("one")) {
+                // Settings have committed. The GL refresh has not run yet.
+                var cfg = ProjectConfig.getInstance();
+                cfg.sceneAtlasMinFilter = AtlasFilter.Nearest;
+                cfg.sceneAtlasMagFilter = AtlasFilter.Linear;
+            }
             atlas.applyIfPackReady();
             var failure = atlas.lastPackCompletion().failure();
             if (success && failure != null) throw new AssertionError(gesture, failure);

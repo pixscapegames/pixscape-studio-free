@@ -73,6 +73,42 @@ public class AtomicDirectoryPublicationTest {
     }
 
     @Test
+    public void failedRestorationIdentifiesTheSurvivingBackup() throws Exception {
+        if (java.io.File.separatorChar != '\\') {
+            return;
+        }
+        var parent = new FileHandle(temporary.newFolder());
+        var live = parent.child("delivery");
+        live.child("old.txt").writeString("old", false);
+        var candidate = AtomicDirectoryPublication.createCandidate(live);
+        var locks = new java.util.ArrayList<java.nio.channels.FileChannel>();
+        try {
+            var failure = assertThrows(IllegalStateException.class, () ->
+                    AtomicDirectoryPublication.publish(candidate, live, (source, target) -> {
+                        var backup = parent.list(file -> file.getName().startsWith(".backup-"))[0];
+                        try {
+                            locks.add(java.nio.channels.FileChannel.open(backup.child("old.txt").file().toPath(),
+                                    java.nio.file.StandardOpenOption.READ, com.sun.nio.file.ExtendedOpenOption.NOSHARE_DELETE));
+                        } catch (java.io.IOException error) {
+                            throw new AssertionError(error);
+                        }
+                        AtomicDirectoryPublication.move(parent.child("missing"), target);
+                    }));
+            assertTrue(failure.getCause() instanceof AtomicDirectoryPublication.DirectoryIOException);
+            assertEquals(1, failure.getCause().getSuppressed().length);
+            var backup = parent.list(file -> file.getName().startsWith(".backup-"))[0];
+            assertEquals("old", backup.child("old.txt").readString());
+            assertTrue(failure.getMessage(), failure.getMessage().contains(backup.name()));
+            assertTrue(failure.getMessage(), failure.getMessage().contains("uncertain"));
+        } finally {
+            for (var lock : locks) {
+                lock.close();
+            }
+            AtomicDirectoryPublication.discardCandidate(candidate);
+        }
+    }
+
+    @Test
     public void publisherFailureAfterMovingCandidateRestoresPriorDirectory() throws Exception {
         FileHandle live = new FileHandle(temporary.newFolder()).child("output");
         live.mkdirs();

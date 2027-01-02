@@ -1357,6 +1357,121 @@ public class SceneHudRuntimePreparationServiceTest {
         }
     }
 
+    @Test
+    public void undoBackToPublishedWhilePackingDoesNotLoseTheNextCoordinatorRequest() throws Exception {
+        Fixture f = fixture();
+        Blocker blocker = new Blocker();
+        f.packer = (input, output, name, profile) -> {
+            if (f.packs.get() == 2) {
+                blocker.blockIgnoringInterrupt();
+            }
+            AtlasPackingService.packHud(input, output, name, profile);
+        };
+        try (var service = f.service()) {
+            service.invalidateScene("sceneA");
+            f.complete(service);
+            f.add(f.a, f.secondName());
+            service.update();
+            Thread old = f.executors.getFirst().startNext();
+            try {
+                blocker.awaitStarted();
+                assertTrue(f.a.editSession().undo());
+                service.update();
+                assertFalse(service.isPending("sceneA"));
+                assertEquals(1, f.publications.get());
+                assertEquals(2, f.executors.size());
+                f.add(f.a, f.secondName());
+                service.update();
+                assertEquals(1, service.generation("sceneA"));
+                blocker.release();
+                ControlledAtlasExecutor.join(old);
+                service.update();
+                assertTrue(service.isPending("sceneA"));
+                assertEquals(1, f.publications.get());
+                f.executors.getLast().runNext();
+                service.update();
+                assertFalse(service.isPending("sceneA"));
+                assertEquals(2, f.publications.get());
+                assertTrue(f.descriptor("sceneA").contains(f.secondName()));
+                assertTrue(f.errors.toString(), f.errors.isEmpty());
+                f.noCandidates();
+            } finally {
+                blocker.release();
+                ControlledAtlasExecutor.join(old);
+            }
+        }
+    }
+
+    @Test
+    public void retryFromErrorCallbackSurvivesAndCloseDiscardsTheOtherReadyScene() throws Exception {
+        Fixture f = fixture();
+        try (var service = f.service()) {
+            service.setErrorHandler(error -> {
+                f.errors.add(error);
+                f.failBuilder = false;
+                service.invalidateScene("sceneA");
+                service.invalidateScene("sceneA");
+            });
+            f.failBuilder = true;
+            service.invalidateScene("sceneA");
+            f.complete(service);
+            assertEquals(1, f.errors.size());
+            assertTrue(service.isPending("sceneA"));
+            f.complete(service);
+            assertFalse(service.isPending("sceneA"));
+            assertEquals(2, service.publishedGeneration("sceneA"));
+            assertEquals(2, f.packs.get());
+            assertEquals(1, f.publications.get());
+            f.noCandidates();
+
+            service.setErrorHandler(error -> {
+                f.errors.add(error);
+                service.close();
+            });
+            f.add(f.a, f.secondName());
+            service.invalidateScene("sceneB");
+            service.update();
+            f.failBuilder = true;
+            f.executors.get(0).runNext();
+            f.failBuilder = false;
+            f.executors.get(1).runNext();
+            service.update();
+            service.update();
+            assertEquals(2, f.errors.size());
+            assertEquals(1, f.publications.get());
+            assertFalse(f.live("sceneB").exists());
+            f.noCandidates();
+        }
+    }
+
+    @Test
+    public void onlyOneNewRequestAfterVisitingSeveralScenes() throws Exception {
+        Fixture f = fixture();
+        try (var service = f.service()) {
+            for (int i = 0; i < 10; i++) {
+                String name = "empty" + i;
+                f.cfg.getScenesMap().put(name, new SceneMeta(name, name + ".json"));
+                service.invalidateScene(name);
+            }
+            f.complete(service);
+            service.update();
+            assertEquals(10, f.executors.size());
+            assertEquals(0, f.packs.get());
+            service.invalidateScene("sceneA");
+            service.invalidateScene("sceneA");
+            service.update();
+            assertEquals(1, f.executors.getLast().queued());
+            f.executors.getLast().runNext();
+            service.update();
+            service.update();
+            assertEquals(1, f.packs.get());
+            assertEquals(1, f.publications.get());
+            assertFalse(service.isPending("sceneA"));
+            assertTrue(f.errors.toString(), f.errors.isEmpty());
+            f.noCandidates();
+        }
+    }
+
     private Fixture fixture() throws Exception {
         Fixture f = new Fixture(new FileHandle(temporary.newFolder()));
         f.first = image(f.root, f.database, "first");

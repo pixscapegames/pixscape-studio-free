@@ -94,11 +94,22 @@ public class ProjectDirectoryAndWhitePixelContractTest {
         foreign.writeString("foreign", false);
         source.child("atlases/scene1.repack-required").writeString("", false);
         source.child("atlases/scene1.atlas").writeString("descriptor", false);
+        var nested = java.util.List.of("orig/images/sub/hero.png", "scenes/maps/forest.json",
+                "atlases/hud/scene1/hud.png", "atlases/hud/scene1/hud.atlas");
+        for (String path : nested) {
+            source.child(path).writeString(path, false);
+        }
         ProjectRenameService.copyProjectDirectory(source, target);
         assertEquals("foreign", foreign.readString());
         assertFalse(target.child("atlases/input").exists());
         assertTrue(target.child("atlases/scene1.repack-required").exists());
         assertEquals("descriptor", target.child("atlases/scene1.atlas").readString());
+        for (String path : nested) {
+            assertEquals(path, target.child(path).readString());
+            assertEquals(path, source.child(path).readString());
+        }
+        assertFalse(target.child("orig/orig").exists());
+        assertFalse(target.child("atlases/hud/hud").exists());
     }
 
     private static String jsonPath(Path path) {

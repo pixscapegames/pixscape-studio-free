@@ -421,14 +421,20 @@ public final class SceneAtlasInputService {
             } catch (RuntimeException failure) {
                 throw new GdxRuntimeException(origin + ": " + failure.getMessage(), failure);
             }
-            for (var entity : model.entities) {
-                if (entity.assetRef != null) {
-                    visual.accept(requireAvailableAsset(catalog, entity.assetRef.assetId, origin, false));
-                }
-                if (entity.animation != null && entity.animation.animationAssetIds != null) {
-                    for (int i = 0; i < entity.animation.animationAssetIds.size; i++) {
-                        animation.accept(requireAvailableAsset(catalog, entity.animation.animationAssetIds.get(i), origin, true));
-                    }
+            collectModelAssets(model, asset -> visual.accept(requireAvailableAsset(catalog, asset, origin, false)),
+                    asset -> animation.accept(requireAvailableAsset(catalog, asset, origin, true)));
+        }
+    }
+
+    public static void collectModelAssets(GameObjectAsset model, IntConsumer visual, IntConsumer animation) {
+        for (var entity : model.entities) {
+            if (entity.assetRef != null) {
+                visual.accept(entity.assetRef.assetId);
+            }
+            if (entity.animation != null && entity.animation.animationAssetIds != null) {
+                var ids = entity.animation.animationAssetIds;
+                for (int i = 0; i < ids.size; i++) {
+                    animation.accept(ids.get(i));
                 }
             }
         }

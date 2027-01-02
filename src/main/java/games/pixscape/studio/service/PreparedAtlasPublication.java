@@ -618,7 +618,7 @@ public final class PreparedAtlasPublication implements AutoCloseable {
             long started = System.nanoTime();
             try {
                 if (array == null) {
-                    array = new TextureArray(new ProjectTextureArrayData(layerSize, snapshotLayers.size));
+                    array = ProjectTextureArrayData.allocate(layerSize, snapshotLayers.size);
                     filter.apply(array);
                     array.setWrap(Texture.TextureWrap.ClampToEdge, Texture.TextureWrap.ClampToEdge);
                     requireSuccessfulUpload();

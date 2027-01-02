@@ -8,6 +8,7 @@ import games.pixscape.studio.service.atlas.AtlasPackingService;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.*;
 
@@ -173,7 +174,7 @@ public final class SceneHudAtlasBuilder {
         return new TextureAtlasData(descriptor, directory, false);
     }
 
-    private static void validatePages(FileHandle directory, TextureAtlasData data) {
+    private static Set<String> declaredFiles(FileHandle directory, TextureAtlasData data) {
         Set<String> names = new java.util.HashSet<>();
         for (TextureAtlasData.Page page : data.getPages()) {
             if (page.name == null || !page.name.matches("hud(?:[0-9]+)?\\.png") || !names.add(page.name)
@@ -185,11 +186,49 @@ public final class SceneHudAtlasBuilder {
                     || page.width != PROFILE.pageWidth() || page.height != PROFILE.pageHeight())
                 throw new IllegalStateException("Scene HUD requires RGBA8888 straight-alpha pages (pma: false).");
         }
+        names.add(ATLAS);
+        return names;
+    }
+
+    private static void validatePages(FileHandle directory, TextureAtlasData data) {
+        var names = declaredFiles(directory, data);
         AtlasPackingService.validateHudPages(data, PROFILE);
         for (FileHandle file : directory.list())
-            if (!file.name().equals(ATLAS) && !names.contains(file.name()))
+            if (!names.contains(file.name()))
                 throw new IllegalStateException("Unexpected generated HUD artifact: " + file.name());
     }
+
+    // Directory replacement and retirement both discard the entire previous directory.
+    static void requireOwnedDirectory(FileHandle directory, Map<String, SceneHudPackFingerprint.Version> published) {
+        Path path = directory.file().toPath().toAbsolutePath().normalize();
+        AtomicDirectoryPublication.rejectSymlinks(path);
+        if (Files.notExists(path)) {
+            return;
+        }
+        try {
+            if (!path.equals(path.toRealPath())) {
+                throw new IllegalStateException("Unsafe HUD atlas directory: " + path);
+            }
+            Set<String> owned = published.keySet();
+            // After reopening, only the previous descriptor can identify the generated pages.
+            if (owned.isEmpty() && Files.isRegularFile(path.resolve(ATLAS), LinkOption.NOFOLLOW_LINKS)) {
+                owned = declaredFiles(directory, parse(directory));
+            }
+            try (var files = Files.newDirectoryStream(path)) {
+                for (Path file : files) {
+                    String name = file.getFileName().toString();
+                    if (!owned.contains(name) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)
+                            || (!published.isEmpty() && !published.get(name).equals(
+                                    SceneHudPackFingerprint.Version.of(directory.child(name))))) {
+                        throw new IllegalStateException("Cannot discard an unowned HUD file: " + file);
+                    }
+                }
+            }
+        } catch (IOException failure) {
+            throw new IllegalStateException("Cannot inspect HUD atlas directory: " + path, failure);
+        }
+    }
+
 
     private static Map<AtlasKey, TextureAtlasData.Region> regions(TextureAtlasData data) {
         Map<AtlasKey, TextureAtlasData.Region> result = new LinkedHashMap<>();

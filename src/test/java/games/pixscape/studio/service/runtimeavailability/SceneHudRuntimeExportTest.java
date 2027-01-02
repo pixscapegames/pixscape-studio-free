@@ -791,6 +791,143 @@ public class SceneHudRuntimeExportTest {
         f.noCandidates();
     }
 
+    @Test
+    public void editorReplacementRefusesForeignFilesUntilRemoved() throws Exception {
+        checkEditorConflict(false);
+    }
+
+    @Test
+    public void editorRetirementRefusesForeignFilesUntilRemoved() throws Exception {
+        checkEditorConflict(true);
+    }
+
+    private void checkEditorConflict(boolean retire) throws Exception {
+        Fixture f = fixture();
+        var icon = f.image("icon", 0xffff0000);
+        var doc = group();
+        addRegion(doc, resourceName(icon));
+        f.save("main", new HudScreenAsset(), doc);
+        f.select("hud/main");
+        var executor = new ControlledAtlasExecutor();
+        var failures = new ArrayList<RuntimeException>();
+        var output = f.root.child("atlases/hud/scene1");
+        try (var live = f.live(executor)) {
+            live.setErrorHandler(failures::add);
+            live.requestPreview("scene1", "hud/main");
+            executor.runNext();
+            live.update();
+            assertRegionPixel(output, resourceName(icon), 0xff0000ff);
+            var descriptor = output.child("hud.atlas").readBytes();
+            var page = output.child("hud.png").readBytes();
+            var sentinel = output.child("unlisted.png");
+            write(sentinel, "foreign pixels");
+            if (retire) {
+                f.select(null);
+            } else {
+                replaceBlue(f.root.child(icon.sourceRelPath()));
+            }
+            live.invalidateScene("scene1");
+            live.update();
+            executor.runNext();
+            live.update();
+            assertTrue(sentinel.path(), sentinel.exists());
+            assertEquals("foreign pixels", sentinel.readString());
+            assertArrayEquals(descriptor, output.child("hud.atlas").readBytes());
+            assertArrayEquals(page, output.child("hud.png").readBytes());
+            assertEquals(1, live.publishedGeneration("scene1"));
+            assertFalse(live.isPending("scene1"));
+            assertEquals(1, failures.size());
+            assertTrue(failures.toString(), failures.getFirst().getMessage().contains("unlisted.png"));
+            f.noCandidates();
+            assertTrue(sentinel.delete());
+            live.invalidateScene("scene1");
+            live.update();
+            executor.runNext();
+            live.update();
+            assertEquals(1, failures.size());
+            assertEquals(3, live.publishedGeneration("scene1"));
+            if (retire) {
+                assertFalse(output.exists());
+            } else {
+                assertRegionPixel(output, resourceName(icon), 0x0000ffff);
+                assertDescriptorMembership(output);
+                live.bindProject(f.root);
+                live.requestPreview("scene1", "hud/main");
+                executor.runNext();
+                live.update();
+                assertEquals(1, failures.size());
+                assertRegionPixel(output, resourceName(icon), 0x0000ffff);
+            }
+        }
+        f.noCandidates();
+    }
+
+    @Test
+    public void verifiedPublicationWinsBeforePendingOwner() throws Exception {
+        checkPublicationOrder("Alpha");
+    }
+
+    @Test
+    public void pendingOwnerDoesNotForceReadingBeforeVerifiedPublication() throws Exception {
+        checkPublicationOrder("Zulu");
+    }
+
+    private void checkPublicationOrder(String otherScene) throws Exception {
+        Fixture f = fixture();
+        var icon = f.image("icon", 0xffff0000);
+        var source = f.root.child(icon.sourceRelPath());
+        var doc = group();
+        addRegion(doc, resourceName(icon));
+        f.save("main", new HudScreenAsset(), doc);
+        f.select("hud/main");
+        f.addScene(otherScene, "scene2", "hud/main");
+        var executor = new ControlledAtlasExecutor();
+        try (var live = f.live(executor)) {
+            live.invalidateScene("scene1");
+            live.update();
+            executor.runNext();
+            live.update();
+            replaceBlue(source);
+            live.invalidateScene("scene1");
+            live.invalidateScene("scene2");
+            live.ensureSceneRequested("scene2");
+            executor.runNext();
+            live.update();
+            assertTrue(live.isPending("scene1"));
+            assertRegionPixel(f.root.child("atlases/hud/scene1"), resourceName(icon), 0xff0000ff);
+            assertRegionPixel(f.root.child("atlases/hud/scene2"), resourceName(icon), 0x0000ffff);
+            Runnable export = () -> RuntimeExport.exportRuntime(f.cfg, f.root, f.user, null, live);
+            measure(otherScene, 0, export);
+            if (java.io.File.separatorChar == '\\') {
+                try (var lock = java.nio.channels.FileChannel.open(source.file().toPath(),
+                        java.nio.file.StandardOpenOption.READ, com.sun.nio.file.ExtendedOpenOption.NOSHARE_READ)) {
+                    measure(otherScene + " locked", 0, export);
+                    assertTrue(lock.isOpen());
+                }
+            }
+            assertTrue(live.isPending("scene1"));
+            for (var tag : List.of("scene1", "scene2")) {
+                assertRegionPixel(f.runtime.child("atlases/hud/" + tag), resourceName(icon), 0x0000ffff);
+            }
+            assertTrue(f.root.child("atlases/hud/scene2/hud.png").delete());
+            if (java.io.File.separatorChar == '\\') {
+                try (var lock = java.nio.channels.FileChannel.open(source.file().toPath(),
+                        java.nio.file.StandardOpenOption.READ, com.sun.nio.file.ExtendedOpenOption.NOSHARE_READ)) {
+                    var failure = assertThrows(com.badlogic.gdx.utils.GdxRuntimeException.class, export::run);
+                    assertTrue(failure.getMessage(), failure.getMessage().contains(source.name()));
+                    assertTrue(failure.getCause() instanceof java.io.IOException);
+                    assertTrue(lock.isOpen());
+                    assertRegionPixel(f.runtime.child("atlases/hud/scene1"), resourceName(icon), 0x0000ffff);
+                }
+            }
+            measure("no verified pages", 1, export);
+            for (var tag : List.of("scene1", "scene2")) {
+                assertRegionPixel(f.runtime.child("atlases/hud/" + tag), resourceName(icon), 0x0000ffff);
+            }
+        }
+        f.noCandidates();
+    }
+
     private Fixture fixture() throws Exception {
         return new Fixture(new FileHandle(temporary.newFolder()), new FileHandle(temporary.newFolder()));
     }

@@ -6,9 +6,10 @@ import com.badlogic.gdx.graphics.GL30;
 import com.badlogic.gdx.graphics.Pixmap;
 import com.badlogic.gdx.graphics.Texture;
 import com.badlogic.gdx.graphics.TextureArray;
+import com.badlogic.gdx.graphics.TextureArrayData;
 import com.badlogic.gdx.utils.Array;
 import com.badlogic.gdx.utils.BufferUtils;
-import com.badlogic.gdx.graphics.TextureArrayData;
+import games.pixscape.runtime.render.InternalTextures;
 
 /** Allocates an unpublished array. Its owner uploads each layer before publishing it. Retains no pixels. */
 final class ProjectTextureArrayData implements TextureArrayData {
@@ -16,9 +17,29 @@ final class ProjectTextureArrayData implements TextureArrayData {
     private final int layers;
     private boolean prepared;
 
-    ProjectTextureArrayData(int size, int layers) {
+    private ProjectTextureArrayData(int size, int layers) {
         this.size = size;
         this.layers = layers;
+    }
+
+    static TextureArray allocate(int size, int layers) {
+        return new TextureArray(new ProjectTextureArrayData(size, layers)) {
+            private final Object context = InternalTextures.contextToken();
+
+            @Override
+            public int getTextureObjectHandle() {
+                return context == InternalTextures.contextToken() ? super.getTextureObjectHandle() : 0;
+            }
+
+            @Override
+            public void dispose() {
+                if (context == InternalTextures.contextToken()) {
+                    super.dispose();
+                } else {
+                    glHandle = 0;
+                }
+            }
+        };
     }
 
     /** Build an independent candidate. The active array is only ever attached for reading. */
@@ -33,7 +54,7 @@ final class ProjectTextureArrayData implements TextureArrayData {
         int read = gl.glGenFramebuffer();
         TextureArray next = null;
         try {
-            next = new TextureArray(new ProjectTextureArrayData(size, pixels.size));
+            next = allocate(size, pixels.size);
             next.setWrap(Texture.TextureWrap.ClampToEdge, Texture.TextureWrap.ClampToEdge);
             next.bind();
             gl.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, read);

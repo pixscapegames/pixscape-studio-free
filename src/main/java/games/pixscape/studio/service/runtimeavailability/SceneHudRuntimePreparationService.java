@@ -96,6 +96,15 @@ public final class SceneHudRuntimePreparationService implements AutoCloseable {
             return !publishedFiles.isEmpty() && publishedFiles.entrySet().stream()
                     .allMatch(entry -> entry.getValue().equals(Version.of(directory.child(entry.getKey()))));
         }
+
+        List<String> copyPublished(FileHandle root, String tag, FileHandle output) {
+            FileHandle live = SceneHudEnvironmentPaths.liveDirectory(root, tag);
+            output.mkdirs();
+            for (String name : publishedFiles.keySet()) {
+                live.child(name).copyTo(output.child(name));
+            }
+            return List.copyOf(publishedFiles.keySet());
+        }
     }
 
     private final Thread studioThread = Thread.currentThread();
@@ -273,27 +282,25 @@ public final class SceneHudRuntimePreparationService implements AutoCloseable {
 
     List<String> capturePublished(FileHandle root, List<String> tags, Inputs inputs,
                                   SceneHudPackInputPlan plan, FileHandle output) {
+        for (String tag : tags) {
+            SceneWork work = scenes.get(tag);
+            if (work != null && inputs.equals(work.verifiedInputs)
+                    && work.available(SceneHudEnvironmentPaths.liveDirectory(root, tag))) {
+                return work.copyPublished(root, tag, output);
+            }
+        }
         String key = null;
         for (String tag : tags) {
             SceneWork work = scenes.get(tag);
-            if (work == null || work.publishedFiles.isEmpty()) {
+            if (work == null || inputs.equals(work.verifiedInputs)
+                    || !work.available(SceneHudEnvironmentPaths.liveDirectory(root, tag))) {
                 continue;
             }
-            if (!inputs.equals(work.verifiedInputs)) {
-                if (key == null) {
-                    key = SceneHudPackFingerprint.of(root, plan);
-                }
-                if (!key.equals(work.publishedPackKey)) {
-                    continue;
-                }
+            if (key == null) {
+                key = SceneHudPackFingerprint.of(root, plan);
             }
-            FileHandle live = SceneHudEnvironmentPaths.liveDirectory(root, tag);
-            if (work.available(live)) {
-                output.mkdirs();
-                for (String name : work.publishedFiles.keySet()) {
-                    live.child(name).copyTo(output.child(name));
-                }
-                return List.copyOf(work.publishedFiles.keySet());
+            if (key.equals(work.publishedPackKey)) {
+                return work.copyPublished(root, tag, output);
             }
         }
         return List.of();
@@ -712,9 +719,11 @@ public final class SceneHudRuntimePreparationService implements AutoCloseable {
         }
         FileHandle live = SceneHudEnvironmentPaths.liveDirectory(root, payload.sceneTag);
         if (payload.empty()) {
+            SceneHudAtlasBuilder.requireOwnedDirectory(live, work.publishedFiles);
             AtomicDirectoryPublication.retire(live);
             work.remember(live, null);
         } else if (!Objects.equals(work.publishedPackKey, currentPackKey) || !work.available(live)) {
+            SceneHudAtlasBuilder.requireOwnedDirectory(live, work.publishedFiles);
             try (var publication = AtomicDirectoryPublication.publish(payload.atlasCandidate, live, publisher)) {
                 if (work.request != consumed) {
                     return;

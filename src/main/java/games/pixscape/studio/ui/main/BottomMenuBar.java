@@ -306,9 +306,14 @@ public class BottomMenuBar extends VisTable {
     }
 
     private void launchPreviewWithSaveGuard() {
-        var decision = app.getSceneService().previewDecision();
-        if (!decision.requiresSave()) {
-            launchPreviewNow(decision.project());
+        try {
+            var decision = app.getSceneService().previewDecision();
+            if (!decision.requiresSave()) {
+                launchPreviewNow(decision.project());
+                return;
+            }
+        } catch (java.util.concurrent.CancellationException refusal) {
+            Dialogs.showOKDialog(getStage(), "Preview failed", refusal.getMessage());
             return;
         }
 

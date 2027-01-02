@@ -104,7 +104,7 @@ public final class GpuSnapshotManager {
         int size = AtlasRuntimeService.fixedLayerSize();
         var array = active.textureArray;
         return array != null && array.getWidth() == size && array.getHeight() == size
-                && Gdx.gl30.glIsTexture(array.getTextureObjectHandle());
+                && array.getTextureObjectHandle() != 0 && Gdx.gl30.glIsTexture(array.getTextureObjectHandle());
     }
 
     public boolean acceptPreparedPublication(PreparedAtlasPublication candidate, long currentGeneration) {
