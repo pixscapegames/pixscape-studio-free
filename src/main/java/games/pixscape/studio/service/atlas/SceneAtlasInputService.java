@@ -18,6 +18,8 @@ import games.pixscape.runtime.component.TiledLayerComponent;
 import games.pixscape.runtime.gameobject.GameObjectAsset;
 import games.pixscape.runtime.gameobject.GameObjectAssetId;
 import games.pixscape.runtime.gameobject.GameObjectAssetLoader;
+import games.pixscape.runtime.particle.MissingParticleAtlasRegionException;
+import games.pixscape.runtime.particle.ParticleEffectPath;
 import games.pixscape.studio.asset.AnimationAssetMeta;
 import games.pixscape.studio.asset.AssetMeta;
 import games.pixscape.studio.asset.AssetMetaDatabase;
@@ -198,6 +200,34 @@ public final class SceneAtlasInputService {
         return inputs(project, tag).required != null;
     }
 
+    /** Cold check for a validated addition. A missing promised image is always an error. */
+    public boolean particleImagesReady(FileHandle project, String tag, AtlasStudioService atlas,
+                                       WorldAtlasPacker.Plan applying, Set<String> images, boolean beforeProjection) {
+        var state = inputs.get(scope(project, tag));
+        var plan = applying;
+        if (plan == null && state != null && state.installed != null
+                && atlas.getAtlas(tag) != null && state.installed.get() == atlas.getAtlas(tag)) {
+            plan = installedPlan(state);
+        }
+        boolean ready = true;
+        for (String image : images) {
+            // Emitters reference exact basenames, including a possible numeric suffix.
+            var key = new WorldAtlasPacker.Key(StudioFs.baseName(StudioFs.fileNameFromPath(image)), -1);
+            if (atlas.particleImage(tag, key.name()) != null) {
+                continue;
+            }
+            boolean promised = plan != null && plan.regions().containsKey(key);
+            boolean later = applying == null && atlas.isPublicationPending(tag)
+                    && state != null && state.required != null
+                    && state.required.contains(new Source(key, Path.of(image), null));
+            if (promised || (!beforeProjection && !later)) {
+                throw new MissingParticleAtlasRegionException(key.name());
+            }
+            ready = false;
+        }
+        return ready;
+    }
+
     /** Register a drop before Artemis has flushed its subscriptions. */
     public boolean include(FileHandle project, String tag, Set<String> paths, AssetMetaDatabase catalog) {
         return include(project, tag, WorldAtlasPacker.sources(paths, catalog));
@@ -241,10 +271,10 @@ public final class SceneAtlasInputService {
     }
 
     /** Validate detached references against the live project catalog before allocating any IDs. */
-    public void validateClipboard(EntityGraph graph, FileHandle project, String tag, AssetMetaDatabase catalog,
-                                  TileAnimationsMetaDatabase animations) {
+    public Map<String, Set<String>> validateClipboard(EntityGraph graph, FileHandle project, String tag,
+                                                       AssetMetaDatabase catalog, TileAnimationsMetaDatabase animations) {
         var dependencies = new TiledSceneDependencies(tag, TiledSceneDependencies.index(animations), catalog);
-        var effects = new HashSet<String>();
+        var effects = new java.util.HashMap<String, Set<String>>();
         var assets = new IntSet();
         for (var entry : graph.entries()) {
             var data = entry.initializer().toSnapshotData(entry.sourceEntityId());
@@ -264,8 +294,13 @@ public final class SceneAtlasInputService {
                 assets.addAll(data.animationAssetIds);
             }
             String effect = entry.initializer().particleEffectPath();
-            if (effect != null && effects.add(effect)) {
-                collectParticleImages(project, effect, ignored -> {}, true);
+            if (effect != null) {
+                String path = ParticleEffectPath.normalize(effect);
+                if (!effects.containsKey(path)) {
+                    var images = new HashSet<String>();
+                    collectParticleImages(project, path, images::add, true);
+                    effects.put(path, images);
+                }
             }
         }
         assets.addAll(dependencies.tiles());
@@ -284,6 +319,7 @@ public final class SceneAtlasInputService {
                 }
             }
         }
+        return effects;
     }
 
     public IntSet collectUsedTiledRenderableAssetIds(World world,

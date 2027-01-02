@@ -403,7 +403,8 @@ public class EditorOpsImpl implements EditorOps {
         if (effectPath == null || effectPath.isEmpty()) return -1;
 
         final String sceneTag = getCurrentSceneTag();
-        boolean changed = sceneTag != null && acquireParticleImages(effectPath);
+        var images = new java.util.HashSet<String>();
+        boolean changed = sceneTag != null && acquireParticleImages(effectPath, images);
         int activeLayerIndex = selectionService.getActiveLayerIndex();
         String sourceRelPath = StudioFs.DIR_ORIG_EFFECTS + "/" + effectPath;
         AssetMeta assetMeta = sceneService != null
@@ -434,7 +435,7 @@ public class EditorOpsImpl implements EditorOps {
 
         historyManager.execute(cmd);
 
-        canvas.requestParticleRuntimeAvailabilityRefresh();
+        canvas.requestParticleRuntimeAvailabilityRefresh(effectPath, images);
 
         // --- Async atlas workflow ---
         if (changed) {
@@ -1093,7 +1094,7 @@ public class EditorOpsImpl implements EditorOps {
         return editingContext.sceneIdentity();
     }
 
-    private boolean acquireParticleImages(String effectPath) {
+    private boolean acquireParticleImages(String effectPath, java.util.Set<String> paths) {
         ProjectConfig cfg = ProjectConfig.getInstance();
         if (cfg == null || cfg.projectFileName == null || cfg.projectFileName.isBlank()) return false;
 
@@ -1127,7 +1128,6 @@ public class EditorOpsImpl implements EditorOps {
                 throw PlacementSource.invalid(rawPath, "Conflicting particle image name: " + name, null);
             }
         }
-        var paths = new java.util.HashSet<String>();
         for (FileHandle source : sources.values()) {
             var target = imagesRoot.child(source.name());
             if (!source.equals(target) && !target.exists()) {

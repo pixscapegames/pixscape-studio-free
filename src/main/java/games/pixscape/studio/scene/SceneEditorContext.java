@@ -66,6 +66,13 @@ public final class SceneEditorContext implements Disposable {
         return pendingGraphVisuals;
     }
 
+    /** Inspect this document's additions without consuming the post-ECS projection. */
+    public void visitPendingGraphVisuals(IntConsumer visit) {
+        for (int i = 0; i < pendingGraphVisuals.size; i++) {
+            visit.accept(pendingGraphVisuals.get(i));
+        }
+    }
+
     public IntArray takeGraphVisuals() {
         if (!graphRefreshPending) {
             return null;

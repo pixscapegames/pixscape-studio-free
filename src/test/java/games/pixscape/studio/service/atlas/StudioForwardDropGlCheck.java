@@ -357,13 +357,18 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         assertSame("No queued refresh may restart the transferred simulation", standaloneSimulation,
                 canvas.getEcsWorld().getSystem(games.pixscape.runtime.system.RenderParticleSyncSystem.class).prepareEffect(particle));
         var publishedParticleSystem = canvas.getEcsWorld().getSystem(games.pixscape.runtime.system.RenderParticleSyncSystem.class);
+        var transferred = (com.badlogic.gdx.utils.IntMap<?>) field(publishedParticleSystem.getClass(), "effects")
+                .get(publishedParticleSystem);
+        assertNull("A deleted emitter must never transfer", transferred.get(deletedParticle));
         Object runningSimulation = publishedParticleSystem.prepareEffect(particle);
         long generationBeforeReuse = atlas.currentPackGeneration();
         int reusedParticle = ops.createParticleEffect("spark.p", -125, 55);
         frame(canvas);
         assertSame("Creating another emitter does not reset existing simulation", runningSimulation,
                 publishedParticleSystem.prepareEffect(particle));
-        assertNotNull("New emitter is prepared after aspect insertion", publishedParticleSystem.prepareEffect(reusedParticle));
+        var secondSimulation = publishedParticleSystem.prepareEffect(reusedParticle);
+        assertNotNull("New emitter is prepared after aspect insertion", secondSimulation);
+        assertNotSame("Emitters share a model, not their particles", runningSimulation, secondSimulation);
         assertEquals("Reusing published particle textures needs no pack", generationBeforeReuse, atlas.currentPackGeneration());
         ops.deleteEntities(IntArray.with(reusedParticle));
         frame(canvas);
@@ -1400,15 +1405,7 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         canvas.refreshProjectBoundServices();
         canvas.getGpuSnapshotManager().syncIfDirty(tag);
         var atlas = canvas.getAtlasService();
-        ControlledAtlasExecutor executor = new ControlledAtlasExecutor();
-        var coordinatorField = field(AtlasStudioService.class, "repackCoordinator");
-        var original = (AsyncAtlasRepackCoordinator<?>) coordinatorField.get(atlas);
-        var runnerField = field(AsyncAtlasRepackCoordinator.class, "packRunner");
-        @SuppressWarnings("unchecked")
-        var runner = (AsyncAtlasRepackCoordinator.PackRunner<AtlasStudioService.ScenePrepared>) runnerField.get(original);
-        original.dispose();
-        coordinatorField.set(atlas, new AsyncAtlasRepackCoordinator<>(runner, executor, clock::get,
-                AsyncAtlasRepackCoordinator.PACK_DEBOUNCE_MS));
+        var executor = ControlledAtlasExecutor.install(atlas, clock);
         return new Fixture(root, db, executor);
     }
 
@@ -2766,7 +2763,7 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         throw new AssertionError("Missing entity pixels: " + entity);
     }
 
-    private static int readPixel(Vector3 point) {
+    public static int readPixel(Vector3 point) {
         assertTrue("Sample outside framebuffer: " + point, point.x >= 0 && point.x < Gdx.graphics.getBackBufferWidth()
                 && point.y >= 0 && point.y < Gdx.graphics.getBackBufferHeight());
         var bytes = BufferUtils.newByteBuffer(4);

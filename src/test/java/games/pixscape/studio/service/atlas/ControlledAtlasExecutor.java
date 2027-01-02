@@ -12,6 +12,22 @@ public final class ControlledAtlasExecutor extends AbstractExecutorService {
     private final ArrayDeque<Runnable> tasks = new ArrayDeque<>();
     private boolean stopped;
 
+    public static ControlledAtlasExecutor install(AtlasStudioService atlas, java.util.concurrent.atomic.AtomicLong clock)
+            throws ReflectiveOperationException {
+        var executor = new ControlledAtlasExecutor();
+        var coordinator = AtlasStudioService.class.getDeclaredField("repackCoordinator");
+        coordinator.setAccessible(true);
+        var original = (AsyncAtlasRepackCoordinator<?>) coordinator.get(atlas);
+        var runner = AsyncAtlasRepackCoordinator.class.getDeclaredField("packRunner");
+        runner.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        var production = (AsyncAtlasRepackCoordinator.PackRunner<AtlasStudioService.ScenePrepared>) runner.get(original);
+        original.dispose();
+        coordinator.set(atlas, new AsyncAtlasRepackCoordinator<>(production, executor, clock::get,
+                AsyncAtlasRepackCoordinator.PACK_DEBOUNCE_MS));
+        return executor;
+    }
+
     @Override
     public void execute(Runnable task) {
         tasks.add(task);

@@ -13,14 +13,26 @@ import com.badlogic.gdx.utils.Json;
 import com.kotcrab.vis.ui.widget.MenuItem;
 import com.kotcrab.vis.ui.widget.PopupMenu;
 import games.pixscape.runtime.component.*;
+import games.pixscape.runtime.particle.ParticleEffect;
+import games.pixscape.runtime.render.FrameRenderQueue;
+import games.pixscape.runtime.system.RenderParticleSyncSystem;
+import games.pixscape.studio.asset.AssetMeta;
+import games.pixscape.studio.asset.AssetMetaDatabase;
+import games.pixscape.studio.asset.AssetType;
 import games.pixscape.studio.configuration.ProjectConfig;
 import games.pixscape.studio.importer.tmx.TmxSceneImportRequest;
+import games.pixscape.studio.service.atlas.AsyncAtlasRepackCoordinator;
+import games.pixscape.studio.service.atlas.AtlasStudioService;
+import games.pixscape.studio.service.atlas.ControlledAtlasExecutor;
+import games.pixscape.studio.service.atlas.StudioForwardDropGlCheck;
+import games.pixscape.studio.system.StudioParticleFallbackSystem;
 import games.pixscape.studio.ui.contextmenu.StudioContextMenu;
 import org.junit.Test;
 
 import java.lang.reflect.Proxy;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static games.pixscape.studio.ui.main.ResourceAssetInspectorGlTest.*;
 import static org.junit.Assert.*;
@@ -230,19 +242,15 @@ public class SceneClipboardGlTest {
             var initial = games.pixscape.studio.asset.AssetMetaDatabase.load(dir.child("assets.json"));
             String region = "spark__a" + initial.nextId();
             int id = addImage(dir, region, 20, 20);
-            var emitter = new com.badlogic.gdx.graphics.g2d.ParticleEmitter();
-            emitter.setName("spark");
-            emitter.setMaxParticleCount(1);
-            emitter.setImagePaths(com.badlogic.gdx.utils.Array.with(region + ".png"));
-            var effect = dir.child("orig/effects/spark.p");
-            effect.parent().mkdirs();
-            try (var writer = effect.writer(false)) {
-                emitter.save(writer);
+            var pixels = new Pixmap(20, 20, Pixmap.Format.RGBA8888);
+            try {
+                pixels.setColor(1, 0, 0, 1);
+                pixels.fill();
+                PixmapIO.writePNG(dir.child("orig/images/" + region + ".png"), pixels);
+            } finally {
+                pixels.dispose();
             }
-            var database = games.pixscape.studio.asset.AssetMetaDatabase.load(dir.child("assets.json"));
-            database.registerIfAbsent(games.pixscape.studio.asset.AssetType.PARTICLE, "spark-effect",
-                    "orig/effects/spark.p", games.pixscape.studio.asset.AssetMeta.AssetScope.USER);
-            database.save(dir.child("assets.json"));
+            addEffect(dir, "spark", region + ".png");
             open(studio, file);
             var canvas = studio.getCanvas();
             var a = studio.getSceneEditorContext();
@@ -257,22 +265,253 @@ public class SceneClipboardGlTest {
             studio.getSceneService().createNewScene("B");
             var b = studio.getSceneEditorContext();
             var atlas = canvas.getAtlasService();
+            var clock = new AtomicLong();
+            var worker = ControlledAtlasExecutor.install(atlas, clock);
             long generation = atlas.currentPackGeneration();
+            long frames = b.processedFrameCount();
+            canvas.focusCameraAt(40, 65);
             assertTrue(canvas.getClipboardService().paste());
-            awaitAtlas(studio);
+            frame(canvas);
+            assertEquals(frames + 1, b.processedFrameCount());
             assertEquals(generation + 1, atlas.currentPackGeneration());
-            assertEquals(2, b.selectionService().getSelectionSnapshot().size);
+            assertTrue(atlas.isPackRequested());
+            assertEquals(0, worker.queued());
             var w = b.world();
             int copy = only(w, RenderRepeatComponent.class);
+            int spark = only(w, ParticleEmitterComponent.class);
+            var selection = b.selectionService().getSelectionSnapshot();
+            assertEquals(2, selection.size);
+            assertTrue(selection.contains(copy));
+            assertTrue(selection.contains(spark));
+            var runtime = w.getSystem(RenderParticleSyncSystem.class);
+            assertFalse(runtime.isPrepared(b.sceneIdentity(), "spark.p"));
+            var live = standalone(canvas, spark);
+            assertNotNull(live);
+            var emitter = live.getEmitters().first();
+            assertEquals(1, emitter.getActiveCount());
+            var point = emitter.getParticles()[0];
+            int life = (int) field(point, "currentLife");
+            assertPastedPixels(canvas, copy, -1);
+
+            clock.addAndGet(AsyncAtlasRepackCoordinator.PACK_DEBOUNCE_MS);
+            atlas.updateAsyncPack();
+            assertEquals(1, worker.queued());
+            float x = w.getMapper(TransformComponent.class).get(copy).x;
+            float particleX = emitter.getX();
+            canvas.getEditorOps().applyTransform(selection, null, null, 36f, 0f, null, null, null, null, null);
+            frame(canvas);
+            assertEquals(1, worker.queued());
+            assertEquals(x + 36f, w.getMapper(TransformComponent.class).get(copy).x, .01f);
+            assertEquals(particleX + 36f, emitter.getX(), .01f);
+            assertSame(live, standalone(canvas, spark));
+            assertEquals(life - 100, field(point, "currentLife"));
+            assertEquals(selection, b.selectionService().getSelectionSnapshot());
+            assertPastedPixels(canvas, copy, -1);
+            worker.runNext();
+            atlas.applyIfPackReady();
+            assertNull(atlas.lastPackCompletion().failure());
+            assertNull(standalone(canvas, spark));
+            assertSame(live, runtime.prepareEffect(spark));
+            assertSame(point, emitter.getParticles()[0]);
+            assertEquals(life - 100, field(point, "currentLife"));
+            assertEquals(particleX + 36f, emitter.getX(), .01f);
+            assertEquals(w.getMapper(ParticleEmitterComponent.class).get(spark).looping, emitter.isContinuous());
+            frame(canvas);
+            assertEquals(life - 200, field(point, "currentLife"));
+            assertPastedPixels(canvas, copy, atlas.particleImage(b.sceneIdentity(), region).textureHandle());
+            assertSame(live, runtime.prepareEffect(spark));
+            assertNull(standalone(canvas, spark));
+            assertEquals(generation + 1, atlas.currentPackGeneration());
+            assertEquals(selection, b.selectionService().getSelectionSnapshot());
             assertTrue(w.getMapper(RenderRepeatComponent.class).get(copy).repeatX);
             assertEquals(3, w.getMapper(QuadDeformComponent.class).get(copy).blX, 0);
             assertEquals(b.sceneIdentity(), w.getMapper(AssetRefComponent.class).get(copy).atlasTag);
             assertNotNull(atlas.resolveBinding(id, b.sceneIdentity()));
-            int spark = only(w, ParticleEmitterComponent.class);
             assertEquals(b.sceneIdentity(), w.getMapper(ParticleEmitterComponent.class).get(spark).atlasTag);
-            assertTrue(w.getSystem(games.pixscape.runtime.system.RenderParticleSyncSystem.class)
-                    .isPrepared(b.sceneIdentity(), "spark.p"));
+            assertTrue(runtime.isPrepared(b.sceneIdentity(), "spark.p"));
         });
+    }
+
+    @Test
+    public void newEffectsJoinOnlyThePublicationCoveringAllTheirImages() throws Exception {
+        withStudio(800, (studio, root) -> {
+            var file = project(studio, root.child("mixed"));
+            var dir = file.parent();
+            addImage(dir, "blue__a3", 20, 20);
+            addImage(dir, "red__a4", 20, 20);
+            addEffect(dir, "covered", "blue__a3.png");
+            addEffect(dir, "extra", "blue__a3.png");
+            addEffect(dir, "again", "blue__a3.png");
+            addEffect(dir, "later", "red__a4.png", "blue__a3.png");
+            open(studio, file);
+            var canvas = studio.getCanvas();
+            var a = studio.getSceneEditorContext();
+            var documents = studio.getEditorDocumentManager();
+            var first = documents.activeDocument().key();
+            int x = canvas.getEditorOps().createParticleEffect("covered.p", -40, 0);
+            int y = canvas.getEditorOps().createParticleEffect("later.p", 40, 0);
+            awaitAtlas(studio);
+            a.selectionService().selectOnly(x);
+            a.selectionService().selectAdd(y);
+            assertTrue(canvas.getClipboardService().copySelection());
+
+            studio.getSceneService().createNewScene("B");
+            var b = studio.getSceneEditorContext();
+            var tag = b.sceneIdentity();
+            var atlas = canvas.getAtlasService();
+            var clock = new AtomicLong();
+            var worker = ControlledAtlasExecutor.install(atlas, clock);
+            var runtime = b.world().getSystem(RenderParticleSyncSystem.class);
+            var second = documents.activeDocument().key();
+            canvas.getEditorOps().createStandaloneSprite("blue__a3.png", 0, -40);
+            finishWorker(atlas, clock, worker);
+            long generation = atlas.currentPackGeneration();
+            assertTrue(canvas.getClipboardService().paste());
+            assertFalse(runtime.isPrepared(tag, "covered.p"));
+            assertFalse(runtime.isPrepared(tag, "later.p"));
+            atlas.applyIfPackReady();
+            assertNotNull(atlas.lastPackCompletion());
+            assertNull(atlas.lastPackCompletion().failure());
+            var ids = b.world().getAspectSubscriptionManager().get(Aspect.all(ParticleEmitterComponent.class)).getEntities();
+            assertEquals(2, ids.size());
+            assertNotNull(atlas.particleImage(tag, "blue__a3"));
+            assertNull(atlas.particleImage(tag, "red__a4"));
+            assertTrue(runtime.isPrepared(tag, "covered.p"));
+            assertFalse(runtime.isPrepared(tag, "later.p"));
+            frame(canvas);
+            var emitters = b.world().getMapper(ParticleEmitterComponent.class);
+            int later = emitters.get(ids.get(0)).effectPath.equals("later.p") ? ids.get(0) : ids.get(1);
+            int covered = later == ids.get(0) ? ids.get(1) : ids.get(0);
+            assertNull(standalone(canvas, covered));
+            var running = runtime.prepareEffect(covered);
+            var waiting = standalone(canvas, later);
+            assertNotNull(waiting);
+            assertEquals(generation + 1, atlas.currentPackGeneration());
+            assertEquals(0, worker.queued());
+
+            // A promised image is a hard failure, even when the other image is still on its way.
+            int extra = canvas.getEditorOps().createParticleEffect("extra.p", 0, 40);
+            assertFalse(runtime.isPrepared(tag, "extra.p"));
+            var indexes = (com.badlogic.gdx.utils.ObjectMap<?, ?>) field(atlas, "indexesByTag");
+            @SuppressWarnings("unchecked")
+            var exact = (com.badlogic.gdx.utils.ObjectMap<String, Object>) field(
+                    ((com.badlogic.gdx.utils.ObjectMap<String, ?>) indexes).get(tag), "exact");
+            var blue = exact.remove("blue__a3");
+            assertNotNull(blue);
+            try {
+                var failure = assertThrows(games.pixscape.runtime.particle.MissingParticleAtlasRegionException.class,
+                        () -> frame(canvas));
+                assertTrue(failure.getMessage(), failure.getMessage().contains("blue__a3"));
+            } finally {
+                exact.put("blue__a3", blue);
+            }
+            frame(canvas);
+            assertTrue(runtime.isPrepared(tag, "extra.p"));
+            assertNull(standalone(canvas, extra));
+            assertSame(waiting, standalone(canvas, later));
+            assertFalse(runtime.isPrepared(tag, "later.p"));
+            assertEquals(generation + 1, atlas.currentPackGeneration());
+            finishWorker(atlas, clock, worker);
+            atlas.applyIfPackReady();
+            assertNull(atlas.lastPackCompletion().failure());
+            assertSame(waiting, runtime.prepareEffect(later));
+            assertSame(running, runtime.prepareEffect(covered));
+            assertNull(standalone(canvas, later));
+            assertEquals(generation + 1, atlas.currentPackGeneration());
+
+            // A new model can share the installed pixels. Its projection has no publication to await.
+            assertTrue(documents.activate(first));
+            int again = canvas.getEditorOps().createParticleEffect("again.p", 50, 40);
+            frame(canvas);
+            a.selectionService().selectOnly(again);
+            assertTrue(canvas.getClipboardService().copySelection());
+            assertTrue(documents.activate(second));
+            assertFalse(runtime.isPrepared(tag, "again.p"));
+            long before = atlas.currentPackGeneration();
+            assertTrue(canvas.getClipboardService().paste());
+            frame(canvas);
+            assertTrue(runtime.isPrepared(tag, "again.p"));
+            assertFalse(atlas.hasAsyncPackQueuedOrRunningFor(tag));
+            assertEquals(before, atlas.currentPackGeneration());
+            assertSame(waiting, runtime.prepareEffect(later));
+
+            long revision = b.historyManager().getMutationRevision();
+            assertTrue(dir.child("orig/images/blue__a3.png").delete());
+            assertFalse(canvas.getClipboardService().paste());
+            assertEquals(revision, b.historyManager().getMutationRevision());
+            assertEquals(before, atlas.currentPackGeneration());
+        });
+    }
+
+    private static void addEffect(FileHandle dir, String name, String... images) throws Exception {
+        var emitter = new com.badlogic.gdx.graphics.g2d.ParticleEmitter();
+        emitter.setName(name);
+        emitter.setContinuous(true);
+        emitter.setAttached(true);
+        emitter.setMaxParticleCount(1);
+        emitter.getDuration().setLow(5000);
+        emitter.getEmission().setHigh(10);
+        emitter.getLife().setHigh(5000);
+        emitter.getXScale().setHigh(20);
+        emitter.getTransparency().setHigh(1);
+        emitter.setImagePaths(com.badlogic.gdx.utils.Array.with(images));
+        var effect = dir.child("orig/effects/" + name + ".p");
+        effect.parent().mkdirs();
+        try (var writer = effect.writer(false)) {
+            emitter.save(writer);
+        }
+        var database = AssetMetaDatabase.load(dir.child("assets.json"));
+        database.registerIfAbsent(AssetType.PARTICLE, name + "-effect",
+                "orig/effects/" + name + ".p", AssetMeta.AssetScope.USER);
+        database.save(dir.child("assets.json"));
+    }
+
+    private static void assertPastedPixels(WorldCanvas canvas, int sprite, int packed) throws Exception {
+        var queue = (FrameRenderQueue) field(canvas, "frameQueue");
+        var camera = (com.badlogic.gdx.graphics.OrthographicCamera) field(canvas, "camera");
+        var bundle = ((games.pixscape.studio.batch.TextureArrayMeshBatchStudio) canvas.getMetricsBatch()).getBundle();
+        int sprites = 0;
+        int particles = 0;
+        for (int i = 0; i < queue.size; i++) {
+            if (queue.sourceDomain[i] == FrameRenderQueue.SOURCE_VFX) {
+                particles++;
+            } else if (queue.sourceDomain[i] == FrameRenderQueue.SOURCE_ECS && queue.sourceEntity[i] == sprite) {
+                sprites++;
+            } else {
+                continue;
+            }
+            assertEquals(packed > 0, bundle.handle2layer.containsKey(queue.textureHandle[i]));
+            if (packed > 0) {
+                assertEquals(packed, queue.textureHandle[i]);
+            }
+            var sample = camera.project(new com.badlogic.gdx.math.Vector3(
+                    queue.x1[i] * .7f + queue.x3[i] * .3f, queue.y1[i] * .7f + queue.y3[i] * .3f, 0));
+            int rgba = StudioForwardDropGlCheck.readPixel(sample);
+            assertTrue("Expected red pixels for domain " + queue.sourceDomain[i] + " at " + sample
+                    + " but got " + Integer.toHexString(rgba), (rgba >>> 24) > 100 && ((rgba >> 8) & 255) < 70);
+        }
+        assertEquals("One sprite", 1, sprites);
+        assertEquals("One live particle", 1, particles);
+    }
+
+    private static void frame(WorldCanvas canvas) {
+        canvas.act(.1f);
+        Gdx.gl.glClearColor(0, 0, 0, 1);
+        Gdx.gl.glClear(com.badlogic.gdx.graphics.GL20.GL_COLOR_BUFFER_BIT);
+        canvas.draw();
+    }
+
+    private static void finishWorker(AtlasStudioService atlas, AtomicLong clock, ControlledAtlasExecutor worker)
+            throws Exception {
+        clock.addAndGet(AsyncAtlasRepackCoordinator.PACK_DEBOUNCE_MS);
+        atlas.updateAsyncPack();
+        assertEquals(1, worker.queued());
+        worker.runNext();
+    }
+
+    private static ParticleEffect standalone(WorldCanvas canvas, int entity) throws Exception {
+        var fallback = canvas.getEcsWorld().getSystem(StudioParticleFallbackSystem.class);
+        return (ParticleEffect) ((com.badlogic.gdx.utils.IntMap<?>) field(fallback, "effects")).get(entity);
     }
 
     private static void contextItem(StudioApplicationAdapter studio, String label) throws Exception {

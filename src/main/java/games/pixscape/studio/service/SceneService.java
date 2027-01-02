@@ -1805,9 +1805,10 @@ public final class SceneService {
         atlasStudioService.requestAsyncPack(sceneTag);
     }
 
-    public void validateClipboardAssets(String tag, games.pixscape.studio.service.entitygraph.EntityGraph graph) {
+    public Map<String, Set<String>> validateClipboardAssets(String tag,
+                                                           games.pixscape.studio.service.entitygraph.EntityGraph graph) {
         try {
-            sceneAtlasInputService.validateClipboard(graph, StudioFs.requireStudioProjectDir(ProjectConfig.getInstance()),
+            return sceneAtlasInputService.validateClipboard(graph, StudioFs.requireStudioProjectDir(ProjectConfig.getInstance()),
                     tag, assetMetaDatabase, tileAnimationsMetaDatabase);
         } catch (com.badlogic.gdx.utils.GdxRuntimeException invalid) {
             throw new IllegalArgumentException(invalid.getMessage(), invalid);

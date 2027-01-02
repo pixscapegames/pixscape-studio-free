@@ -703,7 +703,7 @@ public final class AtlasStudioService extends AtlasRuntimeService {
             publication.commit();
             // Inactive owners catch up during attach, before their first render. Never touch
             // the World currently displayed merely because it shares this render surface.
-            canvas.synchronizeAtlasPublication(artifact.contextOwner);
+            canvas.synchronizeAtlasPublication(artifact.contextOwner, artifact.packing.plan());
             completePublishedPack(tag, generation, artifact, projectDir);
         } catch (RuntimeException | Error failure) {
             Throwable reported = failure;

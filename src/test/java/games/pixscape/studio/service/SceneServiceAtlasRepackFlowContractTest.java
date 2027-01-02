@@ -89,7 +89,7 @@ public class SceneServiceAtlasRepackFlowContractTest {
                 "public int createParticleEffect(String effectPath, float worldX, float worldY, String metaName)"
         );
 
-        assertTrue(createBody.contains("acquireParticleImages(effectPath)"));
+        assertTrue(createBody.contains("acquireParticleImages(effectPath, images)"));
         assertTrue(createBody.contains("atlasStudioService.requestAsyncPack(sceneTag);"));
         assertFalse(createBody.contains("reloadAtlasAndRebind("));
         assertFalse(createBody.contains("RenderRebindHelper.rebindAfterAtlasChange("));
@@ -116,24 +116,6 @@ public class SceneServiceAtlasRepackFlowContractTest {
     }
 
     @Test
-    public void particleRefreshConsumptionUsesCurrentSceneAtlasStabilityGate()
-            throws Exception {
-        String source = Files.readString(
-                Path.of("src/main/java/games/pixscape/studio/ui/main/WorldCanvas.java"),
-                StandardCharsets.UTF_8
-        );
-        String processBody = methodBody(source, "public void processFrame()");
-        String gateBody = methodBody(
-                source, "private boolean canConsumeParticleAvailabilityRefresh()");
-
-        assertTrue(processBody.contains("particleAvailabilityRefresh.consumeIf("));
-        assertTrue(processBody.contains("canConsumeParticleAvailabilityRefresh()"));
-        assertTrue(gateBody.contains("currentSceneTag()"));
-        assertTrue(gateBody.contains(
-                "atlasStudioService.hasAsyncPackQueuedOrRunningFor(sceneTag)"));
-    }
-
-    @Test
     public void worldCanvasConsumesRequestedAvailabilityRefreshAfterWorldProcess() throws Exception {
         String source = Files.readString(
                 Path.of("src/main/java/games/pixscape/studio/ui/main/WorldCanvas.java"),
@@ -142,9 +124,11 @@ public class SceneServiceAtlasRepackFlowContractTest {
         String processBody = methodBody(source, "public void processFrame()");
 
         int process = processBody.indexOf("world().process();");
-        int consume = processBody.indexOf("particleAvailabilityRefresh.consumeIf(");
+        int projection = processBody.indexOf("publishGraphVisuals(activeContext)");
+        int consume = processBody.indexOf("particleAvailabilityRefresh.consume(");
         assertTrue(process >= 0);
-        assertTrue(consume > process);
+        assertTrue(projection > process);
+        assertTrue(consume > projection);
     }
 
     @Test
