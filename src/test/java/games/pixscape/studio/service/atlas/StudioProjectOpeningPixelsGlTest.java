@@ -39,6 +39,9 @@ public class StudioProjectOpeningPixelsGlTest {
                         check.close();
                     }
                     check = new StudioForwardDropGlCheck();
+                    check.verifySpriteRemoval();
+                    check.close();
+                    check = new StudioForwardDropGlCheck();
                     check.verifyMutation(true);
                     check.close();
                     check = new StudioForwardDropGlCheck();

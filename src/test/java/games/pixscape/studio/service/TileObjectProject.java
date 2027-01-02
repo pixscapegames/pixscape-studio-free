@@ -8,8 +8,10 @@ import com.badlogic.gdx.files.FileHandle;
 import com.badlogic.gdx.utils.IntArray;
 import com.badlogic.gdx.utils.Json;
 import games.pixscape.runtime.component.AssetRefComponent;
+import games.pixscape.runtime.component.TiledAnimationComponent;
 import games.pixscape.runtime.helper.RuntimeFs;
 import games.pixscape.runtime.loading.SceneLoader;
+import games.pixscape.studio.asset.AssetMeta;
 import games.pixscape.studio.asset.AssetMetaDatabase;
 import games.pixscape.studio.asset.TileAnimationProjectDefData;
 import games.pixscape.studio.asset.TileAssetMeta;
@@ -21,6 +23,7 @@ import games.pixscape.studio.importer.tmx.TmxSceneImportRequest;
 import games.pixscape.studio.importer.tmx.TmxSceneImportService;
 import games.pixscape.studio.io.StudioFs;
 import games.pixscape.studio.io.TileAnimationsIO;
+import games.pixscape.studio.scene.SceneEditorContext;
 import games.pixscape.studio.service.asset.AssetUsageScanner;
 import games.pixscape.studio.service.atlas.SceneAtlasInputService;
 import games.pixscape.studio.service.atlas.SceneAtlasLoaderService;
@@ -119,31 +122,121 @@ public final class TileObjectProject {
 
         // Save the deletion, then undo it so only the inactive tab retains the object.
         service.tryOpenProject(project, "objects").ifPresent(error -> { throw new AssertionError(error.cause()); });
-        var context = app.getCanvas().getAttachedSceneContext();
-        var world = context.world();
+        verifyRestoredUsage(app, tile, animation, dependency, remove);
+    }
+
+    public static void verifyRestoredUsage(StudioApplicationAdapter app, AssetMeta asset, int animation,
+                                           String dependency, Runnable remove) {
+        var service = app.getSceneService();
+        var documents = app.getEditorDocumentManager();
+        var first = documents.activeDocument().key();
+        var owner = app.getCanvas().getAttachedSceneContext();
+        var world = owner.world();
+        var cfg = ProjectConfig.getInstance();
+        var root = StudioFs.requireStudioProjectDir(cfg);
+        var source = root.child(asset.sourceRelPath());
+        var catalog = root.child(StudioFs.FILE_ASSETS_JSON);
+        var definitions = root.child(RuntimeFs.FILE_TILE_ANIMATIONS_JSON);
         var refs = world.getAspectSubscriptionManager().get(Aspect.all(AssetRefComponent.class));
+        var watched = animation > 0
+                ? world.getAspectSubscriptionManager().get(Aspect.all(TiledAnimationComponent.class)) : refs;
+        assertEquals(1, watched.getEntities().size());
         assertEquals(1, refs.getEntities().size());
-        var history = context.historyManager();
+        int object = refs.getEntities().get(0);
+        int stable = owner.identityRegistry().getStableId(object);
+        assertEquals(object, owner.identityRegistry().findByStableId(stable));
+        service.createNewScene("Other");
+        var second = documents.activeDocument().key();
+        var other = app.getCanvas().getAttachedSceneContext();
+        assertTrue(documents.activate(first));
+        var history = owner.historyManager();
         history.execute(DeleteEntitiesCommandFactory.create(world, history.historyIds(),
-                IntArray.with(refs.getEntities().get(0)), null));
+                IntArray.with(object), null));
         world.process();
         assertEquals(0, refs.getEntities().size());
+        assertEquals(0, watched.getEntities().size());
         service.saveProjectAndCurrentScene();
-        var persisted = animated
-                ? AssetUsageScanner.scanTileAnimation(p.cfg, animation, List.of())
-                : AssetUsageScanner.scanTileset(p.cfg, p.assets, tile.tilesetId, List.of());
-        assertFalse(persisted.used());
-        history.undo();
+
+        var assets = service.getAssetMetaDatabase();
+        var scanner = new AssetUsageScanner(other.world(), cfg, assets);
+        java.util.function.Function<List<SceneEditorContext>, AssetUsageScanner.AssetUsageReport> usage =
+                scenes -> animation > 0 ? AssetUsageScanner.scanTileAnimation(cfg, animation, scenes)
+                        : asset instanceof TileAssetMeta tile
+                        ? AssetUsageScanner.scanTileset(cfg, assets, tile.tilesetId, scenes)
+                        : scanner.scanAssets(List.of(asset), scenes).get(asset);
+        assertFalse(usage.apply(List.of(other)).used());
+        var image = source.readBytes();
+        var catalogBytes = catalog.readBytes();
+        var project = service.getStudioProjectFile();
+        var saved = project.readBytes();
+        var scene = root.child("scenes").child(owner.sceneMeta().getFile());
+        var graph = scene.readBytes();
+        var before = definitions.exists() ? definitions.readBytes() : null;
+        long frames = owner.processedFrameCount();
+        assertTrue(app.undoActiveDocument());
+        assertTrue(documents.activate(second));
+        assertFalse(owner.isActive());
+        assertTrue(owner.isDirty());
+        assertSame(other, app.getCanvas().getAttachedSceneContext());
+        assertEquals(frames, owner.processedFrameCount());
+        int restored = owner.identityRegistry().findByStableId(stable);
+        assertTrue(restored >= 0);
+        assertEquals(asset.id(), world.getMapper(AssetRefComponent.class).get(restored).assetId);
+        if (animation > 0) {
+            assertEquals(animation, world.getMapper(TiledAnimationComponent.class).get(restored).animationId);
+        }
+        assertFalse(watched.getActiveEntityIds().get(restored));
+        var revision = history.getMutationRevision();
+        for (boolean published : new boolean[]{false, true}) {
+            if (published) {
+                assertTrue(documents.activate(first));
+                world.process();
+                assertEquals(1, refs.getEntities().size());
+                assertTrue(watched.getActiveEntityIds().get(restored));
+                assertTrue(documents.activate(second));
+            }
+            var refusal = assertThrows(IllegalStateException.class, remove::run);
+            assertTrue(refusal.getMessage(), refusal.getMessage().contains(owner.sceneMeta().getName()));
+            assertTrue(refusal.getMessage(), refusal.getMessage().contains(dependency));
+            if (!(asset instanceof TileAssetMeta)) {
+                assertTrue(refusal instanceof AssetUsageScanner.AssetDeletionRejectedException);
+            }
+            if (!published) {
+                assertEquals(frames, owner.processedFrameCount());
+                assertFalse(watched.getActiveEntityIds().get(restored));
+            }
+            assertEquals(1, usage.apply(List.of(other, owner)).occurrenceCount());
+            assertArrayEquals(image, source.readBytes());
+            assertArrayEquals(catalogBytes, catalog.readBytes());
+            assertArrayEquals(saved, project.readBytes());
+            assertArrayEquals(graph, scene.readBytes());
+            if (before != null) {
+                assertArrayEquals(before, definitions.readBytes());
+            } else {
+                assertFalse(definitions.exists());
+            }
+            assertTrue(owner.isDirty());
+            assertTrue(history.canRedo());
+            assertEquals(revision, history.getMutationRevision());
+        }
+        assertTrue(documents.activate(first));
+        int returned = owner.identityRegistry().findByStableId(stable);
+        assertEquals(asset.id(), world.getMapper(AssetRefComponent.class).get(returned).assetId);
+        assertTrue(app.redoActiveDocument());
         world.process();
-        assertEquals(1, refs.getEntities().size());
-        service.createNewScene("Other");
-        assertTrue(history.isDirty());
-        var draft = assertThrows(IllegalStateException.class, remove::run);
-        assertTrue(draft.getMessage(), draft.getMessage().contains("Objects"));
-        assertTrue(draft.getMessage(), draft.getMessage().contains(dependency));
-        assertArrayEquals(image, source.readBytes());
-        assertArrayEquals(assets, catalog.readBytes());
-        assertEquals(definitions.animations.size, TileAnimationsIO.load(p.definitions).animations.size);
+        assertEquals(-1, owner.identityRegistry().findByStableId(stable));
+        assertEquals(0, watched.getEntities().size());
+        service.saveProjectAndCurrentScene();
+        assertTrue(documents.activate(second));
+        remove.run();
+        if (animation > 0) {
+            assertNull(service.findTileAnimationProjectDef(animation));
+            assertEquals(1, TileAnimationsIO.load(definitions).animations.size);
+            assertArrayEquals(image, source.readBytes());
+        } else {
+            assertFalse(source.exists());
+            assertNull(AssetMetaDatabase.load(catalog).findById(asset.id()));
+        }
     }
 
     void image(String name, int... colors) throws IOException {

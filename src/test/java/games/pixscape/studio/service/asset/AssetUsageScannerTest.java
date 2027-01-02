@@ -11,6 +11,7 @@ import games.pixscape.runtime.component.AssetRefComponent;
 import games.pixscape.runtime.component.TiledLayerComponent;
 import games.pixscape.runtime.hud.HudScreenAsset;
 import games.pixscape.runtime.hud.document.*;
+import games.pixscape.runtime.service.IdentityRegistry;
 import games.pixscape.runtime.tiled.TiledLayerData;
 import games.pixscape.runtime.tiled.TiledProjection;
 import games.pixscape.studio.asset.AssetMeta;
@@ -31,6 +32,45 @@ import java.util.List;
 import static org.junit.Assert.*;
 
 public class AssetUsageScannerTest {
+
+    @Test
+    public void scanAssetsCountsPublishedAndPendingImagesOnceWithoutRequiringIdentity() throws Exception {
+        var cfg = projectConfig();
+        var db = new AssetMetaDatabase();
+        var first = db.registerIfAbsent(AssetType.IMAGE, "first", "orig/images/first.png", AssetMeta.AssetScope.USER);
+        var second = db.registerIfAbsent(AssetType.IMAGE, "second", "orig/images/second.png", AssetMeta.AssetScope.USER);
+        var world = new World();
+        var identities = new IdentityRegistry();
+        try {
+            identities.bind(world, cfg.getCurrentSceneMeta());
+            var refs = world.getMapper(AssetRefComponent.class);
+            refs.create(world.create()).assetId = first.id();
+            int both = world.create();
+            refs.create(both).assetId = first.id();
+            identities.ensureStableId(both);
+            world.process();
+            var scanner = new AssetUsageScanner(world, cfg, db);
+            var selection = List.of(first, second);
+            assertFalse(scanner.scanAssets(selection, List.of()).get(second).used());
+
+            int pending = world.create();
+            refs.create(pending).assetId = second.id();
+            identities.ensureStableId(pending);
+            identities.ensureStableId(world.create()); // Indexed without an image.
+            for (boolean published : new boolean[]{false, true}) {
+                if (published) {
+                    world.process();
+                }
+                var reports = scanner.scanAssets(selection, List.of());
+                assertEquals(2, reports.get(first).occurrenceCount());
+                assertEquals(1, reports.get(second).occurrenceCount());
+                assertTrue(reports.get(second).referencedInCurrentLoadedScene());
+            }
+        } finally {
+            identities.bind(null, null);
+            world.dispose();
+        }
+    }
 
     @Test
     public void scanAssetFindsNonActiveAnimationInCurrentScene() throws Exception {

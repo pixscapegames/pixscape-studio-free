@@ -6,6 +6,7 @@ import com.artemis.World;
 import com.artemis.utils.IntBag;
 import com.badlogic.gdx.files.FileHandle;
 import com.badlogic.gdx.utils.Array;
+import com.badlogic.gdx.utils.IntArray;
 import com.badlogic.gdx.utils.IntSet;
 import com.badlogic.gdx.utils.JsonReader;
 import com.badlogic.gdx.utils.JsonValue;
@@ -20,6 +21,7 @@ import games.pixscape.runtime.hud.document.HudDocumentCodec;
 import games.pixscape.runtime.hud.document.HudDocumentValidator;
 import games.pixscape.runtime.hud.document.HudFontReferences;
 import games.pixscape.runtime.hud.document.HudNode;
+import games.pixscape.runtime.service.IdentityRegistry;
 import games.pixscape.runtime.tiled.TileChunk;
 import games.pixscape.studio.asset.AssetMeta;
 import games.pixscape.studio.asset.AssetMetaDatabase;
@@ -99,15 +101,15 @@ public final class AssetUsageScanner {
                 throw new IllegalStateException("A live Scene is required to inspect this Asset type.");
             }
             String current = projectConfig.getCurrentSceneName();
-            targets.forEach((asset, acc) -> {
-                scanWorld(world, current, asset, acc);
+            scanWorld(world, current, targets);
+            for (var acc : targets.values()) {
                 acc.referencedInCurrentLoadedScene = acc.occurrenceCount > 0;
-                for (var context : openScenes) {
-                    if (context.world() != world) {
-                        scanWorld(context.world(), context.sceneMeta().getName(), asset, acc);
-                    }
+            }
+            for (var context : openScenes) {
+                if (context.world() != world) {
+                    scanWorld(context.world(), context.sceneMeta().getName(), targets);
                 }
-            });
+            }
             scanSavedScenes(targets, openScenes.isEmpty() ? current : null);
             targets.forEach((asset, acc) -> reports.put(asset, acc.toReport()));
         }
@@ -329,7 +331,9 @@ public final class AssetUsageScanner {
         // An open tab and its last save can each contain references absent from the other.
         for (SceneEditorContext context : openScenes) {
             String name = context.sceneMeta().getName();
-            if (scanWorldTiles(context.world(), ids, animation, acc, name)
+            var indexed = new IntArray();
+            context.identityRegistry().collectIndexedEntityIds(indexed);
+            if (scanWorldTiles(context.world(), indexed, ids, animation, acc, name)
                     && Objects.equals(name, cfg.getCurrentSceneName())) {
                 acc.referencedInCurrentLoadedScene = true;
             }
@@ -378,32 +382,51 @@ public final class AssetUsageScanner {
         }
     }
 
-    private static void scanWorld(World world, String name, AssetMeta asset, UsageAccumulator acc) {
+    private static void scanWorld(World world, String name, Map<AssetMeta, UsageAccumulator> targets) {
         if (name == null || name.isBlank()) {
             return;
         }
-        int before = acc.occurrenceCount;
-        switch (asset.type()) {
-            case IMAGE -> count(world, AssetRefComponent.class, ref -> ref.assetId == asset.id(), acc);
-            case ANIMATION -> count(world, AnimationComponent.class, animation ->
-                    animation.animationAssetIds != null && animation.animationAssetIds.contains(asset.id()), acc);
-            case PARTICLE -> count(world, ParticleEmitterComponent.class,
-                    particle -> matchesParticleEffectPath(asset, particle.effectPath), acc);
-            case TILE -> scanWorldTiles(world, IntSet.with(asset.id()), false, acc, name);
+        var indexed = new IntArray();
+        var identities = IdentityRegistry.boundTo(world);
+        if (identities != null) {
+            identities.collectIndexedEntityIds(indexed);
         }
-        if (acc.occurrenceCount > before) {
-            acc.addScene(name);
-        }
+        targets.forEach((asset, acc) -> {
+            int before = acc.occurrenceCount;
+            switch (asset.type()) {
+                case IMAGE -> count(world, indexed, AssetRefComponent.class, ref -> ref.assetId == asset.id(), acc);
+                case ANIMATION -> count(world, indexed, AnimationComponent.class, animation ->
+                        animation.animationAssetIds != null && animation.animationAssetIds.contains(asset.id()), acc);
+                case PARTICLE -> count(world, indexed, ParticleEmitterComponent.class,
+                        particle -> matchesParticleEffectPath(asset, particle.effectPath), acc);
+                case TILE -> scanWorldTiles(world, indexed, IntSet.with(asset.id()), false, acc, name);
+            }
+            if (acc.occurrenceCount > before) {
+                acc.addScene(name);
+            }
+        });
     }
 
-    private static <C extends com.artemis.Component> void count(World world, Class<C> type,
+    private static <C extends com.artemis.Component> void count(World world, IntArray indexed, Class<C> type,
                                                                java.util.function.Predicate<C> matches, UsageAccumulator acc) {
         var mapper = world.getMapper(type);
-        var entities = world.getAspectSubscriptionManager().get(Aspect.all(type)).getEntities();
+        var subscription = world.getAspectSubscriptionManager().get(Aspect.all(type));
+        var entities = subscription.getEntities();
         for (int i = 0; i < entities.size(); i++) {
             C component = mapper.getSafe(entities.get(i), null);
             if (component != null && matches.test(component)) {
                 acc.occurrenceCount++;
+            }
+        }
+        // Undo indexes restored entities immediately. An inactive tab may not publish them for many frames.
+        var published = subscription.getActiveEntityIds();
+        for (int i = 0; i < indexed.size; i++) {
+            int entity = indexed.get(i);
+            if (!published.get(entity)) {
+                C component = mapper.getSafe(entity, null);
+                if (component != null && matches.test(component)) {
+                    acc.occurrenceCount++;
+                }
             }
         }
     }
@@ -535,13 +558,13 @@ public final class AssetUsageScanner {
         if (found) acc.addDocument(documentName);
     }
 
-    private static boolean scanWorldTiles(World world, IntSet ids, boolean animation,
+    private static boolean scanWorldTiles(World world, IntArray indexed, IntSet ids, boolean animation,
                                           UsageAccumulator acc, String sceneName) {
         int before = acc.occurrenceCount;
         if (animation) {
-            count(world, TiledAnimationComponent.class, ref -> ids.contains(ref.animationId), acc);
+            count(world, indexed, TiledAnimationComponent.class, ref -> ids.contains(ref.animationId), acc);
         } else {
-            count(world, AssetRefComponent.class, ref -> ids.contains(ref.assetId), acc);
+            count(world, indexed, AssetRefComponent.class, ref -> ids.contains(ref.assetId), acc);
         }
 
         ComponentMapper<TiledLayerComponent> mTiled = world.getMapper(TiledLayerComponent.class);

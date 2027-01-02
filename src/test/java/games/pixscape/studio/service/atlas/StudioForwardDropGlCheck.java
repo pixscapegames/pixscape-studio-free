@@ -672,6 +672,18 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         assertFalse(ProjectConfig.ProjectIO.loadProject(projectFile).getCurrentSceneMeta().runtimeAvailability.spriteAssetIds.contains(later));
     }
 
+    void verifySpriteRemoval() throws Exception {
+        var fixture = initialize(1);
+        fixture.root().child("export").mkdirs();
+        var image = fixture.db().findByLogicalPath("spark");
+        var canvas = app.getCanvas();
+        canvas.getEditorOps().createStandaloneSprite(imageName(fixture.db(), "spark"), 0, 0);
+        frame(canvas);
+        app.getSceneService().saveProjectAndCurrentScene();
+        games.pixscape.studio.service.TileObjectProject.verifyRestoredUsage(app, image, -1, image.logicalPath(),
+                () -> app.getSceneService().deleteProjectAssets(Array.with(image.id())));
+    }
+
     void verifyObjectRemoval(boolean animated) throws Exception {
         var fixture = initialize(1);
         app.getSceneService().unloadProjectToEmptyEditor();
