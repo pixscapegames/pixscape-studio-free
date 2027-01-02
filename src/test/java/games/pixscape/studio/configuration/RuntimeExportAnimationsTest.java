@@ -143,6 +143,46 @@ public class RuntimeExportAnimationsTest {
         assertEquals(0, new JsonReader().parse(out).get("animations").size);
     }
 
+    @Test
+    public void exportCollectsOnlyTheLogicalClipIdsOfSavedEntities() throws Exception {
+        var studio = new FileHandle(Files.createTempDirectory("clip-ids").toFile());
+        var output = new FileHandle(Files.createTempDirectory("clip-export").toFile());
+        var cfg = new ProjectConfig();
+        cfg.projectTitle = cfg.projectFileName = "Clips";
+        cfg.projectDirectoryPath = studio.path();
+        cfg.exportRootPathDir = output.path();
+        cfg.createSceneMeta("Main");
+        var db = new AssetMetaDatabase();
+        var walk = (AnimationAssetMeta) db.registerIfAbsent(AssetType.ANIMATION, "animations/walk",
+                "orig/animations/walk", AssetMeta.AssetScope.USER);
+        walk.frameCount = 1;
+        walk.fps = 10f;
+        walk.currentClip = "default";
+        walk.clips.put("default", new AnimationClipMeta(0, 0));
+        db.save(studio.child(StudioFs.FILE_ASSETS_JSON));
+        publishWorld(studio.file().toPath(), walk);
+        var scene = studio.child("scenes/scene1.json");
+        var animations = output.child(RuntimeExport.RUNTIME_DIR_NAME).child("animations.json");
+        String graph = """
+                {"entities":{"1":{"components":{"AnimationComponent":{"animationAssetIds":%s}}}}}
+                """;
+        scene.writeString(graph.formatted("{items:[" + walk.id() + "],size:0}"), false);
+        RuntimeExport.exportRuntime(cfg, studio, output);
+        assertEquals(0, new JsonReader().parse(animations).get("animations").size);
+        for (String ids : new String[]{"[" + walk.id() + "]", "{items:[0," + walk.id() + ",999],size:2}"}) {
+            scene.writeString(graph.formatted(ids), false);
+            RuntimeExport.exportRuntime(cfg, studio, output);
+            var exported = new JsonReader().parse(animations).get("animations");
+            assertEquals(ids, 1, exported.size);
+            assertEquals(walk.id(), exported.get(0).getInt("assetId"));
+        }
+        scene.writeString(graph.formatted("{items:[1],size:2}"), false);
+        var invalid = assertThrows(IllegalArgumentException.class, () -> RuntimeExport.exportRuntime(cfg, studio, output));
+        assertTrue(invalid.getMessage(), invalid.getMessage().contains("Main"));
+        assertTrue(invalid.getMessage(), invalid.getMessage().contains("animationAssetIds"));
+        assertEquals(1, new JsonReader().parse(animations).get("animations").size);
+    }
+
     @Test(expected = IllegalArgumentException.class)
     public void exportRuntimeRejectsAnimationWithoutAuthoredClips() throws Exception {
         Path studioDir = Files.createTempDirectory("pixscape-studio-export-animation-default-studio");

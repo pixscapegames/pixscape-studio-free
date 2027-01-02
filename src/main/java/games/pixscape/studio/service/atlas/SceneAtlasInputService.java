@@ -18,7 +18,6 @@ import games.pixscape.runtime.component.TiledLayerComponent;
 import games.pixscape.runtime.gameobject.GameObjectAsset;
 import games.pixscape.runtime.gameobject.GameObjectAssetId;
 import games.pixscape.runtime.gameobject.GameObjectAssetLoader;
-import games.pixscape.runtime.tiled.TileChunk;
 import games.pixscape.studio.asset.AnimationAssetMeta;
 import games.pixscape.studio.asset.AssetMeta;
 import games.pixscape.studio.asset.AssetMetaDatabase;
@@ -27,6 +26,7 @@ import games.pixscape.studio.asset.TileAssetMeta;
 import games.pixscape.studio.configuration.ProjectConfig;
 import games.pixscape.studio.configuration.SceneMeta;
 import games.pixscape.studio.io.StudioFs;
+import games.pixscape.studio.io.TiledLayerTileIds;
 import games.pixscape.studio.service.asset.StudioAssetVisualResolver;
 import games.pixscape.studio.service.atlas.WorldAtlasPacker.Source;
 import games.pixscape.studio.service.entitygraph.EntityGraph;
@@ -304,22 +304,11 @@ public final class SceneAtlasInputService {
 
         ComponentMapper<TiledLayerComponent> mTiled = world.getMapper(TiledLayerComponent.class);
         IntBag tiledLayers = world.getAspectSubscriptionManager().get(Aspect.all(TiledLayerComponent.class)).getEntities();
-        int[] tiledData = tiledLayers.getData();
+        IntConsumer cell = dependencies::cell;
         for (int i = 0; i < tiledLayers.size(); i++) {
-            TiledLayerComponent tiled = mTiled.get(tiledData[i]);
-            if (tiled == null) continue;
-            if (tiled.data == null) {
-                for (int j = 0; j < tiled.tileAssetIds.size; j++) {
-                    dependencies.cell(tiled.tileAssetIds.get(j));
-                }
-                continue;
-            }
-            for (TileChunk chunk : tiled.data.getChunks()) {
-                for (int ly = 0; ly < chunk.chunkHeight; ly++) {
-                    for (int lx = 0; lx < chunk.chunkWidth; lx++) {
-                        dependencies.cell(chunk.get(lx, ly));
-                    }
-                }
+            TiledLayerComponent tiled = mTiled.get(tiledLayers.get(i));
+            if (tiled != null) {
+                TiledLayerTileIds.forEach(tiled, cell);
             }
         }
     }

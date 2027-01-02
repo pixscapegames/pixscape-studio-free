@@ -3882,10 +3882,14 @@ public final class SceneService {
             java.util.List<HudScreenEditorDocument> hud = new java.util.ArrayList<>();
             for (OpenEditorDocument document : app.getEditorDocumentManager().documents())
                 if (document instanceof HudScreenEditorDocument open) hud.add(open);
-            java.util.List<World> worlds = new java.util.ArrayList<>();
-            for (SceneEditorContext context : tilesetImportContexts()) worlds.add(context.world());
-            return new AssetUsageScanner(worlds.isEmpty() ? null : worlds.get(0),
-                    ProjectConfig.getInstance(), assetMetaDatabase, hud).tileRetentionReasons(ids, worlds);
+            Map<World, String> worlds = new LinkedHashMap<>();
+            for (SceneEditorContext context : tilesetImportContexts()) {
+                var meta = context.sceneMeta();
+                String name = meta != null ? meta.getName() : null;
+                worlds.put(context.world(), name == null || name.isBlank() ? context.documentType().name() : name);
+            }
+            return new AssetUsageScanner(null, ProjectConfig.getInstance(), assetMetaDatabase, hud)
+                    .tileRetentionReasons(ids, worlds);
         };
     }
 

@@ -1,5 +1,6 @@
 package games.pixscape.studio.service.asset;
 
+import com.artemis.Aspect;
 import com.artemis.World;
 import com.artemis.WorldConfiguration;
 import com.artemis.io.JsonArtemisSerializer;
@@ -9,6 +10,11 @@ import com.badlogic.gdx.graphics.Pixmap;
 import com.badlogic.gdx.graphics.PixmapIO;
 import com.badlogic.gdx.utils.GdxNativesLoader;
 import games.pixscape.runtime.component.AssetRefComponent;
+import games.pixscape.runtime.component.CustomPropertiesComponent;
+import games.pixscape.runtime.component.TiledLayerComponent;
+import games.pixscape.runtime.service.IdentityRegistry;
+import games.pixscape.runtime.tiled.TiledLayerData;
+import games.pixscape.runtime.tiled.TiledProjection;
 import games.pixscape.studio.asset.AssetMetaDatabase;
 import games.pixscape.studio.asset.TileAssetMeta;
 import games.pixscape.studio.asset.TilesetAnchor;
@@ -191,7 +197,7 @@ public class TilesetReimportServiceTest {
         f.project.child("scenes/closed.json").writeString("{entities:{0:{components:{AssetRefComponent:{assetId:" + b + "}}}}}", false);
         var service = new TilesetReimportService(reloaded);
         var plan = service.prepareDirectory(new TilesetDirectoryImportRequest(f.source, f.tiles), set,
-                ids -> new AssetUsageScanner(null, cfg, reloaded).tileRetentionReasons(ids, List.of()));
+                ids -> new AssetUsageScanner(null, cfg, reloaded).tileRetentionReasons(ids, Map.of()));
         assertEquals(Set.of(c), plan.removed());
         assertTrue(plan.retained().containsKey(b));
         service.apply(plan, () -> reloaded.save(f.project.child("assets.json")));
@@ -465,11 +471,47 @@ public class TilesetReimportServiceTest {
             manager.setSerializer(new JsonArtemisSerializer(world));
             world.getMapper(AssetRefComponent.class).create(world.create()).assetId = 34;
             world.process();
-            var reasons = new AssetUsageScanner(world, cfg, f.db).tileRetentionReasons(Set.of(31, 32, 33, 34, 35), List.of(world));
+            var reasons = new AssetUsageScanner(world, cfg, f.db).tileRetentionReasons(Set.of(31, 32, 33, 34, 35), Map.of(world, "Draft"));
             assertEquals(Set.of(31, 32, 33, 34), reasons.keySet());
             f.project.child("scenes/closed.json").writeString("broken JSON {", false);
-            assertTrue(new AssetUsageScanner(world, cfg, f.db).tileRetentionReasons(Set.of(35), List.of(world)).containsKey(35));
+            assertTrue(new AssetUsageScanner(world, cfg, f.db).tileRetentionReasons(Set.of(35), Map.of(world, "Draft")).containsKey(35));
         } finally {
+            world.dispose();
+        }
+    }
+
+    @Test
+    public void retentionReadsLiveCellsAndPendingObjectsAlongsideDraftProperties() throws Exception {
+        Fixture f = new Fixture();
+        var cfg = new ProjectConfig();
+        cfg.projectDirectoryPath = f.project.path();
+        var world = new World(new WorldConfiguration().setSystem(new WorldSerializationManager()));
+        var identities = new IdentityRegistry();
+        try {
+            identities.bind(world, new SceneMeta("Draft", "draft.json"));
+            world.getSystem(WorldSerializationManager.class).setSerializer(new JsonArtemisSerializer(world));
+            var all = world.getAspectSubscriptionManager().get(Aspect.all());
+            var objects = world.getAspectSubscriptionManager().get(Aspect.all(AssetRefComponent.class));
+            var layer = world.getMapper(TiledLayerComponent.class).create(world.create());
+            layer.data = new TiledLayerData(4, 4, 16, 16, 8, TiledProjection.ORTHO);
+            layer.data.setTile(1, 1, 41);
+            world.getMapper(CustomPropertiesComponent.class).create(world.create()).properties.putInt("choice", 42);
+            world.process();
+
+            int pending = world.create();
+            world.getMapper(AssetRefComponent.class).create(pending).assetId = 43;
+            identities.ensureStableId(pending);
+            assertFalse(all.getActiveEntityIds().get(pending));
+            assertFalse(objects.getActiveEntityIds().get(pending));
+            var reasons = new AssetUsageScanner(world, cfg, f.db)
+                    .tileRetentionReasons(Set.of(41, 42, 43, 44), Map.of(world, "Draft"));
+            assertEquals(Set.of(41, 42, 43), reasons.keySet());
+            assertTrue(reasons.get(42).contains("properties"));
+            assertTrue(reasons.get(43).contains("Draft"));
+            assertFalse(all.getActiveEntityIds().get(pending));
+            assertFalse(objects.getActiveEntityIds().get(pending));
+        } finally {
+            identities.bind(null, null);
             world.dispose();
         }
     }

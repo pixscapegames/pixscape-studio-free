@@ -1,5 +1,6 @@
 package games.pixscape.studio.service.atlas;
 
+import com.artemis.Aspect;
 import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.files.FileHandle;
 import com.badlogic.gdx.graphics.Color;
@@ -12,6 +13,7 @@ import com.badlogic.gdx.math.Vector3;
 import com.badlogic.gdx.utils.Array;
 import com.badlogic.gdx.utils.BufferUtils;
 import com.badlogic.gdx.utils.IntArray;
+import com.badlogic.gdx.utils.JsonReader;
 import games.pixscape.runtime.component.SurfaceLightingComponent;
 import games.pixscape.runtime.component.TiledLayerComponent;
 import games.pixscape.runtime.component.TransformComponent;
@@ -31,6 +33,10 @@ import games.pixscape.studio.ui.asset.AssetsThumbsView;
 import games.pixscape.studio.ui.asset.ImportDialog;
 import games.pixscape.studio.ui.modal.StudioDialog;
 import games.pixscape.studio.history.commands.EditLightingCommand;
+import games.pixscape.studio.history.commands.TiledBrushCommand;
+import games.pixscape.studio.service.asset.AssetUsageScanner;
+import games.pixscape.studio.service.tiled.TiledBrushSession;
+import games.pixscape.studio.service.tiled.TiledSpatialMutationPlanner;
 import games.pixscape.studio.service.SceneService;
 import games.pixscape.studio.service.StudioGlTestScope;
 import games.pixscape.studio.system.StudioRenderSubmitSystem;
@@ -39,6 +45,8 @@ import games.pixscape.studio.ui.main.WorldCanvas;
 
 import java.lang.reflect.Field;
 import java.nio.file.Files;
+import java.util.List;
+import java.util.Set;
 
 import static games.pixscape.studio.service.AtlasFilterGlCheck.checkFilter;
 import static org.junit.Assert.*;
@@ -670,6 +678,234 @@ public final class StudioForwardDropGlCheck implements AutoCloseable {
         assertTrue(syncFailure.getMessage(), syncFailure.getMessage().contains("animation"));
         assertNull(scene.getAssetMetaDatabase().findById(later));
         assertFalse(ProjectConfig.ProjectIO.loadProject(projectFile).getCurrentSceneMeta().runtimeAvailability.spriteAssetIds.contains(later));
+    }
+
+    enum CellAction { DELETE, REIMPORT, REIMPORT_AFTER_REDO }
+
+    void verifyRestoredCell(CellAction action) throws Exception {
+        var fixture = initialize(1);
+        var root = fixture.root();
+        root.child("export").mkdirs();
+        var scene = app.getSceneService();
+        var source = root.child("external/Ground");
+        png(source.child("a.png"), Color.ORANGE);
+        png(source.child("a_n.png"), Color.BLUE);
+        png(source.child("b.png"), Color.GREEN);
+        png(source.child("c.png"), Color.WHITE);
+        var imported = scene.applyTilesetImportPlan(scene.prepareTilesetDirectoryImport(source, null, -1));
+        var assets = scene.getAssetMetaDatabase();
+        int set = imported.tilesetAssetId();
+        int used = imported.localTileAssetIds().get(0);
+        int unused = imported.localTileAssetIds().get(1);
+        var tile = (TileAssetMeta) assets.findById(used);
+        var color = root.child(tile.sourceRelPath());
+        var normal = root.child(tile.normalSourceRelPath);
+        var free = root.child(assets.findById(unused).sourceRelPath());
+        byte[] pixels = color.readBytes();
+        byte[] normals = normal.readBytes();
+
+        var documents = app.getEditorDocumentManager();
+        var canvas = app.getCanvas();
+        var first = documents.activeDocument().key();
+        var owner = canvas.getAttachedSceneContext();
+        var world = owner.world();
+        var history = owner.historyManager();
+        var layers = world.getAspectSubscriptionManager().get(Aspect.all(TiledLayerComponent.class));
+        var all = world.getAspectSubscriptionManager().get(Aspect.all());
+        int layer = canvas.getLayerService().getLayerEntity(0);
+        int map = canvas.getEditorOps().addTiledMap(layer, 2, 2, TiledProjection.ORTHO, 32, 32, 2);
+        int stable = owner.identityRegistry().getStableId(map);
+        long historyId = history.historyIds().ensureForEntity(map);
+        var tiled = world.getMapper(TiledLayerComponent.class);
+        var brush = new TiledBrushSession(map);
+        brush.apply(tiled.get(map), 0, 0, used);
+        history.execute(new TiledBrushCommand(world, scene, history.historyIds(), historyId,
+                brush.toPlan(), new TiledSpatialMutationPlanner()));
+        frame(canvas);
+        publish(fixture.executor(), canvas.getAtlasService());
+        protectedBundle = null;
+        scene.saveProjectAndCurrentScene();
+        scene.createNewScene("Other");
+        var second = documents.activeDocument().key();
+        var other = canvas.getAttachedSceneContext();
+        assertTrue(documents.activate(first));
+        canvas.getEditorOps().deleteTiledMap(map);
+        frame(canvas);
+        assertEquals(0, layers.getEntities().size());
+        scene.saveProjectAndCurrentScene();
+        var cfg = ProjectConfig.getInstance();
+        assertFalse(AssetUsageScanner.scanTileset(cfg, assets, set, List.of(other)).used());
+        var catalog = root.child(StudioFs.FILE_ASSETS_JSON);
+        var before = catalog.readBytes();
+        var project = scene.getStudioProjectFile();
+        var saved = project.readBytes();
+        var graph = root.child("scenes").child(owner.sceneMeta().getFile());
+        var graphBefore = graph.readBytes();
+
+        long frames = owner.processedFrameCount();
+        assertTrue(app.undoActiveDocument());
+        assertTrue(documents.activate(second));
+        assertFalse(owner.isActive());
+        int restored = owner.identityRegistry().findByStableId(stable);
+        assertTrue(restored >= 0);
+        assertEquals(restored, history.historyIds().entityOfHistoryId(historyId));
+        assertEquals(used, tiled.get(restored).data.getTile(0, 0));
+        assertFalse(layers.getActiveEntityIds().get(restored));
+        assertFalse(all.getActiveEntityIds().get(restored));
+        assertEquals(frames, owner.processedFrameCount());
+        if (action == CellAction.REIMPORT) {
+            assertEquals(1, AssetUsageScanner.scanTileset(cfg, assets, set, List.of(other, owner)).occurrenceCount());
+            assertFalse(all.getActiveEntityIds().get(restored));
+            reimportMissing(source, set, used, unused, owner.sceneMeta().getName(), root, free);
+            assertEquals(frames, owner.processedFrameCount());
+            assertFalse(layers.getActiveEntityIds().get(restored));
+            assertArrayEquals(pixels, color.readBytes());
+            assertArrayEquals(normals, normal.readBytes());
+            return;
+        }
+
+        long revision = history.getMutationRevision();
+        var declared = List.copyOf(owner.sceneMeta().runtimeAvailability.tiledTileAssetIds);
+        var otherDeclared = List.copyOf(other.sceneMeta().runtimeAvailability.tiledTileAssetIds);
+        for (boolean published : new boolean[]{false, true}) {
+            if (published) {
+                assertTrue(documents.activate(first));
+                frame(canvas);
+                assertTrue(documents.activate(second));
+            }
+            boolean marker = AtlasStudioService.isRepackRequired(root, owner.sceneIdentity());
+            boolean otherMarker = AtlasStudioService.isRepackRequired(root, other.sceneIdentity());
+            boolean otherDirty = other.isDirty();
+            long beforeRequest = owner.processedFrameCount();
+            var refusal = assertThrows(IllegalStateException.class, () -> scene.deleteTilesetDirectory("Ground"));
+            assertTrue(refusal.getMessage(), refusal.getMessage().contains(owner.sceneMeta().getName()));
+            assertEquals(1, AssetUsageScanner.scanTileset(cfg, assets, set, List.of(other, owner)).occurrenceCount());
+            assertEquals(published, layers.getActiveEntityIds().get(restored));
+            assertEquals(published ? beforeRequest : frames, owner.processedFrameCount());
+            assertEquals(declared, owner.sceneMeta().runtimeAvailability.tiledTileAssetIds);
+            assertEquals(otherDeclared, other.sceneMeta().runtimeAvailability.tiledTileAssetIds);
+            assertEquals(otherMarker, AtlasStudioService.isRepackRequired(root, other.sceneIdentity()));
+            assertEquals(otherDirty, other.isDirty());
+            assertTrue(free.exists());
+            assertArrayEquals(pixels, color.readBytes());
+            assertArrayEquals(normals, normal.readBytes());
+            assertArrayEquals(before, catalog.readBytes());
+            assertArrayEquals(saved, project.readBytes());
+            assertArrayEquals(graphBefore, graph.readBytes());
+            assertEquals(marker, AtlasStudioService.isRepackRequired(root, owner.sceneIdentity()));
+            assertTrue(owner.isDirty());
+            assertTrue(history.canRedo());
+            assertEquals(revision, history.getMutationRevision());
+        }
+        assertTrue(documents.activate(first));
+        assertTrue(app.redoActiveDocument());
+        frame(canvas);
+        assertEquals(-1, owner.identityRegistry().findByStableId(stable));
+        scene.saveProjectAndCurrentScene();
+        assertTrue(documents.activate(second));
+        if (action == CellAction.REIMPORT_AFTER_REDO) {
+            reimportMissing(source, set, used, unused, null, root, free);
+        } else {
+            scene.deleteTilesetDirectory("Ground");
+            assertNull(AssetMetaDatabase.load(catalog).findById(set));
+        }
+        assertFalse(color.exists());
+        assertFalse(normal.exists());
+        assertNull(AssetMetaDatabase.load(catalog).findById(used));
+    }
+
+    private void reimportMissing(FileHandle source, int set, int used, int unused, String sceneName,
+                                 FileHandle root, FileHandle free) {
+        assertTrue(source.child("a.png").delete());
+        assertTrue(source.child("a_n.png").delete());
+        assertTrue(source.child("b.png").delete());
+        var service = app.getSceneService();
+        var plan = service.prepareTilesetDirectoryImport(source, null, set);
+        assertEquals(plan.summary(), sceneName == null ? Set.of(used, unused) : Set.of(unused), plan.removed());
+        if (sceneName != null) {
+            assertEquals(Set.of(used), plan.retained().keySet());
+            assertTrue(plan.summary(), plan.retained().get(used).contains(sceneName));
+        }
+        service.applyTilesetImportPlan(plan);
+        var db = AssetMetaDatabase.load(root.child(StudioFs.FILE_ASSETS_JSON));
+        assertNull(db.findById(unused));
+        assertFalse(free.exists());
+        if (sceneName != null) {
+            var retained = (TileAssetMeta) db.findById(used);
+            assertEquals(set, retained.tilesetId);
+            assertTrue(root.child(retained.normalSourceRelPath).exists());
+        }
+    }
+
+    void verifyClosedAnimationRemoval() throws Exception {
+        var fixture = initialize(1);
+        var root = fixture.root();
+        root.child("export").mkdirs();
+        var scene = app.getSceneService();
+        var canvas = app.getCanvas();
+        var documents = app.getEditorDocumentManager();
+        var first = documents.activeDocument().key();
+        var owner = canvas.getAttachedSceneContext();
+        String name = owner.sceneMeta().getName();
+        var graph = root.child("scenes").child(owner.sceneMeta().getFile());
+        var animation = fixture.db().findByLogicalPath("walk");
+        var free = fixture.db().findByLogicalPath("later");
+        var frames = root.child(animation.sourceRelPath());
+        var image = root.child(free.sourceRelPath());
+        var catalog = root.child(StudioFs.FILE_ASSETS_JSON);
+        canvas.getEditorOps().createAnimationSprite("walk", 0, 0);
+        frame(canvas);
+        scene.saveProjectAndCurrentScene();
+        var entities = new JsonReader().parse(graph).get("entities");
+        int clips = 0;
+        for (var entity : entities) {
+            var component = entity.get("components").get("AnimationComponent");
+            if (component != null) {
+                var ids = component.get("animationAssetIds");
+                assertTrue(ids.isObject());
+                assertEquals(1, ids.getInt("size"));
+                assertEquals(animation.id(), ids.get("items").getInt(0));
+                clips++;
+            }
+        }
+        assertEquals(1, clips);
+        assertTrue(owner.sceneMeta().runtimeAvailability.animationAssetIds.isEmpty());
+        scene.createNewScene("Other");
+        var other = documents.activeDocument().key();
+        assertTrue(documents.closeNow(first));
+        assertTrue(owner.isDisposed());
+        var selected = Array.with(free.id(), animation.id());
+        var before = catalog.readBytes();
+        var firstFrame = frames.child("walk__a" + animation.id() + "_0.png");
+        var secondFrame = frames.child("walk__a" + animation.id() + "_1.png");
+        var pixels = firstFrame.readBytes();
+        var next = secondFrame.readBytes();
+        var freePixels = image.readBytes();
+        var failure = assertThrows(AssetUsageScanner.AssetDeletionRejectedException.class,
+                () -> scene.deleteProjectAssets(selected));
+        assertTrue(failure.getMessage(), failure.getMessage().contains(name));
+        assertArrayEquals(before, catalog.readBytes());
+        var reloaded = AssetMetaDatabase.load(catalog);
+        assertNotNull(reloaded.findById(free.id()));
+        assertNotNull(reloaded.findById(animation.id()));
+        assertArrayEquals(freePixels, image.readBytes());
+        assertEquals(2, frames.list().length);
+        assertArrayEquals(pixels, firstFrame.readBytes());
+        assertArrayEquals(next, secondFrame.readBytes());
+
+        scene.changeSceneNow(name);
+        var objects = entitiesForAsset(canvas, animation.id());
+        assertEquals(1, objects.size);
+        canvas.getEditorOps().deleteEntities(objects);
+        frame(canvas);
+        scene.saveProjectAndCurrentScene();
+        assertTrue(documents.activate(other));
+        scene.deleteProjectAssets(selected);
+        assertFalse(frames.exists());
+        assertFalse(image.exists());
+        reloaded = AssetMetaDatabase.load(catalog);
+        assertNull(reloaded.findById(animation.id()));
+        assertNull(reloaded.findById(free.id()));
     }
 
     void verifySpriteRemoval() throws Exception {

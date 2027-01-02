@@ -211,10 +211,8 @@ public final class RuntimeExport {
             FileHandle outScene = runtimeScenesDir.child(sm.file);
             JsonValue root = sanitizeArtemisSceneJson(in, outScene);
             var required = new TiledSceneDependencies(e.key, index, assets);
-            required.collect(root, components -> {
-                JsonValue animation = components.get("AnimationComponent");
-                if (animation != null) collectIntBagAssetIds(animation.get("animationAssetIds"), required.classicAnimations());
-            });
+            required.collect(root, components ->
+                    SceneAssetIds.forEachClip(components, e.key, required.classicAnimations()::add));
             var scene = studioScenes.get(e.key);
             required.availability(scene.runtimeAvailability);
             SceneAtlasInputService.collectAvailableAssets(scene, assets, id -> models.computeIfAbsent(id, path -> {
@@ -449,22 +447,6 @@ public final class RuntimeExport {
         runtimeFile.parent().mkdirs();
         String pretty = root.prettyPrint(JsonWriter.OutputType.json, 120);
         StudioIO.writeAtomic(runtimeFile, out -> out.write(pretty.getBytes(StandardCharsets.UTF_8)));
-    }
-
-    private static void collectIntBagAssetIds(JsonValue bag, IntSet out) {
-        JsonValue items = bag != null ? bag.get("items") : null;
-        if (items == null || !items.isArray() || out == null) {
-            return;
-        }
-
-        int size = bag.getInt("size", items.size);
-        int index = 0;
-        for (JsonValue item = items.child; item != null && index < size; item = item.next, index++) {
-            int assetId = item.asInt();
-            if (assetId > 0) {
-                out.add(assetId);
-            }
-        }
     }
 
     private static IntMap<IntArray> collectRuntimeTileIdsByTileset(AssetMetaDatabase assetDb,

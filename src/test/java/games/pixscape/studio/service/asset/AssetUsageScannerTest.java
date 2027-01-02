@@ -1,6 +1,6 @@
 package games.pixscape.studio.service.asset;
 
-import com.artemis.BaseSystem;
+import com.artemis.Aspect;
 import com.artemis.World;
 import com.artemis.WorldConfiguration;
 import com.badlogic.gdx.Gdx;
@@ -76,6 +76,7 @@ public class AssetUsageScannerTest {
     public void scanAssetFindsNonActiveAnimationInCurrentScene() throws Exception {
         ProjectConfig cfg = projectConfig();
         AssetMetaDatabase db = new AssetMetaDatabase();
+        Files.writeString(Path.of(cfg.projectDirectoryPath, StudioFs.DIR_SCENES, cfg.getSceneMeta("Other").getFile()), "{}");
         AssetMeta active = db.registerIfAbsent(
                 AssetType.ANIMATION, "animations/idle", "orig/animations/idle",
                 AssetMeta.AssetScope.USER);
@@ -109,15 +110,72 @@ public class AssetUsageScannerTest {
                 AssetMeta.AssetScope.USER
         );
 
-        writeSceneWithAnimationAssetIds(cfg.getSceneMeta("Other"), cfg, animation.id());
+        var scene = cfg.getSceneMeta("Other");
+        int id = animation.id();
+        var world = new World();
+        try {
+            var scanner = new AssetUsageScanner(world, cfg, db);
+            for (String value : List.of("[" + id + "]", "[" + id + "," + id + "]",
+                    "{items:[0," + id + "],size:2}", "{items:[" + id + "]}")) {
+                writeSceneWithAnimationAssetIds(scene, cfg, value);
+                var report = scanner.scanAsset(id);
+                assertTrue(value, report.used());
+                assertEquals(value, 1, report.occurrenceCount());
+                assertTrue(report.sceneNames().contains("Other", false));
+            }
+            for (String value : List.of("{items:[0," + id + "],size:1}", "{items:[" + id + "],size:0}", "[]")) {
+                writeSceneWithAnimationAssetIds(scene, cfg, value);
+                assertFalse(value, scanner.scanAsset(id).used());
+            }
+        } finally {
+            world.dispose();
+        }
+    }
 
-        AssetUsageScanner.AssetUsageReport report =
-                new AssetUsageScanner(new World(new WorldConfiguration()), cfg, db)
-                        .scanAsset(animation.id());
+    @Test
+    public void invalidClipListRefusesDeletionWithSceneAndField() throws Exception {
+        var cfg = projectConfig();
+        var db = new AssetMetaDatabase();
+        var animation = db.registerIfAbsent(AssetType.ANIMATION, "walk", "orig/animations/walk", AssetMeta.AssetScope.USER);
+        var world = new World();
+        try {
+            var scanner = new AssetUsageScanner(world, cfg, db);
+            for (String value : List.of("{items:[1],size:-1}", "{items:[1],size:2}", "{items:[1],size:0.5}",
+                    "{items:1}", "{}", "null", "[null]", "[true]", "[1.5]", "[4294967297]")) {
+                writeSceneWithAnimationAssetIds(cfg.getSceneMeta("Other"), cfg, value);
+                var error = assertThrows(value, AssetUsageScanner.AssetDeletionRejectedException.class,
+                        () -> scanner.scanAsset(animation.id()));
+                assertTrue(error.getMessage(), error.getMessage().contains("Other"));
+                assertTrue(error.getMessage(), error.getMessage().contains("animationAssetIds"));
+            }
+        } finally {
+            world.dispose();
+        }
+    }
 
-        assertTrue(report.used());
-        assertEquals(1, report.occurrenceCount());
-        assertTrue(report.sceneNames().contains("Other", false));
+    @Test
+    public void unreadableSceneRefusesClipDeletionButOmittedFieldIsAllowed() throws Exception {
+        var cfg = projectConfig();
+        var db = new AssetMetaDatabase();
+        var animation = db.registerIfAbsent(AssetType.ANIMATION, "walk", "orig/animations/walk", AssetMeta.AssetScope.USER);
+        var file = Path.of(cfg.projectDirectoryPath, StudioFs.DIR_SCENES, cfg.getSceneMeta("Other").getFile());
+        var world = new World();
+        try {
+            var scanner = new AssetUsageScanner(world, cfg, db);
+            for (String text : new String[]{null, "{broken", "[]", "{entities:[]}", "{entities:{a:{components:[]}}}"}) {
+                if (text != null) {
+                    Files.writeString(file, text);
+                }
+                var error = assertThrows(text, AssetUsageScanner.AssetDeletionRejectedException.class,
+                        () -> scanner.scanAsset(animation.id()));
+                assertTrue(error.getMessage(), error.getMessage().contains("Other"));
+                assertTrue(error.getMessage(), error.getMessage().contains("animationAssetIds"));
+            }
+            Files.writeString(file, "{entities:{a:{components:{AnimationComponent:{}}}}}");
+            assertFalse(scanner.scanAsset(animation.id()).used());
+        } finally {
+            world.dispose();
+        }
     }
 
     @Test
@@ -153,24 +211,37 @@ public class AssetUsageScannerTest {
                 AssetMeta.AssetScope.USER
         );
 
-        World world = new World(new WorldConfiguration().setSystem(new BaseSystem() {
-            @Override
-            protected void processSystem() {
-            }
-        }));
-        int layerId = world.create();
-        TiledLayerComponent tiled = world.getMapper(TiledLayerComponent.class).create(layerId);
-        tiled.data = new TiledLayerData(4, 4, 16, 16, 8, TiledProjection.ORTHO);
-        tiled.data.setTile(1, 1, tile.id());
-        tiled.tileAssetIds.add(tile.id());
-        world.process();
+        var world = new World();
+        var identities = new IdentityRegistry();
+        try {
+            identities.bind(world, cfg.getCurrentSceneMeta());
+            var layers = world.getMapper(TiledLayerComponent.class);
+            var published = world.getAspectSubscriptionManager().get(Aspect.all(TiledLayerComponent.class));
+            var tiled = layers.create(world.create()); // Published without an identity.
+            tiled.data = new TiledLayerData(4, 4, 16, 16, 8, TiledProjection.ORTHO);
+            tiled.data.setTile(1, 1, tile.id());
+            tiled.tileAssetIds.add(tile.id());
+            world.process();
+            var scanner = new AssetUsageScanner(world, cfg, db);
+            var report = scanner.scanAsset(tile.id());
+            assertTrue(report.used());
+            assertEquals(1, report.occurrenceCount());
+            assertTrue(report.sceneNames().contains("Main", false));
+            tiled.data.setTile(1, 2, tile.id());
+            assertEquals(2, scanner.scanAsset(tile.id()).occurrenceCount());
 
-        AssetUsageScanner.AssetUsageReport report =
-                new AssetUsageScanner(world, cfg, db).scanAsset(tile.id());
-
-        assertTrue(report.used());
-        assertTrue(report.occurrenceCount() >= 1);
-        assertTrue(report.sceneNames().contains("Main", false));
+            int sparse = world.create();
+            layers.create(sparse).tileAssetIds.add(tile.id());
+            identities.ensureStableId(sparse);
+            assertFalse(published.getActiveEntityIds().get(sparse));
+            assertEquals(3, scanner.scanAsset(tile.id()).occurrenceCount());
+            world.process();
+            assertTrue(published.getActiveEntityIds().get(sparse));
+            assertEquals(3, scanner.scanAsset(tile.id()).occurrenceCount());
+        } finally {
+            identities.bind(null, null);
+            world.dispose();
+        }
     }
 
     @Test
@@ -530,29 +601,11 @@ public class AssetUsageScannerTest {
         );
     }
 
-    private static void writeSceneWithAnimationAssetIds(SceneMeta scene,
-                                                        ProjectConfig cfg,
-                                                        int assetId) {
-        FileHandle sceneFile = new FileHandle(Path.of(cfg.projectDirectoryPath).toFile())
-                .child(StudioFs.DIR_SCENES)
-                .child(scene.getFile());
-        sceneFile.writeString(
-                """
-                        {
-                          "entities": {
-                            "1": {
-                              "components": {
-                                "AnimationComponent": {
-                                  "animationAssetIds": [%d]
-                                }
-                              }
-                            }
-                          }
-                        }
-                        """.formatted(assetId),
-                false,
-                "UTF-8"
-        );
+    private static void writeSceneWithAnimationAssetIds(SceneMeta scene, ProjectConfig cfg, String ids) {
+        FileHandle sceneFile = new FileHandle(Path.of(cfg.projectDirectoryPath, StudioFs.DIR_SCENES, scene.getFile()).toFile());
+        sceneFile.writeString("""
+                {"entities":{"1":{"components":{"AnimationComponent":{"animationAssetIds":%s}}}}}
+                """.formatted(ids), false, "UTF-8");
     }
 
     private static void writeSceneWithParticle(SceneMeta scene, ProjectConfig cfg, String effectPath) {
